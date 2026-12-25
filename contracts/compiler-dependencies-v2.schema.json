@@ -1144,7 +1144,8 @@
       "description": "Exact independently verified saved Page identity, not merely equal raster bytes.",
       "oneOf": [
         { "$ref": "script-document-v2.schema.json#/$defs/LocalPageCaptureIdentityV2" },
-        { "$ref": "script-document-v2.schema.json#/$defs/ResearchPageRevisionSourceV2" }
+        { "$ref": "script-document-v2.schema.json#/$defs/ResearchPageRevisionSourceV2" },
+        { "$ref": "script-document-v2.schema.json#/$defs/ResearchSavedPageSourceV2" }
       ]
     },
     "OrdinaryPdfRectV1": {
@@ -1430,6 +1431,16 @@
         }
       }
     },
+    "OrdinarySavedPagePinV1": {
+      "description": "A delivery drawn from a saved page's strips instead of a PDF. The selected page names the exact version.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "selectedPage"],
+      "properties": {
+        "projectId": { "$ref": "#/$defs/EntityId" },
+        "selectedPage": { "$ref": "script-document-v2.schema.json#/$defs/ResearchSavedPageSourceV2" }
+      }
+    },
     "OrdinaryPdfDeliveryV1": {
       "type": "object",
       "additionalProperties": false,
@@ -1446,7 +1457,10 @@
           "$ref": "#/$defs/EntityId"
         },
         "pin": {
-          "$ref": "#/$defs/OrdinaryPdfPinV1"
+          "oneOf": [
+            { "$ref": "#/$defs/OrdinaryPdfPinV1" },
+            { "$ref": "#/$defs/OrdinarySavedPagePinV1" }
+          ]
         },
         "clock": {
           "type": "object",

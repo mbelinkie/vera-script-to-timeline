@@ -1,4 +1,4 @@
-import { parsePageCompare, parsePageOperation, parsePageCapture, type PageAuthoringService } from "./page-authoring.js";
+import { parsePageCompare, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { PrincipalRef } from "@vera/contracts";
 import {
@@ -201,14 +201,24 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         fields(await jsonBody(request), [], []);
         return response(200, { writeSessionId: await deps.authorization.openWriteSession(requireUuid(writeSession[1]), principal) });
       }
+      const firstOpen = /^\/v1\/projects\/([^/]+)\/open$/u.exec(path);
+      if (firstOpen) {
+        if (request.method !== "POST") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        fields(await jsonBody(request), [], []);
+        const opened = await deps.documents.openCatalogProject(requireUuid(firstOpen[1]), principal);
+        return response(opened.created ? 201 : 200, opened);
+      }
       const access = /^\/v1\/projects\/([^/]+)\/access$/u.exec(path);
       if (access) {
         if (request.method !== "GET") return response(404, { error: "not_found" });
         queryFields(url, []);
         const decision = await deps.authorization.authorizeRequest(requireUuid(access[1]), principal, "view_document");
-        return response(200, { actorId: principal.principalId, role: decision.role,
+        // What this person may do now: in an archived project everybody only looks (Research #286).
+        return response(200, { actorId: principal.principalId, role: decision.archived ? "viewer" : decision.role,
           membershipVersion: decision.membershipVersion,
-          ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }) });
+          ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }),
+          ...(decision.archived && { archived: true }) });
       }
       const lockPath = PROJECT_SCRIPT_LOCK_PATH.exec(path);
       if (lockPath) {
@@ -244,7 +254,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current)$/u.exec(path);
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page)$/u.exec(path);
       if (page) {
         if (request.method !== "POST") return response(404, { error: "not_found" });
         queryFields(url, []);
@@ -254,6 +264,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         const lease = request.headers.get("x-vera-write-session");
         if (lease) body.writeSessionId = requireUuid(lease);
         if (page[2] === "compare") return response(200, await deps.pageAuthoring.compare(projectId, principal, parsePageCompare(body)));
+        if (page[2] === "saved-page") return response(200, await deps.pageAuthoring.savedPage(projectId, principal, parseSavedPageRead(body)));
         if (page[2] === "operations") return response(200, await deps.pageAuthoring.apply(projectId, principal, parsePageOperation(body)));
         return response(200, await deps.pageAuthoring.capture(projectId, principal, parsePageCapture(body, page[2]!)));
       }

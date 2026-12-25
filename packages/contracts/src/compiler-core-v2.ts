@@ -45,7 +45,7 @@ import type {
   VisualSequenceResolutionV2,
   YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
-import { ordinaryPdfComposite } from "./ordinary-pdf-composite.js";
+import { ordinaryPdfComposite, savedPageEnlargement, savedPageSoftMessage } from "./ordinary-pdf-composite.js";
 import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
 import { canonicalJson, sha256CanonicalJson } from "./compiler-core.js";
@@ -674,7 +674,7 @@ function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDe
 
 /** Bind the prepared PDF to one actual visual event without altering its
  * original Page source, timing, other tracks or preparation requirements. */
-function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, events: TimelineEventV2[]): void {
+function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
   const payloads = authoredVisualPayloads(document);
   const seen = new Set<string>();
   for (const delivery of dependencies.ordinaryPdfDeliveries ?? []) {
@@ -690,7 +690,14 @@ function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: Compil
     const event = matches[0]!;
     event.ordinaryPdfComposite = ordinaryPdfComposite(delivery, selected, document.projectId, dependencies.timeline,
       event.recordRange.endFrame - event.recordRange.startFrame);
+    const enlarged = savedPageEnlargement(delivery);
+    if (enlarged !== undefined && enlarged > 1 + 1e-9) diagnostics.push(diagnostic("SAVED_PAGE_SHOT_SOFT",
+      savedPageSoftMessage(enlarged), entity("occurrence", delivery.payloadId, "pageFraming"), undefined, ["none"], "warning"));
   }
+  // The registered overview of a saved page is far too soft to show in its place.
+  if (events.some(({ kind, provenance }) => (kind === "primary_visual" || kind === "overlay_visual") &&
+      payloads.get(provenance.payloadId ?? "")?.source.kind === "research_saved_page" && !seen.has(provenance.payloadId ?? "")))
+    throw new Error("A saved page needs its prepared pictures before it can be built.");
 }
 
 /** Generated credit graphics follow the topmost picture, not the underlying held source. */
@@ -2803,7 +2810,8 @@ function makeReport(diagnostics: BuildDiagnosticV2[], manifest: TimelineManifest
     const validBinding = !!binding && sameSource && items.every((item, index) => item.sourceSufficiency === "sufficient"
       && validPreparedBinding(descriptors[index]!, binding, manifest.timeline.frameRate, item.requestedRange)
       && backgroundBindingMatches(binding, item.stillIntent, manifest.timeline));
-    const diagnosticIds = sorted
+    // How a saved page is framed says nothing about its prepared file.
+    const diagnosticIds = sorted.filter((item) => item.code !== "SAVED_PAGE_SHOT_SOFT")
       .filter((diagnostic) => items.some((item) => diagnostic.entity.id === item.payloadId || diagnostic.entity.id === item.mediaReferenceId))
       .map((diagnostic) => diagnostic.id);
     return {
@@ -3065,7 +3073,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
-    attachOrdinaryPdfPages(document, dependencies, resolved.events);
+    attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();

@@ -93,6 +93,7 @@ export type NarratedVisualPayloadV2 = {
     | MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -267,6 +268,7 @@ export type StandaloneVisualPayloadV2 = {
         | MediaReferenceSource
         | CaptureRevisionSource
         | ResearchPageRevisionSourceV2
+        | ResearchSavedPageSourceV2
         | GraphicRevisionSource
         | UnresolvedVisualSource
         | IntentionalPlaceholderSource
@@ -352,6 +354,7 @@ export type SupportingItemV2 = {
     | MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -448,7 +451,10 @@ export type OccurrenceMediaResolutionV2 = {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -473,7 +479,10 @@ export type PreparedMediaBindingV1 = {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   originalSource: {
     mediaReferenceId: string;
     contentHash: string;
@@ -1287,6 +1296,24 @@ export interface ResearchPageRevisionSourceV2 {
   revision: number;
   revisionHash: string;
   captureId: string;
+  rasterDigest: string;
+  width: number;
+  height: number;
+}
+/**
+ * One exact long page saved in Research. savedPageDigest covers its sizes, strips and words. The raster is a small registered overview for provenance; a Build draws from the strips.
+ */
+export interface ResearchSavedPageSourceV2 {
+  kind: "research_saved_page";
+  researchProjectId: string;
+  sourceId: string;
+  savedPageId: string;
+  savedPageDigest: string;
+  /**
+   * The joined strips, in whole picture pixels. Camera and framing coordinates are on this grid.
+   */
+  pictureWidth: number;
+  pictureHeight: number;
   rasterDigest: string;
   width: number;
   height: number;
@@ -2516,7 +2543,7 @@ export interface PreparedBlurredCopyStillBackgroundV1 {
 }
 export interface OrdinaryPdfDeliveryV1 {
   payloadId: string;
-  pin: OrdinaryPdfPinV1;
+  pin: OrdinaryPdfPinV1 | OrdinarySavedPagePinV1;
   clock: {
     in: RationalTime;
     out: RationalTime;
@@ -2556,12 +2583,22 @@ export interface OrdinaryPdfPinV1 {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   rasterArtifactId: string;
   pdfArtifactId: string;
   pdfDigest: string;
   manifestDigest: string;
   pageIndex: number;
+}
+/**
+ * A delivery drawn from a saved page's strips instead of a PDF. The selected page names the exact version.
+ */
+export interface OrdinarySavedPagePinV1 {
+  projectId: string;
+  selectedPage: ResearchSavedPageSourceV2;
 }
 export interface PixelSizeV1 {
   width: number;
@@ -2883,7 +2920,10 @@ export interface VisualManifestSourceV2 {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   originalHash: string;
   originalProbeHash: string;
   deliveredHash: string;
@@ -3255,7 +3295,8 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
     | "TABLE_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
-    | "YOUTUBE_PLAYER_REVIEW_REQUIRED";
+    | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
+    | "SAVED_PAGE_SHOT_SOFT";
   message: string;
   entity: EntityReferenceV2;
   evidence:

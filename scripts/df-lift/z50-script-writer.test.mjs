@@ -2280,3 +2280,26 @@ test("S15 placement, exact receipt adoption, Undo and Redo use Page transactions
   assert.equal(writes[2].command.expectedPreviousSelectionId, "selection");
   assert.deepEqual(writer.read().document, chosen);
 });
+
+test("spelling correction uses the normal queued edit and exactly one isolated undo entry", async () => {
+  const { w, fake } = writer({}, doc(row("r1", "hel")));
+  globalThis.CSS ??= { escape: String };
+  const document = { querySelector: () => null, activeElement: null };
+  const edits = createEdits({ document, status: {}, remount: async () => {} });
+  edits.attach(w);
+  // The corrected word differs by a single inserted letter, so ordinary typing
+  // could coalesce with an adjacent insertion. The spelling adapter must not.
+  assert.equal((await edits.type("r1", "hel", "hell", 4)).ok, true);
+  assert.equal((await edits.type("r1", "hell", "hello", 5, { typing: false })).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+  assert.equal(w.read().undo.length, 2);
+  assert.equal(fake.calls.filter(call => call.path === "/authoring/command").length, 2);
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hell");
+  assert.equal(w.read().undo.length, 1);
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+});

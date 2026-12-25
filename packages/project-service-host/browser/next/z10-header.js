@@ -59,7 +59,6 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     "0:data-topline1": "1",
     "0.0:data-vera-home": "1",
     "0.0:aria-label": "VERA home",
-    "0.0.0:text": "VERA",
     "0.2:data-toptitle": "1",
     "0.2:data-trunc": "1",
     "0.2:title": model.title,

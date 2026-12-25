@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
+import { createResearchClient } from "@vera/contracts/research-clip-client";
+import type { SavedPage } from "@vera/contracts/saved-page";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { DocumentView, PageForwardCommand } from "@vera/project-documents";
@@ -146,6 +149,98 @@ it("routes strict Page commands through authenticated account host and verifies 
     } });
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
     expect((await post("editor", input)).status).toBe(403);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("reads one exact saved page for an editor of the script, through that person's own Research access", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../contracts/test/fixtures/research-saved-page-v1.json", import.meta.url), "utf8")) as
+    { details: SavedPage; words: string; strips: string[] };
+  const { details } = fixture, base = `/api/projects/${details.projectId}/saved-pages/${details.id}`;
+  let refused = 0;
+  const asked: string[] = [];
+  const request = (url: URL | RequestInfo) => {
+    const { pathname } = new URL(url instanceof Request ? url.url : url);
+    asked.push(pathname);
+    if (refused) return Promise.resolve(new Response(null, { status: refused }));
+    const strip = details.strips.find(({ index }) => pathname === `${base}/strips/${index}`);
+    return Promise.resolve(pathname === base ? Response.json(details) :
+      pathname === base + "/words" ? new Response(fixture.words, { headers: { "content-type": "application/json" } }) :
+        strip ? new Response(new Uint8Array(Buffer.from(fixture.strips[strip.index]!, "base64")), { headers: { "content-type": strip.mimeType } }) :
+          new Response(null, { status: 404 }));
+  };
+  const researchFor = vi.fn(() => Promise.resolve(createResearchClient({ bearer: "synthetic", request })));
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, { researchFor });
+  try {
+    const occurrenceId = randomUUID(), placed = structuredClone(h.document);
+    placed.activeDraft.blocks.push({ type: "visual_only", id: randomUUID(), orderKey: "zzzz", version: 1,
+      payload: { kind: "visual", payloadId: occurrenceId, pictureKind: "capture", audioPolicy: "mute", framingPolicy: "contain",
+        source: { kind: "url", url: "https://example.com/article" } }, visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } });
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document: placed });
+    const writeSessionId = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const pin = { researchProjectId: details.projectId, sourceId: details.sourceId, savedPageId: details.id, digest: "sha256:" + details.sha256 };
+    const post = (who: string, body: unknown) => h.request(`/authoring/projects/${h.projectId}/document/page-authoring/saved-page`, who,
+      { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": writeSessionId }, body: JSON.stringify(body) });
+    for (const who of ["viewer", "outsider"]) expect((await post(who, { pin })).status).toBe(403);
+    expect((await post("editor", { pin, latest: true })).status).toBe(400);
+    expect((await post("editor", { pin: { ...pin, digest: "latest" } })).status).toBe(400);
+    expect(researchFor).not.toHaveBeenCalled();
+
+    const read = await post("editor", { pin });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual({ page: details, text: JSON.parse(fixture.words) as unknown });
+    expect(researchFor).toHaveBeenLastCalledWith(h.actors.editor);
+    for (const strip of details.strips) {
+      const picture = await post("editor", { pin, strip: strip.index });
+      expect(await picture.json()).toEqual({ mimeType: strip.mimeType, base64: fixture.strips[strip.index] });
+    }
+
+    // Another project, or another version of this page.
+    expect((await post("editor", { pin: { ...pin, researchProjectId: randomUUID() } })).status).toBe(404);
+    asked.length = 0;
+    expect((await post("editor", { pin: { ...pin, digest: "sha256:" + "a".repeat(64) } })).status).toBe(409);
+    expect(asked).toEqual([base]);
+
+    // The script takes the page only through a command that read every strip.
+    const operate = (who: string, body: unknown) => h.request(`/authoring/projects/${h.projectId}/document/page-authoring/operations`, who,
+      { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": writeSessionId }, body: JSON.stringify(body) });
+    const visual = async () => {
+      const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const block = head.document.activeDraft.blocks.find(b => b.type === "visual_only" && b.payload.payloadId === occurrenceId);
+      if (block?.type !== "visual_only") throw new Error("missing visual");
+      return { head, payload: block.payload };
+    };
+    const insert = async (framing: unknown, use = pin) => {
+      const { head } = await visual();
+      return { occurrenceId, expectedRevision: head.revision, expectedDigest: head.digest, clientMutationId: randomUUID(),
+        command: { kind: "insert_saved_page", pin: use, framing } };
+    };
+    const framing = { startPercent: 0, endPercent: 100, target: { kind: "box", rect: { x: 0, y: 30, width: 150, height: 84 } } };
+    expect((await operate("viewer", await insert(framing))).status).toBe(403);
+    expect((await operate("editor", await insert(framing, { ...pin, digest: "sha256:" + "a".repeat(64) }))).status).toBe(409);
+    const outside = { ...framing, target: { kind: "box", rect: { x: 0, y: 100, width: 150, height: 84 } } };
+    expect((await operate("editor", await insert(outside))).status).toBe(400);
+    expect((await visual()).payload.source.kind).toBe("url");
+    const command = await insert(framing);
+    expect((await operate("editor", command)).status).toBe(200);
+    const inserted = await visual();
+    expect(inserted.payload).toMatchObject({ pageFraming: framing, source: { kind: "research_saved_page", savedPageId: details.id,
+      savedPageDigest: pin.digest, pictureWidth: 150, pictureHeight: 150, width: 150, height: 150 } });
+    // An ordinary save cannot name another version or move the framing.
+    for (const edit of [(p: typeof inserted.payload) => { Object.assign(p.source, { savedPageDigest: "sha256:" + "c".repeat(64) }); },
+      (p: typeof inserted.payload) => { p.pageFraming = { startPercent: 0, endPercent: 100, target: { kind: "auto" } }; }]) {
+      const document = structuredClone(inserted.head.document);
+      for (const block of document.activeDraft.blocks) if (block.type === "visual_only" && block.payload.payloadId === occurrenceId) edit(block.payload);
+      await expect(h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: inserted.head.revision,
+        clientMutationId: randomUUID(), document })).rejects.toMatchObject({ status: 400, metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    }
+    const undo = await operate("editor", { ...await insert(framing), command: { kind: "undo", originalRevision: command.expectedRevision,
+      originalMutationId: command.clientMutationId, originalCommand: command.command } });
+    expect(undo.status).toBe(200);
+    expect((await visual()).payload.source).toEqual({ kind: "url", url: "https://example.com/article" });
+
+    // Research's own refusal stands.
+    refused = 403;
+    expect((await post("editor", { pin })).status).toBe(403);
   } finally { await h.stop(); }
 }, 90_000);
 

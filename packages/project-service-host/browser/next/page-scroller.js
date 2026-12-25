@@ -10,7 +10,7 @@ export function createPageScroller(document, viewport, savedProject, params) {
   root.id = "next-page-scroller";
   const section = change(document, viewport, {
     "0:data-change": savedProject.project.projectId,
-    "0:aria-label": savedProject.head.document.title + " — Draft",
+    "0:aria-label": savedProject.project.title + " — Draft",
   });
   // Until the header tabs exist, the enclosing named section labels the panel.
   section.id = "next-script-change";

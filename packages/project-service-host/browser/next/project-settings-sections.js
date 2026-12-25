@@ -3,9 +3,10 @@
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
-import { barsLabel, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { barsLabel, catalogNameLimit, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
+import { mountClosureButton } from "./project-closure.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
 export const sections = [
@@ -32,20 +33,16 @@ const field = (h, label, control) => h("label", "ps-field", null, h("span", "ps-
 const when = (h, text) => h("div", "ps-when", null, h("span", "ps-when-label", null, "When it applies"), h("span", "ps-when-text", null, text));
 const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs });
 
-function general({ h, add, settings, readOnly, drafts }) {
+function general({ h, add, settings, readOnly, drafts, askClosure }) {
   add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
-  // Where the VERA catalog owns the name, it is shown here and changed nowhere in Authoring yet (Research #286).
-  const fixed = settings.sharedCatalog;
-  const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: "300" });
+  const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: String(settings.sharedCatalog ? catalogNameLimit : 300) });
   const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
   const cancel = button(h, "Cancel", "", { "data-ps-name-cancel": "1" });
   const actions = h("div", "ps-actions", null, save, cancel);
   const row = card(h, "name", h("label", "ps-field ps-field-title", null, cardTitle(h, "Project name"), input),
-    note(h, fixed ? "The project’s name in Authoring. It can’t be changed here yet, because Research and the home page keep their own copy of it." :
-      "One name, shown in Research, in Authoring and on the home page."));
-  if (fixed) unwired(input, readOnly);
+    note(h, "One name, shown in Research, in Authoring and on the home page."));
   add(row);
-  const canRename = settings.writable && !fixed;
+  const canRename = settings.writable;
   const dirty = () => canRename && drafts.name !== undefined && drafts.name !== settings.title.state().current?.value;
   const drawActions = () => {
     if (!dirty()) actions.remove(); else if (!actions.parentNode) row.insertBefore(actions, row.children[2] ?? null);
@@ -55,7 +52,7 @@ function general({ h, add, settings, readOnly, drafts }) {
       // Newer typing outlives a retry of the earlier name.
       const text = (canRename ? drafts.name : undefined) ?? value ?? "";
       if (input.value !== text) input.value = text;
-      if (!fixed) input.disabled = !enabled;
+      input.disabled = !enabled;
       drawActions();
     } });
   const commit = () => {
@@ -91,12 +88,16 @@ function general({ h, add, settings, readOnly, drafts }) {
       basis("Licensed or public domain", "The footage is licensed for this use, or is in the public domain."),
       basis("Permission on file", "The rights holder gave permission, and it’s kept on file."),
       h("div", "ps-actions", null, unwired(button(h, "Confirm for this project", " ps-btn-gold"))))));
-  add(card(h, "archive", cardTitle(h, "Archive"),
+  // Only the VERA catalog can archive or delete a project (Research #286).
+  const closure = settings.closure;
+  const archive = add(card(h, "archive", cardTitle(h, "Archive"),
     note(h, "Archiving makes the project read-only in Research and Authoring for everyone and takes it off the main list on the home page. Any Producer can bring it back."),
-    !readOnly && unwired(button(h, "Archive project…", " ps-start"))));
-  add(card(h, "delete", cardTitle(h, "Delete project"),
+    !closure && !readOnly && unwired(button(h, "Archive project…", " ps-start"))));
+  const remove = add(card(h, "delete", cardTitle(h, "Delete project"),
     note(h, "Deleting is permanent. It closes the project for everyone and can’t be undone."),
-    !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
+    !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
+  if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
+    mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
   return () => setting.release();
 }
 
