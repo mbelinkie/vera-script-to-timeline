@@ -73,7 +73,10 @@ from .workflow_v2 import (
 
 # Planned here; carrying these out in Resolve comes in the next step of #593.
 PLAN_ONLY = "adding, removing or moving a row is not carried out in place yet"
-TOGETHER_FOR_NOW = "a change of length is carried out for every changed row at once"
+TOGETHER_FOR_NOW = (
+    "a change of length or of where a clip sits is carried out for every changed "
+    "row at once"
+)
 
 Choice = Sequence[str] | str | None
 Chooser = Callable[[Sequence[Mapping[str, Any]]], Choice]
@@ -313,10 +316,25 @@ def update_once(
                 for edit in edits
                 if edit["route"] == ROUTE_PLACE
             }
-            try:
-                rehearse_baseline(
-                    baseline, manifest, view, uids_after(edits) | placed, whole=whole
+            uids = uids_after(edits)
+            # A clip no edit touches keeps the VERA marker it has. If the record
+            # asked for another, the next update could not match the clip.
+            marked = {event["id"]: _stamp(event) for event in baseline.view["events"]}
+            touched = {edit["eventId"] for edit in edits if "eventId" in edit}
+            present = {item["id"] for item in before["items"]}
+            if any(
+                event["id"] not in touched
+                and uids.get(event["id"]) in present
+                and marked.get(event["id"]) != _stamp(event)
+                for event in view["events"]
+            ):
+                return (
+                    "VERA could not record the timeline this change would leave, "
+                    "so it is not made (a clip changes in a way VERA cannot carry "
+                    "out in place, such as where its music was asked to end)."
                 )
+            try:
+                rehearse_baseline(baseline, manifest, view, uids | placed, whole=whole)
             except Exception as error:
                 return (
                     "VERA could not record the timeline this change would leave, "
@@ -636,6 +654,9 @@ def update_once(
         moved_rows = evaluation.moved_along
         shape = evaluation.extra
         structural = bool(shape["structural"])
+        if shape["full"]:
+            # Rows with no clip to change are at the script now as well.
+            plans = [plan for plan in plans if plan["rowId"] not in idle]
         gaps = (
             []
             if shape["full"]
