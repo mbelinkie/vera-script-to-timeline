@@ -21,6 +21,42 @@ _MAX_PNG = 32 * 1024 * 1024
 _MAX_MANIFEST = 1024 * 1024
 
 
+def _drawn_from(pin: Mapping[str, Any]) -> tuple[dict[str, Any], int, dict[str, int]]:
+    """The adapter's own pin, page number and pixel grid for one frozen pin."""
+    selected = pin["selectedPage"]
+    size = {"width": selected["width"], "height": selected["height"]}
+    if selected.get("kind") == "research_saved_page":
+        exact = {
+            "researchProjectId": selected["researchProjectId"],
+            "sourceId": selected["sourceId"],
+            "savedPageId": selected["savedPageId"],
+            "digest": selected["savedPageDigest"],
+        }
+        # Its registered still is a small overview; frames use the joined strips.
+        size = {"width": selected["pictureWidth"], "height": selected["pictureHeight"]}
+        return {"projectId": pin["projectId"], "savedPagePin": exact}, 1, size
+    representation = {
+        key: pin[key]
+        for key in ("manifestDigest", "rasterArtifactId", "pdfArtifactId", "pdfDigest")
+    }
+    if selected.get("kind") == "research_page_revision":
+        research = {
+            **representation,
+            "source": selected,
+            "pageIndex": pin["pageIndex"],
+        }
+        expected = {"projectId": pin["projectId"], "researchPin": research}
+    else:
+        expected = {
+            **representation,
+            "projectId": pin["projectId"],
+            "captureId": selected["captureId"],
+            "revisionId": selected["revisionId"],
+            "rasterDigest": selected["rasterDigest"],
+        }
+    return expected, pin["pageIndex"], size
+
+
 def verify_ordinary_pdf_artifacts(
     dependencies: Mapping[str, Any],
     locators: Mapping[str, str | Path],
@@ -80,46 +116,16 @@ def verify_ordinary_pdf_artifacts(
                     )
                     manifest = json.loads(manifest_path.read_bytes())
                     identity = manifest["identity"]
-                    selected = pin["selectedPage"]
-                    representation = {
-                        "manifestDigest": pin["manifestDigest"],
-                        "rasterArtifactId": pin["rasterArtifactId"],
-                        "pdfArtifactId": pin["pdfArtifactId"],
-                        "pdfDigest": pin["pdfDigest"],
-                    }
-                    expected_pin = (
-                        {
-                            "projectId": pin["projectId"],
-                            "researchPin": {
-                                **representation,
-                                "source": selected,
-                                "pageIndex": pin["pageIndex"],
-                            },
-                        }
-                        if selected.get("kind") == "research_page_revision"
-                        else {
-                            **representation,
-                            "projectId": pin["projectId"],
-                            "captureId": selected["captureId"],
-                            "revisionId": selected["revisionId"],
-                            "rasterDigest": selected["rasterDigest"],
-                        }
-                    )
+                    expected_pin, page, size = _drawn_from(pin)
                     frames = segment["frames"]
                     if (
                         (not renamed and manifest_path.name != "manifest.json")
                         or identity["pin"] != expected_pin
-                        or identity["page"] != pin["pageIndex"]
+                        or identity["page"] != page
                         or identity["clock"] != delivery["clock"]
                         or identity["output"] != delivery["output"]
                         or identity["boundaryFill"] != delivery["boundaryFill"]
-                        or identity["authorizedSource"]
-                        != {
-                            "x": 0,
-                            "y": 0,
-                            "width": selected["width"],
-                            "height": selected["height"],
-                        }
+                        or identity["authorizedSource"] != {"x": 0, "y": 0, **size}
                         or identity["firstFrame"] != segment["firstFrame"]
                         or identity["frameCount"] != len(frames)
                         or len(manifest["frames"]) != len(frames)

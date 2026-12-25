@@ -1,5 +1,6 @@
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
+import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
@@ -63,6 +64,14 @@ const views = createViewSwitch({ view: window, frame, params, runtime, edits, pa
     return !!sortTrial;
   },
 } });
+const spelling = mountSpelling(document, () => requestHeaders);
+function syncSpelling(project = savedProject) {
+  spelling.setAccess(project && { projectId: project.project.projectId,
+    accessId: JSON.stringify([actorId, membershipVersion, admissionGeneration, project.headerContext?.role,
+      requestHeaders?.["X-VERA-CSRF"]]),
+    writable: ["editor", "producer"].includes(project.headerContext?.role) && edits.writable && !edits.state()?.restoreLocked });
+}
+edits.subscribe(() => syncSpelling());
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -142,6 +151,7 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      syncSpelling();
     } };
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
     showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
@@ -191,7 +201,7 @@ const openCommentThread = (threadId, { keepCaret = false } = {}) =>
   keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // Only the tab address enters browser history. Capture, proof and draft never do.
 function openComment(anchor, threadId, keepCaret = false) {
-  if (openingComment || !commentAccount?.active || !savedProject) return false;
+  if (openingComment || !commentAccount?.active || !savedProject || !threadId && !commentAccount.canComment) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
     frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
@@ -289,7 +299,7 @@ async function start() {
     // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
@@ -314,6 +324,7 @@ async function start() {
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
+    syncSpelling(project);
     if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -339,6 +350,7 @@ const failures = {
   "signed-out": "You’re signed out. Sign in, then come back to this page to open the script.",
   "not-connected": "Open the private link printed by VERA Authoring to connect this browser.",
   "no-access": "Couldn’t open that script. Check the link, or ask a Producer for access.",
+  archived: "This project is archived and has no script yet. A Producer can restore it from the project list.",
   unavailable: "Couldn’t load the script. Check that VERA Authoring is running, then reload this page.",
 };
 
@@ -360,6 +372,7 @@ function signInButton() {
 }
 
 function failProject(reason) {
+  spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
   // A real teardown, not a remount: regions also release what outlives remounts.

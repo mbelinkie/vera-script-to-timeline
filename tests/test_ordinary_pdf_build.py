@@ -287,7 +287,7 @@ def _request(
                 {
                     "firstFrame": 0,
                     "endFrame": len(sources),
-                    "pdfDigest": page.pin["pdfDigest"],
+                    "pdfDigest": page.pin.get("pdfDigest"),
                     "pageIndex": 2,
                     "words": WORDS,
                 }
@@ -367,7 +367,8 @@ def _case(
     document["projectId"] = PROJECT
     document["activeDraft"]["blocks"][0]["payload"].update(
         source=page.source,
-        pagePin=page.place,
+        # A saved page (#2141) has no Research group pin.
+        **({"pagePin": page.place} if page.place else {}),
         pageFraming={
             "startPercent": 0,
             "endPercent": 100,

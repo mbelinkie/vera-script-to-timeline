@@ -328,6 +328,7 @@ the normal sign-in.
 | Feature | What it does, and how to get there | State |
 | --- | --- | --- |
 | **+ Add row** | Adds a new row of narration. | **Works** |
+| **Spell check** | Misspelled words you type get a red underline. Right-click one for suggestions, **Add to project dictionary** or **Ignore**. Quotes and transcripts are never marked. | **Works, by test** |
 | ★ Split a row | Press `Tab` where you want the break. | **Works** |
 | Join two rows | Press `Backspace` at the very start of the second one. | **Works** |
 | ★ Selected-words bar | Select any words and a small bar appears: **Add visual**, **Make stage direction**, **Split into new row**, **Stash words**. | **Works** |
