@@ -369,7 +369,16 @@ def update_once(
         ) -> planning.Evaluation:
             """Plan exactly these rows against the live timeline. Writes nothing."""
             by_id = {plan["rowId"]: plan for plan in plans}
-            blockers: list[str] = []
+            # Half of one change, such as a join, would lose or repeat words. This
+            # holds however the rows were chosen.
+            own = {p["rowId"] for p in plans if p["own"]} - idle
+            blockers = [
+                f"{by_id[row]['label']} goes with {by_id[other]['label']} "
+                f"({reason}), so both have to be updated together"
+                for row, (members, reason) in row_edits.units.items()
+                for other in members
+                if row in chosen and other in own - chosen
+            ][:1]
             changing = {
                 plan["rowId"]
                 for plan in plans
