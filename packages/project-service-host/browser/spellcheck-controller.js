@@ -108,7 +108,11 @@ export function createSpellcheckController({
   const fields = new Map(), visible = new Set(), sessionIgnores = new Map(), invalidations = new Set();
   const notifyInvalidation = () => { for (const fn of invalidations) fn(); };
   let context = null, generation = 0, dictionaryGeneration = 0, dictionary = null,
-    ignored = new Set(), read = null, retryAt = 0, timer, disposed = false;
+    ignored = new Set(), read = null, retryAt = 0, timer, disposed = false,
+    typing = false;
+  // Only a word still being typed is spared. Clicking or stepping into a
+  // finished word must keep its underline and its menu.
+  const beingTyped = (flag, caret) => typing && containsCaret(flag, caret);
   const enabled = () => !disposed && !!context?.writable && preference.getEnabled();
   const eligible = field => enabled() && field.isConnected && field.matches(selector) &&
     (field.matches("input") ? !field.disabled && !field.readOnly : field.isContentEditable);
@@ -119,7 +123,7 @@ export function createSpellcheckController({
       const state = fields.get(field);
       if (!state || !eligible(field) || state.composing || state.text !== currentText(field)) continue;
       const caret = caretOffset(field);
-      for (const item of state.hits) if (!containsCaret(item.flag, caret)) ranges.push(item.range);
+      for (const item of state.hits) if (!beingTyped(item.flag, caret)) ranges.push(item.range);
     }
     if (ranges.length) registry.set(name, new view.Highlight(...ranges));
     else registry.delete(name);
@@ -182,6 +186,23 @@ export function createSpellcheckController({
     read = task;
     return task;
   }
+  /** The part of a field on screen now. An intersection rectangle goes stale when
+   * anything above the field grows, since that crosses no threshold. */
+  function clip(field) {
+    const rect = field.getBoundingClientRect();
+    const clipped = { left: Math.max(0, rect.left), top: Math.max(0, rect.top),
+      right: Math.min(view.innerWidth, rect.right), bottom: Math.min(view.innerHeight, rect.bottom) };
+    for (let parent = field.parentElement; parent; parent = parent.parentElement) {
+      const style = view.getComputedStyle(parent), bounds = parent.getBoundingClientRect();
+      if (/(auto|scroll|hidden|clip)/.test(style.overflowX)) {
+        clipped.left = Math.max(clipped.left, bounds.left); clipped.right = Math.min(clipped.right, bounds.right);
+      }
+      if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) {
+        clipped.top = Math.max(clipped.top, bounds.top); clipped.bottom = Math.min(clipped.bottom, bounds.bottom);
+      }
+    }
+    return clipped;
+  }
   async function scan() {
     if (!enabled()) return;
     const own = generation;
@@ -195,6 +216,7 @@ export function createSpellcheckController({
       const state = fields.get(field);
       if (!state || !eligible(field) || state.composing) continue;
       const sequence = ++state.sequence, text = currentText(field);
+      state.rect = clip(field);
       let root = field;
       if (field.matches("input")) {
         state.mirror ??= createInputMirror(field);
@@ -287,7 +309,17 @@ export function createSpellcheckController({
   mutations.observe(document.body, { childList: true, subtree: true, characterData: true,
     attributes: true, attributeFilter: ["contenteditable", "disabled", "readonly", "hidden", "open"] });
   document.querySelectorAll(selector).forEach(register);
-  function onInput(event) { changed(event.target.closest?.(selector)); }
+  // The classic editor cancels beforeinput and draws the text itself, so either event counts.
+  function onBeforeInput(event) {
+    if (event.target.closest?.(selector)) typing = !/^(?:history|insertReplacement)/u.test(event.inputType ?? "");
+  }
+  function onInput(event) { onBeforeInput(event); changed(event.target.closest?.(selector)); }
+  function doneTyping(event) {
+    if (!typing || event.type === "keydown" && !/^(?:Arrow|Home$|End$|Page)/u.test(event.key) &&
+        !((event.ctrlKey || event.metaKey) && /^[zy]$/iu.test(event.key))) return;
+    typing = false;
+    paint();
+  }
   function onComposition(event) {
     const field = event.target.closest?.(selector), state = fields.get(field);
     if (!state) return;
@@ -300,18 +332,7 @@ export function createSpellcheckController({
     // within a tall row also changes which tokens lie in the visible portion.
     for (const field of visible) {
       const state = fields.get(field);
-      const rect = field.getBoundingClientRect();
-      let clipped = { left: Math.max(0, rect.left), top: Math.max(0, rect.top),
-        right: Math.min(view.innerWidth, rect.right), bottom: Math.min(view.innerHeight, rect.bottom) };
-      for (let parent = field.parentElement; parent; parent = parent.parentElement) {
-        const style = view.getComputedStyle(parent), bounds = parent.getBoundingClientRect();
-        if (/(auto|scroll|hidden|clip)/.test(style.overflowX)) {
-          clipped.left = Math.max(clipped.left, bounds.left); clipped.right = Math.min(clipped.right, bounds.right);
-        }
-        if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) {
-          clipped.top = Math.max(clipped.top, bounds.top); clipped.bottom = Math.min(clipped.bottom, bounds.bottom);
-        }
-      }
+      const clipped = clip(field);
       state.rect = clipped;
       state.mirror?.sync(clipped);
       state.hits = state.hits.filter(item => [...item.range.getClientRects()].some(r => overlaps(r, clipped)));
@@ -323,8 +344,8 @@ export function createSpellcheckController({
   function dictionaryChanged(event) {
     if (event.detail?.projectId === context?.projectId) refreshDictionary();
   }
-  const listeners = [["vera-project-dictionary-changed", dictionaryChanged], ["input", onInput], ["compositionstart", onComposition], ["compositionend", onComposition],
-    ["selectionchange", onSelection], ["focusin", onSelection], ["focusout", onSelection], ["scroll", onViewport]];
+  const listeners = [["vera-project-dictionary-changed", dictionaryChanged], ["beforeinput", onBeforeInput], ["input", onInput], ["pointerdown", doneTyping], ["keydown", doneTyping], ["compositionstart", onComposition], ["compositionend", onComposition],
+    ["selectionchange", onSelection], ["focusin", onSelection], ["focusout", onSelection], ["scroll", onViewport], ["change", onViewport]];
   for (const [event, listener] of listeners) document.addEventListener(event, listener, true);
   view.addEventListener("resize", onViewport);
   function valid(hit) {
@@ -339,9 +360,10 @@ export function createSpellcheckController({
     capture(field, x, y) {
       const state = fields.get(field);
       if (!eligible(field) || !visible.has(field) || state?.composing || state?.text !== currentText(field)) return null;
+      state.rect = clip(field);
       const inside = rect => x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
       if (!inside(state.rect)) return null;
-      const item = state.hits.find(item => !containsCaret(item.flag, caretOffset(field)) &&
+      const item = state.hits.find(item => !beingTyped(item.flag, caretOffset(field)) &&
         [...item.range.getClientRects()].some(inside));
       return item ? { field, item, text: state.text, generation, dictionaryGeneration } : null;
     },
@@ -349,7 +371,7 @@ export function createSpellcheckController({
     hits(field) {
       const state = fields.get(field);
       return eligible(field) && visible.has(field) && !state?.composing && state?.text === currentText(field)
-        ? state.hits.filter(item => !containsCaret(item.flag, caretOffset(field))) : [];
+        ? state.hits.filter(item => !beingTyped(item.flag, caretOffset(field))) : [];
     },
     ignore(word) {
       if (!enabled() || typeof word !== "string" || !word) return false;

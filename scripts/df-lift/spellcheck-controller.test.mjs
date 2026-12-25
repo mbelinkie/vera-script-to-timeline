@@ -15,6 +15,7 @@ function fixture() {
       setTimeout(fn) { timers.set(++tick, fn); return tick; },
       clearTimeout(id) { timers.delete(id); },
       addEventListener() {}, removeEventListener() {},
+      innerWidth: 1280, innerHeight: 800,
     },
     addEventListener(event, fn) { events.set(event, fn); },
     removeEventListener(event) { events.delete(event); },
@@ -25,7 +26,7 @@ function fixture() {
         setEnd(node, offset) { end = node; b = offset; },
         toString() { return start === end ? start.data.slice(a,b) :
           start.data.slice(a) + start.root.nodes.slice(start.index+1,end.index).map(n => n.data).join("") + end.data.slice(0,b); },
-        getClientRects() { return [start.rect ?? bounds]; },
+        getClientRects() { return [start.rect ?? start.root.box]; },
       };
     },
     getSelection() { return null; },
@@ -33,6 +34,7 @@ function fixture() {
   };
   function field(parts) {
     const root = { ownerDocument: doc, isConnected: true, isContentEditable: true, nodeType: 1,
+      parentElement: null, box: bounds, getBoundingClientRect() { return this.box; },
       matches(s) { return s === "[data-vera-spelling]"; },
       closest(s) { return this.matches(s) ? this : null; }, querySelectorAll() { return []; },
       get textContent() { return this.nodes.map(n => n.data).join(""); },
@@ -203,5 +205,38 @@ test("an add receipt after access loss cannot unflag another project", async () 
   assert.equal(await add, false);
   f.reads[2].resolve(receipt("q")); await turn();
   assert.deepEqual(f.jobs.at(-1).job.accepted, []);
+  f.controller.dispose();
+});
+test("a word is spared only while it is being typed, not when the caret is merely in it", async () => {
+  const f = fixture();
+  f.access("p"); f.visible(f.first);
+  await f.run(); f.reads.shift().resolve(receipt("p")); await turn(); await turn();
+  const answer = async () => { const { job, resolve } = f.jobs.shift(); resolve({ flags: job.tokens.map(flag) }); await turn(); };
+  await answer();
+  const shown = () => [...f.registry.get("vera-spelling") ?? []].map(String);
+  // The caret sits at the end of the word.
+  f.doc.activeElement = f.first;
+  f.first.contains = () => true;
+  f.doc.getSelection = () => ({ isCollapsed: true, anchorNode: f.first.nodes[1], anchorOffset: 2 });
+  const createRange = f.doc.createRange;
+  f.doc.createRange = () => Object.assign(createRange(), { selectNodeContents(root) { this.setStart(root.nodes[0], 0); } });
+  f.event("selectionchange", f.first);
+  assert.deepEqual(shown(), ["wrng"]);
+  f.event("beforeinput", f.first); f.event("input", f.first);
+  await f.run(); await answer();
+  assert.deepEqual(shown(), []);
+  f.event("pointerdown", f.first);
+  assert.deepEqual(shown(), ["wrng"]);
+  f.controller.dispose();
+});
+test("a field moved by something growing above it is still checked and still has its menu", async () => {
+  const f = fixture();
+  f.access("p"); f.visible(f.first);
+  f.first.box = { left: 0, top: 48, right: 100, bottom: 68, width: 100, height: 20 };
+  await f.run(); f.reads.shift().resolve(receipt("p")); await turn(); await turn();
+  const { job, resolve } = f.jobs.shift(); resolve({ flags: job.tokens.map(flag) }); await turn();
+  assert.deepEqual([...f.registry.get("vera-spelling")].map(String), ["wrng"]);
+  assert.ok(f.controller.capture(f.first, 10, 58));
+  assert.equal(f.controller.capture(f.first, 10, 10), null);
   f.controller.dispose();
 });
