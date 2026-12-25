@@ -126,7 +126,8 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
   const read = () => Promise.all([get(path), get(path + "/document")]);
   let [metadata, saved] = await read();
-  if (metadata.status === 404 && identity.membershipManagedByCatalog === true) {
+  // Either one: another tab may make the script between these two reads.
+  if ([metadata.status, saved.status].includes(404) && identity.membershipManagedByCatalog === true) {
     const opened = await request(path + "/open", {
       method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: "{}",
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000),
