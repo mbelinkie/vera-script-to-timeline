@@ -147,6 +147,7 @@ test("#1124 three-pin controls do not misrepresent a calculated fourth edge as a
       const point = find(root, control);
       assert.equal(point.attrs["data-pinned"], "false", omitted);
       assert.match(text(point), /Calculated.*timing unavailable/u, omitted);
+      assert.match(point.attrs["aria-label"], /Calculated/u, omitted);
       for (const other of ["pt-tIn", "pt-tOut", "pt-sIn", "pt-sOut"].filter(f => f !== control)) {
         assert.equal(find(root, other).attrs["data-pinned"], "true", other);
       }

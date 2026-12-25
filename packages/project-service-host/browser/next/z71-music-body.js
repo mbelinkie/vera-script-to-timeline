@@ -56,14 +56,14 @@ function bindings(model) {
   }
   for (const [i, key, label, value] of [[0, "sIn", "In", model.sourceInFrame], [1, "sOut", "Out", model.sourceOutFrame]]) {
     const p = "0.1.4." + i;
-    put(p, { "data-f": "pt-" + key, "data-pinned": value !== null, "aria-label": "Source " + label + ": " + frames(value) });
+    const derived = model.derived === (i === 0 ? "sourceInFrame" : "sourceOutFrame");
+    put(p, { "data-f": "pt-" + key, "data-pinned": value !== null,
+      "aria-label": "Source " + label + ": " + (derived ? "Calculated · timing unavailable" : frames(value)) });
     text(p + ".0.0.0.0", label + (i === 0 ? " · I" : " · O"));
     put(p + ".0.2", { "data-f": "sw-" + key, "aria-label": "Pin Source " + label });
     text(p + ".0.2.0", "Pin");
     text(p + ".1.0.0", frames(value));
-    text(p + ".2.0.0.0", value === null
-      ? model.derived === (i === 0 ? "sourceInFrame" : "sourceOutFrame") ? "Calculated · timing unavailable" : "No saved frame"
-      : "Saved frame");
+    text(p + ".2.0.0.0", derived ? "Calculated · timing unavailable" : value === null ? "No saved frame" : "Saved frame");
     field(p + ".2.1", "goto-" + key);
     text(p + ".2.1.0.0", "Go to");
   }
