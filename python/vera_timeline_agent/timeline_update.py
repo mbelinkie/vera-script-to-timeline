@@ -1228,12 +1228,13 @@ def _fit_together(
                 continue
             for key in ("state", "conflict", "conflictReason", "hazards", "warnings"):
                 plan[key] = whole.get(plan["rowId"], plan)[key]
+            alone = str(plan["refusal"]).rstrip(".")
             plan["refusal"] = None
             plan["edits"] = whole.get(plan["rowId"], plan)["edits"]
             plan["selection"] = {
                 "kind": "together",
                 "with": [row for row in rows if row != plan["rowId"]],
-                "reason": "this row does not fit on its own, only with them",
+                "reason": f"it cannot be done alone: {alone}",
                 "moves": along,
             }
             along = []
