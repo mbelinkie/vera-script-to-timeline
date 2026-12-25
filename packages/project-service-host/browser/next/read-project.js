@@ -132,7 +132,8 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
       method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: "{}",
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000),
     });
-    if (!opened.ok) throw refuse(opened.status);
+    // Its first open is refused only while it is archived (Research #286).
+    if (!opened.ok) throw opened.status === 409 ? refusal("archived", "Project access unavailable.") : refuse(opened.status);
     [metadata, saved] = await read();
   }
   if (!metadata.ok || !saved.ok) throw refuse((metadata.ok ? saved : metadata).status);

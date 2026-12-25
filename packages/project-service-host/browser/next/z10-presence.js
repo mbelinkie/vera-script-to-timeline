@@ -167,6 +167,9 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
         await refreshHeaderAccess(fresh, current, signal);
         if (!current()) return;
         access = fresh;
+        // Verified as of now. From here the checks above against `access` keep an older receipt out.
+        invalidatedVersion = 0;
+        invalidatedAdmission = undefined;
       }
       const open = openPresence ?? (await import("/live-authoring.js")).openLiveAuthoring;
       if (!current()) return;

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
-import { ProjectDocumentService } from "@vera/project-documents";
+import { ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
 import pg from "pg";
 import { chromium, type Browser, type Page } from "playwright";
 import { checkedDocument } from "../../project-documents/src/model.js";
@@ -118,6 +118,6 @@ export async function sharedNextHost(frontDoorSecret?: string) {
       fetch(origin + "/authoring" + path, { method, headers: { cookie: "s=" + who, origin, "sec-fetch-site": "same-origin",
         "x-vera-authoring": "1", "x-vera-csrf": sessions.get("s=" + who)!.csrfToken, "content-type": "application/json", ...extra },
         ...(body !== undefined && { body: JSON.stringify(body) }) });
-    return { admin, adminUrl: postgres.url("operator", database), as, call, config, port: config.port, documents, errors, ids, open, projectId, stop };
+    return { admin, adminUrl: postgres.url("operator", database), as, call, config, port: config.port, comments: new ProjectCommentService(runtime, auth), documents, errors, ids, open, projectId, stop };
   } catch (error) { await stop().catch(() => undefined); throw error; }
 }
