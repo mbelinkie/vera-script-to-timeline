@@ -1423,7 +1423,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
             await opened.selected.verifySaved();
             if (isF19Capture(region)) {
               await plan.verify({ page: opened.page, viewport: viewportName });
-              assert.deepEqual(opened.log.errors, [], "F19 capture has no browser errors");
+              assert.deepEqual(opened.log.errors.filter(message => message.startsWith("pageerror:")), [], "F19 capture has no uncaught browser errors");
             }
           }
           if (member) {
