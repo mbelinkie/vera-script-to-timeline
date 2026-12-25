@@ -1,6 +1,7 @@
 import { canEditAuthoring, isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
+import { recordingRead } from "./recording-read.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
 import { openAddress, pressedWithoutPointer, rememberArrival, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
 import { shouldMountLibrary } from "./z40-library.js";
@@ -72,7 +73,7 @@ export default {
       },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
-        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
+        if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && ["role-viewer", "viewer-recording"].includes(selected(ctx))) {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");
@@ -108,6 +109,8 @@ export default {
       host.addEventListener("click", undo);
       ctx.defer(() => host.removeEventListener("click", undo));
     }
+    const recording = recordingRead(saved);
+    ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count)) ?? (() => {}));
     // Hidden Stash/Comments subscribe to the page-owned count, without returning
     // its promise to the runtime (which also awaits mounts on script redraw).
     // Keep the existing full quote catalog path only while Library is visible.

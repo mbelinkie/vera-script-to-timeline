@@ -5,7 +5,7 @@ import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 // Never use this state as an authorization role.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
-  return value === "viewer-comments" || value === "closed" || row2States.includes(value) ? value : "default";
+  return value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
 }
 
 /** What an address asks for. VERA's own address names the project in its path (Research #287); /next/ keeps the query. */
@@ -20,37 +20,38 @@ export function addressParams(href) {
 // never URL-selectable.
 export function sidebarPanel(params) {
   const requested = params?.get("panel");
-  if (requested === "stash" || requested === "comments" || requested === "closed") return requested;
+  if (["stash", "comments", "recording", "closed"].includes(requested)) return requested;
   // r36's srtStart: Sorting opens with Stash where the Library was. Sorting has no Library tab.
   return params?.get("z56-state") === "sorting" ? "stash" : "library";
 }
 
-// Verified read-only members may read Comments but never Stash. Unknown
+// Verified read-only members may read Comments and Recording but never Stash. Unknown
 // receipts render the conservative Library chrome, without granting a tab.
 export function row2Selected(role, requested) {
   if (isAuthoringReadOnly(role)) {
-    return isAuthoringRole(role) && requested === "comments" ? "viewer-comments" : "role-viewer";
+    return isAuthoringRole(role) && (requested === "comments" || requested === "recording") ? "viewer-" + requested : "role-viewer";
   }
-  if (requested === "stash" || requested === "comments" || requested === "closed") return requested;
+  if (["stash", "comments", "recording", "closed"].includes(requested)) return requested;
   return role === "producer" ? "role-producer" : "default";
 }
 
 // Row 2's controls, by the marker each keeps when a redraw replaces the row.
-export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn" });
+export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn", recording: "data-rec-btn" });
 export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-undo", "data-undomenu", "data-r32hist-btn",
   "data-cxbtn", ...Object.values(row2TabMarkers), "data-r32build-btn"]);
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
   if (state === "closed") return null;
-  return state === "viewer-comments" ? "comments" : state === "stash" || state === "comments" ? state : "library";
+  if (state === "viewer-comments" || state === "viewer-recording") return state.slice("viewer-".length);
+  return state === "stash" || state === "comments" || state === "recording" ? state : "library";
 }
 
 // The address that opens a sidebar tab: the same project, that tab's state.
 export function tabAddress(href, tab) {
   const url = new URL(href);
   if (tab === "library") url.searchParams.delete("panel");
-  else if (tab === "stash" || tab === "comments") url.searchParams.set("panel", tab);
+  else if (tab === "stash" || tab === "comments" || tab === "recording") url.searchParams.set("panel", tab);
   else throw new RangeError("Unknown sidebar tab: " + tab);
   return url.href;
 }
