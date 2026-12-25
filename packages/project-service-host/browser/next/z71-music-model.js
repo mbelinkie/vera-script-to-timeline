@@ -41,13 +41,24 @@ export function savedMusicBody(document, cueId) {
   const start = endpoint(document, timing.timelineIn, cue.startRowId, "start");
   const end = endpoint(document, timing.timelineOut, cue.endRowId, "end");
   const sourceInFrame = frame(timing.sourceInFrame), sourceOutFrame = frame(timing.sourceOutFrame);
+  const pins = {
+    timelineIn: timing.timelineIn != null && start !== null,
+    timelineOut: timing.timelineOut != null && end !== null,
+    sourceInFrame: sourceInFrame !== null,
+    sourceOutFrame: sourceOutFrame !== null,
+  };
+  const derived = Object.values(pins).filter(Boolean).length === 3
+    ? Object.keys(pins).find(key => timing[key] === undefined) ?? null : null;
+  const startLabel = derived === "timelineIn" ? "Calculated" : start;
+  const endLabel = derived === "timelineOut" ? "Calculated" : end;
   return {
     id: cue.id,
     startRowId: cue.startRowId ?? null,
     endRowId: cue.endRowId ?? null,
     timelineIn: structuredClone(timing.timelineIn ?? null),
     timelineOut: structuredClone(timing.timelineOut ?? null),
-    start, end, range: start !== null && end !== null ? start + " → " + end : null,
+    start: startLabel, end: endLabel, pins, derived,
+    range: startLabel !== null && endLabel !== null ? startLabel + " → " + endLabel : null,
     sourceInFrame, sourceOutFrame,
     fixedSourceFrames: sourceInFrame !== null && sourceOutFrame !== null && sourceOutFrame > sourceInFrame
       ? sourceOutFrame - sourceInFrame : null,

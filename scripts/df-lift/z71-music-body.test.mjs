@@ -133,3 +133,24 @@ test("real region runtime composes into Z70 once, replaces on resize and reads n
     runtime.dispose();
   }
 });
+
+test("#1124 three-pin controls do not misrepresent a calculated fourth edge as a saved pin", () => {
+  for (const viewport of Object.keys(variants)) {
+    for (const [omitted, control] of [["timelineIn", "pt-tIn"], ["timelineOut", "pt-tOut"],
+      ["sourceInFrame", "pt-sIn"], ["sourceOutFrame", "pt-sOut"]]) {
+      const doc = receipt().head.document;
+      const timing = doc.rowAudioSpans[0].timing;
+      timing.sourceOutFrame = 96;
+      delete timing[omitted];
+      const model = savedMusicBody(doc, "cue");
+      const root = createMusicBody(document, viewport, model);
+      const point = find(root, control);
+      assert.equal(point.attrs["data-pinned"], "false", omitted);
+      assert.match(text(point), /Calculated.*timing unavailable/u, omitted);
+      for (const other of ["pt-tIn", "pt-tOut", "pt-sIn", "pt-sOut"].filter(f => f !== control)) {
+        assert.equal(find(root, other).attrs["data-pinned"], "true", other);
+      }
+      if (omitted.startsWith("timeline")) assert.match(text(find(root, "tsentence")), /Calculated/u);
+    }
+  }
+});

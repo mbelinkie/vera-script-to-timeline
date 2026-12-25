@@ -34,7 +34,9 @@ test("selected saved range follows changed pins and saved trim/fade without muta
   cue.timing.sourceOutFrame = 48;
   cue.settings.fadeOutMs = 0;
   const changed = savedMusicBody(doc, "music");
-  assert.equal(changed.range, "Start of First words → End of Last words");
+  assert.equal(changed.range, "Calculated → End of Last words");
+  assert.equal(changed.pins.timelineIn, false);
+  assert.equal(changed.derived, "timelineIn");
   assert.equal(changed.sourceInFrame, 12);
   assert.equal(changed.sourceOutFrame, 48);
   assert.equal(changed.fadeOutMs, 0);
