@@ -822,8 +822,8 @@ def update_once(
                 with contextlib.suppress(Exception):
                     finish(attempt, archive_name, "uncertain")
                 raise UncertainResult(
-                    f"a change to Resolve could not be confirmed ({error}). The archive "
-                    f"copy is {archive_name!r}. {planning.AFTER_A_STOP}"
+                    f"a change to Resolve could not be confirmed ({error}). The "
+                    f"archive copy is {archive_name!r}. {planning.AFTER_A_STOP}"
                 ) from error
             record_baseline()
             return finish(attempt, archive_name, "updated")
