@@ -466,6 +466,23 @@ def _music_settings(event: Mapping[str, Any]) -> Any:
     return {key: value for key, value in music.items() if key != "requestedEndFrame"}
 
 
+def _same_music(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    """True when music plays the same frames and was only asked to end elsewhere.
+
+    Its file ran out before its last row did, so there is nothing to change.
+    """
+
+    def plain(event: Mapping[str, Any]) -> dict[str, Any]:
+        settings = _music_settings(event["v2Event"])
+        return {**event["v2Event"], "music": settings}
+
+    return (
+        isinstance(old["v2Event"].get("music"), Mapping)
+        and old["id"] == new["id"]
+        and plain(old) == plain(new)
+    )
+
+
 def _relative(plan: Mapping[str, Any]) -> dict[str, Any]:
     """A transition plan without clip IDs or its absolute position."""
     value = _strip(plan, _TRANSITION_IDENTITY_FIELDS)
@@ -753,7 +770,7 @@ def plan_rows(
                 if refusal is not None:
                     break
                 old, new = before[key], after[key]
-                if old["v2Event"] == new["v2Event"]:
+                if old["v2Event"] == new["v2Event"] or _same_music(old, new):
                     continue
                 saved = saved_items[old["id"]]
                 seen = observed.get(saved["resolveItemId"])
@@ -903,7 +920,9 @@ def plan_rows(
                     f"{'later' if row['shiftFrames'] > 0 else 'earlier'}"
                     if row["shiftFrames"]
                     else "its music follows the rows it plays under"
-                    if structural and row["scriptChange"] == "unchanged"
+                    if edits and all(edit.get("stretch") for edit in edits)
+                    else "clips re-timed inside the row"
+                    if edits and not any(edit.get("swapPicture") for edit in edits)
                     else "picture swapped"
                 ),
             }
@@ -1040,7 +1059,10 @@ def analyze_selection(
             if plan["own"]
             else "follows"
         }
-    changing = [plan for plan in plans if plan["own"]]
+    # A row with no clip to change stands in nobody's way.
+    changing = [
+        plan for plan in plans if plan["own"] and plan["refusal"] != NOTHING_TO_UPDATE
+    ]
     together = bool(together_reason) and any(
         plan["lengthDelta"] or plan["structure"]
         for plan in changing

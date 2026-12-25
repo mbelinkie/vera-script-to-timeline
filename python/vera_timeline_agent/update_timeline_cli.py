@@ -41,7 +41,6 @@ from .timeline_baseline import (
 from .timeline_mixed import (
     MixedLayoutError,
     project_mixed,
-    row_extents,
     same_timeline,
     timeline_wide,
 )
@@ -329,6 +328,18 @@ def update_once(
                 )
             return None
 
+        idle = {
+            plan["rowId"]
+            for plan in plans
+            if plan["refusal"] == planning.NOTHING_TO_UPDATE
+        }
+
+        def places(view: Mapping[str, Any]) -> list[tuple[Any, ...]]:
+            return sorted(
+                (event["trackId"], *sorted(event["recordRange"].items()))
+                for event in view["events"]
+            )
+
         old_order = _document_rows(baseline_document)
         new_order = _document_rows(current_document)
         together_reason = (
@@ -348,7 +359,9 @@ def update_once(
             changing = {
                 plan["rowId"]
                 for plan in plans
-                if plan["own"] and plan.get("selection", {}).get("kind") != "follows"
+                if plan["own"]
+                and plan["rowId"] not in idle
+                and plan.get("selection", {}).get("kind") != "follows"
             }
             swapped = bool(chosen) and chosen <= swaps
             document = (
@@ -389,7 +402,8 @@ def update_once(
                     not full
                     and chosen >= changing
                     and _document_rows(document) == new_order
-                    and row_extents(manifest) != row_extents(baseline.manifest)
+                    # Clips move or change length; a picture swap writes no marker.
+                    and places(view) != places(baseline.view)
                     and same_timeline(
                         manifest, view, current.manifest, current.view, markers=False
                     )
