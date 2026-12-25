@@ -54,9 +54,9 @@ NOTHING_TO_UPDATE = (
 AFTER_A_STOP = (
     "VERA saved the project just before that update changed anything. If it has "
     "not been saved since, close it in Resolve without saving, open it again and "
-    "run the update again. If VERA then says that an earlier update stopped "
-    "partway, build the timeline afresh. The archive timeline still has your "
-    "work, but VERA cannot update that copy."
+    "run the update again before changing anything else. If VERA then says that "
+    "an earlier update stopped partway, build the timeline afresh. The archive "
+    "timeline still has your work, but VERA cannot update that copy."
 )
 _EVENT_IDENTITY_FIELDS = frozenset(
     {
