@@ -421,6 +421,7 @@ class SourceFrameMapV1(TypedDict):
 type SelectedPageIdentityV2 = (
     script_document_v2_schema.LocalPageCaptureIdentityV2
     | script_document_v2_schema.ResearchPageRevisionSourceV2
+    | script_document_v2_schema.ResearchSavedPageSourceV2
 )
 
 
@@ -479,9 +480,14 @@ class OrdinaryPdfPinV1(TypedDict):
     pageIndex: int
 
 
+class OrdinarySavedPagePinV1(TypedDict):
+    projectId: EntityId
+    selectedPage: script_document_v2_schema.ResearchSavedPageSourceV2
+
+
 class OrdinaryPdfDeliveryV1(TypedDict):
     payloadId: EntityId
-    pin: OrdinaryPdfPinV1
+    pin: OrdinaryPdfPinV1 | OrdinarySavedPagePinV1
     clock: Clock
     output: PixelSizeV1
     boundaryFill: Literal["black", "transparent"]

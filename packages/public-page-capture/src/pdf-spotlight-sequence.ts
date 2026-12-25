@@ -9,8 +9,12 @@ import {
 } from "@vera/contracts/pdf-spotlight-raster-planner";
 import { canonicalJson, sha256, type JsonValue } from "./crypto.js";
 import { PDF_CROP_LIMITS, PdfCropRefusal, type PdfCropSandbox } from "./pdf-crop-sandbox.js";
-import { inspectPinnedPdfCropSource, PDF_CROP_PROFILE, PDF_CROP_RENDERER_VERSION,
-  planPdfCrop, renderPinnedPdfCrop, cropSourcePin, snapshotCropAuthority, wholePageGrid, type AnyPdfCropAuthority, type CropSourcePin, type QualifiedPdfCropManifest, type PdfCropAuthority, type PdfCropRequest } from "./pdf-crop-worker.js";
+import { PDF_CROP_PROFILE, PDF_CROP_RENDERER_VERSION, planPdfCrop, renderPinnedPdfCrop, wholePageGrid,
+  type PdfCropAuthority, type PdfCropRequest } from "./pdf-crop-worker.js";
+import { SAVED_PAGE_DECODER, SAVED_PAGE_PROFILE, type SavedPageCrop } from "./saved-page-picture.js";
+import { SAVED_PAGE_LIMITS } from "@vera/contracts/saved-page";
+import { inspectSpotlightSource, isSavedPageAuthority, openSavedPagePicture, snapshotSpotlightAuthority, spotlightPin,
+  type SpotlightAuthority, type SpotlightManifest, type SpotlightPin } from "./saved-page-spotlight.js";
 import { verifyPng } from "./raster.js";
 
 const PROFILE = "pdf-spotlight-output-sequence/v1";
@@ -18,7 +22,7 @@ const BUILD_BYTES = 4 * 1024 ** 3;
 const WALL_MS = 300_000;
 const MANIFEST_BYTES = 1024 * 1024;
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
-const activeLanes = new WeakSet<PdfCropSandbox>();
+const activeLanes = new WeakSet<PdfCropSandbox | PdfSequenceBuildBudget>();
 
 export class PdfSequenceRefusal extends Error {
   override readonly name = "PdfSequenceRefusal";
@@ -67,15 +71,16 @@ interface PdfSequencePlanOptions {
 }
 
 export type MaterializePdfSequenceOptions = PdfCropAuthority & PdfSequencePlanOptions;
-export type AnyMaterializePdfSequenceOptions = AnyPdfCropAuthority & PdfSequencePlanOptions;
-type QualifiedManifest = QualifiedPdfCropManifest;
+export type AnyMaterializePdfSequenceOptions = SpotlightAuthority & PdfSequencePlanOptions;
+type QualifiedManifest = SpotlightManifest;
+type FrameRequest = PdfCropRequest | SavedPageCrop;
 type FrameSample = Readonly<{ frame: number; sourceSeconds: number; geometry: EvaluatedRasterGeometry }>;
 type FrameReceipt = FrameSample & Readonly<{
   name: string; digest: string; byteLength: number; width: number; height: number;
 }>;
 type SequenceIdentity = Readonly<{
   profile: typeof PROFILE; renderer: string; rendererVersion: string; runtime: string;
-  pin: CropSourcePin; page: number;
+  pin: SpotlightPin; page: number;
   clock: RasterPlannerInput["clock"]; output: RasterSize;
   authorizedSource: RasterRect; sampling: RasterPlannerInput["sampling"];
   boundaryFill: RasterPlannerInput["boundaryFill"]; firstFrame: number; frameCount: number;
@@ -131,12 +136,11 @@ function lockedSamples(options: AnyMaterializePdfSequenceOptions): { identityInp
  * logical-pixel grid (round density UP, profile v1) and reproject its actual
  * effective crop, not a rounded camera. Unsupported partial source extents
  * are refused rather than sampling beyond the qualified full-page pin. */
-function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: QualifiedManifest): PdfCropRequest | null {
+function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: QualifiedManifest): FrameRequest | null {
   const { source, compositor, footprint } = sample.geometry;
   const { output, authorizedSource } = identity;
   const map = manifest.pdf.logicalToRaster;
   const sx = compositor.width / source.width, sy = compositor.height / source.height;
-  const needed = Math.ceil(Math.max(sx * map.scaleX, sy * map.scaleY));
   const left = Math.max(0, footprint.x), top = Math.max(0, footprint.y);
   const right = Math.min(output.width, footprint.x + footprint.width);
   const bottom = Math.min(output.height, footprint.y + footprint.height);
@@ -146,10 +150,24 @@ function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: Qu
   const x1 = Math.min(authorizedSource.x + authorizedSource.width, source.x + (right - compositor.x) / sx);
   const y1 = Math.min(authorizedSource.y + authorizedSource.height, source.y + (bottom - compositor.y) / sy);
   if (x1 <= x0 || y1 <= y0) return null;
+  const pad = identity.sampling === "bilinear" ? 1 : 0;
+  if ("savedPage" in manifest) {
+    // Its pixels exist already. A wide shot averages whole groups of them, so
+    // small text doesn't sparkle; a close one takes them as they are.
+    const step = Math.max(1, Math.floor(Math.min(1 / sx, 1 / sy) + 1e-9));
+    const cells = (from: number, to: number, size: number) => {
+      const first = Math.max(0, Math.floor(from / step) - pad);
+      return { at: first * step, count: Math.min(Math.ceil(size / step), Math.ceil(to / step) + pad) - first };
+    };
+    const across = cells(x0, x1, manifest.raster.width), down = cells(y0, y1, manifest.raster.height);
+    requireSequence(across.count * down.count <= SAVED_PAGE_LIMITS.stripPixels, "crop_density",
+      "This shot needs more of the saved page's pixels at once than one picture may hold; use a closer shot.");
+    return { x: across.at, y: down.at, width: across.count, height: down.count, step };
+  }
+  const needed = Math.ceil(Math.max(sx * map.scaleX, sy * map.scaleY));
   requireSequence(Number.isSafeInteger(needed) && needed > 0 && needed <= 48,
     "crop_density", "PDF sequence crop density exceeds the qualified renderer; reduce magnification.");
   const { density, width: pageWidth, height: pageHeight } = wholePageGrid(manifest.logicalRegion, needed);
-  const pad = identity.sampling === "bilinear" ? 1 : 0;
   const gx0 = Math.max(0, Math.floor(x0 / map.scaleX * density) - pad);
   const gy0 = Math.max(0, Math.floor(y0 / map.scaleY * density) - pad);
   const gx1 = Math.min(pageWidth, Math.ceil(x1 / map.scaleX * density) + pad);
@@ -167,11 +185,29 @@ function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: Qu
   return request;
 }
 
+/** The pixels for one frame, and the exact part of the page they cover. */
+type DrawCrop = (request: FrameRequest) => Promise<{ crop: { width: number; height: number; data: Uint8Array };
+  effective: RasterRect; peakParserBytes: number }>;
+async function openSource(authority: SpotlightAuthority): Promise<DrawCrop> {
+  if (isSavedPageAuthority(authority)) {
+    const draw = await openSavedPagePicture(authority);
+    return async request => {
+      if (!("step" in request)) throw new Error("A saved page has no PDF crop.");
+      return { ...await draw(request), peakParserBytes: 0 };
+    };
+  }
+  return async request => {
+    if ("step" in request) throw new Error("A PDF has no saved picture.");
+    const rendered = await renderPinnedPdfCrop({ ...authority, ...request });
+    return { crop: PNG.sync.read(rendered.bytes), effective: rendered.geometry.effectiveCrop, peakParserBytes: rendered.usage.peakBytes };
+  };
+}
+
 /** Background pixels only. Sample the original camera at each output pixel
  * centre. The crop's effective mapping accounts for Poppler's grid rounding.
  * Opaque source with transparent margins is filtered in premultiplied space. */
-async function renderFrame(authority: AnyPdfCropAuthority, manifest: QualifiedManifest, identity: SequenceIdentity,
-  sample: FrameSample, request: PdfCropRequest | null, check: () => void):
+async function renderFrame(draw: DrawCrop, manifest: QualifiedManifest, identity: SequenceIdentity,
+  sample: FrameSample, request: FrameRequest | null, check: () => void):
   Promise<{ bytes: Buffer; peakParserBytes: number }> {
   const { output, boundaryFill, authorizedSource, sampling } = identity;
   const { source, compositor, footprint } = sample.geometry;
@@ -183,10 +219,8 @@ async function renderFrame(authority: AnyPdfCropAuthority, manifest: QualifiedMa
   const fillAlpha = boundaryFill === "black" ? 255 : 0;
   for (let i = 3; i < outputPng.data.length; i += 4) outputPng.data[i] = fillAlpha;
   if (!request) return { bytes: PNG.sync.write(outputPng), peakParserBytes: 0 };
-  const rendered = await renderPinnedPdfCrop({ ...authority, ...request });
+  const { crop, effective, peakParserBytes } = await draw(request);
   check();
-  const crop = PNG.sync.read(rendered.bytes);
-  const effective = rendered.geometry.effectiveCrop;
   const sx = compositor.width / source.width, sy = compositor.height / source.height;
   const dx = crop.width / effective.width, dy = crop.height / effective.height;
   function offset(x: number, y: number): number | null {
@@ -233,7 +267,7 @@ async function renderFrame(authority: AnyPdfCropAuthority, manifest: QualifiedMa
       }
     }
   }
-  return { bytes: PNG.sync.write(outputPng), peakParserBytes: rendered.usage.peakBytes };
+  return { bytes: PNG.sync.write(outputPng), peakParserBytes };
 }
 
 async function ensureDirectory(path: string): Promise<void> {
@@ -297,9 +331,12 @@ async function readSequence(directory: string, key: string, identity: SequenceId
 export async function materializePinnedPdfSequence(options: AnyMaterializePdfSequenceOptions): Promise<MaterializedPdfSequence> {
   const start = performance.now();
   const { sandbox, budget } = options;
-  requireSequence(sandbox !== undefined && digestPattern.test(sandbox.runtimeDigest), "renderer_unavailable",
+  const saved = isSavedPageAuthority(options);
+  const runtime = saved ? sha256(SAVED_PAGE_DECODER) : sandbox?.runtimeDigest;
+  requireSequence(runtime !== undefined && digestPattern.test(runtime), "renderer_unavailable",
     "Qualified PDF sequence renderer unavailable.");
-  requireSequence(!activeLanes.has(sandbox), "renderer_busy", "PDF sequence renderer lane is busy.");
+  const lane = (saved ? undefined : sandbox) ?? budget;
+  requireSequence(!activeLanes.has(lane), "renderer_busy", "PDF sequence renderer lane is busy.");
   requireSequence(isAbsolute(options.projectRoot), "sequence_store", "Trusted absolute project root required.");
   const cap = options.maxSegmentBytes ?? PDF_RASTER_LIMITS.sequenceEncodedBytes;
   const wall = options.maxWallMs ?? WALL_MS;
@@ -311,21 +348,21 @@ export async function materializePinnedPdfSequence(options: AnyMaterializePdfSeq
     requireSequence(!options.signal?.aborted, "cancelled", "PDF sequence cancelled.");
     requireSequence(!deadline.aborted && performance.now() - start < wall, "sequence_timeout", "PDF sequence exceeded its wall budget; shorten the move.");
   };
-  const authority = snapshotCropAuthority({ ...options, signal });
+  const authority = snapshotSpotlightAuthority({ ...options, signal });
   const { identityInput, samples } = lockedSamples(options);
   const estimate = options.estimatedEncodedBytes ?? samples.length * 67;
   requireSequence(Number.isSafeInteger(estimate) && estimate >= samples.length * 67 && estimate <= cap,
     "sequence_byte_budget", "Estimated PDF sequence exceeds the segment byte budget; shorten the move.");
-  activeLanes.add(sandbox);
+  activeLanes.add(lane);
   let stage: string | undefined, charged = 0, published = false, peakParserBytes = 0;
   let observedWorkerRssBytes = process.memoryUsage().rss;
   try {
     check();
-    const source = await inspectPinnedPdfCropSource(authority);
+    const source = await inspectSpotlightSource(authority);
     requireSequence(isDeepStrictEqual(identityInput.authorizedSource, { x: 0, y: 0, width: source.raster.width, height: source.raster.height }),
       "source_extent_mismatch", "PDF sequence requires the qualified full registered page extent.");
-    const identity: SequenceIdentity = { profile: PROFILE, renderer: PDF_CROP_PROFILE,
-      rendererVersion: PDF_CROP_RENDERER_VERSION, runtime: sandbox.runtimeDigest, pin: cropSourcePin(authority),
+    const identity: SequenceIdentity = { profile: PROFILE, renderer: saved ? SAVED_PAGE_PROFILE : PDF_CROP_PROFILE,
+      rendererVersion: saved ? SAVED_PAGE_DECODER : PDF_CROP_RENDERER_VERSION, runtime, pin: spotlightPin(authority),
       page: source.pdf.pageIndex, ...identityInput };
     const key = sha256(json(identity));
     const requests = samples.map(sample => frameCrop(sample, identity, source));
@@ -343,17 +380,18 @@ export async function materializePinnedPdfSequence(options: AnyMaterializePdfSeq
     });
     if (existing) {
       const verified = await readSequence(path, key, identity, samples, cap, check);
-      await inspectPinnedPdfCropSource(authority);
+      await inspectSpotlightSource(authority);
       check();
       return result(verified, true);
     }
     requireSequence(estimate <= budget.remaining, "build_byte_budget", "Estimated PDF sequence exceeds the remaining Build budget.");
     stage = await mkdtemp(join(root, ".staging-"));
+    const draw = await openSource(authority);
     const frames: FrameReceipt[] = [];
     let encodedBytes = 0;
     for (const [index, sample] of samples.entries()) {
       check();
-      const rendered = await renderFrame(authority, source, identity, sample, requests[index]!, check);
+      const rendered = await renderFrame(draw, source, identity, sample, requests[index]!, check);
       peakParserBytes = Math.max(peakParserBytes, rendered.peakParserBytes);
       observedWorkerRssBytes = Math.max(observedWorkerRssBytes, process.memoryUsage().rss);
       check();
@@ -371,7 +409,7 @@ export async function materializePinnedPdfSequence(options: AnyMaterializePdfSeq
     await writeFile(join(stage, "manifest.json"), bytes, { flag: "wx", mode: 0o600 });
     const verified = await readSequence(stage, key, identity, samples, cap, check);
     requireSequence(verified.manifestDigest === sha256(bytes), "sequence_corrupt", "Staged PDF sequence changed before publication.");
-    await inspectPinnedPdfCropSource(authority);
+    await inspectSpotlightSource(authority);
     check();
     try {
       await rename(stage, path);
@@ -381,7 +419,7 @@ export async function materializePinnedPdfSequence(options: AnyMaterializePdfSeq
       if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       const winner = await readSequence(path, key, identity, samples, cap, check);
       requireSequence(winner.manifestDigest === verified.manifestDigest, "sequence_conflict", "Concurrent PDF sequence bytes differ.");
-      await inspectPinnedPdfCropSource(authority);
+      await inspectSpotlightSource(authority);
       check();
       return result(winner, true);
     }
@@ -394,7 +432,7 @@ export async function materializePinnedPdfSequence(options: AnyMaterializePdfSeq
       if (stage && !published) await rm(stage, { recursive: true, force: true });
       if (!published) budget.release(charged);
     } finally {
-      activeLanes.delete(sandbox);
+      activeLanes.delete(lane);
     }
   }
 }

@@ -1344,7 +1344,8 @@ def _validate_manifest_semantics(
             authored_source = (payload or {}).get("source", {})
             selected_page = (
                 authored_source
-                if authored_source.get("kind") == "research_page_revision"
+                if authored_source.get("kind")
+                in {"research_page_revision", "research_saved_page"}
                 else authored_source.get("identity")
                 if authored_source.get("kind") == "capture_revision"
                 else None

@@ -917,6 +917,9 @@
           "$ref": "#/$defs/ResearchPageRevisionSourceV2"
         },
         {
+          "$ref": "#/$defs/ResearchSavedPageSourceV2"
+        },
+        {
           "$ref": "#/$defs/GraphicRevisionSource"
         },
         {
@@ -1144,6 +1147,56 @@
         },
         "captureId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "ResearchSavedPageSourceV2": {
+      "description": "One exact long page saved in Research. savedPageDigest covers its sizes, strips and words. The raster is a small registered overview for provenance; a Build draws from the strips.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "researchProjectId",
+        "sourceId",
+        "savedPageId",
+        "savedPageDigest",
+        "pictureWidth",
+        "pictureHeight",
+        "rasterDigest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "kind": {
+          "const": "research_saved_page"
+        },
+        "researchProjectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "savedPageId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "savedPageDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "pictureWidth": {
+          "description": "The joined strips, in whole picture pixels. Camera and framing coordinates are on this grid.",
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "pictureHeight": {
+          "$ref": "#/$defs/PositiveSafeInteger"
         },
         "rasterDigest": {
           "$ref": "#/$defs/ContentHash"
@@ -1951,7 +2004,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "research_page_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "research_saved_page", "url"]
                   }
                 },
                 "required": [
@@ -3844,7 +3897,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "research_page_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "research_saved_page", "url"]
                   }
                 },
                 "required": [
