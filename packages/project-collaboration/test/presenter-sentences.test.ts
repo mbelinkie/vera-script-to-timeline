@@ -217,6 +217,19 @@ describe("recording ownership after repeated punctuation edits (#2050)", () => {
     expect(script.outcomes({ ...script.use(0, 3), readingId: "T2" }, script.use(4, 5))).toEqual(["changed"]);
   });
 
+  it.each([[", ", ", really "], [" fish", " really fish"]])("a pickup between adjacent recording ranges plays in script order (replace %s)", (from, to) => {
+    const script = live("Birds fly, fish swim.");
+    script.replace(from, to);
+    const pickup: PresenterReadingUse = { readingId: "T2", words: presenterWords(script.row()).slice(2, 3), from: 0, to: 0 };
+    const first = script.use(0, 1);
+    const last = script.use(2, 3);
+    expect(script.outcomes(first, last)).toEqual(["changed"]);
+    expect(script.outcomes(first, pickup, last)).toEqual(["0-1 + 0-0 + 2-3"]);
+    expect(script.outcomes(last, first, pickup)).toEqual(["0-1 + 0-0 + 2-3"]);
+    script.replace("really", "rarely");
+    expect(script.outcomes(first, pickup, last)).toEqual(["changed"]);
+  });
+
   it("adjacent ranges cannot invent a missing range or a link to a wholly retyped line", () => {
     const script = live("Birds fly. Fish swim. Bees buzz.");
     script.replace("Birds fly. Fish swim.", "Birds fly, fish swim,");

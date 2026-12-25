@@ -504,19 +504,31 @@ function wordsToSay(script: PresenterScript, sentence: PresenterSentence, use: P
 
 /** A reading may be saved in adjacent ranges. Determine ownership for the
  * entire selected run, but keep the individual pieces for playback. Do not
- * bridge gaps, overlap ranges, or join different placements of the same take.
+ * bridge gaps, overlap ranges, join different placements of the same take,
+ * or join across a selected pickup in the sentence.
  */
-function readingRuns(uses: readonly PresenterReadingUse[]) {
+function readingRuns(script: PresenterScript, sentence: PresenterSentence, uses: readonly PresenterReadingUse[]) {
   const sameReading = (a: PresenterReadingUse, b: PresenterReadingUse) => a.readingId === b.readingId &&
     a.words.length === b.words.length && a.words.every((word, index) => {
       const other = b.words[index]!;
       return word.wordId === other.wordId && word.text === other.text && word.said === other.said && word.joinsNext === other.joinsNext;
     });
+  const positions = new Map(uses.map((use) => [use, use.words.slice(use.from, use.to + 1).flatMap(({ wordId }) => {
+    const place = script.wordPlaces.get(wordId);
+    return place?.sentence === sentence ? [place.position] : [];
+  })]));
   const runs: { use: PresenterReadingUse; ranges: PresenterReadingUse[] }[] = [];
   for (const use of [...uses].sort((a, b) => a.from - b.from)) {
-    const previous = runs.find((run) => run.use.to + 1 === use.from && sameReading(run.use, use) &&
-      !uses.some((other) => other !== use && !run.ranges.includes(other) && sameReading(other, use) &&
-        other.from <= use.to && other.to >= run.use.from));
+    const previous = runs.find((run) => {
+      if (run.use.to + 1 !== use.from || !sameReading(run.use, use)) return false;
+      const left = Math.max(...run.ranges.flatMap((range) => positions.get(range)!));
+      const right = Math.min(...positions.get(use)!);
+      // Missing IDs alone do not break a run: a retyped word may still belong
+      // to it. A selected word between surviving anchors does break the run.
+      return !uses.some((other) => other !== use && !run.ranges.includes(other) && (
+        (sameReading(other, use) && other.from <= use.to && other.to >= run.use.from) ||
+        (Number.isFinite(left) && Number.isFinite(right) && positions.get(other)!.some((position) => left < position && position < right))));
+    });
     if (previous) {
       previous.use = { ...previous.use, to: use.to };
       previous.ranges.push(use);
@@ -543,7 +555,7 @@ export function matchPresenterSentence(
   if (sentence.spoken.length === 0) return { kind: "wordless" };
   // Validate every supplied range before joining them, including unlinked ones.
   for (const use of uses) checkRange(use);
-  const linked = readingRuns(uses).flatMap(({ use, ranges }) => {
+  const linked = readingRuns(script, sentence, uses).flatMap(({ use, ranges }) => {
     // A reordered reading can still be played as separate pieces in script order.
     const positions = ranges.flatMap((range) => range.words.slice(range.from, range.to + 1).flatMap(({ wordId }) => {
       const place = script.wordPlaces.get(wordId);
