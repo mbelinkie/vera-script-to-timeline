@@ -35,6 +35,7 @@ Producer decision, December 24, 2026, about 5:35 pm: a web page is saved by the 
 - **One position rule.** A picture pixel is a page point times the saved `scale`. Pictures and masks both use it, never picture width divided by window width.
 - **Strips.** Each keeps the 25-million-pixel limit for one picture. They meet at whole pixels, so a shot reads across a join as one picture.
 - **Sharpness.** A saved page is sharp to about 2x on a Retina capture. The existing softness warning says when a shot goes past its pixels, and suggests adding a PDF of the page.
+- **Builds.** A saved page uses the ordinary PDF pipeline (#1871) with its strips in place of the PDF renderer, so it needs no Poppler. The exact page is kept in the project and frozen with the Build. The script also stores a small overview picture for provenance; no Build may show it.
 - **Unchanged:** PDFs people add, YouTube pages (#1809), existing captures and Builds, no `debugger` permission, and no signed-in page sent to a public capture service.
 
 ## 3. Plan from actual camera motion

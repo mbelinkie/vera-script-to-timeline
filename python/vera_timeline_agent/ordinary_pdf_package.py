@@ -16,6 +16,7 @@ import struct
 import zlib
 from collections.abc import Mapping
 from functools import lru_cache
+from math import ceil
 from typing import Any
 
 from .native_image_motion import native_still_stem
@@ -36,6 +37,32 @@ def is_pdf_event(event: Mapping[str, Any]) -> bool:
 
 def shows_pdf_pictures(view: Mapping[str, Any]) -> bool:
     return any(is_pdf_event(event.get("v2Event") or {}) for event in view["events"])
+
+
+def soft_saved_pages(manifest: Mapping[str, Any]) -> dict[str, str]:
+    """The one warning each shot past its saved page's own pixels must carry."""
+    found: dict[str, str] = {}
+    for event in filter(is_pdf_event, manifest["events"]):
+        delivery = event["ordinaryPdfComposite"]["delivery"]
+        if delivery["pin"]["selectedPage"].get("kind") != "research_saved_page":
+            continue
+        enlarged = max(
+            (
+                frame["geometry"]["compositor"][side]
+                / frame["geometry"]["source"][side]
+                for segment in delivery["segments"]
+                if segment["kind"] != "fill"
+                for frame in segment["frames"]
+                for side in ("width", "height")
+            ),
+            default=0.0,
+        )
+        if enlarged > 1 + 1e-9:
+            found[delivery["payloadId"]] = (
+                f"This shot enlarges its saved page to {ceil(enlarged * 100 - 1e-6)}%, "
+                "so it may look soft. For a tighter shot, add a PDF of this page."
+            )
+    return found
 
 
 def replaced_source_ids(manifest: Mapping[str, Any]) -> frozenset[str]:

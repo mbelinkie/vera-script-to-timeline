@@ -13,19 +13,21 @@ import { join, resolve } from "node:path";
 
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type {
-  LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, NarratedVisualPayloadV2,
+  LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, ResearchSavedPageSourceV2, NarratedVisualPayloadV2,
   ScriptDocumentV2, OccurrenceMediaResolutionV2,
   StandaloneVisualPayloadV2, YouTubePresentationCapturePinV2, OrdinaryPdfDeliveryV1,
 } from "@vera/contracts/v2";
 
 import { isDeepStrictEqual } from "node:util";
-import { pagePlacementProblem, selectedPageIdentity } from "@vera/contracts/authoring-v2-page";
+import { pagePlacementProblem, selectedPageIdentity, type SelectedPageIdentity } from "@vera/contracts/authoring-v2-page";
 
 import { readPinnedLocalCapture, readPinnedResearchPage, type ResearchPageReadPort,
   type ResearchPdfPageReadPort, type ResearchPdfInspector } from "./authoring-capture.js";
 import { readResearchPdfPagePin, type ResearchPdfPagePinV1,
   type ResearchPdfPageManifestV1 } from "@vera/contracts/pdf-page-representation";
 import { attachPinnedResearchPdf, type ResearchPdfAttachmentAuthority } from "./research-pdf-attachment.js";
+import { attachSavedPage, type SavedPageAttachmentOptions } from "./saved-page-attachment.js";
+import { savedPagePin, SavedPagePicture } from "./saved-page-picture.js";
 import { canonicalJson, type JsonValue, stableUuid } from "./crypto.js";
 import { CaptureDenied, inspectPublicUrl } from "./policy.js";
 import { requestPublicPagePictures } from "./page-pictures.js";
@@ -56,7 +58,7 @@ export interface WebpageCaptureResult {
   /** Coordinates on the unscaled PNG, measured from its top-left corner. */
   readonly highlightRects?: readonly PictureRect[];
   readonly owner?: OccurrenceMediaResolutionV2["owner"];
-  readonly selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  readonly selectedPage?: SelectedPageIdentity;
   /** Explicitly selected and verified original; the registered raster remains
    * the unchanged Page identity, not a fallback rendering for this pin. */
   readonly ordinaryPdfDelivery?: OrdinaryPdfSpotlightDelivery;
@@ -88,11 +90,14 @@ export interface WebpagePrepMediaOptions {
     readonly inspect: ResearchPdfInspector;
     readonly signal?: AbortSignal;
   };
+  /** Current access to pages saved in Research. The script names the exact one. */
+  readonly savedPages?: Pick<SavedPageAttachmentOptions, "mode" | "authorize" | "client" | "signal">;
   /** Internal ordinary capability, off by default. Previously pinned Build
    * requests replay even with new selection disabled. Never author this field. */
   readonly ordinaryPdf?: {
     readonly enabled: boolean;
-    readonly sandbox: PdfCropSandbox;
+    /** Absent on a Mac without the PDF renderer. Saved pages don't need it. */
+    readonly sandbox?: PdfCropSandbox;
     readonly budget: PdfSequenceBuildBudget;
     readonly signal?: AbortSignal;
     readonly requests: ReadonlyMap<string, {
@@ -255,7 +260,7 @@ export class ProjectWebpageStillStore {
  * Only called after an authorized verified read; cached bytes never confer access.
  */
 export async function publishPinnedPageStill(projectRoot: string, projectId: string,
-  identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2 | YouTubePresentationCapturePinV2, bytes: Buffer) {
+  identity: SelectedPageIdentity | YouTubePresentationCapturePinV2, bytes: Buffer) {
   if (!projectRoot.startsWith("/") || digest(bytes) !== identity.rasterDigest) throw new Error("Invalid pinned Page still.");
   // Keep the new pin cache under the existing independently authorized
   // project Media root. Legacy URL and supplied-picture storage is unchanged.
@@ -423,21 +428,50 @@ export async function preparePublicWebpageVisuals(
   const captures: WebpageCaptureResult[] = [];
   const usedPdfPins = new Set<string>();
   const usedOrdinaryPdf = new Set<string>();
+  const prepareSavedPage = async (payload: VisualPayload, source: ResearchSavedPageSourceV2,
+    plan: OrdinaryPdfSpotlightPlan | undefined): Promise<WebpageCaptureResult> => {
+    const problem = pagePlacementProblem(payload, options.projectId);
+    if (problem) throw new Error(problem);
+    if (!options.savedPages) throw new Error("Saved page access is unavailable.");
+    const { signal, ...access } = options.savedPages;
+    const reference = { ...options.reference, occurrenceId: payload.payloadId }, { principal, projectRoot, projectId } = options;
+    const savedPage = { ...access, projectId, pin: savedPagePin(source) };
+    const authority = { projectRoot, reference, principal, ...(signal && { signal }) };
+    const attached = await attachSavedPage({ ...authority, ...savedPage });
+    const overview = await new SavedPagePicture(attached.page, attached.readStrip).overview();
+    const { raster } = attached.page;
+    if (raster.width !== source.pictureWidth || raster.height !== source.pictureHeight || overview.digest !== source.rasterDigest ||
+        overview.width !== source.width || overview.height !== source.height)
+      throw new Error("The saved page differs from the one this script names.");
+    const still = await publishPinnedPageStill(projectRoot, projectId, source, overview.bytes);
+    const delivery = plan && options.ordinaryPdf
+      ? await prepareOrdinaryPdfSpotlight({ ...authority, savedPage }, plan, options.ordinaryPdf.budget) : undefined;
+    return { payloadId: payload.payloadId, label: "Saved page", status: attached.reused ? "reused" : "ready", reason: null,
+      rasterPath: still.path, captureId: source.savedPageId, revisionId: null, artifactDigest: source.rasterDigest,
+      selectedPage: source, ...(delivery && { ordinaryPdfDelivery: delivery }) };
+  };
   const preparePayload = async (payload: VisualPayload, owner: OccurrenceMediaResolutionV2["owner"]): Promise<void> => {
     if (options.only && !options.only.has(payload.payloadId)) return;
     const selectedPdf = options.researchPdf?.pins.get(payload.payloadId);
     const ordinary = options.ordinaryPdf?.requests.get(payload.payloadId);
     if (ordinary && (payload.pictureKind !== "capture" ||
-        (payload.source.kind !== "research_page_revision" && !(payload.source.kind === "capture_revision" && payload.source.identity))))
+        (payload.source.kind !== "research_page_revision" && payload.source.kind !== "research_saved_page" && !(payload.source.kind === "capture_revision" && payload.source.identity))))
       throw new Error("Ordinary PDF Build requires an exact selected Page occurrence.");
     if (ordinary && ordinary.selection !== "retained" && !options.ordinaryPdf?.enabled)
       throw new Error("New ordinary PDF Build selection is disabled.");
-    if (ordinary && (payload.source.kind === "research_page_revision" ? (!selectedPdf || ordinary.local) : !ordinary.local))
+    const kind = payload.source.kind;
+    if (ordinary && (kind === "research_saved_page" ? selectedPdf || ordinary.local :
+      kind === "research_page_revision" ? !selectedPdf || ordinary.local : !ordinary.local))
       throw new Error("Ordinary PDF Build pin does not match its selected Page kind.");
     if (selectedPdf && (payload.pictureKind !== "capture" || payload.source.kind !== "research_page_revision"))
       throw new Error("Research PDF pin does not identify a Research Page occurrence.");
     if (payload.pictureKind !== "capture") return;
     const source = payload.source;
+    if (source.kind === "research_saved_page") {
+      captures.push({ ...await prepareSavedPage(payload, source, ordinary?.plan), owner });
+      if (ordinary) usedOrdinaryPdf.add(payload.payloadId);
+      return;
+    }
     if (source.kind === "research_page_revision" || (source.kind === "capture_revision" && source.identity)) {
       const problem = pagePlacementProblem(payload, options.projectId);
       if (problem) throw new Error(problem);
@@ -464,7 +498,7 @@ export async function preparePublicWebpageVisuals(
           const attached = await attachPinnedResearchPdf(attachment);
           const delivery = ordinary && options.ordinaryPdf ? await prepareOrdinaryPdfSpotlight({
             projectRoot: options.projectRoot, reference, principal: options.principal,
-            sandbox: options.ordinaryPdf.sandbox,
+            ...(options.ordinaryPdf.sandbox && { sandbox: options.ordinaryPdf.sandbox }),
             ...(options.researchPdf.signal && { signal: options.researchPdf.signal }),
             research: attachment,
           }, ordinary.plan, options.ordinaryPdf.budget) : undefined;
@@ -502,7 +536,7 @@ export async function preparePublicWebpageVisuals(
             (identity.selectionReferenceDigest && saved.selectionReferenceDigest !== identity.selectionReferenceDigest))
           throw new Error("Ordinary local PDF pin does not match the registered Page.");
         delivery = await prepareOrdinaryPdfSpotlight({ projectRoot: options.projectRoot, reference,
-          principal: options.principal, service, saved, sandbox: options.ordinaryPdf.sandbox,
+          principal: options.principal, service, saved, ...(options.ordinaryPdf.sandbox && { sandbox: options.ordinaryPdf.sandbox }),
           ...(options.ordinaryPdf.signal && { signal: options.ordinaryPdf.signal }) },
         ordinary.plan, options.ordinaryPdf.budget);
         usedOrdinaryPdf.add(payload.payloadId);
@@ -606,13 +640,13 @@ export async function bindVerifiedOrdinaryPdfOccurrence(
   const selectedPage = bound.selectedPage!;
   const pin = prepared.pin;
   const research = "researchPin" in pin ? pin.researchPin : undefined;
-  if (research ? !isDeepStrictEqual(research.source, selectedPage) || !capture.researchPdf ||
+  if ("savedPagePin" in pin ? !("savedPageId" in selectedPage) || !isDeepStrictEqual(pin.savedPagePin, savedPagePin(selectedPage)) :
+    research ? !isDeepStrictEqual(research.source, selectedPage) || !capture.researchPdf ||
       !isDeepStrictEqual(research, capture.researchPdf.pin) :
       !("revisionId" in selectedPage) || !("revisionId" in pin) ||
       pin.captureId !== selectedPage.captureId || pin.revisionId !== selectedPage.revisionId ||
       pin.rasterArtifactId !== selectedPage.artifactId || pin.rasterDigest !== selectedPage.rasterDigest ||
       pin.projectId !== selectedPage.projectId) throw new Error("Ordinary PDF and registered Page pin differ.");
-  const representation = "researchPin" in pin ? pin.researchPin : pin;
   const mediaPaths: Record<string, string> = {};
   const artifact = (key: string, path: string, picture: { digest: string; width: number; height: number }) => {
     mediaPaths[key] = path;
@@ -638,9 +672,15 @@ export async function bindVerifiedOrdinaryPdfOccurrence(
         picture: artifact(`${prefix}:frame:${frame.frame}`, join(segment.picture.path, frame.name), frame),
       })) };
   });
-  return { descriptor: bound, mediaPaths, delivery: { payloadId: bound.payloadId, pin: {
-    projectId: pin.projectId, selectedPage, rasterArtifactId: representation.rasterArtifactId,
-    pdfArtifactId: representation.pdfArtifactId, pdfDigest: representation.pdfDigest,
-    manifestDigest: representation.manifestDigest, pageIndex: research?.pageIndex ?? 1,
-  }, clock: prepared.clock, output: prepared.output, boundaryFill: prepared.boundaryFill, segments } };
+  const { projectId } = pin;
+  let frozen: OrdinaryPdfDeliveryV1["pin"];
+  if ("savedPagePin" in pin) {
+    if (!("savedPageId" in selectedPage)) throw new Error("Saved page and registered Page pin differ.");
+    frozen = { projectId, selectedPage };
+  } else {
+    const { rasterArtifactId, pdfArtifactId, pdfDigest, manifestDigest } = "researchPin" in pin ? pin.researchPin : pin;
+    frozen = { projectId, selectedPage, rasterArtifactId, pdfArtifactId, pdfDigest, manifestDigest, pageIndex: research?.pageIndex ?? 1 };
+  }
+  return { descriptor: bound, mediaPaths, delivery: { payloadId: bound.payloadId, pin: frozen,
+    clock: prepared.clock, output: prepared.output, boundaryFill: prepared.boundaryFill, segments } };
 }
