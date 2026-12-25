@@ -76,7 +76,7 @@ async function assertPanel(next, viewport, cue) {
   assert.equal(await root.getAttribute("data-df-lift"), "z70-floating-shell");
   assert.equal(await root.getAttribute("data-df-variant"), viewport);
   await assertChrome(root, viewport, true);
-  assert.equal(await root.locator("h3").innerText(), cue.source.researchSelection.title);
+  assert.equal(await root.locator("h3").innerText(), "Trim and timing · ♪ " + cue.source.researchSelection.title);
   assert.equal(await root.getAttribute("aria-labelledby"), await root.locator("h3").getAttribute("id"));
   assert.equal(await root.locator('button[data-f="fclose"]').count(), 1);
   assert.equal(await root.evaluate(el => getComputedStyle(el).pointerEvents), "none");
@@ -92,6 +92,12 @@ async function assertPanel(next, viewport, cue) {
   assert.equal(await body.count(), 1);
   assert.equal(await body.getAttribute("data-z71-music-body"), cue.id);
   assert.ok(await body.evaluate(el => el.children.length > 0));
+  const footer = root.locator(':scope > [data-f="tfoot"]');
+  assert.equal(await footer.count(), 1);
+  assert.deepEqual(await footer.locator("button").evaluateAll(nodes => nodes.map(node => ({
+    f: node.getAttribute("data-f"), inert: node.disabled && node.tabIndex === -1 && getComputedStyle(node).pointerEvents === "none",
+  }))), ["step-back", "play", "step-fwd", "prange", "loop", "set-in", "set-out"].map(f => ({ f, inert: true })));
+  assert.equal(await footer.locator('[data-f="phlabel"]').innerText(), "—");
   assert.equal(await next.locator("#next-frame > " + selector).count(), 1);
   assert.deepEqual(await next.locator("#next-body-row").evaluate(el =>
     [...el.children].map(child => child.id || child.getAttribute("role"))),

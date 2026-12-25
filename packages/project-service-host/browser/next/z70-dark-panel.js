@@ -7,10 +7,46 @@ import { instantiate as header } from "./z70-side-header.generated.js";
 import { firstSavedMusicPanel } from "./z70-dark-panel-model.js";
 
 export function createFloatingPanel(document, viewport, cue) {
-  const root = createFloatingShell(document, viewport, cue.title);
+  const root = createFloatingShell(document, viewport, "Trim and timing · ♪ " + cue.title);
   root.setAttribute("data-z70-dark-panel", cue.id);
   root.setAttribute("data-z70-shell-tone", "audio-trim");
+  // S17's trim transport is a separate, non-scrolling footer, not part of
+  // the Z71 body. The saved-cue preview has no playback service: expose its
+  // chrome without inventing a playhead or enabling any transport action.
+  root.append(createTrimFooter(document));
   return root;
+}
+
+function createTrimFooter(document) {
+  const element = (tag, attrs = {}, label) => {
+    const node = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (label !== undefined) node.append(document.createTextNode(label));
+    return node;
+  };
+  const footer = element("div", { "data-f": "tfoot" });
+  const group = element("div", { "data-f": "transport", role: "group", "aria-label": "Playback" });
+  const row = (kind) => element("div", { "data-z70-transport-row": kind });
+  const button = (f, label, aria, key) => {
+    const control = element("button", { type: "button", "data-f": f, "aria-label": aria,
+      "aria-disabled": "true", "aria-pressed": "false", disabled: "", tabindex: "-1",
+      title: "Not available yet" }, label);
+    if (key) control.append(element("span", { "aria-hidden": "true", "data-z70-key": "" }, key));
+    return control;
+  };
+  const main = row("main");
+  main.append(button("step-back", "◂ 1 f", "Back one frame (←)"),
+    button("play", "▶ Play", "Play from the playhead (Space)"),
+    button("step-fwd", "1 f ▸", "Forward one frame (→)"),
+    element("span", { "data-f": "phlabel", "aria-label": "Playhead unavailable" }, "—"));
+  const secondary = row("secondary");
+  secondary.append(button("prange", "Play range", "Play what will play, Source In to Out (P)"),
+    button("loop", "Loop", "Loop the range (L)"),
+    button("set-in", "Set In", "Set Source In at the playhead (I)", "I"),
+    button("set-out", "Set Out", "Set Source Out at the playhead (O)", "O"));
+  group.append(main, secondary);
+  footer.append(group);
+  return footer;
 }
 
 // The only floating-layer selector. Unknown or absent requests mount nothing.

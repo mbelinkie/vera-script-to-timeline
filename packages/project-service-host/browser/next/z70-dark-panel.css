@@ -16,6 +16,80 @@
   inset-inline-start: 534px;
 }
 
+/* S17 r10 tfoot/transport: the trim footer is outside the scrolling body.
+   Keep content-driven shell height and the existing viewport maximum. */
+[data-z70-shell-tone="audio-trim"] > [data-f="tfoot"] {
+  flex: none;
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid #2a2f38;
+  border-radius: 0 0 8px 8px;
+  box-shadow: 0 -10px 18px rgb(0 0 0 / 28%);
+  background: #1a1724;
+}
+[data-z70-shell-tone="audio-trim"] [data-f="transport"] { display: grid; gap: 8px; }
+[data-z70-shell-tone="audio-trim"] [data-z70-transport-row] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-z70-shell-tone="audio-trim"] [data-z70-transport-row="secondary"] { flex-wrap: wrap; }
+[data-z70-shell-tone="audio-trim"] [data-z70-transport-row] button {
+  box-sizing: border-box;
+  opacity: 1;
+  height: 34px;
+  min-width: 48px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 999px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12px/1 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+[data-z70-shell-tone="audio-trim"] [data-z70-transport-row] [data-f="play"] {
+  min-width: 96px;
+  padding: 0 16px;
+  border: 0;
+  background: #b3a4ea;
+  color: #17151f;
+  font: 700 13.5px/1 Inter, sans-serif;
+  box-shadow: 0 3px 12px rgb(179 164 234 / 30%);
+}
+[data-z70-shell-tone="audio-trim"] [data-z70-transport-row="secondary"] button {
+  height: 26px;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border: 1px solid #2f3540;
+  border-radius: 6px;
+  font: 600 11.5px/1 Inter, sans-serif;
+}
+[data-z70-shell-tone="audio-trim"] [data-z70-key] {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border: 1px solid #4a4f5a;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: #22262e;
+  color: #d9dce2;
+  font: 600 10px/1 ui-monospace, Menlo, monospace;
+}
+[data-z70-shell-tone="audio-trim"] [data-f="phlabel"] {
+  margin-left: auto;
+  font: 600 12px/1 ui-monospace, Menlo, monospace;
+  color: #f2efe8;
+  white-space: nowrap;
+}
+
 /* The composed frame follows the actual window between approved sizes
    (#1879). Keep the same right margin and available height there, instead
    of clipping a fixed wide-layout shell against the narrower frame. */

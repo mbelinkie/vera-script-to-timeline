@@ -140,7 +140,7 @@ test("floating and reusable side base bind heading and inert close at both sizes
     for (const root of [createFloatingPanel(runtimeDocument, viewport, cue),
       createSidePanel(runtimeDocument, viewport, cue.title)]) {
       const h3 = root.querySelector("h3"), close = root.querySelector("button");
-      assert.equal(text(h3), cue.title);
+      assert.equal(text(h3), root.attrs["data-z70-shell-tone"] === "audio-trim" ? "Trim and timing · ♪ " + cue.title : cue.title);
       assert.equal(root.attrs["aria-labelledby"], h3.attrs.id);
       assert.equal(root.attrs["data-df-variant"], viewport);
       assert.equal(close.attrs["aria-disabled"], "true");
@@ -153,9 +153,16 @@ test("floating and reusable side base bind heading and inert close at both sizes
     const music = createFloatingPanel(runtimeDocument, viewport, cue);
     assert.equal(music.attrs["data-z70-dark-panel"], cue.id);
     assert.equal(music.attrs["data-z70-shell-tone"], "audio-trim");
+    const footer = music.children[2];
+    assert.equal(footer.attrs["data-f"], "tfoot");
+    const controls = elements(footer).filter(node => node.tag === "button");
+    assert.deepEqual(controls.map(node => node.attrs["data-f"]), ["step-back", "play", "step-fwd", "prange", "loop", "set-in", "set-out"]);
+    assert.ok(controls.every(node => node.attrs.disabled === "" && node.attrs["aria-disabled"] === "true" && node.attrs.tabindex === "-1"));
+    assert.equal(text(elements(footer).find(node => node.attrs?.["data-f"] === "phlabel")), "—");
     const shell = createFloatingShell(runtimeDocument, viewport, "Shared title");
     assert.equal(shell.attrs["data-z70-dark-panel"], undefined);
     assert.equal(shell.attrs["data-z70-shell-tone"], undefined);
+    assert.equal(shell.children.length, 2);
     assert.equal(text(shell.querySelector("h3")), "Shared title");
     assert.equal(shell.querySelector("button").attrs.disabled, "");
   }
