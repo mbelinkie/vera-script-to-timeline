@@ -14,6 +14,7 @@ import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
+import { veraLogo } from "./vera-logo.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -249,7 +250,7 @@ async function start() {
   }
   if (projectId !== null) {
     frame.dataset.state = "loading";
-    status.textContent = "Loading project…";
+    status.replaceChildren(veraLogo(document, 36), "Loading project…");
   }
   try {
     // The region CSS and the project session are independent requests: start both,
