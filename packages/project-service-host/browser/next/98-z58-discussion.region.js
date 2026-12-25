@@ -149,8 +149,9 @@ function mountDiscussion(ctx) {
       status: statusAvailable(), statusBlocked: statusBlocked(),
       hideStatus: !!saved.commentAccount?.active && !saved.commentAccount.canStatus,
       postBlocked: work.sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
+      readOnly: saved.commentAccount?.readOnly === true,
       lockDraft: openId === newId && (work.sending || !!createRetry || refreshRequired),
-      own: {editing: work.editing, deleting: work.deleting, versions, canChange: !!saved.commentAccount?.active && !refreshRequired},
+      own: {editing: work.editing, deleting: work.deleting, versions, canChange: !!saved.commentAccount?.canComment && !refreshRequired},
     });
     const notify = text => {
       const alert = document.createElement("div");
@@ -185,7 +186,7 @@ function mountDiscussion(ctx) {
   // What a view shows, with the replies known only from their receipt and what the panel says.
   // "Just now" becoming a time is no reason to draw again under someone who is writing.
   const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
-    work.sending, saved.commentAccount?.active, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
+    work.sending, saved.commentAccount?.active, saved.commentAccount?.readOnly, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
     ...[work.editing, work.deleting].map(own => own && [own.messageId, own.status, own.denied])],
     (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
@@ -250,7 +251,7 @@ function mountDiscussion(ctx) {
   };
   const openCapture = event => {
     const capture = event.detail;
-    if (!alive || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.active ||
+    if (!alive || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.canComment ||
         capture?.projectId !== saved.head.projectId || capture.documentRevision !== saved.head.revision ||
         capture.anchor?.kind !== "text" || !capture.liveText) return;
     if (createCapture && (createRetry || drafts.get(newId)?.text.trim()) &&

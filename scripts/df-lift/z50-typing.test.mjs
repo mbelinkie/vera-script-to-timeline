@@ -15,6 +15,26 @@ const menuDom = {
 };
 const menuText = node => node.text ?? node.children.map(menuText).join("");
 
+test("a repeated failed save notifies status even when its wording is unchanged (#1193)", () => {
+  const updates = [];
+  const status = { get textContent() { return updates.at(-1); }, set textContent(text) { updates.push(text); } };
+  const state = { save: "failed", message: "Unsaved changes are still here." };
+  const edits = createEdits({ document: {}, status, remount: async () => {} });
+  edits.attach({ read: () => state });
+  edits.changed();
+  assert.deepEqual(updates, [state.message, state.message]);
+});
+
+test("a local draft read warning accompanies live status but not a project closure (#1193)", () => {
+  const status = {};
+  const state = { save: "saved", message: "Saved.", draftReadWarning: "Draft read failed." };
+  const edits = createEdits({ document: {}, status, remount: async () => {} });
+  edits.attach({ read: () => state });
+  assert.equal(status.textContent, "Saved. Draft read failed.");
+  edits.setNotice(() => "Project closed.");
+  assert.equal(status.textContent, "Project closed.");
+});
+
 for (const viewport of ["1280x800", "1024x768"]) {
   test(`Undo menu shows only this session's six steps, newest first (${viewport})`, () => {
     const labels = Object.freeze(["Select Footage", "Convert cutaway to sequential", "Add visual",

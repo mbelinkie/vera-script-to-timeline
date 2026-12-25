@@ -67,7 +67,8 @@ export async function readScriptPresenceAccess(projectId, expectedActorId, reque
       if (!validMember(member) || member.actorId !== expectedActorId ||
           (identity.membershipManagedByCatalog === true && !validAdmission(member.admissionGeneration))) return null;
       return { projectId, actorId: member.actorId, role: member.role,
-        membershipVersion: member.membershipVersion, ...admissionReceipt(member), csrfToken: identity.csrfToken };
+        membershipVersion: member.membershipVersion, ...admissionReceipt(member), csrfToken: identity.csrfToken,
+        ...(member.archived === true && { archived: true }) };
     } catch (error) {
       signal?.throwIfAborted();
       if (timeout.aborted || error instanceof TypeError) return undefined;
@@ -125,12 +126,14 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
   const read = () => Promise.all([get(path), get(path + "/document")]);
   let [metadata, saved] = await read();
-  if (metadata.status === 404 && identity.membershipManagedByCatalog === true) {
+  // Either one: another tab may make the script between these two reads.
+  if ([metadata.status, saved.status].includes(404) && identity.membershipManagedByCatalog === true) {
     const opened = await request(path + "/open", {
       method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: "{}",
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000),
     });
-    if (!opened.ok) throw refuse(opened.status);
+    // Its first open is refused only while it is archived (Research #286).
+    if (!opened.ok) throw opened.status === 409 ? refusal("archived", "Project access unavailable.") : refuse(opened.status);
     [metadata, saved] = await read();
   }
   if (!metadata.ok || !saved.ok) throw refuse((metadata.ok ? saved : metadata).status);
@@ -158,7 +161,8 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
         actorId = access.actorId;
         if (identity.mode === "account" && identity.scriptPresence !== false) membershipVersion = access.membershipVersion;
         headerContext.role = access.role;
-        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion, ...admissionReceipt(access)};
+        if (access.archived === true) headerContext.archived = true;
+        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion, ...admissionReceipt(access), ...(access.archived === true && {archived: true})};
         if (access.role === "producer") {
           const rosterResponse = await get(path + "/members");
           if (rosterResponse.ok) {
