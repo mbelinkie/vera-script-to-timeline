@@ -21,9 +21,8 @@
       },
       "app": {
         "state": "next-project",
-        "title": "Harbor Lights Explainer",
-        "selector": "[data-z36-control=\"flag\"]",
-        "unreachable": "The seeded host has no per-person Research read, so no seeded clip can have a changed range. Real-host states are exercised in packages/project-service-host/test/research-range.browser.test.ts."
+        "title": "Synthetic account script",
+        "selector": "[data-z36-control=\"flag\"]"
       }
     },
     {
@@ -46,9 +45,80 @@
       },
       "app": {
         "state": "next-project",
-        "title": "Harbor Lights Explainer",
-        "selector": "[data-z36-dialog]",
-        "unreachable": "The seeded host has no per-person Research read, so no seeded clip can have a changed range. Real-host states are exercised in packages/project-service-host/test/research-range.browser.test.ts."
+        "title": "Synthetic account script",
+        "selector": "[data-z36-dialog]"
+      }
+    },
+    {
+      "id": "f19.z36-revoked",
+      "kind": "region",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.revoked",
+      "note": "Pre-choice dialog in the design’s revoked-access simulator mode; actual refusal is exercised separately.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-dlg]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-dialog]"
+      }
+    },
+    {
+      "id": "f19.z36-not-confirmed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.not-confirmed",
+      "note": "Pre-choice dialog in the design’s unconfirmed-access simulator mode; actual refusal is exercised separately.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-dlg]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-dialog]"
+      }
+    },
+    {
+      "id": "f19.z36-fails",
+      "kind": "region",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.fails",
+      "note": "Pre-choice dialog in the design’s failed-preparation simulator mode; actual failed preparation is exercised separately.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-dlg]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-dialog]"
       }
     }
   ]
