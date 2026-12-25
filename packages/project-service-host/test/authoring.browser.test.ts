@@ -3514,19 +3514,19 @@ describe("browser authoring over the local project service", () => {
           await expect.poll(async () => (await read()).revision).toBe(revision + 1);
           await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
         };
-        const add = async (index: number) => {
+        const add = async (index: number, name: string) => {
           const wordId = tokens[index]!.id;
-          const basis = await projection();
-          expect(basis.cameraSamples[wordId]).toBeDefined();
+          const framing = (await projection()).framings.find(preset => preset.name === name)!;
           await change(async () => {
-            await editor.getByRole("button", { name: "Add camera frame", exact: true }).click();
+            await editor.getByRole("button", { name: "Add camera frame", exact: true }).first().click();
+            await editor.getByRole("group", { name: "Choose a framing" }).getByRole("button", { name }).click();
             await editor.locator(`[data-word-id="${wordId}"]`).click();
           });
           const added = (await saved()).frames.find(frame => frame.first.ref.tokenId === wordId)!;
-          expect(added.crop).toEqual(basis.cameraSamples[wordId]);
+          expect(added).toMatchObject({ crop: framing.crop, preset: framing.key });
           return added;
         };
-        const a = await add(0);
+        const a = await add(0, "Video");
         await editor.getByRole("button", { name: "Show all frames", exact: true }).click();
         const corner = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="se"]`);
         const outline = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="body"]`);
@@ -3557,7 +3557,9 @@ describe("browser authoring over the local project service", () => {
         expect((await saved()).frames[0]!.crop).toEqual(a.crop);
         await change(() => page.keyboard.press("Control+Shift+z"));
         expect((await saved()).frames[0]!.crop).toEqual(cropped.crop);
-        const b = await add(2);
+        // #2004: a framing past the page edge is saved as chosen.
+        const b = await add(2, "Whole player");
+        expect(b.crop.x).toBeLessThan(0);
         const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
         await pair.click();
         await change(() => transition.getByRole("button", { name: "Linear", exact: true }).click());
@@ -3575,10 +3577,36 @@ describe("browser authoring over the local project service", () => {
         expect(await pair.getAttribute("data-type")).toBe("cut");
         expect(await saved()).toEqual({ ...linear, frames: linear.frames.map(frame =>
           frame.id === a.id ? { ...frame, outgoing: "cut" } : frame) });
+        // #2004: the key straight after the header's own Undo or Redo stays in the editor. If it reached the
+        // script's Undo it would take back more than this step and close the editor.
+        const onButton = (name: string) => editor.getByRole("button", { name, exact: true }).evaluate(node => node === document.activeElement);
+        const cut = await saved();
         await change(() => editor.getByRole("button", { name: "Undo", exact: true }).click());
         expect(await saved()).toEqual(linear);
+        expect(await onButton("Undo")).toBe(true);
+        await change(() => page.keyboard.press("Control+Shift+z"));
+        expect(await saved()).toEqual(cut);
+        await change(async () => {
+          await editor.getByRole("button", { name: "Undo", exact: true }).click();
+          await page.keyboard.press("Control+z"); // while that one is still saving
+        });
+        expect(await saved()).toEqual(linear);
+        await change(() => editor.getByRole("button", { name: "Redo", exact: true }).click());
+        expect(await onButton("Redo")).toBe(true);
+        await change(() => page.keyboard.press("Control+z"));
+        expect(await saved()).toEqual(linear);
+        expect(await editor.count()).toBe(1);
         expect(await pair.getAttribute("data-type")).toBe("linear");
         expect(await pair.getAttribute("aria-pressed")).toBe("true");
+        // Reopened, the framing past the page is still there and still the one that was chosen.
+        await editor.getByRole("button", { name: "Done", exact: true }).click();
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await page.locator(`[data-z31-row="${rowId}"]`).click();
+        await page.getByRole("button", { name: "Edit presentation" }).click();
+        await lane.locator(`[data-item-id="${b.id}"]`).click();
+        expect(await details.getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        expect(await saved()).toEqual(linear);
+        if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({ path: `${process.env.VERA_2004_SCREENSHOTS}/app-${viewport.width}.png` });
         for (const id of [a.id, b.id]) {
           await lane.locator(`[data-item-id="${id}"]`).click();
           await change(() => details.getByRole("button", { name: "Delete camera frame" }).click());

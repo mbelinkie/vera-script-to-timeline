@@ -252,7 +252,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   });
   // Only the first load waits for the quotes. A script redraw must not: it restores scroll
   // and focus, and draws the next edit, only after every read it waits on has finished.
-  if (mounted.has(ctx)) return;
+  if (mounted.has(ctx)) { ctx.readyAfter?.(reads); return; }
   mounted.add(ctx);
   return reads;
 }

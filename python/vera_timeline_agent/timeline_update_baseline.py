@@ -1,8 +1,9 @@
 """Record the timeline an in-place update leaves, as the next baseline (#593).
 
-The folder says what VERA itself put where. A clip the update only slid keeps
-its earlier record at the new place, so hand work on it still shows up as hand
-work the next time the timeline is read.
+What can refuse the record is tried out before the first edit, by
+``rehearse_baseline``. The folder says what VERA itself put where. A clip the
+update only slid keeps its earlier record at the new place, so hand work on it
+still shows up as hand work the next time the timeline is read.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from .timeline_baseline import (
     RECORD_NAME,
     RECORD_SCHEMA,
     Baseline,
+    check_chain,
     load_baseline,
 )
 from .workflow_v2 import _read_regular, _strict_object
@@ -37,6 +39,64 @@ def publish(path: Path, value: Any) -> None:
     os.replace(temporary, path)
 
 
+def _row_map(
+    baseline: Baseline,
+    manifest: Mapping[str, Any],
+    view: Mapping[str, Any],
+    observed: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    saved = baseline.saved
+    return make_row_timeline_map(
+        manifest,
+        view,
+        observed,
+        project_name=saved["projectName"],
+        resolve_project_id=saved["resolveProjectId"],
+        timeline_name=saved["timelineName"],
+        timeline_id=saved["timelineId"],
+        version=2,
+    )
+
+
+def rehearse_baseline(
+    baseline: Baseline,
+    manifest: Mapping[str, Any],
+    view: Mapping[str, Any],
+    uid_by_event: Mapping[str, str],
+    *,
+    whole: bool,
+) -> None:
+    """Raise now what would stop this timeline being recorded after the update.
+
+    Each clip is taken to be where the update will have put it. Nothing is
+    written. ``whole`` is True when all of it is at the current script.
+    """
+    if not whole:
+        check_chain(baseline)
+    tracks = {track["id"]: track for track in view["tracks"]}
+    observed = []
+    for event in view["events"]:
+        if event["id"] not in uid_by_event:
+            raise ValueError("a clip of the updated timeline has no Resolve item")
+        track, record = tracks[event["trackId"]], event["recordRange"]
+        observed.append(
+            {
+                "eventId": event["id"],
+                "resolveItemId": uid_by_event[event["id"]],
+                "trackId": event["trackId"],
+                "trackKind": track["kind"],
+                "trackIndex": track["index"],
+                "startFrame": record["startFrame"],
+                "durationFrames": record["durationFrames"],
+                "name": None,
+                "mediaId": None,
+                "sourceStartFrame": None,
+                "sourceEndFrame": None,
+            }
+        )
+    _row_map(baseline, manifest, view, observed)
+
+
 def write_baseline(
     output: Path,
     baseline: Baseline,
@@ -49,10 +109,12 @@ def write_baseline(
     changed_events: Collection[str],
     items: Mapping[str, tuple[str, int, Any]],
     archive_name: str,
+    swapped: bool = False,
 ) -> None:
     """Write the folder's row map and record, then load it back.
 
     ``updated_rows`` is None when the whole timeline is at the current script.
+    ``swapped`` says the updated rows only had pictures swapped, so nothing moved.
     ``changed_events`` are the clips the update altered or placed. Every other
     clip keeps the record it had, at its new frame.
     """
@@ -87,17 +149,7 @@ def write_baseline(
                 **observe_item_details(item),
             }
         )
-    row_map = make_row_timeline_map(
-        manifest,
-        view,
-        observed,
-        project_name=saved["projectName"],
-        resolve_project_id=saved["resolveProjectId"],
-        timeline_name=saved["timelineName"],
-        timeline_id=saved["timelineId"],
-        version=2,
-    )
-    publish(output / ROW_MAP_NAME, row_map)
+    publish(output / ROW_MAP_NAME, _row_map(baseline, manifest, view, observed))
     publish(
         output / RECORD_NAME,
         {
@@ -110,7 +162,10 @@ def write_baseline(
             **(
                 {"mode": "full"}
                 if updated_rows is None
-                else {"mode": MIXED_MODE, "updatedRows": list(updated_rows)}
+                else {
+                    **({} if swapped else {"mode": MIXED_MODE}),
+                    "updatedRows": list(updated_rows),
+                }
             ),
         },
     )

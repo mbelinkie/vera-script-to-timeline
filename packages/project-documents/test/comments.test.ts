@@ -8,7 +8,7 @@ import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  ProjectCommentService, reconcileCommentsForDocumentRevision,
+  MAX_COMMENT_OPERATIONS, ProjectCommentService, reconcileCommentsForDocumentRevision,
   type CommentMutationInput,
 } from "../src/comments.js";
 import { checkedDocument, sha256 } from "../src/model.js";
@@ -466,14 +466,14 @@ it("lets a Viewer create and reply, but only editing roles resolve/reopen/reatta
   expect(current.threads[0]?.messages.map((m) => m.actorId)).toEqual([h.viewer.principalId, h.viewer.principalId]);
 });
 
+const roles = ["owner", "editor", "researcher", "viewer"] as const;
+async function withResearcher() {
+  const h = await setup();
+  const researcher = await h.auth.resolveActor({ issuer: "https://trusted.suite.test", subject: "researcher" });
+  await h.auth.changeMembership(h.projectId, h.owner, researcher.principalId, "researcher");
+  return { ...h, researcher };
+}
 describe("editing your own comments (#1075)", () => {
-  const roles = ["owner", "editor", "researcher", "viewer"] as const;
-  const withResearcher = async () => {
-    const h = await setup();
-    const researcher = await h.auth.resolveActor({ issuer: "https://trusted.suite.test", subject: "researcher" });
-    await h.auth.changeMembership(h.projectId, h.owner, researcher.principalId, "researcher");
-    return { ...h, researcher };
-  };
   const edit = (threadId: string, messageId: string, body: string, mentionActorIds: string[] = []) =>
     ({ kind: "edit", threadId, messageId, body, mentionActorIds });
   const contents = async (h: Awaited<ReturnType<typeof setup>>) => {
@@ -567,5 +567,164 @@ describe("editing your own comments (#1075)", () => {
       await expect(operation(h, h.editor, 3, refused)).rejects.toMatchObject({ status: 400 });
     }
     expect((await h.comments.getComments(h.projectId, h.owner)).threads[0]!.messages[0]!.versions).toHaveLength(1);
+  });
+});
+
+describe("deleting your own comments (#1351)", () => {
+  const remove = (threadId: string, messageId: string) => ({ kind: "delete", threadId, messageId });
+  const edit = (threadId: string, messageId: string, body: string) => ({ kind: "edit", threadId, messageId, body, mentionActorIds: [] });
+  /** Every stored value in the database, as text. */
+  const everything = async (h: Awaited<ReturnType<typeof setup>>) => {
+    const tables = await h.db.query<{ name: string }>(
+      "SELECT table_name AS name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE'");
+    let all = "";
+    for (const { name } of tables.rows) {
+      all += (await h.db.query<{ row: string }>(`SELECT row_to_json(t)::text AS row FROM "${name}" t`)).rows.map(({ row }) => row).join("\n");
+    }
+    return all;
+  };
+
+  it("lets every role delete only its own message, and refuses everyone else, Producers included", async () => {
+    const h = await withResearcher();
+    let revision = 0;
+    for (const author of roles) {
+      const comment = create(h.anchors[2]!);
+      await operation(h, h[author], revision++, comment);
+      const before = await h.comments.getComments(h.projectId, h.owner);
+      for (const other of roles.filter(role => role !== author)) {
+        for (const at of [revision, 0]) {
+          await expect(operation(h, h[other], at, remove(comment.threadId, comment.messageId))).rejects.toMatchObject({ status: 403, code: "action_not_allowed" });
+        }
+      }
+      expect(await h.comments.getComments(h.projectId, h.owner)).toEqual(before);
+      await operation(h, h[author], revision++, remove(comment.threadId, comment.messageId));
+      expect((await h.comments.getComments(h.projectId, h.owner)).threads).toEqual([]);
+    }
+  });
+
+  it("removes a message's text and earlier versions from every table, and from every read", async () => {
+    const h = await setup();
+    const comment = { ...create(h.anchors[0]!), type: "productionNote", body: "SECRET-first" }, answer = { ...reply(comment.threadId), body: "SECRET-reply" };
+    await operation(h, h.editor, 0, { ...comment, mentionActorIds: [h.viewer.principalId] });
+    await operation(h, h.editor, 1, edit(comment.threadId, comment.messageId, "SECRET-second"));
+    await operation(h, h.viewer, 2, answer);
+    await operation(h, h.viewer, 3, edit(comment.threadId, answer.messageId, "SECRET-reply-edited"));
+    const kept = reply(comment.threadId);
+    await operation(h, h.owner, 4, kept);
+    // Four texts, each in the saved state and in the event log.
+    expect((await everything(h)).match(/SECRET/gu)).toHaveLength(8);
+
+    // A reply disappears.
+    await operation(h, h.viewer, 5, remove(comment.threadId, answer.messageId));
+    expect(await everything(h)).not.toMatch(/SECRET-reply/u);
+    // The first message leaves "Comment deleted" in its place; the thread keeps its type, its words and its replies.
+    await operation(h, h.editor, 6, remove(comment.threadId, comment.messageId));
+    expect(await everything(h)).not.toMatch(/SECRET/u);
+    const view = await new ProjectCommentService(h.pool, h.auth).getComments(h.projectId, h.viewer);
+    expect(view.threads).toMatchObject([{ id: comment.threadId, type: "productionNote", resolved: false,
+      attachment: { status: "attached", quotedText: "blue world" },
+      messages: [{ id: comment.messageId, deleted: true, body: "", mentionActorIds: [] }, { id: kept.messageId, body: "Second message" }],
+      history: [{ kind: "create" }, { kind: "reply", actorId: h.owner.principalId }] }]);
+    expect(view.threads[0]!.messages[0]).not.toHaveProperty("versions");
+    expect(view.threads[0]!.messages[0]).not.toHaveProperty("postedAt");
+
+    // It cannot be edited, deleted again or have its ID taken; the thread goes on.
+    for (const refused of [edit(comment.threadId, comment.messageId, "Back"), remove(comment.threadId, comment.messageId),
+      { ...reply(comment.threadId), messageId: answer.messageId }, { ...create(h.anchors[0]!), threadId: id(), messageId: comment.messageId }]) {
+      await expect(operation(h, h.editor, 7, refused)).rejects.toMatchObject({ status: 400 });
+    }
+    await operation(h, h.viewer, 7, reply(comment.threadId));
+
+    // The saved state still loads after the script changes, and the text has not come back.
+    const changed = structuredClone(h.document);
+    changed.title = "Changed later";
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: id(), document: changed });
+    expect((await h.comments.getComments(h.projectId, h.owner)).threads[0]!.messages).toHaveLength(3);
+    expect(await everything(h)).not.toMatch(/SECRET/u);
+  });
+
+  it("takes the whole thread with its last message, in any state, and leaves nothing behind", async () => {
+    const h = await setup();
+    const comment = { ...create(h.anchors[0]!), type: "citation" };
+    await operation(h, h.viewer, 0, comment);
+    await operation(h, h.editor, 1, { kind: "resolve", threadId: comment.threadId });
+    await operation(h, h.viewer, 2, remove(comment.threadId, comment.messageId));
+    expect(await h.comments.getComments(h.projectId, h.owner)).toMatchObject({ commentRevision: 3, threads: [] });
+    await expect(operation(h, h.editor, 3, { kind: "reopen", threadId: comment.threadId })).rejects.toMatchObject({ status: 400 });
+    await expect(operation(h, h.viewer, 3, { ...create(h.anchors[0]!), threadId: comment.threadId })).rejects.toMatchObject({ status: 400 });
+    // Changing a type is deleting and adding again.
+    const again = create(h.anchors[0]!);
+    await operation(h, h.viewer, 3, again);
+    const answer = reply(again.threadId);
+    await operation(h, h.owner, 4, answer);
+    await operation(h, h.viewer, 5, remove(again.threadId, again.messageId));
+    // Only "Comment deleted" would be left, so the thread goes with its last reply.
+    await operation(h, h.owner, 6, remove(again.threadId, answer.messageId));
+    expect((await h.comments.getComments(h.projectId, h.owner)).threads).toEqual([]);
+    expect(await everything(h)).not.toMatch(/Unique comment sentinel|Second message/u);
+  });
+
+  it("answers a repeated delivery of the delete, and of what it deleted, without bringing the text back", async () => {
+    const h = await setup();
+    const comment = create(h.anchors[0]!), posted = id(), edited = id(), deleted = id();
+    const change = edit(comment.threadId, comment.messageId, "Edited text"), removal = remove(comment.threadId, comment.messageId);
+    await operation(h, h.viewer, 0, comment, posted);
+    await operation(h, h.viewer, 1, change, edited);
+    const receipt = await operation(h, h.viewer, 2, removal, deleted);
+    expect(await operation(h, h.viewer, 2, removal, deleted)).toEqual({ ...receipt, duplicateDelivery: true });
+    expect(await operation(h, h.viewer, 0, comment, posted)).toMatchObject({ commentRevision: 1, duplicateDelivery: true });
+    expect(await operation(h, h.viewer, 1, change, edited)).toMatchObject({ commentRevision: 2, duplicateDelivery: true });
+    await expect(operation(h, h.viewer, 0, { ...comment, body: "Guess" }, posted)).rejects.toMatchObject({ code: "idempotency_conflict" });
+    expect(await everything(h)).not.toMatch(/Unique comment sentinel|Edited text/u);
+  });
+
+  it("keeps the event log append-only except for that one removal", async () => {
+    const h = await setup();
+    const comment = create(h.anchors[0]!);
+    await operation(h, h.viewer, 0, comment);
+    await operation(h, h.viewer, 1, reply(comment.threadId));
+    const refuse = async (sql: string) => await expect(h.db.query(sql)).rejects.toThrow(/append-only/u);
+    const gone = "((operation_json::jsonb - 'body' - 'mentionActorIds') || '{\"redacted\": true}')::text";
+    await refuse("DELETE FROM stt_comment_events");
+    await refuse("UPDATE stt_comment_events SET created_at=now() + interval '1 day'");
+    await refuse("UPDATE stt_comment_events SET operation_json=(operation_json::jsonb || '{\"body\": \"Rewritten\"}')::text");
+    await refuse("UPDATE stt_comment_events SET operation_json=(operation_json::jsonb - 'body')::text");
+    await refuse(`UPDATE stt_comment_events SET operation_json=${gone}, document_revision=9`);
+    await operation(h, h.viewer, 2, remove(comment.threadId, comment.messageId));
+    await refuse("UPDATE stt_comment_events SET operation_json=operation_json WHERE comment_revision=1");
+    await refuse("UPDATE stt_comment_events SET operation_json=(operation_json::jsonb || '{\"body\": \"Back\"}')::text WHERE comment_revision=1");
+  });
+
+  it("refuses a redacted operation from a client", async () => {
+    const h = await setup();
+    const { kind, threadId, messageId, anchor } = create(h.anchors[0]!);
+    await expect(operation(h, h.owner, 0, { kind, threadId, messageId, anchor, redacted: true })).rejects.toMatchObject({ status: 400 });
+    await expect(operation(h, h.owner, 0, { ...create(h.anchors[0]!), redacted: true })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("can always delete: text jsonb cannot read, and a history already at its limit", async () => {
+    const h = await setup();
+    for (const body of ["a\0b", "half \ud83d"]) {
+      await expect(operation(h, h.editor, 0, { ...create(h.anchors[0]!), body })).rejects.toMatchObject({ status: 400 });
+    }
+    // Saved before that check existed, in a project that has used up its whole history.
+    const threadId = id(), messageId = id(), mutation = id();
+    const first = { kind: "create" as const, id: mutation, actorId: h.editor.principalId, threadId, messageId,
+      body: "SECRET \0 half \ud83d", mentionActorIds: [], anchor: h.anchors[0]! };
+    const operations = [first, ...Array.from({ length: MAX_COMMENT_OPERATIONS - 1 }, (_, n) =>
+      ({ kind: n % 2 ? "reopen" : "resolve", id: "op-" + n, actorId: h.owner.principalId, threadId }))];
+    const state = JSON.stringify({ schemaVersion: "authoring-comments/v1", initialDocument: h.document, operations });
+    await h.db.query("INSERT INTO stt_comment_heads(project_id,document_id,document_revision,comment_revision,state_json,state_digest,updated_by) " +
+      "VALUES($1,$2,0,$3,$4,$5,$6)", [h.projectId, h.document.id, MAX_COMMENT_OPERATIONS, state, sha256(state), h.owner.principalId]);
+    await h.db.query("INSERT INTO stt_comment_events(project_id,comment_revision,expected_comment_revision,document_revision,actor_id," +
+      "client_mutation_id,request_digest,operation_json) VALUES($1,1,0,0,$2,$3,$4,$5)",
+    [h.projectId, h.editor.principalId, mutation, "sha256:" + "a".repeat(64), JSON.stringify(first)]);
+    await expect(operation(h, h.owner, MAX_COMMENT_OPERATIONS, reply(threadId))).rejects.toMatchObject({ status: 400 });
+    await operation(h, h.editor, MAX_COMMENT_OPERATIONS, remove(threadId, messageId));
+    expect((await h.comments.getComments(h.projectId, h.owner)).threads).toEqual([]);
+    expect(await everything(h)).not.toMatch(/SECRET/u);
+    // The deletion does not use up the history that saving the script needs.
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: id(), document: { ...h.document, title: "Still saving" } });
+    expect(await h.comments.getComments(h.projectId, h.owner)).toMatchObject({ documentRevision: 1, threads: [] });
   });
 });

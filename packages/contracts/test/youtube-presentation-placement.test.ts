@@ -61,6 +61,13 @@ describe("saved YouTube presentation per placement", () => {
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(doc))).toEqual({ ok: true, document: doc });
   });
+  it("saves and reopens a framing past the page, its preset and the comment it was measured from", () => {
+    const { doc, state } = fixture();
+    Object.assign(state, { topComment: { revisionId: state.capture.revisionId, x: 32, y: 1510, width: 1200, height: 270, textRight: 460 } });
+    Object.assign(state.frames[0]!, { crop: { x: -579.047619047619, y: 0, width: 2438.095238095238 }, preset: "whole_player" });
+    expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(doc))).toEqual({ ok: true, document: doc });
+  });
   it("accepts one-word and adjacent holds, absent fade-out and empty authored state", () => {
     const { doc, state } = fixture();
     state.frames[0]!.last = word(0);
@@ -73,8 +80,12 @@ describe("saved YouTube presentation per placement", () => {
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
   });
   it.each([
-    ["crop overflow", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.x = 1000; }],
-    ["crop vertical overflow", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.y = 2800; }],
+    ["crop off the page", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.x = 1280; }],
+    ["crop too wide", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.width = 2561; }],
+    ["unknown framing", (s: ReturnType<typeof presentation>) => { Object.assign(s.frames[0]!, { preset: "close_up" }); }],
+    ["comment outside the page", (s: ReturnType<typeof presentation>) => { Object.assign(s, { topComment: { revisionId: s.capture.revisionId, x: 32, y: 2700, width: 1200, height: 270 } }); }],
+    ["comment text left of its comment", (s: ReturnType<typeof presentation>) => { Object.assign(s, { topComment: { revisionId: s.capture.revisionId, x: 32, y: 1510, width: 1200, height: 270, textRight: 20 } }); }],
+    ["crop below the page", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.y = 2880; }],
     ["crop min width", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.width = 159; }],
     ["box overflow", (s: ReturnType<typeof presentation>) => { s.groups[0]!.boxes[0]!.x = 1200; }],
     ["box zero width", (s: ReturnType<typeof presentation>) => { s.groups[0]!.boxes[0]!.width = 0; }],
@@ -101,14 +112,14 @@ describe("saved YouTube presentation per placement", () => {
   it("rejects malformed parked geometry as fatal rather than a warning", () => {
     const { doc, clip } = researchStashFixture();
     const state = presentation();
-    state.frames[0]!.crop.x = 1000;
+    state.frames[0]!.crop.x = 1280;
     Object.assign(clip.payload, { youtubePresentation: state });
     expectRejected(doc);
   });
   it("rejects semantic corruption in waiting and overlay payloads", () => {
     const { doc, row } = boundPrimaryFixture();
     const broken = presentation();
-    broken.frames[0]!.crop.x = 1000;
+    broken.frames[0]!.crop.x = 1280;
     Object.assign(row.unattachedVisuals![0]!.payload, { youtubePresentation: broken });
     expectRejected(doc);
     const overlayRow = researchNestedNote(900500);
@@ -391,8 +402,11 @@ describe("atomic presentation gestures", () => {
       return session.apply(command, session.revision, undefined, { ...proof(session.document, command), ...extra });
     };
     expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: { ...measured, revisionId: researchId(999999) } }).ok).toBe(false);
-    expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: measured }).ok).toBe(true);
+    const measuredComment = { revisionId, x: 32, y: 1750, width: 1200, height: 324, textRight: 968 };
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredComment: { ...measuredComment, revisionId: researchId(999999) } }).ok).toBe(false);
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: measured, measuredComment }).ok).toBe(true);
     expect(saved().player).toEqual({ measured });
+    expect(saved().topComment).toEqual(measuredComment);
     const rect = { x: 0, y: 200, width: 1280, height: 720 };
     expect(run({ kind: "set_player", rect }).ok).toBe(true);
     expect(saved().player).toEqual({ measured, correction: { revisionId, ...rect } });
@@ -474,7 +488,7 @@ describe("atomic presentation gestures", () => {
       [cmd, { ...trusted, selectedSourceRange: { startFrame: 25, durationFrames: 35 } }],
       [cmd, { ...trusted, capture: { ...trusted.capture, revisionId: researchId(999999) } }],
       [cmd, { ...trusted, timing: { status: "cue_only" } }],
-      [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, crop: { x: 1200, y: 0, width: 640 } }], groups } }, trusted],
+      [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, crop: { x: 1280, y: 0, width: 640 } }], groups } }, trusted],
       [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, last: { ...word(1), ref: { ...word(1).ref, tokenId: "missing" } } }], groups } }, trusted],
     ] as [YouTubePresentationCommandV2, TrustedYouTubePresentationV2 | undefined][]) {
       const result = applyGesture(doc, command, evidence);

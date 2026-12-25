@@ -1,0 +1,169 @@
+/* TL#1929: the Recording list, S03 Recording Status r6.3 F1 to F5. */
+#next-side-panel[data-z75-panel] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+/* r6.3 draws this panel 340 px wide at both sizes. The other tabs are 300 at 1024. */
+#next-side-panel[data-df-variant="1024x768"][data-z75-panel] { flex-basis: 340px; width: 340px; }
+@media (max-width: 1151px) {
+  #next-frame[data-z75-open]:not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) { margin-right: 345px; }
+}
+#next-side-panel[data-z75-panel] > :not([data-z75-recording]) { flex: none; }
+.z75-recording {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  /* Nothing in here can move the script, so a change to the list never lays out the whole page again. */
+  contain: strict;
+  padding: 0;
+  color: #16181c;
+  font-family: Inter, sans-serif;
+}
+.z75-recording [hidden] { display: none !important; }
+.z75-recording button { box-sizing: border-box; font-family: inherit; cursor: pointer; }
+.z75-filters { display: flex; flex: none; flex-wrap: wrap; gap: 5px; }
+.z75-filter { position: relative; }
+.z75-filter > button {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid #c9cdd3;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #16181c;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.z75-filter > button:hover { background: #f1f2f4; }
+.z75-filter > button[data-z75-on] { border-color: #b8933f; background: #fbf3df; }
+/* Drawn, not typed: ▾ is missing from Inter, so its size would depend on the computer. */
+.z75-caret { width: 4.5px; height: 3px; margin: 3px 0.5px 0 1px; background: #6b727c; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.z75-filter > button:focus-visible, .z75-retry:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
+.z75-menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  box-sizing: border-box;
+  display: grid;
+  gap: 2px;
+  width: max-content;
+  min-width: 100%;
+  padding: 6px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 45%);
+}
+.z75-menu > button {
+  margin: 0;
+  min-height: 28px;
+  padding: 5px 12px 5px 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #e7e4dd;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  white-space: nowrap;
+}
+.z75-menu > button[aria-checked="true"]::before { content: "✓"; position: absolute; margin-left: -17px; }
+.z75-menu > button:hover { background: #232833; }
+.z75-menu > button:focus { outline: 2px solid #f4e1b9; outline-offset: -2px; }
+.z75-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  height: 12px;
+  margin-top: 12px;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+}
+.z75-bar[data-z75-on] { height: 28px; margin: 7px 0 1.7px; padding: 0 9px; border-radius: 6px; background: #16181c; color: #f2efe8; }
+.z75-count { font-weight: 600; }
+.z75-order { color: #4b525d; font-size: 11.5px; font-weight: 500; }
+.z75-clear {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #f4e1b9;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: underline 1px;
+  text-underline-offset: 3px;
+}
+.z75-clear:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+.z75-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.z75-intro { flex: none; margin: 13px 2px 0; color: #4b525d; font-size: 12px; line-height: 14px; }
+.z75-list { flex: 1 1 auto; min-height: 0; overflow: hidden auto; scrollbar-width: none; padding-bottom: 12px; }
+.z75-message { margin: 11.3px 2px 0; font-size: 12px; font-weight: 600; line-height: 1.4; }
+.z75-bar[hidden] ~ .z75-list > .z75-message { margin-top: 2px; }
+.z75-retry { height: 26px; margin: 8px 2px; padding: 0 8px; border: 1px solid #c9cdd3; border-radius: 6px; background: #ffffff; color: #16181c; font-size: 12px; font-weight: 600; }
+.z75-title {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  padding: 16px 10px 3.4px;
+  color: #4b525d;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 13.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.z75-title > span:last-child { letter-spacing: 0; }
+.z75-entry {
+  display: block;
+  margin: 0;
+  width: 100%;
+  padding: 6px 8px 7px;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #16181c;
+  text-align: left;
+}
+.z75-entry + .z75-entry { margin-top: 5.3px; }
+.z75-entry:hover { background: #e4e7eb; }
+.z75-entry[aria-current="true"] { border-color: #c49b50; background: #ffffff; }
+.z75-entry:focus-visible { outline: 2px solid #2b2f36; outline-offset: -4px; }
+.z75-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; line-height: 1.3; }
+.z75-kind { font-weight: 700; }
+.z75-kind::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5.5px; border-radius: 1px; background: var(--z75-mark); }
+.z75-picture { color: #3f4650; font-weight: 500; }
+.z75-entry[data-z75-kind="changed"] { --z75-mark: #c27f22; }
+.z75-entry[data-z75-kind="changed"] .z75-kind { color: #7a4f12; }
+.z75-entry[data-z75-kind="never_recorded"] { --z75-mark: #5b7aa6; }
+.z75-entry[data-z75-kind="never_recorded"] .z75-kind { color: #34506f; }
+.z75-entry[data-z75-kind="video_missing"] { --z75-mark: #b4483c; }
+.z75-entry[data-z75-kind="video_missing"] .z75-kind { color: #8c2f26; }
+.z75-entry[data-z75-kind="pickup"] { --z75-mark: #4b525d; }
+.z75-entry[data-z75-kind="pickup"] .z75-kind { color: #2b2f36; }
+.z75-quote { display: block; margin-top: 4px; font-size: 12.5px; line-height: 1.4; overflow-wrap: break-word; }
+.z75-quote > mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: #e8ddcd;
+  box-shadow: inset 0 -1.5px #c27f22;
+  box-decoration-break: clone;
+  color: inherit;
+}
+.z75-note { display: block; margin-top: 3px; overflow: hidden; color: #4c535e; font-size: 11.5px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+/* Over the words, and multiplied, so the row's own elements and stacking stay as they are. */
+.z75-words { position: absolute; inset: 0 auto auto 0; pointer-events: none; mix-blend-mode: multiply; }
+.z75-words > span { position: absolute; box-sizing: content-box; margin: 0 0 0 -2px; padding: 0 2px; border-radius: 3px; background: #ece0ca; }

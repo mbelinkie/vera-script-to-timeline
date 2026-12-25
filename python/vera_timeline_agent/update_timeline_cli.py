@@ -33,8 +33,10 @@ from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
 from .three_way_compare import _document_rows, compare_three_way_rows
 from .timeline_baseline import (
+    compose,
     finished_row_audio_treatment,
     load_baseline,
+    swapped_document,
 )
 from .timeline_mixed import (
     MixedLayoutError,
@@ -58,6 +60,7 @@ from .timeline_update_baseline import (
     discard_baseline,
     mark_started,
     publish,
+    rehearse_baseline,
     unfinished_update,
     write_baseline,
 )
@@ -214,8 +217,11 @@ def update_once(
             raise NeedsAction(
                 "an earlier update from this folder stopped partway and this "
                 f"timeline is not as it was before it; its report is in {stopped}. "
-                "Bring the project back to how it was before that update, or build "
-                "the timeline afresh"
+                "VERA saved the project just before that update changed anything. "
+                "If it has not been saved since, close it in Resolve without "
+                "saving, open it again and run the update again. If this message "
+                "comes back, build the timeline afresh. The archive timeline still "
+                "has your work, but VERA cannot update that copy"
             )
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
@@ -262,6 +268,58 @@ def update_once(
         comparison, plans = make_plan(
             current.manifest, current.view, current_document, row_edits
         )
+        # Rows that only swap a picture. Nothing moves, so what they leave is
+        # known exactly and the rules for a changed layout do not apply.
+        swaps = {
+            plan["rowId"]
+            for plan in plans
+            if plan["refusal"] is None
+            and plan["edits"]
+            and plan["group"] != planning.ROUTE_RETIME
+        }
+
+        def uids_after(edits: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+            """Which Resolve clip shows each event once these edits are made."""
+            uids = {
+                item["eventId"]: item["resolveItemId"]
+                for row in saved["rows"]
+                for item in row["items"]
+            }
+            renamed = [edit for edit in edits if "previousEventId" in edit]
+            for edit in renamed:
+                uids.pop(edit["previousEventId"], None)
+            for edit in renamed:
+                if "eventId" in edit:
+                    uids[edit["eventId"]] = edit["resolveItemId"]
+            return uids
+
+        def unrecordable(
+            manifest: Mapping[str, Any],
+            view: Mapping[str, Any],
+            edits: Sequence[Mapping[str, Any]],
+            *,
+            whole: bool,
+        ) -> str | None:
+            """Why the timeline these edits leave could not be recorded, or None.
+
+            It has to be known here, not after Resolve has been edited.
+            """
+            placed = {
+                edit["eventId"]: f"new clip {edit['eventId']}"
+                for edit in edits
+                if edit["route"] == ROUTE_PLACE
+            }
+            try:
+                rehearse_baseline(
+                    baseline, manifest, view, uids_after(edits) | placed, whole=whole
+                )
+            except Exception as error:
+                return (
+                    "VERA could not record the timeline this change would leave, "
+                    f"so it is not made ({error})."
+                )
+            return None
+
         old_order = _document_rows(baseline_document)
         new_order = _document_rows(current_document)
         together_reason = (
@@ -283,19 +341,36 @@ def update_once(
                 for plan in plans
                 if plan["own"] and plan.get("selection", {}).get("kind") != "follows"
             }
-            document = mixed_document(baseline_document, current_document, chosen)
+            swapped = bool(chosen) and chosen <= swaps
+            document = (
+                swapped_document(baseline_document, current_document, sorted(chosen))
+                if swapped
+                else mixed_document(baseline_document, current_document, chosen)
+            )
             changes = row_edits.only(chosen)
             try:
-                manifest, view = project_mixed(
-                    baseline.manifest,
-                    baseline.view,
-                    current.manifest,
-                    current.view,
-                    chosen,
-                    old_order,
-                    current_order=new_order,
-                    blocks=[block["id"] for block in document["activeDraft"]["blocks"]],
-                    fixed_music=fixed_music(baseline_document, current_document),
+                manifest, view = (
+                    compose(
+                        baseline.manifest,
+                        baseline.view,
+                        current.manifest,
+                        current.view,
+                        sorted(chosen),
+                    )
+                    if swapped
+                    else project_mixed(
+                        baseline.manifest,
+                        baseline.view,
+                        current.manifest,
+                        current.view,
+                        chosen,
+                        old_order,
+                        current_order=new_order,
+                        blocks=[
+                            block["id"] for block in document["activeDraft"]["blocks"]
+                        ],
+                        fixed_music=fixed_music(baseline_document, current_document),
+                    )
                 )
                 # Only a timeline that is exactly the current build's may be
                 # recorded as the whole script; a row that was not chosen can
@@ -313,8 +388,10 @@ def update_once(
                     # Every row is at the script, so its headings and notes
                     # can be brought there with them.
                     full = True
-            except MixedLayoutError as error:
-                if not chosen >= changing or any(map(changes.kind, chosen)):
+            except ValueError as error:
+                if not swapped and not isinstance(error, MixedLayoutError):
+                    raise
+                if swapped or not chosen >= changing or any(map(changes.kind, chosen)):
                     return planning.Evaluation([], [str(error)], chosen)
                 full = True
             if full:
@@ -326,6 +403,7 @@ def update_once(
             structural = any(p["group"] == planning.ROUTE_RETIME for p in chosen_plans)
             extra: dict[str, Any] = {
                 "full": full,
+                "swapped": swapped,
                 "manifest": manifest,
                 "view": view,
                 "comparison": chosen_comparison,
@@ -412,10 +490,34 @@ def update_once(
                 f"{by_id[row]['label']} has nothing to update"
                 for row in sorted(chosen - done, key=list(by_id).index)
             ]
+            if not blockers:
+                problem = unrecordable(
+                    manifest,
+                    view,
+                    [edit for plan in chosen_plans for edit in plan["edits"]],
+                    whole=full,
+                )
+                blockers += [problem] if problem else []
             result = planning.Evaluation(chosen_plans, blockers, chosen)
             result.extra = extra
             return result
 
+        for plan in plans:  # Its reason is shown as the row's own refusal.
+            if plan["rowId"] in swaps:
+                alone = evaluate(frozenset([plan["rowId"]]))
+                left = alone.extra
+                problem = (
+                    unrecordable(
+                        left["manifest"],
+                        left["view"],
+                        plan["edits"],
+                        whole=left["full"],
+                    )
+                    if left
+                    else alone.blockers[0]
+                )
+                if problem:
+                    plan["refusal"], plan["edits"] = problem, []
         if can_retime and any(p["group"] == planning.ROUTE_RETIME for p in plans):
             planning.analyze_selection(
                 plans,
@@ -592,17 +694,7 @@ def update_once(
                 "before working on or running the update again"
             ) from error
 
-        uid_by_event = {
-            item["eventId"]: item["resolveItemId"]
-            for row in saved["rows"]
-            for item in row["items"]
-        }
-        renamed = [edit for edit in edits if "previousEventId" in edit]
-        for edit in renamed:
-            uid_by_event.pop(edit["previousEventId"], None)
-        for edit in renamed:
-            if "eventId" in edit:
-                uid_by_event[edit["eventId"]] = edit["resolveItemId"]
+        uid_by_event = uids_after(edits)
         changed_events = {
             edit["eventId"]
             for edit in edits
@@ -610,6 +702,7 @@ def update_once(
         }
 
         def record_baseline() -> None:
+            """Keep the updated timeline as the next baseline."""
             nonlocal baseline_saved
             try:
                 write_baseline(
@@ -619,6 +712,7 @@ def update_once(
                     shape["manifest"],
                     shape["view"],
                     updated_rows=None if shape["full"] else selected,
+                    swapped=shape["swapped"],
                     uid_by_event=uid_by_event,
                     changed_events=changed_events,
                     items=native.live_items(timeline),

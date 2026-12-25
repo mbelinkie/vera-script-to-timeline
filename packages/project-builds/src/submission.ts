@@ -34,6 +34,14 @@ export class BuildServiceError extends Error {
  */
 export type SavedHeadBuildGuard = (db: SqlClient, projectId: string, liveSequence?: number) => Promise<void>;
 
+/**
+ * Host-installed. Called only for a Preview that passed its permission and repeat
+ * checks and then met live edits this host has not saved. Saves them if this
+ * Preview would then be made; otherwise saves nothing and says why it would not.
+ */
+export type SaveForPreview = (projectId: string, intent: BuildIntent & { buildClass: "preview" }) =>
+  Promise<"saved" | "saved_head_pending" | "saved_head_unstorable" | "stale_snapshot">;
+
 export interface AcceptedSourceAuthority {
   /** Trusted backend adapter. Must read *accepted*, versioned records using this exact SQL transaction.
    * A user-supplied list, #158 observation or general Research access is NOT an implementation. */
@@ -295,6 +303,7 @@ export class ProjectBuildSubmissionService {
     private readonly savedHead: SavedHeadBuildGuard,
     private readonly sources?: AcceptedSourceAuthority,
     private readonly clock: BuildClock = () => new Date(),
+    private readonly saveForPreview?: SaveForPreview,
   ) {}
 
   /** Read the one script this build may freeze, inside the submitting transaction. */
@@ -336,7 +345,7 @@ export class ProjectBuildSubmissionService {
     const intent = parseBuildIntent(raw);
     const requestDigest = buildIntentFingerprint(intent);
     const action = intent.buildClass === "preview" ? "preview_build" : "release_build";
-    const outcome = await retrySerializable(async () =>
+    const attempt = () => retrySerializable(async () =>
       await this.authorization.withAuthorizedMutation(projectId, principal, action, async (db, actorId) => {
         // An explicit key is exclusive across accepted jobs and preflight refusals.
         // Lock *before* checking either table; retry the whole SERIALIZABLE
@@ -443,6 +452,13 @@ export class ProjectBuildSubmissionService {
         await appendEvent(db, projectId, jobId, status, 0, now, reasonCode);
         return { jobId, targetId, status, reasonCode, duplicateDelivery: false, snapshotDigest };
       }));
+    const outcome = await attempt().catch(async (error: unknown) => {
+      if (!this.saveForPreview || intent.buildClass !== "preview" ||
+          !(error instanceof BuildServiceError) || error.code !== "saved_head_pending") throw error;
+      const result = await this.saveForPreview(projectId, intent);
+      if (result !== "saved") throw new BuildServiceError(result, 409);
+      return await attempt();
+    });
     if ("refused" in outcome) throw new BuildServiceError("settings_unavailable", 409);
     return outcome;
   }

@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 from itertools import groupby
 from typing import Any
 
-from .review_target_rules import RESOLVE_FIRST, _runs, _stable_order
+from .row_order import RESOLVE_FIRST, _runs, _stable_order
 from .three_way_compare import _document_rows
 from .timeline_mixed import MixedLayoutError, row_extents
 
