@@ -60,6 +60,7 @@ it("observes only the newest project's current lease and authoritative result, w
     await expect(status.latestDisplay(otherProject, viewer)).rejects.toMatchObject({ status: 403 });
     const old = await submit(projectId, created);
     clock += 1;
+    const submittedAt = clock;
     const job = await submit(projectId, created);
     clock += 1;
     const foreign = await submit(otherProject, other);
@@ -67,7 +68,7 @@ it("observes only the newest project's current lease and authoritative result, w
     const initial = await status.latestDisplay(projectId, viewer);
     expect(initial).toEqual({ projectId, jobId: job.jobId, targetId: null,
       revision: created.documentRevision, documentDigest: created.documentDigest,
-      mode: "free", status: "queued", stageKey: null, leaseEpoch: 0 });
+      mode: "free", status: "queued", stageKey: null, leaseEpoch: 0, buildElapsedMs: null });
 
     const offer = await pairing.createOffer(projectId, owner,
       { agentLabel: "fixture", protocolVersion: AGENT_PROTOCOL_VERSION });
@@ -78,7 +79,7 @@ it("observes only the newest project's current lease and authoritative result, w
     await status.appendProgress(agent, old.jobId, { leaseEpoch: 1, status: "running",
       stageKey: "resolving_media", receiptDigest: null, reasonCode: null });
     await status.claim(agent, job.jobId);
-    expect(await status.latestDisplay(projectId, viewer)).toMatchObject({ status: "leased", stageKey: null, leaseEpoch: 1 });
+    expect(await status.latestDisplay(projectId, viewer)).toMatchObject({ status: "leased", stageKey: null, leaseEpoch: 1, buildElapsedMs: null });
     const receipt = sha256("package");
     await status.appendProgress(agent, job.jobId, { leaseEpoch: 1, status: "running",
       stageKey: "verifying_import_package", receiptDigest: receipt, reasonCode: null });
@@ -86,13 +87,43 @@ it("observes only the newest project's current lease and authoritative result, w
     await appendEvent(db, projectId, job.jobId, "running", 0, now().toISOString(), null,
       connected.agentId, "compiling", null);
     expect(await status.latestDisplay(projectId, viewer)).toMatchObject({
-      jobId: job.jobId, status: "running", stageKey: "verifying_import_package", targetId: null,
+      jobId: job.jobId, status: "running", stageKey: "verifying_import_package", targetId: null, buildElapsedMs: null,
     });
+    // Even a matching persisted proof does not expose duration until dispatch is ready.
+    await appendEvent(db, projectId, job.jobId, "verified_package", 1, now().toISOString(), null,
+      connected.agentId, "verifying_import_package", receipt, "verified_package");
+    expect((await status.latestDisplay(projectId, viewer))?.buildElapsedMs).toBeNull();
     // A real independent proof, not a progress claim, promotes Free to ready.
+    clock = submittedAt + 8_123;
     await status.inspectEvidence(agent, job.jobId, 1, "verifying_import_package", receipt);
+    clock += 1000;
+    // Synthetic later events must not replace the selected terminal proof.
+    await appendEvent(db, projectId, job.jobId, "verified_package", 0, now().toISOString(), null,
+      connected.agentId, "verifying_import_package", receipt, "verified_package");
+    await appendEvent(db, projectId, old.jobId, "verified_package", 1, now().toISOString(), null,
+      connected.agentId, "verifying_import_package", receipt, "verified_package");
+    await appendEvent(db, otherProject, foreign.jobId, "verified_package", 1, now().toISOString(), null,
+      null, "verifying_import_package", receipt, "verified_package");
+    await appendEvent(db, projectId, job.jobId, "verified_package", 1, now().toISOString(), null,
+      connected.agentId, "verifying_import_package", receipt, "untrusted_report");
+    await appendEvent(db, projectId, job.jobId, "running", 1, now().toISOString(), null,
+      connected.agentId, "verifying_import_package", receipt, "verified_package");
+    await appendEvent(db, projectId, job.jobId, "verified_native", 1, now().toISOString(), null,
+      connected.agentId, "verifying_timeline", receipt, "native_readback");
     expect(await status.latestDisplay(projectId, viewer)).toMatchObject({
-      jobId: job.jobId, status: "verified_package", targetId: job.targetId, stageKey: null,
+      jobId: job.jobId, status: "verified_package", targetId: job.targetId, stageKey: null, buildElapsedMs: 8_123,
     });
+
+    clock += 1000;
+    expect((await status.latestDisplay(projectId, viewer))?.buildElapsedMs).toBe(8_123);
+    // Exercise missing and reversed timestamps using only the disposable database.
+    await db.query("UPDATE stt_build_dispatches SET lease_epoch=2 WHERE project_id=$1 AND job_id=$2",
+      [projectId, job.jobId]);
+    expect((await status.latestDisplay(projectId, viewer))?.buildElapsedMs).toBeNull();
+    await appendEvent(db, projectId, job.jobId, "verified_package", 2,
+      new Date(submittedAt - 1).toISOString(), null, connected.agentId,
+      "verifying_import_package", receipt, "verified_package");
+    expect((await status.latestDisplay(projectId, viewer))?.buildElapsedMs).toBeNull();
 
     clock += 1;
     const expiring = await submit(projectId, created);
@@ -109,7 +140,7 @@ it("observes only the newest project's current lease and authoritative result, w
     clock += 60_000;
     for (let i = 0; i < 2; i++) {
       expect(await status.latestDisplay(projectId, viewer)).toMatchObject({
-        jobId: expiring.jobId, status: "waiting_reconcile", stageKey: null, targetId: null, leaseEpoch: 1,
+        jobId: expiring.jobId, status: "waiting_reconcile", stageKey: null, targetId: null, leaseEpoch: 1, buildElapsedMs: null,
       });
     }
     expect(await snapshot()).toEqual(before);
@@ -119,22 +150,25 @@ it("observes only the newest project's current lease and authoritative result, w
     await expect(status.latestDisplay("invalid", owner)).rejects.toMatchObject({ status: 400 });
 
     clock += 1;
+    const studioSubmitted = clock;
     const studio = await submit(projectId, created, "studio");
     await status.claim(agent, studio.jobId);
     await status.appendProgress(agent, studio.jobId, { leaseEpoch: 1, status: "running",
       stageKey: "verifying_import_package", receiptDigest: receipt, reasonCode: null });
+    clock += 2_000;
     await status.inspectEvidence(agent, studio.jobId, 1, "verifying_import_package", receipt);
     expect(await status.latestDisplay(projectId, owner)).toMatchObject({
       jobId: studio.jobId, mode: "studio", status: "running", targetId: null,
-      stageKey: "verifying_import_package",
+      stageKey: "verifying_import_package", buildElapsedMs: null,
     });
     const nativeReceipt = sha256("native");
     await status.appendProgress(agent, studio.jobId, { leaseEpoch: 1, status: "running",
       stageKey: "verifying_timeline", receiptDigest: nativeReceipt, reasonCode: null });
+    clock = studioSubmitted + 12_345;
     await status.inspectEvidence(agent, studio.jobId, 1, "verifying_timeline", nativeReceipt);
     expect(await status.latestDisplay(projectId, owner)).toMatchObject({
       jobId: studio.jobId, mode: "studio", status: "verified_native", targetId: studio.targetId,
-      stageKey: null,
+      stageKey: null, buildElapsedMs: 12_345,
     });
 
     // Equal submission timestamps must not make the latest job nondeterministic.

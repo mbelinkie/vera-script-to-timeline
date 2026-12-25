@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createProjectBuildHttpHandler } from "../src/http-builds.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "../src/submission.js";
 import type { ProjectResolveInventoryService } from "../src/resolve-inventory.js";
-import { type ProjectBuildStatusService } from "../src/status.js";
+import { type LatestBuildDisplay, type ProjectBuildStatusService } from "../src/status.js";
 
 const projectId = randomUUID();
 const jobId = randomUUID();
@@ -24,7 +24,7 @@ function harness() {
   });
   const submit = vi.fn(async () => ({ jobId, status: "queued" }));
   const get = vi.fn(async () => ({ jobId, status: "queued" }));
-  const latestDisplay = vi.fn(async () => null);
+  const latestDisplay = vi.fn(async (): Promise<LatestBuildDisplay | null> => null);
   const latestMusicWarnings = vi.fn(async () => null);
   const publishMusicWarnings = vi.fn(async () => undefined);
   const cancel = vi.fn(async () => "cancelled");
@@ -93,12 +93,17 @@ describe("#382 private build transport boundary", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({ build: null });
     expect(h.latestDisplay).toHaveBeenCalledWith(projectId, principal);
+    const ready: LatestBuildDisplay = { projectId, jobId, targetId: randomUUID(), revision: 1,
+      documentDigest: "sha256:" + "a".repeat(64), mode: "free", status: "verified_package",
+      stageKey: null, leaseEpoch: 1, buildElapsedMs: 8_123 };
+    h.latestDisplay.mockResolvedValueOnce(ready);
+    expect(await (await h.send(route)).json()).toEqual({ build: ready });
     h.latestDisplay.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
     expect((await h.send(route)).status).toBe(403);
     expect((await h.send(route + "?jobId=" + jobId)).status).toBe(400);
     expect((await h.send(route, "POST", userToken, {})).status).toBe(404);
     expect((await h.send(route, "DELETE")).status).toBe(404);
-    expect(h.latestDisplay).toHaveBeenCalledTimes(2);
+    expect(h.latestDisplay).toHaveBeenCalledTimes(3);
     expect(h.get).not.toHaveBeenCalled();
     expect(h.submit).not.toHaveBeenCalled();
     expect(h.cancel).not.toHaveBeenCalled();

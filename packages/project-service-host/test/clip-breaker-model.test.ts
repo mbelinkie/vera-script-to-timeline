@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2, OverlayEventV2, NarratedVisualPayloadV2 } from "@vera/contracts/v2";
-import { advanceOffer, makeWall, matchingBuild, stageDisplay, scoreHit, scoreMiss, readBest, saveBest } from "../browser/clip-breaker-model.js";
+import { formatBuildElapsed, advanceOffer, makeWall, matchingBuild, stageDisplay, scoreHit, scoreMiss, readBest, saveBest } from "../browser/clip-breaker-model.js";
 import { scriptSegments } from "../browser/clip-breaker-segments.js";
 
 const head = { projectId: "project-a", revision: 4, digest: "sha256:" + "a".repeat(64) };
@@ -24,6 +24,15 @@ describe("Clip Breaker opt-in", () => {
 });
 
 describe("snapshot and stage display", () => {
+  it("formats only authoritative nonnegative integer elapsed milliseconds", () => {
+    expect(formatBuildElapsed(134_000)).toBe("2 min 14 s");
+    expect(formatBuildElapsed(60_000)).toBe("1 min 0 s");
+    expect(formatBuildElapsed(999)).toBe("less than 1 s");
+    expect(formatBuildElapsed(0)).toBe("0 s");
+    for (const value of [undefined, null, -1, NaN, Infinity, "134000", 2.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(formatBuildElapsed(value)).toBeNull();
+    }
+  });
   it("requires exact project and saved head, and resets the observed delay on interruption", () => {
     expect(matchingBuild(job, head)).toBe(true);
     for (const build of [

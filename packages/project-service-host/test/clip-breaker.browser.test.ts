@@ -12,11 +12,12 @@ it("Chromium: real authoring app observes the exact saved build, opens only on c
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, reducedMotion: "reduce" });
     await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
       url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await context.addInitScript(() => localStorage.setItem("vera.clipBreaker.best", "2480"));
     const page = await context.newPage();
     const saved = await (await h.request(`/authoring/projects/${h.projectId}/document`)).json() as { revision: number; digest: string };
     const build = { projectId: h.projectId, jobId: "synthetic-job", targetId: null as string | null,
       revision: saved.revision, documentDigest: saved.digest, mode: "studio", status: "running",
-      stageKey: "compiling", leaseEpoch: 1 };
+      stageKey: "compiling", leaseEpoch: 1, buildElapsedMs: null as number | null };
     let responseStatus = 200, reads = 0;
     const methods: string[] = [];
     const errors: string[] = [];
@@ -57,15 +58,38 @@ it("Chromium: real authoring app observes the exact saved build, opens only on c
     await dialog.waitFor({ state: "visible" });
     build.stageKey = "uploading";
     await expect.poll(() => progress.getAttribute("aria-valuenow")).toBeNull();
-    build.status = "verified_native"; build.targetId = "synthetic-target";
+    const step = dialog.getByRole("button", { name: "Step ball" });
+    for (let i = 0; i < 16 && await dialog.locator(".cb-gone").count() === 0; i++) await step.click();
+    expect(await dialog.locator(".cb-gone").count()).toBeGreaterThan(0);
+    const score = await dialog.locator("[data-cb-score]").innerText();
+    expect(Number(score.replace(/[^0-9]/g, ""))).toBeGreaterThan(0);
+    build.status = "verified_native"; build.targetId = "synthetic-target"; build.buildElapsedMs = 134_000;
     await dialog.getByRole("heading", { name: "Timeline ready" }).waitFor({ state: "visible" });
     expect(await progress.getAttribute("aria-valuenow")).toBe("100");
+    expect(await dialog.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s after submission.");
+    expect(await dialog.locator("[data-cb-final-score]").innerText()).toBe(score);
+    const best = await dialog.locator("[data-cb-final-best]").innerText();
+    expect(best).toBe(await dialog.locator("[data-cb-best]").innerText());
+    expect(Number(best.replace(/[^0-9]/g, ""))).toBe(2480);
+    expect(await dialog.locator("[data-cb-final-best]").getAttribute("data-cb-new")).toBeNull();
+    expect(await dialog.locator("[data-cb-final-level]").innerText()).toBe("Level 1");
     expect(await page.locator("#music-warning-status").isVisible()).toBe(true);
     // Click performs another exact GET and displays the verified identity, not a native URL.
     await dialog.getByRole("button", { name: "Open timeline" }).click();
     await dialog.waitFor({ state: "hidden" });
     expect(await page.locator(".cb-result").innerText()).toContain("synthetic-target");
     expect(await offer.isVisible()).toBe(false);
+    build.leaseEpoch++; build.status = "running"; build.targetId = null; build.stageKey = "compiling";
+    build.mode = "free"; build.buildElapsedMs = null;
+    await offer.waitFor({ state: "visible", timeout: 15_000 });
+    await offer.click();
+    await dialog.waitFor({ state: "visible" });
+    build.status = "verified_package"; build.targetId = "synthetic-free-target";
+    await dialog.getByRole("button", { name: "View verified package" }).waitFor({ state: "visible" });
+    expect(await dialog.locator("[data-cb-ready-copy]").innerText()).toBe("The import package has been independently verified.");
+    await dialog.getByRole("button", { name: "View verified package" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    expect(await page.locator(".cb-result").innerText()).toContain("synthetic-free-target");
     build.leaseEpoch++; build.status = "running"; build.targetId = null; build.stageKey = "compiling";
     await offer.waitFor({ state: "visible", timeout: 15_000 });
     await offer.click();
@@ -201,6 +225,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
               });
               expect(geometry).toEqual({ width: 456, padding: "28px", gap: "14px",
                 fits: true, sectionsFit: true, sectionsSeparate: true, statsFit: true, actionsFit: true });
+              expect(await card.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s after submission.");
               expect(await card.locator("[data-cb-final-score]").innerText()).toBe("0");
               expect(await card.locator("[data-cb-final-best]").innerText()).toBe("0");
               expect(await card.locator("[data-cb-final-level]").innerText()).toBe("Level 1");
