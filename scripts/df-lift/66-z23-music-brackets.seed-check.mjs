@@ -7,7 +7,7 @@ import { enrolledContext, recordNextRequests, withSeed } from "./measure-seed.mj
 // The saved bed's rows, independently of the renderer: the seed report's row
 // identities and the saved cue's own pins (the seed moves timelineOut to s18's end).
 export function oracle(saved, report, audioVisualOnly = false) {
-  const cues = (saved.document.rowAudioSpans ?? []).filter(span => (span.role ?? "music") === "music");
+  const cues = (saved.document.rowAudioSpans ?? []).filter(span => ["music", "effects", "ambience", "dialogue"].includes(span.role ?? "music"));
   assert.equal(cues.length, audioVisualOnly ? 2 : 1, "exact saved music bed count");
   const specs = [{ key: "M1", title: "Harbor Tide Bed", rows: ["s16", "s17", "s18"] }];
   if (audioVisualOnly) specs.push({ key: "Z23-visual-only", title: "Pier Morning Strings", rows: ["s02", "k1", "s03"] });

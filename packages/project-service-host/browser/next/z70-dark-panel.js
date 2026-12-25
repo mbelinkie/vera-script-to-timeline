@@ -90,7 +90,7 @@ export function createSidePanel(document, viewport, title) {
 export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
   const editable = ctx.edits?.writable && !ctx.isolated;
   const selected = editable ? ctx.edits.audioCueId : null;
-  // The ordinary Music face is a real button; the diagnostic query preview
+  // The ordinary audio cue face is a real button; the diagnostic query preview
   // remains read-only. The selection survives script region redraws.
   if (editable) {
     const faces = ctx.frame.querySelectorAll("[data-bed-face]");

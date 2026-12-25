@@ -114,7 +114,7 @@ const runtimeDocument = {
   createTextNode(value) { return { text: value }; },
 };
 
-test("saved music model excludes nonmusic and binds real titles literally without mutating data", () => {
+test("saved audio model excludes unknown roles and binds real titles literally without mutating data", () => {
   const doc = { rowAudioSpans: [
     { id: "fx", role: "sound_effect", source: { researchSelection: { title: "FX" } } },
     { id: "music-a", source: { researchSelection: { title: "Saved <literal> & title" } } },
@@ -357,4 +357,10 @@ test("Z70 side base remains pending and cannot substitute the Library column for
   assert.match(region.note, /#1124 owns placement and must verify and lock this region/);
   assert.deepEqual(region.viewports, viewports);
   assert.equal(stateHook.plan(region), null);
+});
+
+test("all saved roles share one selectable panel and unknown or duplicate IDs fail closed", () => {
+  const spans = ["music", "effects", "ambience", "dialogue"].map(role => ({ id: role, role, source: { researchSelection: { title: role } } }));
+  assert.deepEqual(savedMusicPanels({ rowAudioSpans: spans }).map(cue => cue.id), spans.map(cue => cue.id));
+  assert.deepEqual(savedMusicPanels({ rowAudioSpans: [...spans, { ...spans[0], role: "effects" }] }).map(cue => cue.id), ["effects", "ambience", "dialogue"]);
 });

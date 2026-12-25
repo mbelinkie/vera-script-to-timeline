@@ -1,4 +1,4 @@
-import { rowLabel } from "./z23-music-model.js";
+import { isSavedAudioRole, rowLabel } from "./z23-music-model.js";
 
 const frame = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const ms = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -34,7 +34,7 @@ export function savedMusicBody(document, cueId) {
   const matches = spans.filter(span => span?.id === cueId);
   if (matches.length !== 1) return null;
   const cue = matches[0];
-  if ((cue.role ?? "music") !== "music") return null;
+  if (!isSavedAudioRole(cue.role)) return null;
   const timing = cue.timing ?? {}, settings = cue.settings ?? {};
   const selection = cue.source?.researchSelection;
   const startMs = ms(selection?.startMs), endMs = ms(selection?.endMs);

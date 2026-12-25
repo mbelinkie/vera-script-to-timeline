@@ -4704,29 +4704,34 @@ describe("browser authoring over the local project service", () => {
           expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
         }
         const saved = await read();
-        const musicId = saved.document.rowAudioSpans?.at(-1)?.id;
-        expect(musicId).toBeTruthy();
-        const face = page.locator('[data-bed-face="' + musicId + '"]');
-        await face.click();
-        const panel = page.locator("[data-z70-audio-editable]");
-        await panel.waitFor();
-        await expect.poll(() => face.getAttribute("aria-expanded")).toBe("true");
-        // Hit testing must stop on the real panel, including its footer,
-        // rather than on the overlapping status bar below it.
-        expect(await panel.evaluate(el => {
-          const footer = el.querySelector('[data-f="tfoot"]')!;
-          const rect = footer.getBoundingClientRect();
-          return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 2));
-        })).toBe(true);
-        await panel.locator('[data-f="lvl-low"]').click();
-        await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.level).toBe("low");
-        await expect.poll(() => panel.locator('[data-f="lvl-low"]').getAttribute("aria-checked")).toBe("true");
-        await panel.locator('[data-f="lvl-full"]').click();
-        await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.level).toBeUndefined();
-        await page.locator("[data-undo]").click();
-        await expect.poll(async () => (await read()).document.rowAudioSpans?.at(-1)?.settings.level).toBe("low");
-        await page.locator("[data-undo]").click();
-        await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(saved.document.rowAudioSpans);
+        for (const cue of saved.document.rowAudioSpans ?? []) {
+          const face = page.locator('[data-bed-face="' + cue.id + '"]');
+          await face.click();
+          const panel = page.locator('[data-z70-audio-editable][data-z70-dark-panel="' + cue.id + '"]');
+          await panel.waitFor();
+          await expect.poll(() => face.getAttribute("aria-expanded")).toBe("true");
+          // The footer intercepts hit testing above the status bar.
+          expect(await panel.evaluate(el => {
+            const footer = el.querySelector('[data-f="tfoot"]')!;
+            const rect = footer.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 2));
+          })).toBe(true);
+          const beforeLevel = (await read()).document.rowAudioSpans;
+          const expectedLow = structuredClone(beforeLevel);
+          const changed = expectedLow?.find(item => item.id === cue.id);
+          if (!changed) throw new Error("Missing saved cue");
+          changed.settings.level = "low";
+          await panel.locator('[data-f="lvl-low"]').click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(expectedLow);
+          await expect.poll(() => panel.locator('[data-f="lvl-low"]').getAttribute("aria-checked")).toBe("true");
+          await panel.locator('[data-f="lvl-full"]').click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(beforeLevel);
+          await page.locator("[data-undo]").click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(expectedLow);
+          await page.locator("[data-undo]").click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(beforeLevel);
+          await panel.locator('[data-f="fclose"]').click();
+        }
         const edited = await read();
         await page.reload();
         await page.locator('#next-frame[data-state="ready"]').waitFor();
