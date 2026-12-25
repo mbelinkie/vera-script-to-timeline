@@ -145,6 +145,10 @@ test("Z10 r3 templates bind saved text, four roles and explicit synthetic states
       const links = root.querySelectorAll("a");
       assert.equal(links.length, 3);
       assert.equal(find(root, "data-vera-home").attrs["aria-label"], "VERA home");
+      const logo = find(root, "data-vera-home").children[0];
+      assert.equal(logo.tag, "svg");
+      assert.deepEqual(logo.children.map(side => [side.attrs.fill, side.attrs.d]),
+        [["#c49b50", "M4 8H15L27 40H16Z"], ["#76a5dc", "M33 8H44L32 40H29.5L25.25 28.67Z"]]);
       const research = links.find(node => node.attrs["data-mode"] === "research");
       const authoring = links.find(node => node.attrs["data-mode"] === "authoring");
       assert.equal(textOf(research), "Research");
