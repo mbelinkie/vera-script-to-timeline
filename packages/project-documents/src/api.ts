@@ -214,9 +214,11 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (request.method !== "GET") return response(404, { error: "not_found" });
         queryFields(url, []);
         const decision = await deps.authorization.authorizeRequest(requireUuid(access[1]), principal, "view_document");
-        return response(200, { actorId: principal.principalId, role: decision.role,
+        // What this person may do now: in an archived project everybody only looks (Research #286).
+        return response(200, { actorId: principal.principalId, role: decision.archived ? "viewer" : decision.role,
           membershipVersion: decision.membershipVersion,
-          ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }) });
+          ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }),
+          ...(decision.archived && { archived: true }) });
       }
       const lockPath = PROJECT_SCRIPT_LOCK_PATH.exec(path);
       if (lockPath) {

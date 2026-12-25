@@ -26,6 +26,14 @@ const PRODUCER: readonly string[] = [
   "apply_regeneration_plan", "capture_use_release", "capture_pin",
 ];
 
+/** What an archived project still allows, whatever the role (Research #286). */
+const ARCHIVED: readonly string[] = [
+  "view_document", "view_history", "view_comments", "view_build_results", "capture_read",
+];
+export function allowedWhileArchived(action: unknown): boolean {
+  return typeof action === "string" && ARCHIVED.includes(action);
+}
+
 // "edit_document" changes the script, so a locked script refuses it to everyone
 // who may not "lock_script" (service.ts). "work_beside_script" is what an editing
 // role does without changing it: holding a write session, resolving a comment.

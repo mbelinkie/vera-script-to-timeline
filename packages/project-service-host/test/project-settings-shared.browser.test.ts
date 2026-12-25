@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hasPostgres } from "./disposable-postgres.js";
 import { sharedNextHost, type SharedNextHost } from "./shared-next-host.js";
@@ -87,5 +88,79 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
     await expect.poll(() => name.evaluate((el: HTMLInputElement) => el.readOnly)).toBe(true);
     await page.context().close();
     expect(h.errors).toEqual([]);
+  }, 60_000);
+
+  // Archived (Research #286): a Producer's page behaves like a Viewer's, and comes back by itself.
+  it("opens an archived project read-only for its owner, and an open page follows", async () => {
+    const page = await h.open("owner");
+    await page.locator("[data-gear]").click();
+    await page.locator('[data-set-nav="general"]').click();
+    const field = (on: typeof page) => on.locator('[data-set-body] [data-sub="name"] input');
+    await expect.poll(() => field(page).isEnabled()).toBe(true);
+    const set = async (state: string) => {
+      await h.admin.query("BEGIN");
+      await h.admin.query("UPDATE public.projects SET state=$2,version=version+1 WHERE id=$1", [h.projectId, state]);
+      await h.admin.query("UPDATE public.project_members SET role=role WHERE project_id=$1", [h.projectId]);
+      await h.admin.query("COMMIT");
+    };
+    await set("archived");
+    try {
+      await expect.poll(() => field(page).isEnabled(), { timeout: 20_000 }).toBe(false);
+      const fresh = await h.open("owner");
+      await fresh.locator("[data-gear]").click();
+      await fresh.locator('[data-set-nav="general"]').click();
+      await expect.poll(() => field(fresh).inputValue()).not.toBe("");
+      expect(await field(fresh).isEnabled()).toBe(false);
+      expect(await fresh.getByText("Archive project…").count()).toBe(0);
+      await fresh.context().close();
+    } finally { await set("active"); }
+    await expect.poll(() => field(page).isEnabled(), { timeout: 20_000 }).toBe(true);
+    await page.context().close();
+    expect(h.errors).toEqual([]);
+  }, 90_000);
+
+  it("lets everyone read the comments of an archived project, and nobody write one", async () => {
+    const row = (await h.documents.getDocument(h.projectId, h.as("owner"))).document.activeDraft.blocks[0]!;
+    const { commentRevision } = await h.comments.getComments(h.projectId, h.as("owner"));
+    const threadId = randomUUID();
+    await h.comments.applyOperation(h.projectId, h.as("owner"), { expectedCommentRevision: commentRevision, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId, messageId: randomUUID(), body: "Kept for reading", mentionActorIds: [],
+        anchor: { kind: "block", blockId: row.id } } });
+    const set = (state: string) => h.admin.query("UPDATE public.projects SET state=$2,version=version+1 WHERE id=$1", [h.projectId, state]);
+    const read = async (who: "owner" | "viewer") => {
+      const page = await h.open(who);
+      await page.locator("[data-cmt-view-btn]").click();
+      await page.locator(`[data-cmt-item="${threadId}"]`).click();
+      const discussion = page.locator("[data-z58-discussion]");
+      expect(await discussion.innerText()).toContain("Kept for reading");
+      return { page, discussion };
+    };
+    // Active: the author may reply to it and change it.
+    const before = await read("owner");
+    expect(await before.discussion.locator("[data-cmt-composer]").count()).toBe(1);
+    expect(await before.discussion.locator("[data-cmt-editbtn]").count()).toBe(1);
+    await before.page.context().close();
+    await set("archived");
+    try {
+      for (const who of ["owner", "viewer"] as const) {
+        const { page, discussion } = await read(who);
+        expect(await discussion.innerText(), who).toContain("This project is archived, so nobody can comment.");
+        expect(await discussion.locator("textarea, [data-cmt-post], [data-cmt-resolve], [data-cmt-editbtn], [data-cmt-delbtn]").count(), who).toBe(0);
+        await page.context().close();
+      }
+    } finally { await set("active"); }
+    expect(h.errors).toEqual([]);
+  }, 90_000);
+
+  it("says that an archived project without a script is archived", async () => {
+    const id = randomUUID();
+    await h.admin.query("INSERT INTO public.projects(id,name,state) VALUES($1,'Never opened','archived')", [id]);
+    await h.admin.query("INSERT INTO public.project_members VALUES($1,$2,'owner',1)", [id, h.ids.owner]);
+    await expect(h.open("owner", "", id)).rejects.toThrow();
+    const { readProjectSession } = await import("../browser/next/read-project.js");
+    const origin = `http://127.0.0.1:${h.port}`;
+    const request = ((path: string, init: RequestInit = {}) => fetch(origin + path, { ...init,
+      headers: { ...init.headers as Record<string, string>, cookie: "s=owner", origin, "sec-fetch-site": "same-origin" } })) as typeof fetch;
+    await expect(readProjectSession(id, "", request, { includeHeaderContext: true })).rejects.toMatchObject({ reason: "archived" });
   }, 60_000);
 });

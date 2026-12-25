@@ -149,8 +149,9 @@ function mountDiscussion(ctx) {
       status: statusAvailable(), statusBlocked: statusBlocked(),
       hideStatus: !!saved.commentAccount?.active && !saved.commentAccount.canStatus,
       postBlocked: work.sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
+      readOnly: saved.commentAccount?.readOnly === true,
       lockDraft: openId === newId && (work.sending || !!createRetry || refreshRequired),
-      own: {editing: work.editing, deleting: work.deleting, versions, canChange: !!saved.commentAccount?.active && !refreshRequired},
+      own: {editing: work.editing, deleting: work.deleting, versions, canChange: !!saved.commentAccount?.canComment && !refreshRequired},
     });
     const notify = text => {
       const alert = document.createElement("div");
@@ -250,7 +251,7 @@ function mountDiscussion(ctx) {
   };
   const openCapture = event => {
     const capture = event.detail;
-    if (!alive || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.active ||
+    if (!alive || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.canComment ||
         capture?.projectId !== saved.head.projectId || capture.documentRevision !== saved.head.revision ||
         capture.anchor?.kind !== "text" || !capture.liveText) return;
     if (createCapture && (createRetry || drafts.get(newId)?.text.trim()) &&
