@@ -22,6 +22,8 @@ from vera_word_timing.adapters.local_engines import ParakeetRecognizer
 from vera_word_timing.ports import PortRefusal
 
 NOTES = Path(os.environ["VERA_TEST_ENGINES"])
+# Paid services' keys belong to the host; no step of an import may be given them.
+assert "OPENROUTER_API_KEY" not in os.environ
 
 
 def recognise(self, audio, **_):

@@ -69,6 +69,7 @@ async function importHost(edit: (document: ScriptDocumentV2) => void = twoRows) 
   await mkdir(root, { mode: 0o700 });
   await mkdir(originals);
   vi.stubEnv("VERA_TEST_ENGINES", directory);
+  vi.stubEnv("OPENROUTER_API_KEY", "stand-in"); // The worker refuses to run if it is passed on.
   let picked: string[] = [];
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, undefined, undefined, {
     imports: { root, python, cwd: repository, worker: [worker], chooseFiles: () => Promise.resolve(picked) }, edit });

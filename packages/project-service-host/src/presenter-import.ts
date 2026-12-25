@@ -223,7 +223,7 @@ function runWorker(
     signal.throwIfAborted();
     // Speech engines need their own settings from here, never this service's credentials.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      !/TOKEN|BEARER|SECRET|PASSWORD|DATABASE_URL|^PG/u.test(key)));
+      !/TOKEN|BEARER|SECRET|PASSWORD|API_KEY|DATABASE_URL|^PG/u.test(key)));
     const errors = openSync(log, "w", 0o600);
     const child = spawn(config.python, [...(config.worker ?? ["-m", "vera_timeline_agent.presenter_import"])],
       // A group of its own: Ctrl-C in the Terminal must reach this service only, which
