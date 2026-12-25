@@ -1229,3 +1229,56 @@ def test_half_of_a_join_or_a_split_is_never_applied(
     case.output = tmp_path / "both"
     assert case.run("safe")["baselineComplete"], case.said
     _holds(case.timeline, case.view)
+
+
+# Found by the December 25 review: rows offered together when none works alone.
+
+
+def test_half_of_a_split_is_not_applied_with_an_unrelated_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """b's last words become row d, which cannot be placed. c changes too."""
+    old = _script("build-1", [A, B, C])
+    new = _script("build-2", [A, ("b", "b", 6), ("d", "d", 4), ("c", "c", 14)])
+    says = (
+        {"b": "one two three four five six"},
+        {"b": "one two three", "d": "four five six"},
+    )
+    for (document, _, _), said in zip((old, new), says, strict=True):
+        for block in document["activeDraft"]["blocks"]:
+            block["text"] = said.get(block["id"], block["text"])
+    for event in new[2]["events"]:
+        if event["id"] == "event-d":
+            event["kind"] = event["v2Event"]["kind"] = "quote_box"
+    case = Finished(tmp_path, monkeypatch, old, new)
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
+    assert case.item("event-b").duration == 10
+
+
+def test_half_of_a_moved_passage_is_not_applied_with_an_unrelated_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """b and c move as one passage. He trimmed c, so c is refused."""
+    e, f, g = ("e", "e", 10), ("f", "f", 10), ("g", "g", 10)
+    new = [A, D, e, g, B, C, ("f", "f", 14)]
+    case = _finished(tmp_path, monkeypatch, [A, B, C, D, e, g, f], new)
+    case.item("event-c").duration = 7
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["f"]
+    assert _names(case)[1] == ("b", 10)
+
+
+def test_rows_that_only_work_as_a_pair_do_not_need_an_unrelated_third(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = ("e", "e", 10)
+    new = [("a", "a", 14), ("b", "b", 6), C, D, ("e", "e", 14)]
+    case = _finished(tmp_path, monkeypatch, [A, B, C, D, e], new)
+    raised = case.item("event-c")  # He moved it over a, so c has to stay.
+    case.timeline.tracks["video", 1].remove(raised)
+    case.timeline.tracks["video", 2] = [raised]
+    raised.start = 0
+    report = case.run(["a", "b"])
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["a", "b"]
+    assert [row["rowId"] for row in report["rowsOutOfSync"]] == ["e"]
