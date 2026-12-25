@@ -141,3 +141,16 @@
   bottom: 0;
   left: calc(100% + 13px);
 }
+
+/* A saved row is a one-line projection, not a wrapped note. Keep the
+   provenance and other content siblings visible and the menu reachable. */
+[data-df-family="z44-stash"][data-df-variant] [data-z44-saved-row] {
+  min-width: 0;
+}
+[data-df-family="z44-stash"][data-df-variant] [data-z44-saved-row] > [data-open] {
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

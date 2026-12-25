@@ -191,5 +191,6 @@ export function stashName(entry, max = 60) {
   const cut = value => value.length > max ? value.slice(0, max - 1).trimEnd() + "…" : value;
   if (entry.kind === "note") return cut(String(entry.row?.text ?? "").replace(/\s+/gu, " ").trim() || "Blank note");
   if (entry.kind === "clip") return "Clip · " + clipPresentation(entry.row).title;
+  if (entry.kind === "row") return cut(entry.label);
   return entry.label;
 }

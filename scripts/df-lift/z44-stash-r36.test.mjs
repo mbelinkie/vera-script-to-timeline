@@ -208,6 +208,31 @@ test("a saved row is a short item named by r36's stName, drawn in the note text 
   }
 });
 
+test("saved row names cap long tokens and cue-only titles without changing saved content", () => {
+  const saved = sample();
+  const doc = saved.head.document;
+  doc.stash[0].rows.push(note("long-word", "W".repeat(200)), note("cue-title", "[cue]", { title: "T".repeat(200) }),
+    note("ordinary", "One two three four five six"));
+  doc.stashOutline.push(...["long-word", "cue-title", "ordinary"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+  doc.stashGroups = [{ id: "g", rowIds: ["long-word", "cue-title"] }];
+  const before = structuredClone(saved);
+  const [word, cue, normal] = projectZ44(doc).sections[0].entries.filter(entry => entry.kind === "row");
+  for (const [entry, char] of [[word, "W"], [cue, "T"]]) {
+    for (const max of [40, 50, 60, 80, 140]) assert.equal(stashName(entry, max), char.repeat(max - 1) + "…");
+    for (const viewport of sizes) {
+      const root = renderZ44Shell(dom, viewport, saved, populated);
+      const item = root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === entry.rowId);
+      assert.equal(item.getAttribute("aria-label"), "Saved row: " + char.repeat(79) + "…");
+      assert.equal(item.one("[data-open]").textContent, "Saved group row · " + char.repeat(79) + "…");
+      assert.equal(item.one("[data-done]").getAttribute("aria-label"), "Not completed: " + char.repeat(49) + "…");
+      assert.equal(item.one("[data-more]").getAttribute("aria-label"), "Actions for saved row “" + char.repeat(39) + "…”");
+      assert.equal(item.getAttribute("data-z44-group-id"), "g");
+    }
+  }
+  assert.equal(stashName(normal), "One two three four five…");
+  assert.deepEqual(saved, before);
+});
+
 const picture = "data:image/png;base64,iVBORw0KGgo=";
 const timeline = "00000000-0000-4000-8000-000000000001";
 const research = "00000000-0000-4000-8000-000000000002";
