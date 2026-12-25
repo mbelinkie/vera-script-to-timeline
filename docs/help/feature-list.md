@@ -301,8 +301,8 @@ There are **two versions of the script editor** right now.
 - **The rebuilt editor** opens by default. It is the new design. Parts of it
   still say "Not available yet".
 - **The original editor** is still there for what the new one can't do yet:
-  the prompter download, the Clip Breaker and adding an audio bed. From an open
-  script, press **VERA** to go home, then **Use classic Authoring**. Its address
+  the prompter download, the Clip Breaker, adding an audio bed, and adding,
+  changing or removing members (**Manage access**). From an open script, press **VERA** to go home, then **Use classic Authoring**. Its address
   has `/classic` in it. Both editors open the same saved script.
 
 Everything below is about the original editor unless it says otherwise. The

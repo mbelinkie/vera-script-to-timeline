@@ -34,11 +34,17 @@ async function regionIndex(directory: URL): Promise<string> {
   ].join("\n");
 }
 
+/** `/?project=<id>`: the normal address of a script in the rebuilt editor. */
+export function isProjectEntry({ pathname, searchParams }: URL): boolean {
+  return pathname === "/" &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(searchParams.get("project") ?? "");
+}
+
 /** Only public next assets. A single literal basename permits future drafts without host changes. */
 export async function serveNextAsset(request: Request, directory = nextDirectory,
   getInterFace = loadInterFace): Promise<Response | undefined> {
-  const { pathname, searchParams } = new URL(request.url);
-  const projectEntry = pathname === "/" && searchParams.has("project");
+  const url = new URL(request.url), { pathname } = url;
+  const projectEntry = isProjectEntry(url);
   if (!projectEntry && pathname !== "/next" && !pathname.startsWith("/next/")) return undefined;
   const notFound = () => new Response(null, { status: 404, headers });
   if (request.method !== "GET") return notFound();

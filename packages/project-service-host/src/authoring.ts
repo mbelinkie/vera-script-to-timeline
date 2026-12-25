@@ -40,7 +40,7 @@ import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentatio
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
-import { serveNextAsset } from "./next-assets.js";
+import { isProjectEntry, serveNextAsset } from "./next-assets.js";
 import { createScriptPreviewHttp, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
 import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
@@ -1013,9 +1013,10 @@ export function createAuthoringHandler(
         headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
       });
     }
-    // Keep the chooser at bare root; a project-bearing root address uses the
-    // rebuilt shell and its existing asset headers. API authorization is unchanged.
-    if (request.method === "GET" && url.pathname === "/" && url.searchParams.has("project")) {
+    // Keep the chooser at bare root; a root address naming a project uses the
+    // rebuilt shell and its existing asset headers. An empty or malformed link
+    // stays with the chooser, which says what to enter. API authorization is unchanged.
+    if (request.method === "GET" && isProjectEntry(url)) {
       return await serveNextAsset(request);
     }
     const asset = request.method === "GET" ? (SHARED_AUTHORING_ASSETS.get(url.pathname) ?? LEGACY_AUTHORING_ASSETS.get(url.pathname)) : undefined;

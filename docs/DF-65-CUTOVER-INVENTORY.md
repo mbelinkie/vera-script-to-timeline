@@ -167,6 +167,7 @@ The Director's December 25 decision explicitly defers classic editor removal. Th
 | Prompter export | `index.html#open-prompter`, `app.js` prepare/download handler, existing saved text and sidecar browser journeys | #1181: verified rebuilt export from the same saved revision. |
 | Clip Breaker | `index.html#clip-breaker`, `app.js` mountClipBreaker, six explicit game asset mappings; `clip-breaker.browser.test.ts` and existing locked fidelity fixture | Equivalent working route and evidence, or explicit Producer retirement decision. |
 | Audio bed placement/removal | `rows-editor.js` row menu and dialog, `app.js` structural Add audio bed command; existing `authoring.browser.test.ts` add, remove, Undo and reload journeys | #1124: verified rebuilt placement/editing, not just bracket rendering. |
+| Member management on hosts whose members are not kept in the VERA catalog | `account-panel.js` Manage access: add, change role, remove; `account.browser.test.ts` | Working Invite and role controls in the rebuilt Project settings, Members (drawn there but not wired), or a retirement decision. |
 | Other classic views and shared helpers | Classic shell and its imports/styles, shared asset allowlist and rebuilt graph test; Table/contributions code and tests remain | Audit transitive/runtime callers when removing the classic shell; shared code stays if either shell or another supported caller uses it. |
 
 At phase entry HEAD `26e2f3839a93ba3f86c88f5c2854899e4bc95d27`, compared to pinned `origin/main` `9f16db57fc9a1d7716051b0f9b9366edf9c6a4a3`: all 44 baseline literal asset mappings are identical (four additive paths: `/classic` and the three shared model modules); all 31 explicit legacy route/asset mappings resolve to existing files. The classic markup, Prompter handler, Clip Breaker mount, audio-bed row menu/command and same-project chooser link are present. No tracked file deletion relative to main. Static evidence is in `phase4-retention-static-corrected.log` (exit 0); the first audit looked for the audio-bed menu label in the wrong source file, corrected by inspecting `rows-editor.js`. This is source-level evidence, not a browser or hosted acceptance result. Prior phase 3 focused results are retained, not rerun or attributed to a new SHA. Live branch/PR searches at phase entry found no published #1174 branch or PR, hence no candidate hosted checks to reconcile.
@@ -174,3 +175,15 @@ At phase entry HEAD `26e2f3839a93ba3f86c88f5c2854899e4bc95d27`, compared to pinn
 **Named follow-up (Conductor to file/link): DF-65 follow-up: retire the classic Authoring route after Prompter, Clip Breaker and audio-bed parity.** Include replacement project chooser, classic callers and asset audit, existing locked Clip Breaker evidence and same-project navigation. Do not close that follow-up on mere visual parity; demonstrate supported journeys or obtain a specific retirement decision. This is not a new blocking dependency of #1174; the Director has approved retention and #1175 must not be caught in a dependency cycle.
 
 Phase 5 owns actual supported journey execution, including the existing classic Prompter/audio-bed tests and `clip-breaker.browser.test.ts` alongside root entry/roles, full host and managed aggregate checks, C9 screenshots/locked report and fresh independent review. These are **deferred to final phase**, not claimed passing by this phase. No additional product behavior, scope, lock or gate change was needed in phase 4.
+
+## Takeover — December 25
+
+Claude took this over at `eec122a7`. An independent tester tried ordinary ways into a script and proved six problems; five are fixed and covered by `cutover-entry.browser.test.ts`:
+
+- Pressing Start again while the editor page was still arriving made a second project. It now opens the first one.
+- A signed-out person got no Sign in on a project link, and every failure had the same message. The page now says which it is, and offers Sign in.
+- `/?project=<id>#launch=<code>` ignored the code. It now connects the browser and opens the script.
+- Empty or malformed project links opened the rebuilt shell. They stay on the chooser, which says what to enter.
+- Home from the classic editor forgot the project, and the Open form refused a `/?open=<id>` address.
+
+The sixth is that a Producer can manage members only at `/classic`. It is recorded in the table above, the help page, the link on the home page and #2147.

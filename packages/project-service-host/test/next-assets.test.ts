@@ -13,6 +13,7 @@ const upstream = vi.fn(() => Promise.resolve(new Response(null, { status: 500 })
 const host = createAuthoringHandler(origin, "synthetic", upstream);
 const get = (path: string, method = "GET") => host.handle(new Request(origin + path, { method }));
 
+const entryId = "f0703a65-5e23-578d-b195-7ba6d5643394";
 it("serves the chooser, rebuilt project entry, explicit classic shell and bundled Inter faces", async () => {
   const root = await get("/");
   expect(await root?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
@@ -27,18 +28,23 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");
   const html = await shell?.text();
-  for (const path of ["/?project=synthetic", "/?project=synthetic&panel=comments", "/?project=synthetic&float=history"]) {
+  for (const path of ["/?project=" + entryId, "/?project=" + entryId + "&panel=comments", "/?project=" + entryId + "&float=history"]) {
     const entry = await get(path);
     expect(entry?.status, path).toBe(200);
     expect(await entry?.text(), path).toBe(html);
     expect(Object.fromEntries(entry!.headers), path).toEqual(Object.fromEntries(shell!.headers));
+  }
+  expect((await get("/?project=" + entryId.toUpperCase()))?.headers.get("x-content-type-options")).toBe("nosniff");
+  // An empty or malformed link stays with the chooser, which says what to enter.
+  for (const path of ["/?project=", "/?project", "/?project=abc", "/?project=" + entryId + "/", "/?open=" + entryId]) {
+    expect(await (await get(path))?.text(), path).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
   }
   const classic = await get("/classic?project=synthetic");
   expect(classic?.status).toBe(200);
   expect(await classic?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
   expect((await get("/classic"))?.status).toBe(200);
   expect((await get("/classic", "POST"))?.status ?? 404).toBe(404);
-  expect((await get("/?project=synthetic", "POST"))?.status ?? 404).toBe(404);
+  expect((await get("/?project=" + entryId, "POST"))?.status ?? 404).toBe(404);
   expect(html).toContain('src="/next/app.js"');
   expect(html).toContain('id="next-frame"');
   expect(html).toContain('href="/next/foundation-frame.generated.css"');

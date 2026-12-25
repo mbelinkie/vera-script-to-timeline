@@ -232,6 +232,11 @@ async function showComments(project, event, detail) {
 
 async function start() {
   const projectId = params.get("project");
+  // A private launch link connects this browser on the home page, which then opens the script.
+  if (location.pathname === "/" && projectId !== null && new URLSearchParams(location.hash.slice(1)).has("launch")) {
+    location.replace("/?open=" + encodeURIComponent(projectId) + location.hash);
+    return;
+  }
   if (projectId !== null) {
     frame.dataset.state = "loading";
     status.textContent = "Loading project…";
@@ -323,14 +328,38 @@ async function start() {
       const state = edits.state();
       if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
     });
-  } catch {
-    failProject();
+  } catch (error) {
+    failProject(error?.reason ?? "unavailable");
   }
 }
 
 addEventListener("pagehide", event => { if (!event.persisted) endLoad(); });
 
-function failProject() {
+const failures = {
+  "signed-out": "You’re signed out. Sign in, then come back to this page to open the script.",
+  "not-connected": "Open the private link printed by VERA Authoring to connect this browser.",
+  "no-access": "Couldn’t open that script. Check the link, or ask a Producer for access.",
+  unavailable: "Couldn’t load the script. Check that VERA Authoring is running, then reload this page.",
+};
+
+function signInButton() {
+  const button = Object.assign(document.createElement("button"), { type: "button", textContent: "Sign in" });
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      const response = await fetch("/authoring/account/sign-in", { method: "POST",
+        headers: { "X-VERA-Authoring": "1" }, signal: AbortSignal.timeout(12_000) });
+      const destination = new URL((await response.json()).url, location.origin);
+      if (!response.ok || destination.username || destination.password ||
+          (destination.origin !== location.origin && destination.protocol !== "https:")) throw Error("Sign-in unavailable");
+      location.assign(destination.href);
+    } catch { status.firstChild.textContent = "Sign-in is unavailable. Try again later."; }
+    finally { button.disabled = false; }
+  });
+  return button;
+}
+
+function failProject(reason) {
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
   // A real teardown, not a remount: regions also release what outlives remounts.
@@ -356,10 +385,12 @@ function failProject() {
   frame.dataset.state = "error";
   status.textContent = "Could not load the project. Open it in an authorized browser.";
   if (location.pathname === "/") {
+    if (reason) status.textContent = failures[reason];
+    document.title = "VERA Authoring";
     const home = document.createElement("a");
     home.href = "/?open=" + encodeURIComponent(params.get("project") ?? "");
     home.textContent = "Back to Authoring home";
-    status.append(" ", home);
+    status.append(...(reason === "signed-out" ? [" ", signInButton()] : []), " ", home);
   }
 }
 void start();

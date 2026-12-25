@@ -90,6 +90,8 @@ let lastSplit = null;
 let pendingName;
 let nameSaveFailure;
 let pendingCreate;
+// A created script whose rebuilt editor page has not replaced this one yet.
+let createdScript;
 let saveTimer;
 let saving = false;
 let opening = false;
@@ -921,7 +923,7 @@ function projectLink(projectId) {
 }
 
 const otherEditor = element("other-editor");
-otherEditor.textContent = classicEntry ? "Use rebuilt Authoring" : "Use classic Authoring for Prompter, Clip Breaker and audio beds";
+otherEditor.textContent = classicEntry ? "Use rebuilt Authoring" : "Use classic Authoring for Prompter, Clip Breaker, audio beds and managing members";
 element("project-home").href = editorEntry;
 
 function readProjectId(text) {
@@ -930,7 +932,7 @@ function readProjectId(text) {
     try {
       const url = new URL(candidate, location.origin);
       candidate = url.origin === location.origin && ["/", "/classic", "/next", "/next/"].includes(url.pathname) ?
-        url.searchParams.get("project") ?? "" : "";
+        url.searchParams.get("project") ?? url.searchParams.get("open") ?? "" : "";
     } catch { return null; }
   }
   return uuid.test(candidate) ? candidate.toLowerCase() : null;
@@ -1037,6 +1039,7 @@ async function showScript(projectId) {
   projectTitle.value = project.title;
   openSaved.href = projectLink(projectId);
   history.replaceState(null, "", projectLink(projectId));
+  element("project-home").href = `${editorEntry}?open=${projectId}`;
   home.hidden = true;
   authoring.hidden = false;
   clipBreaker.start({ projectId, ...savedScript }, lifetime.signal);
@@ -4779,7 +4782,10 @@ async function openScript(projectId) {
       // Retain the chooser's existing authorization/error feedback. The new
       // page independently reads the requested project's saved receipt.
       await api(`/${projectId}`);
-      if (openRequest === request) location.assign(projectLink(projectId));
+      if (openRequest === request) {
+        homeStatus.textContent = "Opening script… If it doesn’t open, press Open script again.";
+        location.assign(projectLink(projectId));
+      }
     }
   }
   catch (error) { if (openRequest === request && !accountEnded) showOpenError(error); }
@@ -4814,6 +4820,9 @@ newForm.addEventListener("submit", async (event) => {
     homeStatus.textContent = "Enter a name for the new script.";
     return;
   }
+  // This page stays usable until the editor's page arrives. Pressing Start again opens
+  // the script just made; it never makes a second one.
+  if (createdScript?.title === title) { location.assign(projectLink(createdScript.projectId)); return; }
   opening = true;
   newTitle.readOnly = true;
   homeStatus.textContent = "Saving new script…";
@@ -4825,7 +4834,11 @@ newForm.addEventListener("submit", async (event) => {
     const projectId = pendingCreate.projectId;
     if (classicEntry) await showScript(projectId);
     pendingCreate = undefined;
-    if (!classicEntry) location.assign(projectLink(projectId));
+    if (!classicEntry) {
+      createdScript = { projectId, title };
+      homeStatus.textContent = "Script saved. Opening it… If it doesn’t open, press Start script again.";
+      location.assign(projectLink(projectId));
+    }
   } catch (error) {
     homeStatus.textContent = error instanceof ApiError && error.status === 401 ? browserRequired : created ?
       "Script saved. Couldn’t open it. Try Start script again." :
@@ -4998,6 +5011,7 @@ async function connectBrowser() {
   if (!sessionProof) homeStatus.textContent = browserRequired;
 }
 
+const launchOnArrival = new URLSearchParams(location.hash.slice(1)).has("launch");
 const connecting = connectBrowser();
 const stashActions = createStashActions((command, label, options) => {
   const projectId = activeProjectId;
@@ -5358,7 +5372,7 @@ const entryParams = new URLSearchParams(location.search);
 const selectedProject = readProjectId(entryParams.get("open") ?? "");
 otherEditor.href = classicEntry ? "/" : "/classic";
 if (selectedProject) {
-  openLink.value = selectedProject;
+  if (!openLink.value) openLink.value = selectedProject;
   otherEditor.href = classicEntry ? `/?open=${selectedProject}` : `/classic?project=${selectedProject}`;
 }
 const initialProject = entryParams.get("project");
@@ -5366,6 +5380,16 @@ if (initialProject !== null) {
   openLink.value = initialProject;
   if (uuid.test(initialProject)) void openScript(initialProject.toLowerCase());
   else homeStatus.textContent = "Enter a saved script link or project ID.";
+}
+// A browser that keeps this page for Back restores it as it was left: start afresh.
+window.addEventListener("pageshow", event => {
+  if (!event.persisted || !createdScript) return;
+  createdScript = undefined;
+  newTitle.value = homeStatus.textContent = "";
+});
+// The rebuilt page hands a private launch link here to connect the browser, then opens its script.
+if (selectedProject && !classicEntry && launchOnArrival) {
+  void connecting.then(() => { if (sessionProof) void openScript(selectedProject); });
 }
 // Activate chooser controls only after both handlers and the selected-project links are ready.
 // Before hydration a classic link must not silently lose the project being reopened.
