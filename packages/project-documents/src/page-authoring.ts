@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { PrincipalRef, DraftOccurrenceReference, CreateCaptureRequest } from "@vera/contracts";
-import type { LocalPageCaptureIdentityV2, NarratedVisualPayloadV2, StandaloneVisualPayloadV2,
+import type { LocalPageCaptureIdentityV2, ResearchSavedPageSourceV2, NarratedVisualPayloadV2, StandaloneVisualPayloadV2,
   PageFramingV2, PageSpotlightCueV2, ScriptDocumentV2, NarrationBlockV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { applyExactPageRevision, readPageRevision, type PageRevision, type ExplicitApply } from "@vera/contracts/page-revision";
 import { pageSource, type ResearchPageKey } from "@vera/contracts/research-clip-client";
 import { readSavedPagePin, type SavedPage, type SavedPagePinV1, type SavedPageText } from "@vera/contracts/saved-page";
-import { advancePageCuePin, pageCueRowPayloads, prunePageCues } from "@vera/contracts/authoring-v2-page";
+import { pagePlacementProblem, advancePageCuePin, pageCueRowPayloads, prunePageCues } from "@vera/contracts/authoring-v2-page";
 import { isWordAnchorCurrentV2, planSpotlightCues, spokenTokensV2 } from "@vera/contracts/authoring-v2";
 import { ProjectDocumentError, ProjectDocumentInputError, requireObject, requireRevision, requireUuid } from "./model.js";
 import type { DocumentView, ProjectDocumentService, PageWriteGuard } from "./service.js";
@@ -53,6 +53,9 @@ function framing(value: unknown): PageFramingV2 {
   } else throw invalid();
   return { startPercent: r.startPercent, endPercent: r.endPercent, target };
 }
+function savedPagePin(value: unknown): SavedPagePinV1 {
+  try { return readSavedPagePin(value); } catch { throw invalid(); }
+}
 type PinExpectation = ExplicitApply["expectedPin"];
 function expectation(value: unknown): PinExpectation {
   const r = exact(value, ["revision", "revisionHash", "placementVersion", "cuedGroupIds"]);
@@ -62,6 +65,7 @@ function expectation(value: unknown): PinExpectation {
 }
 export type PageForwardCommand =
   | { kind: "insert_research"; target: ResearchPageKey; framing: PageFramingV2 }
+  | { kind: "insert_saved_page"; pin: SavedPagePinV1; framing: PageFramingV2 }
   | { kind: "insert_local"; jobId: string; revisionId: string; rasterDigest: string; acknowledgeWarnings: boolean; expectedPreviousSelectionId: string | null; framing: PageFramingV2 }
   | { kind: "apply"; expectedPin: PinExpectation; target: ResearchPageKey; comparison?: ExplicitApply["comparison"] }
   | { kind: "cues"; expectedPin: PinExpectation; cues: PageSpotlightCueV2[] };
@@ -93,6 +97,8 @@ export function parsePageOperation(value: unknown): PageOperation {
   switch (c.kind) {
     case "insert_research":
       exact(c, ["kind", "target", "framing"]); command = { kind: c.kind, target: pageKey(c.target), framing: framing(c.framing) }; break;
+    case "insert_saved_page":
+      exact(c, ["kind", "pin", "framing"]); command = { kind: c.kind, pin: savedPagePin(c.pin), framing: framing(c.framing) }; break;
     case "insert_local":
       exact(c, ["kind", "jobId", "revisionId", "rasterDigest", "acknowledgeWarnings", "expectedPreviousSelectionId", "framing"]);
       if (typeof c.acknowledgeWarnings !== "boolean") throw invalid();
@@ -175,9 +181,7 @@ export function parsePageCapture(value: unknown, route: string): PageBasis & { c
 export interface SavedPageRead { pin: SavedPagePinV1; strip?: number; writeSessionId?: string }
 export function parseSavedPageRead(value: unknown): SavedPageRead {
   const r = exact(value, ["pin"], ["strip", "writeSessionId"]);
-  let pin: SavedPagePinV1;
-  try { pin = readSavedPagePin(r.pin); } catch { throw invalid(); }
-  return { pin, ...(r.strip !== undefined && { strip: requireRevision(r.strip) }),
+  return { pin: savedPagePin(r.pin), ...(r.strip !== undefined && { strip: requireRevision(r.strip) }),
     ...(r.writeSessionId !== undefined && { writeSessionId: requireUuid(r.writeSessionId) }) };
 }
 
@@ -200,7 +204,7 @@ function visualsById(document: unknown): Map<string, Visual[]> {
   return found;
 }
 function selected(p: Visual) {
-  return p.source?.kind === "research_page_revision" || p.source?.kind === "capture_revision" && p.source.identity !== undefined;
+  return p.source?.kind === "research_page_revision" || p.source?.kind === "research_saved_page" || p.source?.kind === "capture_revision" && p.source.identity !== undefined;
 }
 function protectedIntent(p: Visual) {
   return { payloadId: p.payloadId, source: p.source, pagePin: p.pagePin, pageCues: p.pageCues, pageFraming: p.pageFraming };
@@ -430,11 +434,14 @@ export interface VerifiedPageEvidence {
   current?: PageRevision;
   target?: PageRevision;
   local?: LocalPageCaptureIdentityV2;
+  savedPage?: ResearchSavedPageSourceV2;
 }
 export interface PageAuthoringPort {
   /** One exact saved page, read with this person's own Research access. */
   readSavedPage?(principal: PrincipalRef, pin: SavedPagePinV1, strip?: number): Promise<
     { page: SavedPage; text: SavedPageText } | { mimeType: string; base64: string }>;
+  /** What a script stores for that page, made from every verified strip. */
+  savedPageSource?(principal: PrincipalRef, pin: SavedPagePinV1): Promise<ResearchSavedPageSourceV2>;
   /** Independent per-principal exact Research raster verification. */
   readResearch(principal: PrincipalRef, key: ResearchPageKey): Promise<PageRevision>;
   latestResearch(principal: PrincipalRef, key: ResearchPageKey): Promise<PageRevision>;
@@ -497,7 +504,7 @@ export function editPage(document: ScriptDocumentV2, input: PageOperation, evide
   const occurrence = pageOccurrence(copy, input.occurrenceId);
   const p = occurrence.payload;
   const c = input.command;
-  if ((c.kind === "insert_local" || c.kind === "insert_research") &&
+  if ((c.kind === "insert_local" || c.kind === "insert_research" || c.kind === "insert_saved_page") &&
       (p.researchClip || p.frameBinding || occurrence.owners.some(owner => "researchClip" in owner && owner.researchClip ||
         "frameBinding" in owner && owner.frameBinding))) throw invalid();
   if (c.kind === "insert_local") {
@@ -514,10 +521,18 @@ export function editPage(document: ScriptDocumentV2, input: PageOperation, evide
       revision: target.revision, revisionHash: target.revisionHash, captureId: target.capture.captureId,
       cuedGroupIds: [], placementVersion: 1 };
     checkGroups(p, target);
+  } else if (c.kind === "insert_saved_page") {
+    const page = evidence.savedPage;
+    if (!page || !isDeepStrictEqual(c.pin, { researchProjectId: page.researchProjectId, sourceId: page.sourceId,
+      savedPageId: page.savedPageId, digest: page.savedPageDigest })) throw stale();
+    install(p, page, c.framing);
+    if (pagePlacementProblem(p, document.projectId)) throw invalid();
   } else if (c.kind === "undo") {
     if (!original || !selected(p)) throw stale();
     const before = structuredClone(pageOccurrence(original, input.occurrenceId).payload);
     if (before.source.kind === "capture_revision" && before.source.identity && !isDeepStrictEqual(evidence.local, before.source.identity)) throw stale();
+    // No command replaces a saved page, so none can bring one back.
+    if (before.source.kind === "research_saved_page") throw stale();
     if (before.source.kind === "research_page_revision") {
       const old = verifyRevision(evidence.target, before.source);
       if (!isDeepStrictEqual(pageSource(before.source.researchProjectId, old), before.source)) throw stale();
@@ -617,8 +632,11 @@ export class PageAuthoringService {
     const evidence: VerifiedPageEvidence = {};
     if (c.kind === "insert_research") {
       evidence.target = verifyRevision(await this.port.latestResearch(principal, c.target), c.target);
+    } else if (c.kind === "insert_saved_page") {
+      if (!this.port.savedPageSource) throw unavailable();
+      evidence.savedPage = await this.port.savedPageSource(principal, c.pin);
     } else if (c.kind === "insert_local") {
-      if (p.source.kind === "research_page_revision") throw stale();
+      if (p.source.kind === "research_page_revision" || p.source.kind === "research_saved_page") throw stale();
       evidence.local = await this.port.stageLocal(principal, { kind: "draft_occurrence", projectId,
         resourceId: head.document.id, resourceVersionDigest: head.document.liveContentHash, occurrenceId: p.payloadId },
         { ...input, command: c });

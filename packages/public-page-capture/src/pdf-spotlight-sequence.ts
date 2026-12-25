@@ -154,15 +154,19 @@ function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: Qu
   if ("savedPage" in manifest) {
     // Its pixels exist already. A wide shot averages whole groups of them, so
     // small text doesn't sparkle; a close one takes them as they are.
-    const step = Math.max(1, Math.floor(Math.min(1 / sx, 1 / sy) + 1e-9));
-    const cells = (from: number, to: number, size: number) => {
-      const first = Math.max(0, Math.floor(from / step) - pad);
-      return { at: first * step, count: Math.min(Math.ceil(size / step), Math.ceil(to / step) + pad) - first };
+    const crop = (step: number) => {
+      const cells = (from: number, to: number, size: number) => {
+        const first = Math.max(0, Math.floor(from / step) - pad);
+        return { at: first * step, count: Math.min(Math.ceil(size / step), Math.ceil(to / step) + pad) - first };
+      };
+      const across = cells(x0, x1, manifest.raster.width), down = cells(y0, y1, manifest.raster.height);
+      return { x: across.at, y: down.at, width: across.count, height: down.count, step };
     };
-    const across = cells(x0, x1, manifest.raster.width), down = cells(y0, y1, manifest.raster.height);
-    requireSequence(across.count * down.count <= SAVED_PAGE_LIMITS.stripPixels, "crop_density",
-      "This shot needs more of the saved page's pixels at once than one picture may hold; use a closer shot.");
-    return { x: across.at, y: down.at, width: across.count, height: down.count, step };
+    // A 4K shot at just under half size can need more pixels than one picture
+    // may hold. Average the next larger group rather than refuse it.
+    let request = crop(Math.max(1, Math.floor(Math.min(1 / sx, 1 / sy) + 1e-9)));
+    while (request.width * request.height > SAVED_PAGE_LIMITS.stripPixels) request = crop(request.step + 1);
+    return request;
   }
   const needed = Math.ceil(Math.max(sx * map.scaleX, sy * map.scaleY));
   requireSequence(Number.isSafeInteger(needed) && needed > 0 && needed <= 48,
@@ -223,7 +227,15 @@ async function renderFrame(draw: DrawCrop, manifest: QualifiedManifest, identity
   check();
   const sx = compositor.width / source.width, sy = compositor.height / source.height;
   const dx = crop.width / effective.width, dy = crop.height / effective.height;
+  const saved = "savedPage" in manifest;
   function offset(x: number, y: number): number | null {
+    if (saved) {
+      // Half a pixel in from the page's edge there is no next pixel to blend
+      // with, and the last averaged group may be narrower. Repeat the edge.
+      requireSequence(x >= -1 && y >= -1 && x <= crop.width && y <= crop.height,
+        "crop_coverage", "The saved picture does not cover this frame.");
+      return (Math.min(Math.max(y, 0), crop.height - 1) * crop.width + Math.min(Math.max(x, 0), crop.width - 1)) * 4;
+    }
     const lx = effective.x + (x + 0.5) / dx, ly = effective.y + (y + 0.5) / dy;
     if (!contains(authorizedSource, lx * map.scaleX, ly * map.scaleY)) return null;
     requireSequence(x >= 0 && y >= 0 && x < crop.width && y < crop.height,

@@ -50,6 +50,7 @@ from vera_timeline_agent.ordinary_pdf_package import NATIVE_REFUSAL
 from vera_timeline_agent.v2_package import (
     V2PackageError,
     _canonical_json,
+    _validate_manifest_semantics,
     verify_v2_package,
 )
 from vera_timeline_agent.workflow_v2 import run_workflow_delivery_v2
@@ -57,7 +58,7 @@ from vera_timeline_agent.workflow_v2 import run_workflow_delivery_v2
 SIZE = (1920, 1080)
 # Page points, on whole saved pixels at scale 2, so a painted edge is exact even when
 # a close shot enlarges it. The second line's words cross the join at y = 4000.5.
-WORDS = [
+WORDS: list[dict[str, Any]] = [
     {"id": "above", "x": 300.5, "y": 3960.5, "width": 71, "height": 19.5},
     {"id": "left", "x": 280.5, "y": 3991, "width": 63.5, "height": 20},
     {"id": "right", "x": 352, "y": 3991, "width": 81, "height": 20},
@@ -86,9 +87,12 @@ class SavedPage:
     scale: float
 
 
-def _saved_page(root: Path, scale: float) -> SavedPage:
-    """A 1,440 by 8,000 point page, written the way Research stores one."""
-    width, height = math.floor(1440 * scale), math.floor(8000 * scale)
+def _saved_page(
+    root: Path, scale: float, *, width: int = 1440, height: int = 8000
+) -> SavedPage:
+    """A long page, written the way Research stores one. Sizes are page points."""
+    window = width
+    width, height = math.floor(width * scale), math.floor(height * scale)
     picture = Image.new("RGB", (width, height), "white")
     draw = ImageDraw.Draw(picture)
     for word in WORDS:
@@ -98,7 +102,7 @@ def _saved_page(root: Path, scale: float) -> SavedPage:
         y1 = math.ceil((word["y"] + word["height"]) * scale - 0.5) - 1
         draw.rectangle((x0, y0, x1, y1), fill="black")
     draw.rectangle([int(edge * scale) for edge in BAND], fill=BAND_COLOR)
-    join = math.floor(4000.5 * scale)
+    join = math.floor(min(4000.5, height / scale / 2) * scale)
     cuts = [0, join // 2, join, join + (height - join) // 2 + 1, height]
     strips, files = [], {}
     base = f"/api/projects/{_uuid(1)}/saved-pages/{_uuid(3)}"
@@ -136,7 +140,7 @@ def _saved_page(root: Path, scale: float) -> SavedPage:
     )
     shape = {
         "version": 1,
-        "viewportWidth": 1440,
+        "viewportWidth": window,
         "documentHeight": 9000,
         "scale": scale,
         "raster": {"width": width, "height": height},
@@ -301,13 +305,53 @@ def _without_band(
     return target
 
 
+@pytest.fixture(scope="module")
+def zoomed(tmp_path_factory: pytest.TempPathFactory) -> SavedPage:
+    return _saved_page(tmp_path_factory.mktemp("zoomed"), 1.1)
+
+
+@pytest.mark.slow
+def test_a_wide_shot_has_no_dark_line_at_the_page_edge(
+    tmp_path: Path, zoomed: SavedPage
+) -> None:
+    """Three pixels are averaged into one here, and 8,800 rows don't divide by
+    three. The page is white to its last row and column, on black."""
+    case = _case(tmp_path, zoomed.page)
+    width = 5760 / 1.1
+    request = _shot(
+        zoomed, [(-1000, 8000 - width * 9 / 16, width)] * FRAMES, still=True
+    )
+    build = case.pdf(SavedAuthority(zoomed, [request]), adapter=_adapter())
+    _, files, _ = _freeze(case, build)
+    with Image.open(files[f"ordinary-pdf:{PAYLOAD}:0:picture"]) as image:
+        left, right = round(1100 / 3), round((1100 + 1584) / 3)
+        page = image.convert("L").crop((left + 1, 700, right - 1, 1080))
+        assert min(page.tobytes()) > 250
+        edge = image.convert("L").crop((right - 3, 700, right + 2, 701))
+        # White straight to black: nothing in between.
+        assert all(value > 250 or value < 5 for value in edge.tobytes())
+
+
+@pytest.mark.slow
+def test_a_4k_shot_just_under_half_size_is_drawn(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """It needs 29 million saved pixels at once, over the limit for one picture."""
+    large = _saved_page(tmp_path_factory.mktemp("large"), 2, width=3440, height=4200)
+    case = _case(tmp_path, large.page, (3840, 2160))
+    request = _shot(large, [(-100, 2050, 3744)] * FRAMES, (3840, 2160), still=True)
+    build = case.pdf(SavedAuthority(large, [request]), adapter=_adapter())
+    _, files, _ = _freeze(case, build)
+    with Image.open(files[f"ordinary-pdf:{PAYLOAD}:0:picture"]) as image:
+        assert image.size == (3840, 2160)
+
+
 @pytest.mark.slow
 def test_words_stay_in_place_far_down_a_page_at_a_browser_zoom(
-    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+    tmp_path: Path, zoomed: SavedPage
 ) -> None:
     """At 1.1 the picture is not a whole number of points wide. Dividing by the
     window's width instead of using the saved scale would drift here."""
-    zoomed = _saved_page(tmp_path_factory.mktemp("zoomed"), 1.1)
     case = _case(tmp_path, zoomed.page)
     request = _shot(zoomed, [TIGHT] * FRAMES, still=True)
     build = case.pdf(SavedAuthority(zoomed, [request]), adapter=_adapter())
@@ -400,6 +444,7 @@ def test_real_build_ships_the_strips_and_replays_offline(
         ),
         "page changed",
     )
+    _refuse_the_overview(package)
 
     attestation = package.parent / "v2-attestation.json"
     refused = run_workflow_delivery_v2(
@@ -412,6 +457,23 @@ def test_real_build_ships_the_strips_and_replays_offline(
         allow_fractional_native=True,
     )
     assert refused["refusal"] == NATIVE_REFUSAL
+
+
+def _refuse_the_overview(package: Path) -> None:
+    """The same inputs with every trace of the drawn pictures taken out."""
+    (build,) = package.glob("Builds/*")
+    document, dependencies, manifest = (
+        json.loads((build / name).read_bytes())
+        for name in (
+            "script-document.json",
+            "compiler-dependencies.json",
+            "timeline-manifest.json",
+        )
+    )
+    del dependencies["ordinaryPdfDeliveries"]
+    del manifest["events"][0]["ordinaryPdfComposite"]
+    with pytest.raises(V2PackageError, match="without the pictures drawn from it"):
+        _validate_manifest_semantics(document, dependencies, manifest)
 
 
 def _bound(case: Case, saved: SavedPage, cameras: list[Any]) -> dict[str, Any]:

@@ -4,11 +4,11 @@ import { SavedPageMismatchError } from "@vera/contracts/saved-page";
 import { ProjectDocumentError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
-  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture,
+  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, SavedPagePicture, savedPageSource,
   type AuthoringReferencePort, type CaptureService } from "@vera/public-page-capture";
 
 type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster"> &
-  Partial<Pick<ReturnType<typeof createResearchClient>, "exactSavedPageWords" | "exactSavedPageStrip">>;
+  Partial<Pick<ReturnType<typeof createResearchClient>, "exactSavedPage" | "exactSavedPageWords" | "exactSavedPageStrip">>;
 export interface PageAuthoringInfrastructure {
   /** Must resolve a fresh credential for the supplied authenticated actor, never a shared host bearer. */
   researchFor?: (principal: PrincipalRef) => Promise<ResearchClient>;
@@ -110,6 +110,13 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
       }
       const picture = await client.exactSavedPageStrip(pin, strip);
       return { mimeType: picture.strip.mimeType, base64: picture.bytes.toString("base64") };
+    }),
+    savedPageSource: (principal, pin) => checked(async () => {
+      const client = await infra.researchFor?.(principal);
+      if (!client?.exactSavedPage || !client.exactSavedPageStrip) throw new Error("No saved page authority.");
+      const { exactSavedPage, exactSavedPageStrip } = client;
+      return savedPageSource(pin, new SavedPagePicture(await exactSavedPage(pin),
+        async index => (await exactSavedPageStrip(pin, index)).bytes));
     }),
     verifyLocal: (principal, reference, identity) => checked(async () => {
       if (!infra.capture) throw new Error("No capture authority.");

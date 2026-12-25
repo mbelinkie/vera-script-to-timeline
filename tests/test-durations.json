@@ -309,6 +309,8 @@
   "tests/test_ordinary_pdf_build.py::test_the_package_ships_exactly_the_frozen_pdf_pictures": 60.0,
   "tests/test_review_ingest.py::test_real_ffmpeg_restart_reuses_derivative_and_rejects_tampering": 38.9,
   "tests/test_row_stash_v2_consumers.py::test_saved_stash_is_ignored_by_python_narration_and_media_needs": 2.5,
+  "tests/test_saved_page_build.py::test_a_4k_shot_just_under_half_size_is_drawn": 14.0,
+  "tests/test_saved_page_build.py::test_a_wide_shot_has_no_dark_line_at_the_page_edge": 6.0,
   "tests/test_saved_page_build.py::test_masks_cover_words_across_a_join[moving-1080p]": 5.0,
   "tests/test_saved_page_build.py::test_masks_cover_words_across_a_join[moving-4K]": 9.0,
   "tests/test_saved_page_build.py::test_masks_cover_words_across_a_join[sharp-1080p]": 5.0,
