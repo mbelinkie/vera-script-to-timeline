@@ -4690,6 +4690,7 @@ describe("browser authoring over the local project service", () => {
         const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
         await saveDocumentFixture(page, projectId, seeded.document);
         const mediaRoot = await prepareLibraryAudioFixture(projectId);
+        if (!researchMedia) throw new Error("missing prepared Library audio fixture");
         await page.goto(`${origin}/classic?project=${projectId}`);
         const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
         const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
@@ -4932,7 +4933,8 @@ describe("browser authoring over the local project service", () => {
         : { kind: "row_edge" as const, blockId: hold.id, edge: "start" as const };
       const beforeMove = await read();
       const response = await appRequest(page, "/authoring/command", "POST", {
-        document: beforeMove.document, command: { kind: "move_music_cue_endpoint", cueId: original.id,
+        document: beforeMove.document, expectedRowEditRevision: beforeMove.document.rowEditRevision ?? 0,
+        command: { kind: "move_music_cue_endpoint", cueId: original.id,
           endpoint: "timelineOut", expectedRevision: beforeMove.document.rowEditRevision ?? 0, point },
       });
       expect(response.status, JSON.stringify(response.body)).toBe(200);
