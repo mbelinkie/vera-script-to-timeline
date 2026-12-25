@@ -12,7 +12,7 @@ export default {
     if (requested === "music") {
       return Boolean(firstSavedMusicPanel(ctx.savedProject?.head?.document));
     }
-    if (!requested && ctx.edits?.writable && canEditAuthoring(scriptPageRole(ctx.savedProject))) return true;
+    if (!requested && canEditAuthoring(scriptPageRole(ctx.savedProject))) return true;
     if (requested !== "lower-third") return false;
     const fields = selectedLowerThird(ctx.savedProject, pinnedLowerThirdSchema);
     return Boolean(fields && fields.schemaStatus !== "revision-mismatch");

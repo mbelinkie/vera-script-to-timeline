@@ -426,3 +426,37 @@ test("Z72 registers its family state, measurement plan and matching seeded owner
   nodes.set("[data-z70-dark-panel]", "z70-floating-shell");
   await assert.rejects(verify, /only floating panel/);
 });
+
+const { lowerThirdEditBasis, lowerThirdCommand } = await import(new URL("z72-lower-third-action.js", next));
+const { captureSelection } = await import(new URL("z51-selection-model.js", next));
+
+test("normal authoring lower-third placement, edit and remove preserve occurrence identity and reject stale writes", () => {
+  const row = savedRow();
+  row.state = "active"; row.version = 2; row.primaryVisualSequence.version = 3;
+  row.tokens[0].value = "Real"; row.tokens[1].value = "words";
+  row.overlayEvents[0].version = 4;
+  const model = deepFreeze({ projectId: "project", id: "document", activeDraft: { id: "draft", blocks: [row] } });
+  const basis = captureSelection(model, { rowId: "row", text: row.text, selection: { start: 0, end: 16 } });
+  assert.ok(basis);
+  const value = { templateRevision: "template-rev", values: { country: "otis", badgeOverrideAssetId: null } };
+  let n = 0; const newId = () => `new-${++n}`;
+  const placed = lowerThirdCommand(model, { kind: "place", basis, value }, newId);
+  assert.equal(placed.kind, "edit_row");
+  assert.equal(placed.row.overlayEvents[0], row.overlayEvents[0]);
+  const event = placed.row.overlayEvents[1];
+  assert.equal(event.timing.start.anchor.tokenId, "first");
+  assert.equal(event.timing.end.anchor.tokenId, "last");
+  assert.equal(event.lowerThird, value);
+  const editBasis = lowerThirdEditBasis(model, "row", "event");
+  const edit = lowerThirdCommand(model, { kind: "edit", basis: editBasis, value }, newId);
+  assert.equal(edit.row.overlayEvents[0].version, 5);
+  assert.equal(edit.row.overlayEvents[0].payload, row.overlayEvents[0].payload);
+  assert.equal(edit.row.overlayEvents[0].timing, row.overlayEvents[0].timing);
+  assert.deepEqual(lowerThirdCommand(model, { kind: "remove", basis: editBasis }, newId).row.overlayEvents, []);
+  for (const stale of [{ ...editBasis, rowVersion: 1 }, { ...editBasis, eventVersion: 3 }, { ...editBasis, draftId: "other" }, { ...editBasis, projectId: "other" }]) {
+    assert.equal(lowerThirdCommand(model, { kind: "edit", basis: stale, value }, newId), null);
+  }
+  assert.equal(lowerThirdCommand(model, { kind: "place", basis: { ...basis, startTokenId: "last" }, value }, newId), null);
+  assert.equal(n, 2);
+  assert.equal(row.overlayEvents.length, 1);
+});

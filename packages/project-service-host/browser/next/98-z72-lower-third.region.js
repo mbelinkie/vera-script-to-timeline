@@ -10,7 +10,7 @@ export default {
   id: "z72-lower-third",
   styleOrder: 172,
   shouldLoadStyles(ctx) {
-    if (canEditAuthoring(scriptPageRole(ctx.savedProject)) && ctx.edits?.writable) return true;
+    if (!requestedFloat(ctx.params) && canEditAuthoring(scriptPageRole(ctx.savedProject))) return true;
     const fields = selectedLowerThird(ctx.savedProject, pinnedLowerThirdSchema);
     return Boolean(fields && (fields.schemaStatus === "revision-mismatch" ||
       requestedFloat(ctx.params) === "lower-third"));
@@ -23,7 +23,7 @@ export default {
     return template.styleFiles ? [template] : [];
   },
   mount(ctx) {
-    if (ctx.edits?.writable && !requestedFloat(ctx.params)) {
+    if (ctx.edits?.writable && canEditAuthoring(scriptPageRole(ctx.savedProject)) && !requestedFloat(ctx.params)) {
       mountLowerThirdController(ctx, pinnedLowerThirdSchema);
       return;
     }
