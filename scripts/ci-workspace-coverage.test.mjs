@@ -161,6 +161,7 @@ test("timezone checkpoint is independent of Validate and runs only by schedule o
   const starter = readFileSync(new URL("../.github/workflows/main-validate.yml", import.meta.url), "utf8");
   assert.match(starter, /^ {4}- cron: '23 \*\/3 \* \* \*'$/m);
   assert.match(starter, /^ {2}push:\n {4}branches:\n {6}- main$/m);
+  assert.match(starter, /^ {10}decision=\$\(node scripts\/main-run-due\.mjs "\$GITHUB_EVENT_NAME" "\$head" <<<"\$runs"\)$/m);
   assert.match(starter, /^ {10}gh workflow run validate\.yml --ref main$/m);
   assert.match(job("cover-new-head"), /gh workflow run main-validate\.yml --ref main/);
   assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
