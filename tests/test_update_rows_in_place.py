@@ -1282,3 +1282,42 @@ def test_rows_that_only_work_as_a_pair_do_not_need_an_unrelated_third(
     report = case.run(["a", "b"])
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["a", "b"]
     assert [row["rowId"] for row in report["rowsOutOfSync"]] == ["e"]
+
+
+def test_naming_another_row_does_not_let_half_of_a_join_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """d joins c across a script dissolve, so both are refused. b is removed."""
+    old = _script("build-1", [A, B, C, D])
+    new = _script("build-2", [A, ("c", "c", 20)])
+    says = (
+        {"c": "one two three", "d": "four five six"},
+        {"c": "one two three four five six"},
+    )
+    for (document, _, _), said in zip((old, new), says, strict=True):
+        for block in document["activeDraft"]["blocks"]:
+            block["text"] = said.get(block["id"], block["text"])
+    old[1]["transitions"] = [
+        {
+            "id": "t1",
+            "fromRowId": "c",
+            "toRowId": "d",
+            "disposition": "apply",
+            "outgoingEventId": "event-c",
+            "incomingEventId": "event-d",
+            "boundaryFrame": 30,
+            "startFrame": 28,
+            "endFrame": 32,
+            "requestedDurationFrames": 4,
+            "alignment": "center",
+            "effectIdentity": {"name": "Cross Dissolve", "category": "video"},
+        }
+    ]
+    case = Finished(tmp_path, monkeypatch, old, new)
+    item = Item("dissolve", 28, 4, None)
+    item.timeline = case.timeline
+    case.timeline.tracks["video", 1].append(item)
+    with pytest.raises(NeedsAction, match="both have to be updated together"):
+        case.run(["c", "was2"])
+    assert _names(case) == [("a", 0), ("b", 10), ("c", 20), ("d", 30)]
+    assert len(case.project.timelines) == 1
