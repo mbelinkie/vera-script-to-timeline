@@ -83,6 +83,9 @@ export async function readScriptPresenceAccess(projectId, expectedActorId, reque
   }
 }
 
+// Why a project could not be read, so the page can say what to do next.
+const refusal = (reason, message) => Object.assign(new Error(message), { reason });
+
 /** Existing account session or local enrollment; never create a lease or write a document.
  * The one exception is a catalog project nobody has opened here yet: its empty script is
  * made on that first open (Research #286). Opening it again changes nothing. */
@@ -108,16 +111,18 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
   const identity = await account.json();
   if (account.status === 404 && identity?.mode === "local") {
     if (typeof sessionProof !== "string" || !/^[0-9a-f]{64}$/u.test(sessionProof)) {
-      throw new Error("Open the project in an enrolled browser.");
+      throw refusal("not-connected", "Open the project in an enrolled browser.");
     }
     headers["X-VERA-Session"] = sessionProof;
   } else if (account.ok && identity?.mode === "account" &&
       typeof identity.csrfToken === "string" && identity.csrfToken.length > 0) {
     headers["X-VERA-CSRF"] = identity.csrfToken;
   } else {
-    throw new Error("Project access unavailable.");
+    throw refusal(account.status === 401 ? "signed-out" : undefined, "Project access unavailable.");
   }
   const path = `/authoring/projects/${projectId}`;
+  const refuse = status => refusal(status === 401 ? (identity.mode === "local" ? "not-connected" : "signed-out") :
+    [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
   const read = () => Promise.all([get(path), get(path + "/document")]);
   let [metadata, saved] = await read();
   if (metadata.status === 404 && identity.membershipManagedByCatalog === true) {
@@ -125,10 +130,10 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
       method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: "{}",
       credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12_000),
     });
-    if (!opened.ok) throw new Error("Project access unavailable.");
+    if (!opened.ok) throw refuse(opened.status);
     [metadata, saved] = await read();
   }
-  if (!metadata.ok || !saved.ok) throw new Error("Project access unavailable.");
+  if (!metadata.ok || !saved.ok) throw refuse((metadata.ok ? saved : metadata).status);
   const [{ project }, head] = await Promise.all([metadata.json(), saved.json()]);
   const document = head?.document;
   if (project?.projectId !== projectId || typeof project.title !== "string" ||

@@ -1,6 +1,7 @@
 // #1580: Audited test inventory. This module only plans commands; it launches nothing.
 // A test file missing from the inventory still runs, with a warning, unless its name says
 // it needs a browser. Listing it, after checking what it launches, clears the warning.
+// Listing a browser test is not enough: until it is also excluded below, it is skipped with a warning.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { testWorkspaces } from "./ci-workspace-tests.mjs";
@@ -17,13 +18,15 @@ const capture = "@vera/public-page-capture";
 // Files where every test needs a real browser (including indirect support helpers).
 const browserFiles = {
   [host]: [
-    "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
+    "script-preview-player.browser",
+    "account.browser", "capture-pdf-selection.browser", "clip-breaker.browser", "collaboration-authoring.browser",
+    "local-files.browser",
     "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
-    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-approximate-times.browser", "next-footage-indent.browser", "next-live-edits.browser", "next-live-footage.browser", "next-live-panels.browser", "next-live-saved.browser", "next-live-shared.browser", "next-roles.browser", "next-save-receipt.browser", "project-settings-shared.browser", "project-settings.browser",
+    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "image-background-settings.browser", "live-authoring.browser", "next-approximate-times.browser", "next-first-row.browser", "next-checkpoint.browser", "next-footage-indent.browser", "next-live-edits.browser", "next-live-footage.browser", "next-live-panels.browser", "next-live-saved.browser", "next-live-shared.browser", "next-roles.browser", "next-save-receipt.browser", "project-settings-shared.browser", "project-settings.browser",
     "research-still-panel.browser", "review-examples.browser", "review-pilot.browser", "review-rows.browser", "youtube-presentation-camera.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "research-range.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
-    "contributions-panel", "next-comment-live.browser", "next-comment-types", "next-section-breaks.browser", "next-z22-account", "next-z45-account", "next-z58-account",
+    "contributions-panel", "next-comment-delete", "next-comment-edit", "next-comment-live.browser", "next-comment-types", "next-section-breaks.browser", "next-view-switch.browser", "next-z22-account", "next-z45-account", "next-z58-account",
   ],
   [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live", "youtube-watch-pdf.browser"],
 };
@@ -45,6 +48,11 @@ const mixedFiles = {
       pattern: "^pure plain clipboard grouping preserves paragraph and row boundaries in ",
       expectedTests: 9,
       omitted: ["browser authoring over the local project service (entire suite)"],
+    },
+    "history-acceptance.browser": {
+      names: ["#896 authenticated saved History seam: three real roles, exclusive paging and immutable approved checkpoint"],
+      omitted: ["#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access",
+        "#896 walkthrough: an Editor names a checkpoint, the Producer approves it, and both restore it on the rebuilt screen"],
     },
     "history-compare": {
       names: [
@@ -151,25 +159,33 @@ export function buildTimezonePlan(root) {
   assertSame(testWorkspaces(root), packages.map(({ manifest }) => manifest.name), "workspace test scripts");
   const suites = [], skipped = [], warnings = [];
   const needsBrowser = file => /\.browser\.test\.[cm]?[jt]sx?$/u.test(file);
-  const unlistedReason = "not in the inventory; its name says it needs a browser";
+  const unsortedReason = "its name says it needs a browser, but it is not sorted as a browser test";
+  // In the inventory or not, a test named for a browser never runs here until someone sorts it.
+  const unsortedBrowser = (candidates, sorted, listed, context) => {
+    const files = candidates.filter(file => needsBrowser(file) && !sorted.includes(file));
+    const inInventory = files.filter(file => listed.includes(file));
+    if (inInventory.length) warnings.push(context + " in the inventory but not excluded as browser tests, so skipped: " + inInventory.join(", "));
+    return files;
+  };
   const rootTests = discoverTests(root, ROOT_DIRS);
-  const newRoot = compareInventory(rootTests, inventory.root, "root test files", warnings);
+  compareInventory(rootTests, inventory.root, "root test files", warnings);
   for (const { dir, files: listed, manifest } of packages) {
     const prefix = "packages/" + dir + "/";
     const files = discoverTests(root, ["packages/" + dir]).map(file => file.slice(prefix.length));
-    const added = compareInventory(files, listed, manifest.name + " test files", warnings);
+    compareInventory(files, listed, manifest.name + " test files", warnings);
     if (!["vitest run", "vitest run --maxWorkers=1"].includes(manifest.scripts.test)) {
       throw new Error("Unaudited workspace test command: " + manifest.name + " " + manifest.scripts.test);
     }
     const whole = (browserFiles[manifest.name] ?? []).map(filePath);
     const mixed = Object.entries(mixedFiles[manifest.name] ?? {}).map(([file, selection]) => [filePath(file), selection]);
-    const unlisted = added.filter(file => needsBrowser(file) && !whole.includes(file) && !mixed.some(([name]) => name === file));
-    const exclude = [...whole, ...mixed.map(([file]) => file), ...unlisted];
+    const sorted = [...whole, ...mixed.map(([file]) => file)];
+    const unsorted = unsortedBrowser(files, sorted, listed, manifest.name + " test files");
+    const exclude = [...sorted, ...unsorted];
     if (exclude.some(file => !files.includes(file)) || new Set(exclude).size !== exclude.length) {
       throw new Error("Stale or duplicate browser exclusion for " + manifest.name);
     }
     for (const file of whole) skipped.push({ file: prefix + file, reason: "Chromium or indirect browser capture; live check also contacts external service" });
-    for (const file of unlisted) skipped.push({ file: prefix + file, reason: unlistedReason });
+    for (const file of unsorted) skipped.push({ file: prefix + file, reason: unsortedReason });
     const base = ["run", "test", "-w", manifest.name, "--"];
     suites.push({ id: manifest.name, kind: "vitest", command: "npm", args: [...base, ...exclude.flatMap(file => ["--exclude", file])],
       files: files.filter(file => !exclude.includes(file)).map(file => prefix + file) });
@@ -187,9 +203,9 @@ export function buildTimezonePlan(root) {
     if (!rootTests.includes(file)) throw new Error("Stale root browser exclusion: " + file);
     skipped.push({ file, reason: rootBrowserFiles[file] });
   }
-  for (const file of newRoot.filter(file => needsBrowser(file) && !rootSkip.includes(file))) {
+  for (const file of unsortedBrowser(rootTests, rootSkip, inventory.root, "root test files")) {
     rootSkip.push(file);
-    skipped.push({ file, reason: unlistedReason });
+    skipped.push({ file, reason: unsortedReason });
   }
   // The lift entry imports its pureTestNames exactly once, including premac.
   const liftImports = pureTestNames(rootTests.filter(file => file.startsWith(LIFT_DIR)).map(file => file.slice(LIFT_DIR.length))).map(name => LIFT_DIR + name);

@@ -69,5 +69,6 @@ export default {
     // Initial readiness includes pictures, but script redraws must not hold the
     // editing queue or focus restoration while a new pin's picture is pending.
     if (firstMount) return settled;
+    ctx.readyAfter?.(settled);
   },
 };

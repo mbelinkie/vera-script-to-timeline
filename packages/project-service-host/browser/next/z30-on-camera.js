@@ -1,4 +1,4 @@
-import { isAuthoringReadOnly } from "./authoring-role.js";
+import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { insertCard } from "./z20-card-order.js";
 import * as wide from "./z30-oc-wide.generated.js";
 import * as tight from "./z30-oc-tight.generated.js";
@@ -7,7 +7,7 @@ import * as viewerTight from "./z30-oc-viewer-tight.generated.js";
 import { fullCameraCards } from "./z30-on-camera-data.js";
 import { z20Blocks } from "./z20-model.js";
 
-export const cameraViewer = savedProject => isAuthoringReadOnly(savedProject?.headerContext?.role);
+export const cameraViewer = savedProject => isAuthoringReadOnly(scriptPageRole(savedProject));
 export const cameraTemplates = viewer => viewer ? [viewerWide, viewerTight] : [wide, tight];
 
 // r36's presenter picture for each framing (SIL_WIDE, SIL_TIGHT and svgUri in S03

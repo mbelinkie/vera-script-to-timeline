@@ -7,10 +7,11 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
-import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+import { PROJECT_COMMENTS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
+import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { FRONT_DOOR_HEADER } from "./front-door.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
@@ -115,6 +116,7 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   };
   const upgrade: BrowserCollaborationUpgrade = {
     origin,
+    sessionHeader: FRONT_DOOR_HEADER,
     async redeem(request, projectId, proof) {
       const ticket = tickets.get(proof);
       if (!ticket || ticket.projectId !== projectId || ticket.expiresAt <= Date.now()) {
@@ -270,7 +272,9 @@ export function createAccountAuthoringHandler(
       // Any member may report a problem, so like discussion it needs no write lease.
       const buildRoute = auth.sharedCatalog &&
         /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath);
-      if (comments || history || reportsProblem || buildRoute) {
+      // The lock is a Producer's setting, not an edit: its own transaction checks the role.
+      const scriptLock = PROJECT_SCRIPT_LOCK_PATH.test(apiPath) && request.method === "PUT";
+      if (comments || history || reportsProblem || buildRoute || scriptLock) {
         // The comments service checks the operation's current role and lease in
         // the transaction, including on replay. Viewer discussion needs no lease.
         // Checkpoint creation/approval also have their own transactional role checks;
@@ -296,16 +300,22 @@ export function createAccountAuthoringHandler(
       const firstOpen = request.method === "POST" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/open$/u.test(url.pathname);
       const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && url.pathname !== "/authoring/projects" &&
+      // The dictionary service checks the current role in its own transaction;
+      // it does not acquire or require a script write session.
+      const dictionaryRoute = isDictionaryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !dictionaryRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
-          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown;
+          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown; action?: unknown;
         } | null;
         const projectId = /\/projects\/([^/]+)/u.exec(url.pathname)?.[1] ?? body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
         if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
-        await auth.authorizeRequest(projectId, principal, "edit_document", writeSessionId);
+        // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
+        const reads = /\/research-(?:library-media|footage-overlap|clip-prior-use|trim-timing)$/u.test(url.pathname) ||
+          url.pathname.endsWith("/research-media") && body?.action !== "bind";
+        await auth.authorizeRequest(projectId, principal, reads ? "work_beside_script" : "edit_document", writeSessionId);
         if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
           if (!body?.liveHead) return reply(409, { error: "live_head_required" });
           // The committing transaction must use the lease that passed this
@@ -342,5 +352,7 @@ export function createAccountAuthoringHandler(
     }
     return response;
   };
-  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody };
+  /** The front door ended this session: forget its editor state, tickets and connections now. */
+  const endSession = (sessionId: string) => { handlers.delete(sessionId); collaboration?.endSession(sessionId); };
+  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody, endSession };
 }

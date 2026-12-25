@@ -1,3 +1,4 @@
+import { scriptPageRole } from "./authoring-role.js";
 import { cardOwner, insertCard, insertRightChrome, z32Kind } from "./z20-card-order.js";
 import { PRESENTER } from "./z30-on-camera.js";
 import * as returnDefault from "./z35-return-default.generated.js";
@@ -9,7 +10,7 @@ import { z20Blocks } from "./z20-model.js";
 
 // Editing chrome follows only the authoritative role; no query changes it.
 export function z35Templates(receipt) {
-  const editable = ["producer", "editor"].includes(receipt.headerContext?.role);
+  const editable = ["producer", "editor"].includes(scriptPageRole(receipt));
   return {
     returned: editable ? returnDefault : returnViewer,
     add: editable ? addDefault : addViewer,

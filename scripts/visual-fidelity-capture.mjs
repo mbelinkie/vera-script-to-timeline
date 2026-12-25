@@ -35,6 +35,7 @@ import {
   inRectangles,
   loadFidelityInputs,
   maskRectangles,
+  nextProjectUrl,
   stageDesign,
   verifyReferences,
 } from "./visual-fidelity.mjs";
@@ -193,13 +194,7 @@ export function appHostsFor(regions) {
   return { classic: states.some((state) => state !== "next-project"), next: states.includes("next-project") };
 }
 
-export function nextProjectUrl(app, query = {}) {
-  if (Object.hasOwn(query, "project")) throw Error("state query cannot select a project");
-  const url = new URL("/next/", app.origin);
-  url.searchParams.set("project", app.projectId);
-  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
-  return url.href;
-}
+export { nextProjectUrl };
 
 /**
  * How /next/ reaches a region's state: the same df-lift state hooks `node scripts/df-lift/measure.mjs`
@@ -797,17 +792,18 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
   if (isClipBreakerState(region.app.state)) {
     clipBreaker = await openClipBreakerState(page, app, region.app.state);
   } else if (region.app.state === "new-project") {
-    await page.goto(app.origin, { waitUntil: "load" });
+    await page.goto(new URL("/classic", app.origin).href, { waitUntil: "load" });
     await page.locator("#new-project-title").fill(region.app.title);
     await page.locator("#new-project-form button[type=submit]").click();
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "next-project") {
-    await page.goto(nextProjectUrl(app, plan?.query), { waitUntil: "load" });
+    await page.goto(nextProjectUrl(app, plan?.query, region.app.entryPath), { waitUntil: "load" });
     await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: NEXT_READY_TIMEOUT_MS });
     // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
     // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
     await page.waitForLoadState("networkidle", { timeout: 60_000 });
     if (app.selected) await assertReceipt(page, app.selected.projectId, app.selected.saved);
+    else if (region.app.entryPath === "/") await assertReceipt(page, app.projectId, app.saved);
     await plan?.setup?.({ page, viewport: viewportName });
     await plan?.verify?.({ page, viewport: viewportName });
   } else if (region.app.state === "home") {
