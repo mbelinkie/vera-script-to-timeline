@@ -120,6 +120,20 @@ def _encoded(value: Any) -> Any:
     return value
 
 
+def _paced(heartbeat: Callable[[], None], seconds: float) -> Callable[[], None]:
+    """Renew on elapsed time, however busy or quiet the work is."""
+    last: float | None = None
+
+    def beat() -> None:
+        nonlocal last
+        now = time.monotonic()
+        if last is None or now - last >= seconds:
+            heartbeat()
+            last = time.monotonic()
+
+    return beat
+
+
 class NodeOrdinaryPdfAdapter:
     """Run the guarded Prep Media adapter for one job and answer its questions."""
 
@@ -184,10 +198,11 @@ class NodeOrdinaryPdfAdapter:
         )
         reader.start()
         deadline = time.monotonic() + self.timeout
+        beat = _paced(heartbeat, self.heartbeat_seconds)
         try:
             self._send(process.stdin, job)
             while True:
-                message = self._next(lines, deadline, heartbeat)
+                message = self._next(lines, deadline, beat)
                 if "done" in message:
                     result = message["done"]
                     if not isinstance(result, dict):
@@ -243,9 +258,10 @@ class NodeOrdinaryPdfAdapter:
         self,
         lines: queue.Queue[bytes],
         deadline: float,
-        heartbeat: Callable[[], None],
+        beat: Callable[[], None],
     ) -> dict[str, Any]:
         while True:
+            beat()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise OrdinaryPdfRefusal("adapter_timeout")
@@ -253,7 +269,7 @@ class NodeOrdinaryPdfAdapter:
                 line = lines.get(timeout=min(remaining, self.heartbeat_seconds))
                 break
             except queue.Empty:
-                heartbeat()
+                continue
         if not line.endswith(b"\n") or len(line) > _MAX_LINE:
             raise OrdinaryPdfRefusal("adapter_stopped")
         try:
@@ -405,10 +421,10 @@ def _prepare(
         raise OrdinaryPdfRefusal("invalid_delivery")
     staging = Path(tempfile.mkdtemp(prefix=".ordinary-pdf-", dir=inputs))
     try:
-        for count, (key, (digest, name)) in enumerate(expected.items()):
+        beat = _paced(heartbeat, 15.0)
+        for key, (digest, name) in expected.items():
+            beat()
             _copy(Path(paths[key]), root / "Media", staging / "files" / name, digest)
-            if count % 32 == 0:
-                heartbeat()
         record = {
             "schema": _RECORD_SCHEMA,
             "requestsDigest": _digest(requests),

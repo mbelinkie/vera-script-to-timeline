@@ -124,11 +124,6 @@ class CompileStagePort:
                 inputs={
                     "document": snapshot.file("document"),
                     "preparedDependencies": self.dependencies(context, snapshot),
-                    **{
-                        name: path
-                        for name, path in snapshot.inputs.items()
-                        if name.startswith("ordinary-pdf:")
-                    },
                     "mediaNeeds": snapshot.write_root
                     / context.job_id
                     / "resolving_media"

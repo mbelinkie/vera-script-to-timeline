@@ -282,7 +282,10 @@ class MediaStagePort:
                 EffectState.UNCERTAIN, reason="incomplete media preparation record"
             )
         authorization = self._authorized(snapshot)
-        pdf_artifacts = verify_ordinary_pdf_artifacts(
+        # Every inspection rehashes each picture and mask. The receipt already
+        # binds them: the dependencies list each digest, and the snapshot pins
+        # each file. Naming up to 1,200 per move would overflow the receipt.
+        verify_ordinary_pdf_artifacts(
             self._frozen_deps(snapshot),
             snapshot.inputs,
             authorization.read_roots,
@@ -390,7 +393,6 @@ class MediaStagePort:
                 inputs={
                     "document": snapshot.file("document"),
                     "dependencies": snapshot.file("dependencies"),
-                    **pdf_artifacts,
                     "narrationTiming": snapshot.write_root
                     / context.job_id
                     / "generating_speech"

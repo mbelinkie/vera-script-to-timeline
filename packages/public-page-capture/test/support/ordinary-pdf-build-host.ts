@@ -1,6 +1,6 @@
 /* Test-only processes for the Python Build agent's ordinary PDF step (#1871).
  *
- *   page   <raster.png> <original.pdf> <page index>   prints one synthetic Research page
+ *   page   <raster.png> <original.pdf> <page index> <points wide> <points high>   prints one synthetic Research page
  *   serve  <words.json>                               serves one real job
  *
  * Only the parser is synthetic. It paints each word from its PDF points and the
@@ -47,9 +47,9 @@ export function paintingSandbox({ width, height, pages, words }: Words): PdfCrop
 
 /** The geometry Research #744 publishes: logical pixels at 0.75 points, and the
  * largest whole-pixel picture of exactly the page's own shape. */
-function researchPage(raster: Buffer, pdf: Buffer, pageIndex: number) {
+function researchPage(raster: Buffer, pdf: Buffer, pageIndex: number, points: { width: number; height: number }) {
   const { width, height } = PNG.sync.read(raster);
-  const points = { width: 612, height: 792 }, logical = { width: 816, height: 1056 }, scale = width / logical.width;
+  const logical = { width: points.width / 0.75, height: points.height / 0.75 }, scale = width / logical.width;
   const history = createPage({ pageId: id(0x201), sourceId: id(0x202), savedAt: "2026-12-25T00:00:00.000Z",
     capture: { captureId: id(0x203), rasterDigest: sha256(raster), width, height } });
   const revision = history.revisions[0]!, source = pageSource(id(0x204), revision);
@@ -66,9 +66,10 @@ function researchPage(raster: Buffer, pdf: Buffer, pageIndex: number) {
       pdfArtifactId: id(0x207), pdfDigest: sha256(pdf), pageIndex } };
 }
 
-const [mode, first, second, third] = process.argv.slice(2);
+const [mode, first, second, third, wide, high] = process.argv.slice(2);
 if (mode === "page") {
-  process.stdout.write(JSON.stringify(researchPage(readFileSync(first!), readFileSync(second!), Number(third))));
+  process.stdout.write(JSON.stringify(researchPage(readFileSync(first!), readFileSync(second!), Number(third),
+    { width: Number(wide), height: Number(high) })));
 } else if (mode === "serve") {
   const words = JSON.parse(readFileSync(first!, "utf8")) as Words;
   const ok = await serveOrdinaryPdfBuild(process.stdin, process.stdout, () => paintingSandbox(words));

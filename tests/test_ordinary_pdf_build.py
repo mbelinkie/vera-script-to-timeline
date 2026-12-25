@@ -6,10 +6,14 @@ Media adapter, the media stage and the compiler are the real ones. No Resolve.
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import os
 import shutil
 import subprocess
+import sys
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -67,9 +71,18 @@ GOLDEN = (
     "/visual-only-capture-still-25fps-default.input.golden.json"
 )
 PAYLOAD = "00000000-0000-4000-8000-00000000001f"
-# US Letter as Research #744 registers it: 612x792 points, 1955x2530 pixels.
-PAGE_WIDTH, PAGE_HEIGHT = 1955, 2530
-PER_POINT = PAGE_WIDTH / 612
+
+
+@dataclass(frozen=True)
+class Paper:
+    """Points, and the pixels Research #744 registers for that exact shape."""
+
+    points: tuple[int, int]
+    pixels: tuple[int, int]
+
+
+LETTER = Paper((612, 792), (1955, 2530))
+A4 = Paper((595, 842), (1785, 2526))  # 793.33 logical pixels wide, not a whole number
 WORDS = [
     {"id": "first", "x": 300.13, "y": 200.37, "width": 21.21, "height": 9.7},
     {"id": "second", "x": 324.9, "y": 200.37, "width": 13.33, "height": 9.7},
@@ -79,12 +92,16 @@ FRAMES = 3
 NODE = ["node", "--import", "tsx", str(HOST)]
 
 
-def _original_pdf() -> bytes:
+def _original_pdf(paper: Paper) -> bytes:
     """Three pages, so taking the wrong page cannot pass unnoticed."""
     bodies = [
         "<</Type /Catalog /Pages 2 0 R>>",
         "<</Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R]>>",
-        *("<</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]>>",) * 3,
+        *(
+            f"<</Type /Page /Parent 2 0 R /MediaBox [0 0 {paper.points[0]} "
+            f"{paper.points[1]}]>>",
+        )
+        * 3,
     ]
     out, offsets = b"%PDF-1.4\n", []
     for number, body in enumerate(bodies, 1):
@@ -112,15 +129,30 @@ class Page:
 
 @pytest.fixture(scope="module")
 def page(tmp_path_factory: pytest.TempPathFactory) -> Page:
-    root = tmp_path_factory.mktemp("page")
+    return _page(tmp_path_factory.mktemp("page"), LETTER)
+
+
+@pytest.fixture(scope="module")
+def a4_page(tmp_path_factory: pytest.TempPathFactory) -> Page:
+    return _page(tmp_path_factory.mktemp("a4"), A4)
+
+
+def _page(root: Path, paper: Paper) -> Page:
     raster, pdf, words = root / "page.png", root / "page.pdf", root / "words.json"
-    Image.new("RGB", (PAGE_WIDTH, PAGE_HEIGHT), "white").save(raster)
-    pdf.write_bytes(_original_pdf())
+    Image.new("RGB", paper.pixels, "white").save(raster)
+    pdf.write_bytes(_original_pdf(paper))
     words.write_text(
-        json.dumps({"width": 612, "height": 792, "pages": 3, "words": WORDS})
+        json.dumps(
+            {
+                "width": paper.points[0],
+                "height": paper.points[1],
+                "pages": 3,
+                "words": WORDS,
+            }
+        )
     )
     result = subprocess.run(
-        [*NODE, "page", str(raster), str(pdf), "2"],
+        [*NODE, "page", str(raster), str(pdf), "2", *map(str, paper.points)],
         check=True,
         capture_output=True,
         cwd=ROOT,
@@ -227,7 +259,9 @@ def _request(
             "plannerInput": {
                 "clock": {"in": start, "out": end, "fps": RATE},
                 "output": {"width": size[0], "height": size[1]},
-                "authorizedSource": _rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT),
+                "authorizedSource": _rect(
+                    0, 0, page.source["width"], page.source["height"]
+                ),
                 "sampling": "nearest",
                 "boundaryFill": "black",
                 "intervals": [interval],
@@ -284,7 +318,12 @@ class Case:
         )
 
 
-def _case(tmp_path: Path, page: Page, size: tuple[int, int] = (1920, 1080)) -> Case:
+def _case(
+    tmp_path: Path,
+    page: Page,
+    size: tuple[int, int] = (1920, 1080),
+    hold_ms: int = 125,
+) -> Case:
     fixture = json.loads(GOLDEN.read_bytes())
     document, deps = fixture["document"], fixture["dependencies"]
     accepted = tmp_path / "accepted"
@@ -339,7 +378,7 @@ def _case(tmp_path: Path, page: Page, size: tuple[int, int] = (1920, 1080)) -> C
         settingsHash=data["settingsDigest"],
     )
     deps["authoringDefaults"].update(
-        settingsHash=data["settingsDigest"], visualOnlyStillDurationMs=125
+        settingsHash=data["settingsDigest"], visualOnlyStillDurationMs=hold_ms
     )
     deps["timeline"].update(frameRate=RATE, width=size[0], height=size[1])
     deps["occurrenceResolutions"], deps["preparedMedia"] = [descriptor], []
@@ -461,15 +500,178 @@ def test_masks_cover_the_words_in_the_prepared_pictures(
 
 
 @pytest.mark.slow
-def test_real_build_prepares_freezes_compiles_and_replays_offline(
+@pytest.mark.parametrize("shot", ["still", "moving"])
+def test_a4_pages_build_at_zooms_that_do_not_divide_the_page_evenly(
+    tmp_path: Path, a4_page: Page, shot: str
+) -> None:
+    case = _case(tmp_path, a4_page)
+    # These need 4, 5 and 7 pixels per logical pixel; only multiples of 3 divide
+    # this page evenly. The first touches the page's right edge.
+    sources = [
+        _rect(685, 300.5, 1100, 618.75),
+        _rect(400.25, 420.0625, 960, 540),
+        _rect(700.5, 500.25, 620, 348.75),
+    ]
+    for index, source in enumerate(sources):
+        shots = [source] * FRAMES if shot == "still" else sources
+        request = _request(a4_page, shots, case.size, still=shot == "still")
+        build = case.pdf(FakePdfAuthority(a4_page, [request]))
+        _, files, _ = _freeze(case, build)
+        prefix = f"ordinary-pdf:{PAYLOAD}:0"
+        if shot == "still":
+            _check_registration(
+                files[f"{prefix}:picture"], files[f"{prefix}:matte:0"], cut=False
+            )
+        else:
+            for frame in range(FRAMES):
+                _check_registration(
+                    files[f"{prefix}:frame:{frame}"],
+                    files[f"{prefix}:matte:{frame}"],
+                    cut=False,
+                )
+            break
+        case.root.joinpath("inputs").rename(tmp_path / f"done-{index}")
+
+
+def test_the_lease_stays_alive_while_the_adapter_keeps_asking() -> None:
+    """A busy render is never silent, so silence cannot be what renews it."""
+    asking = """
+import json, sys, time
+sys.stdin.readline()
+for n in range(30):
+    print(json.dumps({"id": n, "method": "research.authorize", "params": []}))
+    sys.stdout.flush()
+    sys.stdin.readline()
+    time.sleep(0.05)
+print(json.dumps({"done": {}}))
+"""
+    beats = [time.monotonic()]
+    adapter = NodeOrdinaryPdfAdapter(
+        None, command=[sys.executable, "-c", asking], heartbeat_seconds=0.2
+    )
+    assert adapter({}, lambda *_: None, lambda: beats.append(time.monotonic())) == {}
+    beats.append(time.monotonic())
+    assert beats[-1] - beats[0] > 1.4
+    assert max(b - a for a, b in itertools.pairwise(beats)) < 0.8
+
+
+def _long_sequence(
+    request: dict[str, Any], folder: Path, size: tuple[int, int]
+) -> dict[str, Any]:
+    """A full-length adapter answer without drawing 600 different frames."""
+
+    def png(name: str, mode: str, color: Any) -> bytes:
+        target = folder / name
+        Image.new(mode, size, color).save(target, compress_level=9)
+        return target.read_bytes()
+
+    def picture(raw: bytes) -> dict[str, Any]:
+        found = "sha256:" + hashlib.sha256(raw).hexdigest()
+        return {"digest": found, "width": size[0], "height": size[1]}
+
+    folder.mkdir(parents=True)
+    frame_bytes = png("one.png", "RGB", "white")
+    matte_bytes = png("mask.png", "RGBA", (0, 0, 0, 191))
+    planner = request["plan"]["plannerInput"]
+    frames, records, mattes, paths = [], [], [], {}
+    prefix = f"ordinary-pdf:{PAYLOAD}:0"
+    for index, camera in enumerate(request["plan"]["cameraFrames"]):
+        name = f"frame-{index + 1:06d}.png"
+        for path, raw in ((name, frame_bytes), (f"matte-{index}.png", matte_bytes)):
+            (folder / path).write_bytes(raw)
+        frames.append({**camera, "picture": picture(frame_bytes)})
+        records.append(
+            {
+                **camera,
+                **picture(frame_bytes),
+                "name": name,
+                "byteLength": len(frame_bytes),
+            }
+        )
+        mattes.append(
+            {
+                "firstFrame": index,
+                "endFrame": index + 1,
+                "pictureDigest": picture(frame_bytes)["digest"],
+                "receiptDigest": "sha256:" + "e" * 64,
+                "artifact": picture(matte_bytes),
+            }
+        )
+        paths[f"{prefix}:frame:{index}"] = str(folder / name)
+        paths[f"{prefix}:matte:{index}"] = str(folder / f"matte-{index}.png")
+    pin = request["source"]["pin"]
+    common = {
+        "clock": planner["clock"],
+        "output": planner["output"],
+        "boundaryFill": "black",
+    }
+    raw = json.dumps(
+        {
+            "identity": {
+                **common,
+                "pin": {"projectId": PROJECT, "researchPin": pin},
+                "page": pin["pageIndex"],
+                "authorizedSource": planner["authorizedSource"],
+                "firstFrame": 0,
+                "frameCount": len(frames),
+            },
+            "frames": records,
+            "encodedBytes": len(frame_bytes) * len(frames),
+        }
+    ).encode()
+    (folder / "manifest.json").write_bytes(raw)
+    paths[f"{prefix}:manifest"] = str(folder / "manifest.json")
+    segment = {
+        "kind": "sequence",
+        "firstFrame": 0,
+        "endFrame": len(frames),
+        "cameraBaked": True,
+        "manifestDigest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+        "frames": frames,
+        "mattes": mattes,
+    }
+    bound = {
+        "projectId": PROJECT,
+        "selectedPage": pin["source"],
+        **{key: value for key, value in pin.items() if key != "source"},
+    }
+    delivery = {"payloadId": PAYLOAD, "pin": bound, **common, "segments": [segment]}
+    return {"deliveries": [delivery], "mediaPaths": paths}
+
+
+@pytest.mark.slow
+def test_the_longest_moving_shot_passes_the_media_and_compile_stages(
     tmp_path: Path, page: Page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """600 frames is the planner's limit for one move, each with its own mask."""
     monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
-    case = _case(tmp_path, page)
-    authority = FakePdfAuthority(
-        page,
-        [_request(page, [WIDE, MIDDLE, _tight(case.size)], case.size, still=False)],
-    )
+    case = _case(tmp_path, page, hold_ms=25_025)
+    request = _request(page, [WIDE] * 600, case.size, still=False)
+    answer = _long_sequence(request, case.project / "Media" / "long", case.size)
+    pdf = case.pdf(FakePdfAuthority(page, [request]), adapter=lambda *_: answer)
+    ports, agent = _real_ports(case)
+    first = agent(pdf)
+    assert first.run_one(JOB) == "queued"
+    _allow_media(case, first, ports)
+    for _stage in ("resolving_media", "compiling"):
+        assert (
+            agent(pdf).run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+            == "queued"
+        ), case.transport.reports[-1]
+    (compiled,) = (first.root / "outputs").glob("*/compiling/timeline-manifest.json")
+    (event,) = [
+        e
+        for e in json.loads(compiled.read_bytes())["events"]
+        if e["kind"] == "primary_visual"
+    ]
+    assert len(event["ordinaryPdfComposite"]["backgroundFrames"]) == 600
+
+
+def _real_ports(
+    case: Case,
+) -> tuple[
+    dict[str, StagePort], Callable[[OrdinaryPdfBuild | None], LocalBuildAgentService]
+]:
     ports: dict[str, StagePort] = {
         "generating_speech": NarrationStagePort(
             cast(
@@ -483,18 +685,49 @@ def test_real_build_prepares_freezes_compiles_and_replays_offline(
         "writing_interchange": PackageStagePort(),
         "resolving_media": PackageStagePort(),
     }
-    versions = {
-        "narration-v2": "synthetic/v1",
-        "prepare-media-v2": "authoring-media-preparation/v1",
-        "compiler-v2": "compiler/v2",
-        "v2-package": "v2-package/v1",
-    }
 
     def agent(pdf: OrdinaryPdfBuild | None) -> LocalBuildAgentService:
         result = case.agent(ports, pdf)
-        result.adapter_versions = versions
+        result.adapter_versions = {
+            "narration-v2": "synthetic/v1",
+            "prepare-media-v2": "authoring-media-preparation/v1",
+            "compiler-v2": "compiler/v2",
+            "v2-package": "v2-package/v1",
+        }
         return result
 
+    return ports, agent
+
+
+def _allow_media(
+    case: Case, agent: LocalBuildAgentService, ports: dict[str, StagePort]
+) -> None:
+    """The host authorizes media for the exact snapshot the first run froze."""
+    (snapshot,) = (agent.root / "snapshots").glob("*.json")
+    tools = MediaTools()
+    preparation = PreparationAuthorization(
+        "frozen",
+        (agent.root / "inputs" / JOB,),
+        agent.root / "outputs",
+        identity_hash(tools.fingerprint()),
+        minimum_free_bytes=0,
+    )
+    ports["resolving_media"] = MediaStagePort(
+        MediaStageAuthorization(PROJECT, snapshot.stem, preparation, {}), tools=tools
+    )
+
+
+@pytest.mark.slow
+def test_real_build_prepares_freezes_compiles_and_replays_offline(
+    tmp_path: Path, page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    case = _case(tmp_path, page)
+    authority = FakePdfAuthority(
+        page,
+        [_request(page, [WIDE, MIDDLE, _tight(case.size)], case.size, still=False)],
+    )
+    ports, agent = _real_ports(case)
     first = agent(case.pdf(authority))
     assert first.run_one(JOB) == "queued"
     assert (
@@ -520,18 +753,7 @@ def test_real_build_prepares_freezes_compiles_and_replays_offline(
         raise AssertionError("a frozen Build must not prepare pictures again")
 
     replay = case.pdf(authority, enabled=False, adapter=unavailable)
-    tools = MediaTools()
-    preparation = PreparationAuthorization(
-        "frozen",
-        (inputs,),
-        first.root / "outputs",
-        identity_hash(tools.fingerprint()),
-        minimum_free_bytes=0,
-    )
-    ports["resolving_media"] = MediaStagePort(
-        MediaStageAuthorization(PROJECT, snapshot_path.stem, preparation, {}),
-        tools=tools,
-    )
+    _allow_media(case, first, ports)
 
     def step(pdf: OrdinaryPdfBuild | None = replay) -> str:
         return agent(pdf).run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)

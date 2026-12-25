@@ -72,6 +72,19 @@ export function planPdfCrop(manifest: QualifiedManifest, request: PdfCropRequest
     width: width / density, height: height / density }, raster: { width, height }, dpi, pixelX, pixelY };
 }
 
+/** The lowest whole density, at or above the one a shot needs, that puts the page
+ * on whole pixels. A4 is 793.33 logical pixels wide, so only multiples of three
+ * fit it. The result is never less sharp than requested, and never above the cap. */
+export function wholePageGrid(region: PageSize, needed: number): { density: number; width: number; height: number } {
+  if (!Number.isSafeInteger(needed) || needed <= 0 || needed > MAX_DENSITY) throw new PdfCropRefusal("crop_density");
+  for (let density = needed; density <= MAX_DENSITY; density++) {
+    const width = Math.round(region.width * density), height = Math.round(region.height * density);
+    if (Math.abs(region.width * density - width) <= 1e-7 && Math.abs(region.height * density - height) <= 1e-7)
+      return { density, width, height };
+  }
+  throw new PdfCropRefusal("unsupported_page_grid");
+}
+
 function validatePdfInfo(info: string, manifest: QualifiedManifest): void {
   const field = (name: string) => new RegExp(`^${name}:[ \\t]*(.*?)[ \\t]*$`, "mu").exec(info)?.[1];
   const research = "source" in manifest;

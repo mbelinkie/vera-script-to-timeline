@@ -10,7 +10,7 @@ import {
 import { canonicalJson, sha256, type JsonValue } from "./crypto.js";
 import { PDF_CROP_LIMITS, PdfCropRefusal, type PdfCropSandbox } from "./pdf-crop-sandbox.js";
 import { inspectPinnedPdfCropSource, PDF_CROP_PROFILE, PDF_CROP_RENDERER_VERSION,
-  planPdfCrop, renderPinnedPdfCrop, cropSourcePin, snapshotCropAuthority, type AnyPdfCropAuthority, type CropSourcePin, type QualifiedPdfCropManifest, type PdfCropAuthority, type PdfCropRequest } from "./pdf-crop-worker.js";
+  planPdfCrop, renderPinnedPdfCrop, cropSourcePin, snapshotCropAuthority, wholePageGrid, type AnyPdfCropAuthority, type CropSourcePin, type QualifiedPdfCropManifest, type PdfCropAuthority, type PdfCropRequest } from "./pdf-crop-worker.js";
 import { verifyPng } from "./raster.js";
 
 const PROFILE = "pdf-spotlight-output-sequence/v1";
@@ -136,7 +136,7 @@ function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: Qu
   const { output, authorizedSource } = identity;
   const map = manifest.pdf.logicalToRaster;
   const sx = compositor.width / source.width, sy = compositor.height / source.height;
-  const density = Math.ceil(Math.max(sx * map.scaleX, sy * map.scaleY));
+  const needed = Math.ceil(Math.max(sx * map.scaleX, sy * map.scaleY));
   const left = Math.max(0, footprint.x), top = Math.max(0, footprint.y);
   const right = Math.min(output.width, footprint.x + footprint.width);
   const bottom = Math.min(output.height, footprint.y + footprint.height);
@@ -146,12 +146,9 @@ function frameCrop(sample: FrameSample, identity: SequenceIdentity, manifest: Qu
   const x1 = Math.min(authorizedSource.x + authorizedSource.width, source.x + (right - compositor.x) / sx);
   const y1 = Math.min(authorizedSource.y + authorizedSource.height, source.y + (bottom - compositor.y) / sy);
   if (x1 <= x0 || y1 <= y0) return null;
-  requireSequence(Number.isSafeInteger(density) && density > 0 && density <= 48,
+  requireSequence(Number.isSafeInteger(needed) && needed > 0 && needed <= 48,
     "crop_density", "PDF sequence crop density exceeds the qualified renderer; reduce magnification.");
-  const pageWidth = manifest.logicalRegion.width * density;
-  const pageHeight = manifest.logicalRegion.height * density;
-  requireSequence(Number.isSafeInteger(pageWidth) && Number.isSafeInteger(pageHeight),
-    "unsupported_page_grid", "PDF sequence requires a whole-pixel logical page grid.");
+  const { density, width: pageWidth, height: pageHeight } = wholePageGrid(manifest.logicalRegion, needed);
   const pad = identity.sampling === "bilinear" ? 1 : 0;
   const gx0 = Math.max(0, Math.floor(x0 / map.scaleX * density) - pad);
   const gy0 = Math.max(0, Math.floor(y0 / map.scaleY * density) - pad);

@@ -8,7 +8,7 @@ import { planPdfSpotlightRaster, rasterFrameSourceSeconds, type RasterPlannerInp
   type StillRaster, type RasterRect } from "@vera/contracts/pdf-spotlight-raster-planner";
 import type { PageAffine } from "@vera/contracts/pdf-page-representation";
 import { derivePdfSpotlightMatte, type PdfMatteInput, type PdfWordRect, type DerivationParameters } from "@vera/spotlight-matte";
-import { cropSourcePin, inspectPinnedPdfCropSource, materializePinnedPdfCrop, snapshotCropAuthority,
+import { cropSourcePin, inspectPinnedPdfCropSource, materializePinnedPdfCrop, snapshotCropAuthority, wholePageGrid,
   type AnyPdfCropAuthority, type CropSourcePin, type MaterializedPdfCrop, type QualifiedPdfCropManifest } from "./pdf-crop-worker.js";
 import { materializePinnedPdfSequence, type MaterializedPdfSequence, type PdfSequenceBuildBudget } from "./pdf-spotlight-sequence.js";
 import { PDF_CROP_LIMITS } from "./pdf-crop-sandbox.js";
@@ -54,11 +54,8 @@ export interface OrdinaryPdfSpotlightDelivery {
  * The renderer may refuse a rounded request beyond its qualified caps. */
 function stillRequest(manifest: QualifiedPdfCropManifest, raster: StillRaster) {
   const map = manifest.pdf.logicalToRaster;
-  const density = Math.ceil(raster.scale * Math.max(map.scaleX, map.scaleY));
-  const width = manifest.logicalRegion.width * density, height = manifest.logicalRegion.height * density;
-  if (!Number.isSafeInteger(density) || density <= 0 || density > 48 ||
-      !Number.isSafeInteger(width) || !Number.isSafeInteger(height))
-    throw new Error("Ordinary PDF still exceeds the qualified crop grid; reduce magnification.");
+  const { density, width, height } = wholePageGrid(manifest.logicalRegion,
+    Math.ceil(raster.scale * Math.max(map.scaleX, map.scaleY)));
   const clip = raster.sourceClip;
   const x0 = Math.max(0, Math.floor((clip.x - map.translateX) / map.scaleX * density));
   const y0 = Math.max(0, Math.floor((clip.y - map.translateY) / map.scaleY * density));

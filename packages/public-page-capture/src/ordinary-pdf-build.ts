@@ -92,10 +92,15 @@ export async function buildOrdinaryPdfDeliveries(job: OrdinaryPdfBuildJob, sandb
   const captures = Object.fromEntries(CAPTURE_READS.map(method =>
     [method, (...params: unknown[]) => call(`capture.${method}`, params)])) as unknown as PdfCropAuthority["service"];
   // The agent performs each GET with its own credential and exact origin. The
-  // placeholder bearer never leaves this process.
+  // placeholder bearer never leaves this process. Every address names an exact
+  // revision and manifest digest, so one successful answer serves this whole job:
+  // the adapter still verifies the bytes and asks for current access each time.
+  const answers = new Map<string, { status: number; contentType: string; body: Buffer }>();
   const researchPages = createResearchClient({ bearer: "held-by-the-build-agent", request: async input => {
     const url = new URL(input instanceof Request ? input.url : input);
-    const answer = await call("research.get", [url.pathname + url.search]) as { status: number; contentType: string; body: Buffer };
+    const address = url.pathname + url.search;
+    const answer = answers.get(address) ?? await call("research.get", [address]) as { status: number; contentType: string; body: Buffer };
+    if (answer.status === 200) answers.set(address, answer);
     return new Response(new Uint8Array(answer.body), { status: answer.status, headers: { "content-type": answer.contentType } });
   } });
   const budget = new PdfSequenceBuildBudget();
