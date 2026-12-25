@@ -93,6 +93,7 @@ export type NarratedVisualPayloadV2 = {
     | MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -267,6 +268,7 @@ export type StandaloneVisualPayloadV2 = {
         | MediaReferenceSource
         | CaptureRevisionSource
         | ResearchPageRevisionSourceV2
+        | ResearchSavedPageSourceV2
         | GraphicRevisionSource
         | UnresolvedVisualSource
         | IntentionalPlaceholderSource
@@ -352,6 +354,7 @@ export type SupportingItemV2 = {
     | MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -448,7 +451,10 @@ export type OccurrenceMediaResolutionV2 = {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -473,7 +479,10 @@ export type PreparedMediaBindingV1 = {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   originalSource: {
     mediaReferenceId: string;
     contentHash: string;
@@ -487,7 +496,8 @@ export type PreparedMediaBindingV1 = {
   authorizationReference: string;
   artifactLocator: string;
   derivation?: PreparationDerivationV1;
-  stillBackground?: PreparedStillBackgroundV1;
+  stillBackground?:
+    PreparedSolidStillBackgroundV1 | PreparedBlurredCopyStillBackgroundV1;
 };
 export type BoundaryTokenEvidenceV1 = (
   | {
@@ -602,6 +612,7 @@ export type TimelineEventV2 = {
           | "motion_route_unproven"
           | "unsupported_picture_kind";
       };
+  ordinaryPdfComposite?: OrdinaryPdfCompositeV1;
   youtubePageComposite?: YouTubePageCompositeV1;
   music?: MusicEventV2;
   pictureTreatment?:
@@ -858,6 +869,9 @@ export interface VeraContractsV2 {
   presenterAnalysis: PresenterAnalysisV1;
   presenterAnalysisSubmission: PresenterAnalysisSubmissionV1;
   presenterReadingRecord: PresenterReadingRecordV1;
+  authoringProjectDictionary: AuthoringProjectDictionaryV1;
+  addProjectDictionaryWord: AddProjectDictionaryWordV1;
+  projectDictionaryMutation: ProjectDictionaryMutationV1;
 }
 /**
  * Editor-independent ScriptDocument with structural primary visuals and independent overlay timing.
@@ -1122,6 +1136,7 @@ export interface YouTubePresentationV2 {
   capture: YouTubePresentationCapturePinV2;
   template: YouTubePresentationTemplatePinV2;
   player?: YouTubePresentationPlayerV2;
+  topComment?: YouTubePresentationCommentRectV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1159,12 +1174,27 @@ export interface YouTubePresentationPlayerRectV2 {
   width: number;
   height: number;
 }
+/**
+ * The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.
+ */
+export interface YouTubePresentationCommentRectV2 {
+  revisionId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  textRight?: number;
+}
 export interface YouTubePresentationFrameV2 {
   id: string;
   first: YouTubePresentationWordV2;
   last: YouTubePresentationWordV2;
   crop: YouTubePresentationCropV2;
   outgoing: "ease" | "linear" | "cut";
+  /**
+   * The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.
+   */
+  preset?: "whole_player" | "video" | "details" | "top_comment";
 }
 export interface YouTubePresentationWordV2 {
   ref: YouTubePresentationWordRefV2;
@@ -1180,6 +1210,9 @@ export interface YouTubePresentationWordRefV2 {
   trackVersion: number;
   tokenId: string;
 }
+/**
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
+ */
 export interface YouTubePresentationCropV2 {
   x: number;
   y: number;
@@ -1263,6 +1296,24 @@ export interface ResearchPageRevisionSourceV2 {
   revision: number;
   revisionHash: string;
   captureId: string;
+  rasterDigest: string;
+  width: number;
+  height: number;
+}
+/**
+ * One exact long page saved in Research. savedPageDigest covers its sizes, strips and words. The raster is a small registered overview for provenance; a Build draws from the strips.
+ */
+export interface ResearchSavedPageSourceV2 {
+  kind: "research_saved_page";
+  researchProjectId: string;
+  sourceId: string;
+  savedPageId: string;
+  savedPageDigest: string;
+  /**
+   * The joined strips, in whole picture pixels. Camera and framing coordinates are on this grid.
+   */
+  pictureWidth: number;
+  pictureHeight: number;
   rasterDigest: string;
   width: number;
   height: number;
@@ -2177,6 +2228,10 @@ export interface CompilerDependenciesV2 {
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
   /**
+   * Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.
+   */
+  ordinaryPdfDeliveries?: OrdinaryPdfDeliveryV1[];
+  /**
    * Verified page pictures for enabled YouTube presentations. Absent when none is enabled.
    */
   youtubePages?: YouTubePageInputV1[];
@@ -2475,11 +2530,111 @@ export interface PreparationDerivationV1 {
   profileHash: string;
   commandHash: string;
 }
-export interface PreparedStillBackgroundV1 {
+export interface PreparedSolidStillBackgroundV1 {
   mode: "solid";
   color: string;
   width: number;
   height: number;
+}
+export interface PreparedBlurredCopyStillBackgroundV1 {
+  mode: "blurred_copy";
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfDeliveryV1 {
+  payloadId: string;
+  pin: OrdinaryPdfPinV1 | OrdinarySavedPagePinV1;
+  clock: {
+    in: RationalTime;
+    out: RationalTime;
+    fps: RationalRate;
+  };
+  output: PixelSizeV1;
+  boundaryFill: "black" | "transparent";
+  segments: (
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "still";
+        picture: OrdinaryPdfArtifactV1;
+        cameraBaked: true;
+        frames: OrdinaryPdfCameraFrameV1[];
+        mattes: OrdinaryPdfMatteV1[];
+      }
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "sequence";
+        cameraBaked: true;
+        manifestDigest: string;
+        frames: OrdinaryPdfSequenceFrameV1[];
+        mattes: OrdinaryPdfMatteV1[];
+      }
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "fill";
+        frames: OrdinaryPdfCameraFrameV1[];
+      }
+  )[];
+}
+export interface OrdinaryPdfPinV1 {
+  projectId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
+  rasterArtifactId: string;
+  pdfArtifactId: string;
+  pdfDigest: string;
+  manifestDigest: string;
+  pageIndex: number;
+}
+/**
+ * A delivery drawn from a saved page's strips instead of a PDF. The selected page names the exact version.
+ */
+export interface OrdinarySavedPagePinV1 {
+  projectId: string;
+  selectedPage: ResearchSavedPageSourceV2;
+}
+export interface PixelSizeV1 {
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfArtifactV1 {
+  digest: string;
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfCameraFrameV1 {
+  frame: number;
+  geometry: OrdinaryPdfGeometryV1;
+}
+export interface OrdinaryPdfGeometryV1 {
+  source: OrdinaryPdfRectV1;
+  compositor: OrdinaryPdfRectV1;
+  footprint: OrdinaryPdfRectV1;
+}
+export interface OrdinaryPdfRectV1 {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfMatteV1 {
+  firstFrame: number;
+  endFrame: number;
+  pictureDigest: string;
+  receiptDigest: string;
+  artifact: OrdinaryPdfArtifactV1;
+}
+export interface OrdinaryPdfSequenceFrameV1 {
+  frame: number;
+  geometry: OrdinaryPdfGeometryV1;
+  picture: OrdinaryPdfArtifactV1;
 }
 /**
  * raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.
@@ -2491,12 +2646,8 @@ export interface YouTubePageInputV1 {
   clip: PixelSizeV1;
   framing?: YouTubePresentationCropV21;
 }
-export interface PixelSizeV1 {
-  width: number;
-  height: number;
-}
 /**
- * The one framing held for this use. Absent when the placement moves the camera or lights a highlight.
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
  */
 export interface YouTubePresentationCropV21 {
   x: number;
@@ -2769,7 +2920,10 @@ export interface VisualManifestSourceV2 {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   originalHash: string;
   originalProbeHash: string;
   deliveredHash: string;
@@ -2810,6 +2964,16 @@ export interface EventProvenanceV2 {
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
 }
 /**
+ * Original camera stays available to overlays; background samples are rebased into delivered PNG space.
+ */
+export interface OrdinaryPdfCompositeV1 {
+  delivery: OrdinaryPdfDeliveryV1;
+  backgroundFrames: {
+    frame: number;
+    geometry: OrdinaryPdfGeometryV1 | null;
+  }[];
+}
+/**
  * Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event.
  */
 export interface YouTubePageCompositeV1 {
@@ -2837,6 +3001,10 @@ export interface YouTubePageCompositeV1 {
     height: number;
   };
   fill: "#000000";
+  /**
+   * Present when the framing reaches past the page: what shows there.
+   */
+  beyondPage?: "#FFFFFF";
   framing: YouTubePresentationCropV2;
 }
 /**
@@ -2891,11 +3059,14 @@ export interface StillFramePictureTreatmentV2 {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
-  background?: SolidStillBackgroundV1;
+  background?: SolidStillBackgroundV1 | BlurredCopyStillBackgroundV1;
 }
 export interface SolidStillBackgroundV1 {
   mode: "solid";
   color: string;
+}
+export interface BlurredCopyStillBackgroundV1 {
+  mode: "blurred_copy";
 }
 export interface ScriptMarkerTreatmentV2 {
   supportingItemId: string;
@@ -3124,7 +3295,8 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
     | "TABLE_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
-    | "YOUTUBE_PLAYER_REVIEW_REQUIRED";
+    | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
+    | "SAVED_PAGE_SHOT_SOFT";
   message: string;
   entity: EntityReferenceV2;
   evidence:
@@ -3850,4 +4022,20 @@ export interface PresenterReadingRecordV1 {
   takeId: string;
   sentence: ScriptSentence;
   reading: PublishedReading;
+}
+export interface AuthoringProjectDictionaryV1 {
+  schemaVersion: "authoring-project-dictionary/v1";
+  projectId: string;
+  /**
+   * @maxItems 5000
+   */
+  words: string[];
+}
+export interface AddProjectDictionaryWordV1 {
+  word: string;
+}
+export interface ProjectDictionaryMutationV1 {
+  projectId: string;
+  word: string;
+  changed: boolean;
 }

@@ -75,7 +75,7 @@ async function trackedPage(context: BrowserContext) {
 async function actorPage(browser: Browser, h: Fixture, who: string, projectId = h.projectId) {
   const context = await actorContext(browser, h, who);
   const tab = await trackedPage(context);
-  await tab.page.goto(`${h.origin}/?project=${projectId}`);
+  await tab.page.goto(`${h.origin}/classic?project=${projectId}`);
   await status(tab.page, "Synced");
   await saved(tab.page);
   return { ...tab, context };
@@ -135,7 +135,7 @@ it("keeps the access-ended screen when removal aborts the first projection", asy
       await route.abort();
     });
     const projection = page.waitForRequest("**/authoring/projection");
-    await page.goto(`${h.origin}/?project=${h.projectId}`);
+    await page.goto(`${h.origin}/classic?project=${h.projectId}`);
     const request = await projection;
     await expect.poll(() => sockets.size).toBe(1);
     const failed = page.waitForEvent("requestfailed", candidate => candidate === request);
@@ -309,7 +309,7 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     expect(editor.opened()).toBe(1);
 
     const second = await trackedPage(editor.context);
-    await second.page.goto(`${h.origin}/?project=${h.projectId}`);
+    await second.page.goto(`${h.origin}/classic?project=${h.projectId}`);
     await status(second.page, "Synced");
     // Playwright normally emulates document focus on every page. Use Chromium's
     // actual window focus so both tabs cannot report a foreground selection.

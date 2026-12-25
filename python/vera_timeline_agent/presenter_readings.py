@@ -496,6 +496,44 @@ def _readings(
     return readings, rejected
 
 
+def _withhold_repeated_sentences(
+    sentences: list[Sentence], readings: list[Json]
+) -> tuple[list[Json], list[Json]]:
+    """An incomplete repeat does not identify which identical sentence was said."""
+    groups: dict[tuple[str, ...], list[int]] = {}
+    for sentence in sentences:
+        signature = tuple(t for word in sentence.words for t in word.spoken)
+        if signature:
+            groups.setdefault(signature, []).append(sentence.index)
+
+    by_index = {r["sentenceIndex"]: r for r in readings}
+    withheld: set[int] = set()
+    notes: list[Json] = []
+    for indices in groups.values():
+        if len(indices) < 2:
+            continue
+        present = [by_index[i] for i in indices if i in by_index]
+        if not present:
+            continue
+        ranges = [
+            [
+                r["said"]["firstHeard"],
+                r["said"]["firstHeard"] + len(r["said"]["words"]),
+            ]
+            for r in present
+        ]
+        # Ordered, separate readings of every occurrence establish identity,
+        # even with differences from the script. A pickup alone does not.
+        complete = len(present) == len(indices) and all(
+            a[1] <= b[0] for a, b in itertools.pairwise(ranges)
+        )
+        if complete:
+            continue
+        withheld.update(indices)
+        notes.append({"sentenceIndices": indices, "heardRanges": ranges})
+    return [r for r in readings if r["sentenceIndex"] not in withheld], notes
+
+
 def _span(delivery: Json, readings: list[Json], h: Heard) -> Json:
     """Frames that hold the whole take.
 
@@ -595,11 +633,16 @@ def build_readings(
     )
     takes: list[Json] = []
     ambiguous: list[Json] = []
+    ambiguous_sentences: list[Json] = []
     mostly_different: list[Json] = []
     read: set[int] = set()
     for order, (_, ident, delivery) in enumerate(found, 1):
         sentences = rows[ident][1]
         readings, rejected = _readings(delivery, sentences, heard)
+        readings, repeated = _withhold_repeated_sentences(sentences, readings)
+        ambiguous_sentences.extend(
+            {"order": order, "rowId": sentences[0].row_id, **note} for note in repeated
+        )
         read |= {r["sentenceIndex"] for r in readings}
         takes.append(
             {
@@ -622,6 +665,7 @@ def build_readings(
     notes = {
         "sentencesNotRead": [s.index for s in script.sentences if s.index not in read],
         "takesThatFitOtherRows": ambiguous,
+        "takesThatFitOtherSentences": ambiguous_sentences,
         "mostlyDifferentWords": mostly_different,
         "wordsWithNothingToSay": [
             w.id for s in script.sentences for w in s.words if not w.spoken

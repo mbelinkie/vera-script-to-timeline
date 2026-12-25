@@ -59,6 +59,8 @@ export function createNarrationRow(document, row, viewport, template = defaultTe
     for (const attribute of ["role", "aria-label", "aria-multiline"]) paragraph.removeAttribute(attribute);
   } else if (editable) {
     paragraph.setAttribute("contenteditable", "true");
+    paragraph.spellcheck = false;
+    paragraph.setAttribute("data-vera-spelling", "narration");
   } else {
     paragraph.setAttribute("aria-readonly", "true");
   }
@@ -109,7 +111,9 @@ export function createNarrationRow(document, row, viewport, template = defaultTe
   }
   const snapshot = tokens.map(({tokenId:id,text:value}) => ({ id, value }));
   const byId = new Map((row.tokens ?? []).map(t => [t.id, {...t}]));
-  rendered.set(paragraph,{ pieces, make, snapshot, byId, text:row.text });
+  const byNode = new WeakMap(pieces.map(piece => [piece.node,piece]));
+  const byStart = [...byId.values()].sort((a,b) => a.startOffset - b.startOffset);
+  rendered.set(paragraph,{ pieces, make, snapshot, byId, byNode, byStart, text:row.text });
   return paragraph;
 }
 
@@ -149,7 +153,7 @@ function singleWord(text) {
 // text node in place and redraws only when focus leaves the script, so one
 // typed stretch sits between an unchanged head and tail: words in the head
 // keep their place, words in the tail shift by the length change.
-function spot(state,piece,a,b,editedWord = false) {
+function spot(state,piece,a,b,editedWord = false, change) {
   if (piece.node.parentElement !== piece.inner || piece.inner.parentElement !== piece.leaf) return null;
   const saved = state.text.slice(piece.start,piece.end), now = piece.node.textContent;
   const local = [a - piece.start, b - piece.start];
@@ -166,11 +170,7 @@ function spot(state,piece,a,b,editedWord = false) {
     return now.endsWith(word) && !joins.test(now.charAt(from - 1)) ? [from,now.length] : null;
   }
   if (saved === now) return local;
-  let head = 0;
-  while (head < saved.length && head < now.length && saved[head] === now[head]) head++;
-  let tail = 0;
-  while (tail < saved.length - head && tail < now.length - head &&
-    saved[saved.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+  const { head, tail } = change ?? changedStretch(saved,now);
   if (local[1] <= head) return local;
   const oldEnd = saved.length - tail, delta = now.length - saved.length;
   if (local[0] >= oldEnd) return local.map(at => at + delta);
@@ -183,6 +183,27 @@ function spot(state,piece,a,b,editedWord = false) {
     }
   }
   return null;
+}
+
+function changedStretch(saved,now) {
+  let head = 0;
+  while (head < saved.length && head < now.length && saved[head] === now[head]) head++;
+  let tail = 0;
+  while (tail < saved.length - head && tail < now.length - head &&
+    saved[saved.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
+  return { head, tail };
+}
+
+// Saved tokens are non-overlapping UTF-16 ranges. Lower-bound the start
+// offsets, rather than visiting every token on every pointer sample.
+function lowerStart(tokens,offset) {
+  let lo = 0, hi = tokens.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (tokens[mid].startOffset < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function locateWord(prose,id) {
@@ -230,6 +251,8 @@ export function wordElement(prose,id,undo) {
   old.wrapper.remove();
   caret?.();
   pieces.splice(pieces.indexOf(old),1,...parts);
+  state.byNode.delete(old.node);
+  for (const part of parts) state.byNode.set(part.node,part);
   undo?.push(() => {
     // Keep anything typed into the parts since the split.
     const shown = parts.map(part => part.node.textContent + (part.gapNode?.textContent ?? "")).join("");
@@ -244,6 +267,8 @@ export function wordElement(prose,id,undo) {
     back?.();
     // Another owner may have split earlier pieces since; find ours by identity.
     pieces.splice(pieces.indexOf(parts[0]),parts.length,old);
+    for (const part of parts) state.byNode.delete(part.node);
+    state.byNode.set(old.node,old);
   });
   return word.leaf;
 }
@@ -291,12 +316,24 @@ export function tokenAtPoint(prose,x,y) {
   const caret = doc.caretPositionFromPoint?.(x,y) ?? doc.caretRangeFromPoint?.(x,y);
   const node = caret?.offsetNode ?? caret?.startContainer;
   const state = rendered.get(prose);
-  const piece = state?.pieces.find(part => part.node === node);
+  const piece = state?.byNode.get(node);
   if (!piece || !ownsPiece(prose,piece)) return;
   const at = caret.offset ?? caret.startOffset;
-  for (const token of state.byId.values()) {
+  const saved = state.text.slice(piece.start,piece.end), now = node.textContent;
+  let candidates, change;
+  if (piece.token) candidates = [piece.token];
+  else if (saved === now) {
+    const i = lowerStart(state.byStart,piece.start + at);
+    candidates = state.byStart.slice(Math.max(0,i - 1),i + 1);
+  } else {
+    // Native typing can shift saved offsets. Confine the fallback to this
+    // live piece and calculate its changed stretch once, not once per word.
+    candidates = state.byStart.slice(lowerStart(state.byStart,piece.start),lowerStart(state.byStart,piece.end));
+    change = changedStretch(saved,now);
+  }
+  for (const token of candidates) {
     if (token.startOffset < piece.start || token.endOffset > piece.end) continue;
-    const local = spot(state,piece,token.startOffset,token.endOffset,true);
+    const local = spot(state,piece,token.startOffset,token.endOffset,true,change);
     if (!local || at < local[0] || at > local[1]) continue;
     const range = doc.createRange();
     range.setStart(node,local[0]);

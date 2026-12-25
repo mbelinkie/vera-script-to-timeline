@@ -615,6 +615,27 @@ test("permanent save rejection does not schedule a retry", async () => {
   assert.equal(fake.calls.filter(call => call.method === "PUT").length, 1);
 });
 
+// #2033: a host that will not take this script says so for good; a later edit may still be savable.
+test("a refused script says so plainly, keeps every word, and gives way to the next edit", async () => {
+  const { w, fake, timers } = writer({ failSave: 2, failureStatus: 400 });
+  const puts = () => fake.calls.filter(call => call.method === "PUT").map(call => call.body);
+  await w.edit("r1", "The harbor light", "The harbor lights");
+  await w.settled();
+  assert.equal(w.read().save, "failed");
+  assert.match(w.read().message, /can’t save this script.*only on this page.*Copy anything/u);
+  assert.equal(timers.size, 0);
+  await w.retry();
+  assert.equal(puts()[1].clientMutationId, puts()[0].clientMutationId, "the same script is the same save");
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "The harbor lights");
+  await w.edit("r1", "The harbor lights", "The harbor lights up");
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().message, "");
+  assert.equal(puts().length, 3);
+  assert.notEqual(puts()[2].clientMutationId, puts()[0].clientMutationId);
+  assert.equal(puts()[2].document.activeDraft.blocks[0].text, "The harbor lights up");
+});
+
 test("cleared narration is restored only with its empty basis; exact undo retains the cleared identity", async () => {
   const { w, fake } = writer({ convertCleared: true });
   const original = w.read().document;
@@ -652,7 +673,7 @@ const placementBefore = { projectId, id: "script-1", schemaVersion: "script-docu
 const placementGap = { sectionId: null, afterRowId: "r1", beforeRowId: "r2" };
 const placementFocus = { undoFocus: { selector: "#saved-more" }, redoFocus: { selector: "#undo" } };
 
-function placementWriter({ mode = "ok", copy = false, delay, saveFails = false } = {}) {
+function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings } = {}) {
   const before = structuredClone(placementBefore);
   const after = structuredClone(before);
   after.activeDraft.blocks.splice(1, 0, { ...before.stash[0].rows[0], id: copy ? "server-copy" : "saved" });
@@ -687,7 +708,7 @@ function placementWriter({ mode = "ok", copy = false, delay, saveFails = false }
       return reply(200, { projectId: mode === "wrong-project" ? "other" : projectId,
         clientMutationId: mode === "wrong-mutation" ? "other" : body.clientMutationId,
         revision: mode === "wrong-revision" ? 9 : serverRevision,
-        digest: mode === "wrong-digest-format" ? "bad" : placementDigest(serverRevision) });
+        digest: mode === "wrong-digest-format" ? "bad" : placementDigest(serverRevision), ...(warnings && { warnings }) });
     }
     assert.equal(init.method, "GET");
     if (mode === "read-failed") return reply(503, {});
@@ -733,6 +754,18 @@ for (const kind of ["restore_stash_rows", "place_stash_rows", "duplicate_stash_r
     assert.deepEqual(w.read().document, before);
   });
 }
+
+test("a copy saved without its take choices says so until the next action", async () => {
+  const message = "The copy has no take choices. The saved original keeps them.";
+  const { w, before } = placementWriter({ copy: true, warnings: [{ code: "PRESENTER_CHOICES_NOT_COPIED", rowId: "saved", message },
+    { code: "PRESENTER_CHOICES_NOT_COPIED", rowId: "saved-2", message }] });
+  const intent = captureSavedPlacement(before, "duplicate_stash_rows", ["saved"], placementGap);
+  assert.equal((await w.placement(intent, "Copy saved", placementFocus)).ok, true);
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().message, message);
+  await w.undo();
+  assert.equal(w.read().message, "");
+});
 
 test("placement intent queued behind typing is revalidated after the save drain", async () => {
   const { w, before, calls } = placementWriter();
@@ -2204,4 +2237,27 @@ test("controller publishes saved receipt and focus, refuses IME, discards obsole
   assert.equal(old.calls.length, 1);
   assert.equal(mounts.length, 1);
   assert.equal(receipts.length, 2);
+});
+
+test("spelling correction uses the normal queued edit and exactly one isolated undo entry", async () => {
+  const { w, fake } = writer({}, doc(row("r1", "hel")));
+  globalThis.CSS ??= { escape: String };
+  const document = { querySelector: () => null, activeElement: null };
+  const edits = createEdits({ document, status: {}, remount: async () => {} });
+  edits.attach(w);
+  // The corrected word differs by a single inserted letter, so ordinary typing
+  // could coalesce with an adjacent insertion. The spelling adapter must not.
+  assert.equal((await edits.type("r1", "hel", "hell", 4)).ok, true);
+  assert.equal((await edits.type("r1", "hell", "hello", 5, { typing: false })).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+  assert.equal(w.read().undo.length, 2);
+  assert.equal(fake.calls.filter(call => call.path === "/authoring/command").length, 2);
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hell");
+  assert.equal(w.read().undo.length, 1);
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
 });

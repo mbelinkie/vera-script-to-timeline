@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildGeometry, clampSource, nearestWordEdge, edgePosition, edgeTarget, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
+  blockEdgeHit, highlightSupportTarget, buildGeometry, clampSource, nearestWordEdge, edgePosition, edgeTarget, overlaps, cameraDisplayLane, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
   validateTimeline, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "../browser/next/youtube-timeline-model.js";
 
@@ -210,6 +210,44 @@ describe("YouTube word timeline", () => {
     expect(layoutLane([], m.use)).toEqual([]);
   });
 
+  it("paints only chronological outer camera edges, preserving authored occupancy and trim status", () => {
+    const first = Object.freeze({ id: "first", startSeconds: 11.4, endSeconds: 11.9 });
+    const last = Object.freeze({ id: "last", startSeconds: 14, endSeconds: 15 });
+    const model = validateTimeline({ ...input, use: input.footage, holds: Object.freeze([last, first]) })!;
+    expect(cameraDisplayLane(model.holds, model.use)).toEqual([
+      { item: first, row: 0, status: "active", startSeconds: 10, endSeconds: 11.9, startEditable: false, endEditable: true },
+      { item: last, row: 0, status: "active", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
+    ]);
+    expect(wordAction(model, "a", "camera", true)).toBe(true);
+    expect(wordAction(model, "b", "camera", true)).toBe(false);
+    expect(model.holds).toEqual([last, first]);
+    expect(cameraDisplayLane([first], model.use)).toEqual([
+      { item: first, row: 0, status: "active", startSeconds: 10, endSeconds: 15, startEditable: false, endEditable: false },
+    ]);
+    expect(cameraDisplayLane(model.holds, { startSeconds: 11.6, endSeconds: 13 })).toEqual([
+      { item: first, row: 0, status: "clipped", startSeconds: 11.6, endSeconds: 13, startEditable: false, endEditable: false },
+      { item: last, row: 0, status: "inactive", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
+    ]);
+    expect(cameraDisplayLane(model.holds, { startSeconds: 12, endSeconds: 13 })).toEqual([
+      { item: first, row: 0, status: "inactive", startSeconds: 11.4, endSeconds: 11.9, startEditable: false, endEditable: true },
+      { item: last, row: 0, status: "inactive", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
+    ]);
+    expect(cameraDisplayLane([], model.use)).toEqual([]);
+    const middle = { id: "middle", startSeconds: 12, endSeconds: 13 };
+    expect(cameraDisplayLane([last, middle, first], model.use)[1]).toMatchObject({
+      item: middle, startSeconds: 12, endSeconds: 13, startEditable: true, endEditable: true,
+    });
+    expect(cameraDisplayLane([first, middle], model.use)[1]).toMatchObject({
+      item: middle, startSeconds: 12, endSeconds: 15, endEditable: false,
+    });
+    // Trimming out both outer frames holds the middle one across the whole trim.
+    expect(cameraDisplayLane([last, middle, first], { startSeconds: 11.95, endSeconds: 13.5 })).toEqual([
+      { item: first, row: 0, status: "inactive", startSeconds: 11.4, endSeconds: 11.9, startEditable: false, endEditable: true },
+      { item: middle, row: 0, status: "active", startSeconds: 11.95, endSeconds: 13.5, startEditable: false, endEditable: false },
+      { item: last, row: 0, status: "inactive", startSeconds: 14, endSeconds: 15, startEditable: true, endEditable: false },
+    ]);
+  });
+
   it("retains excluded camera and overlapping highlights at exact source locations across both edges", () => {
     const full = validateTimeline({ ...input, use: input.footage })!;
     const original = structuredClone(full);
@@ -315,4 +353,29 @@ describe("YouTube word timeline", () => {
     for (const item of invalid) expect(validateTimeline(item)).toBeNull();
     expect(wordAction(null, "b", "camera", true)).toBe(false);
   });
+});
+
+it("arbitrates direct edges by row, four-pixel reach, selected boundary and narrow center", () => {
+  const edges = [
+    { id: "a", edge: "end" as const, left: 0, right: 30, x: 30, top: 0 },
+    { id: "b", edge: "start" as const, left: 30, right: 42, x: 30, top: 0 },
+    { id: "b", edge: "end" as const, left: 30, right: 42, x: 42, top: 0 },
+    { id: "other", edge: "start" as const, left: 30, right: 50, x: 30, top: 28 },
+  ];
+  expect(blockEdgeHit(edges, 30, 10, "a")?.id).toBe("a");
+  expect(blockEdgeHit(edges, 30, 10, "b")?.id).toBe("b");
+  expect(blockEdgeHit(edges, 36, 10, "b")).toBeNull();
+  expect(blockEdgeHit(edges, 46, 10)?.edge).toBe("end");
+  expect(blockEdgeHit(edges, 46.1, 10)).toBeNull();
+  expect(blockEdgeHit(edges, 30, 32, "a")?.id).toBe("other");
+  expect(blockEdgeHit(edges, 30, 24)).toBeNull();
+});
+it("snaps painted fade support in nonuniform word geometry and distinguishes beyond-end", () => {
+  const m = validateTimeline({ ...input, words: input.words.map(w => ({ ...w, onsetSeconds: w.startSeconds })) })!;
+  const g = buildGeometry(m, w => w.id === "c" ? 110 : 28)!;
+  const x = timeToX(g, 12.6)!;
+  expect(highlightSupportTarget(m, g, "end", x, .6)).toEqual({ wordId: "c" });
+  expect(highlightSupportTarget(m, g, "start", timeToX(g, 12)!, .6)).toEqual({ wordId: "c" });
+  expect(highlightSupportTarget(m, g, "end", g.width, .6)).toEqual({ wordId: "d" });
+  expect(highlightSupportTarget(m, g, "end", g.width + 1, .6)).toEqual({ wordId: null });
 });

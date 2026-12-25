@@ -10,6 +10,7 @@ import pytest
 from vera_timeline_agent import presenter_pairing
 from vera_timeline_agent.presenter_pairing import (
     ClipPairing,
+    SoundCheck,
     describe,
     main,
     nudge,
@@ -62,6 +63,114 @@ def test_one_long_sound_file_serves_two_clips() -> None:
         assert found.offset_s == pytest.approx(start, abs=2 / RATE)
         assert found.chosen.covers == pytest.approx((0, 25))
         assert [c.sound for c in found.checks] == ["long", "other"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_equal_sound_evidence_never_chooses_first(
+    monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    offsets = {"left.wav": 4.0, "right.wav": 5.0}
+    names = list(offsets)
+    if reverse:
+        names.reverse()
+    samples = np.zeros(1, dtype=np.float32)
+
+    def compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck:
+        # Peak ratios differ: they establish a clear within-file match, not
+        # a preference between otherwise equally supported files.
+        return SoundCheck(
+            name,
+            offsets[name],
+            (0.0, 25.0),
+            offsets[name] * 2,
+            0.918,
+            None,
+            "",
+            25.0,
+            31.0,
+        )
+
+    monkeypatch.setattr(presenter_pairing, "_compare", compare)
+    found = pair_clip("clip", FPS, [samples], dict.fromkeys(names, samples))
+    assert found.state == "unsure"
+    assert found.chosen is None
+    assert found.offset_s is None and found.covers is None
+    assert {c.sound: c.offset_s for c in found.checks} == offsets
+    assert all(c.problem is None and c.covers == (0.0, 25.0) for c in found.checks)
+    assert (
+        describe(found) == "clip: check sync. Multiple sound files match equally well."
+    )
+    with pytest.raises(ValueError, match="no separate sound"):
+        nudge(found, 1)
+    camera = use_camera_sound(found)
+    assert describe(camera) == "clip: camera sound."
+    assert use_camera_sound(camera, False) == found
+
+
+def test_unique_best_sound_wins_over_tied_runners_up_and_duplicate_tracks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    samples = np.zeros(1, dtype=np.float32)
+    scores = {"left": 0.8, "right": 0.8, "winner": 0.9, "short": 1.0}
+
+    def compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck:
+        coverage = (0.0, 20.0 if name == "short" else 25.0)
+        return SoundCheck(name, 4.0, coverage, 8.0, scores[name], None, "", 25.0, 31.0)
+
+    monkeypatch.setattr(presenter_pairing, "_compare", compare)
+    found = pair_clip("clip", FPS, [samples, samples], dict.fromkeys(scores, samples))
+    assert found.state == "paired"
+    assert found.chosen is not None and found.chosen.sound == "winner"
+    assert found.offset_s == 4.0
+    assert found.covers == (0.0, 25.0)
+    assert [c.sound for c in found.checks] == ["winner", "left", "right", "short"]
+
+
+def test_equally_refused_files_keep_the_existing_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    samples = np.zeros(1, dtype=np.float32)
+
+    def compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck:
+        return SoundCheck(
+            name, 4.0, None, 2.0, 0.0, "no-clear-match", "No clear match."
+        )
+
+    monkeypatch.setattr(presenter_pairing, "_compare", compare)
+    found = pair_clip("clip", FPS, [samples], {"left": samples, "right": samples})
+    assert found.state == "unsure"
+    assert found.chosen is not None and found.chosen.problem == "no-clear-match"
+    assert describe(found) == "clip: check sync. No clear match."
+
+
+def test_ambiguous_sound_is_unused_unless_another_clip_pairs_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    samples = np.zeros(1, dtype=np.float32)
+    unique = np.ones(1, dtype=np.float32)
+
+    def decode(path: Path, track: int = 0) -> Samples:
+        return unique if path.name == "unique.mov" else samples
+
+    def compare(track: Samples, name: str, sound: Samples, rate: int) -> SoundCheck:
+        score = 0.9 if track is unique and name == "left.wav" else 0.8
+        return SoundCheck(name, 4.0, (0.0, 25.0), 8.0, score, None, "", 25.0, 31.0)
+
+    monkeypatch.setattr(presenter_pairing, "decode_audio", decode)
+    monkeypatch.setattr(
+        presenter_pairing, "_streams", lambda p: (p.suffix == ".mov", 1)
+    )
+    monkeypatch.setattr(presenter_pairing, "probe_video", lambda p: (25.0, [*FPS]))
+    monkeypatch.setattr(presenter_pairing, "_compare", compare)
+    result = pair_files(
+        [Path(p) for p in ("ambiguous.mov", "left.wav", "right.wav", "unique.mov")]
+    )
+    ambiguous, paired = result.clips
+    assert ambiguous.state == "unsure" and ambiguous.chosen is None
+    assert paired.state == "paired"
+    assert paired.chosen is not None and paired.chosen.sound == "left.wav"
+    assert result.unused_sounds == ("right.wav",)
+    assert result.unreadable == ()
 
 
 def test_a_wrong_file_is_check_sync() -> None:
@@ -222,9 +331,9 @@ def test_sound_that_covers_only_part_of_the_clip_says_so() -> None:
     )
 
 
-def _clip(path: Path, tracks: list[Samples]) -> None:
+def _clip(path: Path, tracks: list[Samples], duration: int = 20) -> None:
     command = ["ffmpeg", "-v", "error", "-f", "lavfi"]
-    command += ["-i", "testsrc=size=64x36:rate=30000/1001:duration=20"]
+    command += ["-i", f"testsrc=size=64x36:rate=30000/1001:duration={duration}"]
     maps = ["-map", "0:v"]
     for n, track in enumerate(tracks, 1):
         wav = path.with_suffix(f".{n}.tmp.wav")
@@ -271,3 +380,49 @@ def test_mixed_files_with_unrelated_names(
     assert f"{first}: paired with {long}" in printed
     assert f"{mute}: check sync" in printed
     assert f"{broken}: can't read" in printed
+
+
+@pytest.mark.slow
+def test_equal_sound_evidence_cli_both_orders(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    camera = _performance(25)
+    heard = _heard(camera, 6)
+    clip = tmp_path / "camera.mov"
+    left, right = tmp_path / "left.wav", tmp_path / "right.wav"
+    missing = tmp_path / "missing.wav"
+    _clip(clip, [camera], duration=25)
+    write_wav(left, np.concatenate([_performance(4, 2), heard, _performance(2, 3)]))
+    write_wav(right, np.concatenate([_performance(5, 4), heard, _performance(1, 5)]))
+
+    result = pair_files([clip, left, right, missing])
+    (found,) = result.clips
+    checks = {c.sound: c for c in found.checks}
+    assert set(checks) == {str(left), str(right)}
+    for path, offset in ((left, 4.0), (right, 5.0)):
+        check = checks[str(path)]
+        assert check.problem is None
+        assert check.offset_s == pytest.approx(offset, abs=1 / RATE)
+        assert check.covers == pytest.approx((0.0, 25.0))
+    assert presenter_pairing._rank(checks[str(left)]) == presenter_pairing._rank(
+        checks[str(right)]
+    )
+
+    outputs = []
+    for first, second in ((left, right), (right, left)):
+        assert main([str(p) for p in (clip, first, second, missing)]) == 0
+        outputs.append(capsys.readouterr().out)
+    expected = f"{clip}: check sync. Multiple sound files match equally well."
+    assert [out.splitlines()[0] for out in outputs] == [expected, expected]
+    for output in outputs:
+        assert f"{left}: not paired with any clip." in output
+        assert f"{right}: not paired with any clip." in output
+        assert f"{missing}: can't read." in output
+    assert found.state == "unsure" and found.chosen is None
+    assert set(result.unused_sounds) == {str(left), str(right)}
+    assert [f.path for f in result.unreadable] == [missing]
+
+    assert main([str(clip), str(left)]) == 0
+    assert f"{clip}: paired with {left}, which starts 4.000 seconds" in (
+        capsys.readouterr().out
+    )

@@ -38,19 +38,20 @@
 /* A Footage or Still card says "Not available yet" while it is hovered or focused
    (z31-footage.css, z32-cards.css). Its ⋯ is wired here, so the card's note gives
    way while the ⋯ is hovered or focused: no note for a working control. */
-#z20-script [data-z31-footage][data-z31-unwired]:is(:hover, :focus-visible):has([data-vmore]:is(:hover, :focus-visible))::after,
-#z20-script [data-z32-kind]:has([data-vmore]:is(:hover, :focus-visible))::after {
+#z20-script [data-z31-footage][data-z31-unwired]:is(:hover, :focus-visible):has(:is([data-vmore], [data-reselect]):is(:hover, :focus-visible))::after,
+#z20-script [data-z32-kind]:has(:is([data-vmore], [data-reselect]):is(:hover, :focus-visible))::after {
   display: none;
 }
 
 /* The ordinary menu hint's first baseline is 1px low (#1591). Give its
    first line 2px more leading and recover that space above the block:
    subsequent wrapped lines and the menu height keep their original positions.
-   Exclude selection actions even during the initial height measurement,
-   before show() sets data-z51-selection-menu. */
-[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]):not(:has([data-z51-action^="select:"])) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"] {
+   The selection variant is marked before insertion and measurement. Avoid a
+   descendant :has() here: unrelated editor DOM moves invalidated the entire
+   frame subtree through that selector (#1859). */
+[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"] {
   margin-top: -2px;
 }
-[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]):not(:has([data-z51-action^="select:"])) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"]::first-line {
+[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"]::first-line {
   line-height: calc(1.35em + 2px);
 }

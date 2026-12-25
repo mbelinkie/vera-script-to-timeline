@@ -25,6 +25,14 @@ async function loadPictures(savedProject, found, arrived) {
   }));
 }
 
+// Whether the page's own Inter face for a font like "italic 500 12px" is there. fonts.check() cannot tell:
+// where Inter is also installed on the computer it says yes, though the text is drawn in a stand-in.
+const arrived = (fonts, font) => {
+  const [, style = "normal", weight] = /^(italic)? ?(\d+)/u.exec(font);
+  return [...fonts].some(face => face.family.replaceAll('"', "") === "Inter" && face.style === style &&
+    face.weight === weight && face.status === "loaded");
+};
+
 export default {
   id: "z56-sorting",
   styleOrder: 156,
@@ -106,6 +114,8 @@ export default {
       ctx.defer(() => document.removeEventListener("keydown", keys, true));
       ctx.defer(trial.subscribe(render));
     }
+    // A view opened in place often has the page's fonts already: draw its rows at once.
+    measurable = !!ctx.opensView?.("sorting") && measuredFonts.every(font => arrived(document.fonts, font));
     // Replace chrome immediately; the controller survives every redraw.
     render();
     ctx.onResize(render);
@@ -123,10 +133,11 @@ export default {
     // The list needs only the fonts. Pictures can be slow, so they fill in as they arrive (#1856);
     // the page still reports ready only once they have.
     const shown = fonts.then(() => {
-      if (cancelled) return;
+      if (cancelled || measurable) return;
       measurable = true;
       render();
     });
-    return Promise.all([shown, loadPictures(saved, found, () => { if (!cancelled) mounted?.fillPictures(); })]);
+    const reads = Promise.all([shown, loadPictures(saved, found, () => { if (!cancelled) mounted?.fillPictures(); })]);
+    if (!ctx.readyAfter?.(reads)) return reads;
   },
 };

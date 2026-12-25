@@ -1,4 +1,4 @@
-import { isAuthoringReadOnly } from "./authoring-role.js";
+import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { insertCard } from "./z20-card-order.js";
 import { cardLabel, savedGraphics } from "./z33-graphics-data.js";
 export { cardLabel };
@@ -7,7 +7,7 @@ import * as viewerTemplate from "./z33-graphic-viewer.generated.js";
 
 // The viewer template follows only the real access role.
 export function graphicTemplate(receipt) {
-  return isAuthoringReadOnly(receipt?.headerContext?.role) ? viewerTemplate : defaultTemplate;
+  return isAuthoringReadOnly(scriptPageRole(receipt)) ? viewerTemplate : defaultTemplate;
 }
 
 // The card (r36 opens its details) and its ⋯ look exactly as designed but are not wired yet.
@@ -19,7 +19,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
     "0.0.0.0.0:text": graphic.number === null ? "" : String(graphic.number),
     "0.0.1.0.0:text": "Graphic",
     "0.1.0:aria-label": graphic.title,
-    "0.1.0.0.0.0:text": graphic.title,
+    "0.1.0.0.0.0:text": graphic.pictureText,
     "0.1.1.0.0.0:text": graphic.title,
   };
   if (template === defaultTemplate) Object.assign(values, {

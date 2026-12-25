@@ -45,6 +45,7 @@ import type {
   VisualSequenceResolutionV2,
   YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
+import { ordinaryPdfComposite, savedPageEnlargement, savedPageSoftMessage } from "./ordinary-pdf-composite.js";
 import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
 import { canonicalJson, sha256CanonicalJson } from "./compiler-core.js";
@@ -101,9 +102,9 @@ export interface MediaRequirementsInputV2 {
   frameRate: RationalRate;
 }
 
-type SolidStillBackground = Extract<NonNullable<AuthoringDefaultsV2["imageBackground"]>, { mode: "solid" }>;
+type StillBackground = Exclude<NonNullable<AuthoringDefaultsV2["imageBackground"]>, { mode: "black" }>;
 type StillFraming = "contain" | "cover" | "native";
-type StillPrepIntent = { framingPolicy: "contain"; background: SolidStillBackground }
+type StillPrepIntent = { framingPolicy: "contain"; background: StillBackground }
   | { framingPolicy: "cover" | "native"; background?: never };
 
 export interface MediaRequirementV2 {
@@ -669,6 +670,34 @@ function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDe
       diagnostics.push(diagnostic("YOUTUBE_PLAYER_REVIEW_REQUIRED", "Check where the clip sits on its YouTube page. The player position was not confirmed for this page version.", entity("occurrence", payloadId, "youtubePresentation"), undefined, ["manual_review"], "warning"));
     }
   }
+}
+
+/** Bind the prepared PDF to one actual visual event without altering its
+ * original Page source, timing, other tracks or preparation requirements. */
+function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
+  const payloads = authoredVisualPayloads(document);
+  const seen = new Set<string>();
+  for (const delivery of dependencies.ordinaryPdfDeliveries ?? []) {
+    const payload = payloads.get(delivery.payloadId);
+    const selected = payload && selectedPageIdentity(payload);
+    const matches = events.filter(event => event.provenance.payloadId === delivery.payloadId &&
+      (event.kind === "primary_visual" || event.kind === "overlay_visual"));
+    const descriptors = dependencies.occurrenceResolutions.filter(item => item.payloadId === delivery.payloadId);
+    if (seen.has(delivery.payloadId) || !payload || payload.pictureKind !== "capture" || !selected ||
+        matches.length !== 1 || descriptors.length !== 1 || !sameJson(descriptors[0]!.selectedPage, selected))
+      throw new Error("Ordinary PDF delivery must identify one exact compiled Page occurrence.");
+    seen.add(delivery.payloadId);
+    const event = matches[0]!;
+    event.ordinaryPdfComposite = ordinaryPdfComposite(delivery, selected, document.projectId, dependencies.timeline,
+      event.recordRange.endFrame - event.recordRange.startFrame);
+    const enlarged = savedPageEnlargement(delivery);
+    if (enlarged !== undefined && enlarged > 1 + 1e-9) diagnostics.push(diagnostic("SAVED_PAGE_SHOT_SOFT",
+      savedPageSoftMessage(enlarged), entity("occurrence", delivery.payloadId, "pageFraming"), undefined, ["none"], "warning"));
+  }
+  // The registered overview of a saved page is far too soft to show in its place.
+  if (events.some(({ kind, provenance }) => (kind === "primary_visual" || kind === "overlay_visual") &&
+      payloads.get(provenance.payloadId ?? "")?.source.kind === "research_saved_page" && !seen.has(provenance.payloadId ?? "")))
+    throw new Error("A saved page needs its prepared pictures before it can be built.");
 }
 
 /** Generated credit graphics follow the topmost picture, not the underlying held source. */
@@ -1453,7 +1482,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
             if (!sufficient) diagnostics.push(diagnostic("SOURCE_INSUFFICIENT", "The visual-only source does not cover its exact selected duration.", entity("media_reference", descriptor.mediaReferenceId, "sourceSufficiency"), { kind: "source_sufficiency", requiredRange: required, availableRange: available }, ["prepare_media"]));
             if (!binding) {
               if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The visual-only occurrence has no verified preparation binding.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
-            } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
+            } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !backgroundBindingMatches(binding, stillIntent, dependencies.timeline)) {
               diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The visual-only preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
             } else {
               try {
@@ -1843,7 +1872,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         }
         if (!binding) {
           if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The source descriptor has no matching verified preparation binding.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
-        } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
+        } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !backgroundBindingMatches(binding, stillIntent, dependencies.timeline)) {
           diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The verified preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
         } else if (sufficient && requiredEnd) {
           try {
@@ -2063,7 +2092,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The overlay has no verified preparation binding.", entity("overlay_event", overlay.id, "preparedMedia"), undefined, ["prepare_media"]));
         continue;
       }
-      if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
+      if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !backgroundBindingMatches(binding, stillIntent, dependencies.timeline)) {
         diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The overlay preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, descriptor.preparedMediaRequirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
         continue;
       }
@@ -2263,14 +2292,14 @@ function stillPreparationIntent(
   background: AuthoringDefaultsV2["imageBackground"],
 ): StillPrepIntent | undefined {
   // Historical black needs stay byte-identical, including absence of this field.
-  if (background?.mode !== "solid") return undefined;
+  if (background === undefined || background.mode === "black") return undefined;
   const framing = stillFramingPolicy(pictureKind, framingPolicy);
   if (!framing) return undefined;
   return framing === "contain" ? { framingPolicy: framing, background: structuredClone(background) }
     : { framingPolicy: framing };
 }
 
-function solidBindingMatches(
+function backgroundBindingMatches(
   binding: CompilerDependenciesV2["preparedMedia"][number],
   intent: StillPrepIntent | undefined,
   timeline: Pick<CompilerDependenciesV2["timeline"], "width" | "height">,
@@ -2780,8 +2809,9 @@ function makeReport(diagnostics: BuildDiagnosticV2[], manifest: TimelineManifest
       && sameJson(descriptor.sourceFrameMap, firstDescriptor.sourceFrameMap));
     const validBinding = !!binding && sameSource && items.every((item, index) => item.sourceSufficiency === "sufficient"
       && validPreparedBinding(descriptors[index]!, binding, manifest.timeline.frameRate, item.requestedRange)
-      && solidBindingMatches(binding, item.stillIntent, manifest.timeline));
-    const diagnosticIds = sorted
+      && backgroundBindingMatches(binding, item.stillIntent, manifest.timeline));
+    // How a saved page is framed says nothing about its prepared file.
+    const diagnosticIds = sorted.filter((item) => item.code !== "SAVED_PAGE_SHOT_SOFT")
       .filter((diagnostic) => items.some((item) => diagnostic.entity.id === item.payloadId || diagnostic.entity.id === item.mediaReferenceId))
       .map((diagnostic) => diagnostic.id);
     return {
@@ -3043,6 +3073,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
+    attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();

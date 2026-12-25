@@ -70,7 +70,7 @@ async function importHost(edit: (document: ScriptDocumentV2) => void = twoRows) 
   await mkdir(originals);
   vi.stubEnv("VERA_TEST_ENGINES", directory);
   let picked: string[] = [];
-  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, {
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, undefined, undefined, {
     imports: { root, python, cwd: repository, worker: [worker], chooseFiles: () => Promise.resolve(picked) }, edit });
   const base = `${h.origin}/v1/projects/${h.projectId}`;
   const call = (path: string, who = "editor", body?: object | "POST") => fetch(base + path, {

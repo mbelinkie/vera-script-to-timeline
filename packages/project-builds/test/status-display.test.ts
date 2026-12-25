@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlPool } from "@vera/project-authorization";
 import {
-  applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectIdeasMigration,
+  applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration, applyProjectIdeasMigration,
   ProjectDocumentService, sha256,
 } from "@vera/project-documents";
 import { expect, it } from "vitest";
@@ -19,6 +19,7 @@ it("observes only the newest project's current lease and authoritative result, w
     await applyProjectAuthorizationMigration(db);
     await applyProjectDocumentsMigration(db);
     await applyProjectCommentsMigration(db);
+    await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectBuildsMigration(db);
     const pool: SqlPool = { connect: () => Promise.resolve(db) };
@@ -41,7 +42,7 @@ it("observes only the newest project's current lease and authoritative result, w
     await auth.changeMembership(projectId, owner, viewer.principalId, "viewer");
     let clock = Date.parse("2026-11-08T16:00:00Z");
     const now = () => new Date(clock);
-    const submissions = new ProjectBuildSubmissionService(pool, auth, undefined, now);
+    const submissions = new ProjectBuildSubmissionService(pool, auth, () => Promise.resolve(), undefined, now);
     const pairing = new ProjectAgentPairingService(pool, auth, now);
     const agents = new ProjectAgentAuthenticationService(pool, auth, now);
     const status = new ProjectBuildStatusService(pool, auth, agents, undefined, now, {

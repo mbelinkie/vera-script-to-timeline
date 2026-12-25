@@ -153,6 +153,19 @@ class ResearchPageRevisionSourceV2(TypedDict):
     height: PositiveSafeInteger
 
 
+class ResearchSavedPageSourceV2(TypedDict):
+    kind: Literal["research_saved_page"]
+    researchProjectId: EntityId
+    sourceId: EntityId
+    savedPageId: EntityId
+    savedPageDigest: ContentHash
+    pictureWidth: PositiveSafeInteger
+    pictureHeight: PositiveSafeInteger
+    rasterDigest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
 class PagePlacementPinV2(TypedDict):
     schema: Literal["vera.page-placement-pin.v1"]
     placementId: EntityId
@@ -250,6 +263,15 @@ class YouTubePresentationPlayerRectV2(TypedDict):
     height: float
 
 
+class YouTubePresentationCommentRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+    textRight: NotRequired[float]
+
+
 class YouTubePresentationCapturePinV2(TypedDict):
     captureId: EntityId
     revisionId: EntityId
@@ -286,6 +308,7 @@ class YouTubePresentationFrameV2(TypedDict):
     last: YouTubePresentationWordV2
     crop: YouTubePresentationCropV2
     outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["whole_player", "video", "details", "top_comment"]]
 
 
 class YouTubePresentationBoxV2(TypedDict):
@@ -1036,6 +1059,7 @@ type SourceReference = (
     MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -1048,6 +1072,7 @@ class YouTubePresentationV2(TypedDict):
     capture: YouTubePresentationCapturePinV2
     template: YouTubePresentationTemplatePinV2
     player: NotRequired[YouTubePresentationPlayerV2]
+    topComment: NotRequired[YouTubePresentationCommentRectV2]
     frames: list[YouTubePresentationFrameV2]
     groups: list[YouTubePresentationHighlightV2]
 

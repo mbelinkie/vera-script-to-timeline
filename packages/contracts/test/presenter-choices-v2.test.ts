@@ -597,15 +597,50 @@ describe("no row edit drops a choice", () => {
       startOffset: 0, endOffset: rowAt(current).text.length, insertedText: "", editId: fresh() });
     const cleared = edit(document, clear(document));
     expect(refused(cleared, wall(cleared))).toBe("WORDLESS_PROMOTION_UNSAFE");
+  });
 
-    const pictures = structuredClone(document);
-    const target = rowAt(pictures);
+  it("clearing the words of a row with two pictures keeps its choices in the nearest row, and Undo brings them back", () => {
+    const base = twoTakes();
+    const chosen = rowAt(base);
+    const marked = change(base, { kind: "set_pickup", rowId: chosen.id, id: fresh(), words: run(chosen, "a", "e"), note: "slower" },
+      { kind: "set_cut", rowId: chosen.id, id: fresh(), at: { tokenId: word(chosen, "f"), fromReadingId: T1, toReadingId: T2 },
+        flag: { note: "breath", clearedTiming: false } });
+    const target = structuredClone(rowAt(marked));
+    const clear = (current: ScriptDocumentV2): RowEditCommandV2 => {
+      const row = narration(current).find((item) => item.id === target.id)!;
+      return { kind: "edit_narration_text", rowId: row.id, startOffset: 0, endOffset: row.text.length, insertedText: "", editId: fresh() };
+    };
     const [first, second] = [still(60_000, "one"), still(60_010, "two")];
     second.relation = { kind: "sequential" };
     second.boundaryBefore = { kind: "spoken_word", anchor: { blockId: target.id, tokenId: word(target, "c"), affinity: "before", quotedWord: "c", anchorVersion: 1 } };
     target.primaryVisualSequence!.slots = [first, second];
+
+    const pictures = docOf(rowOf(2, "k l m."), target);
     expect(validateScriptDocumentV2(pictures).valid).toBe(true);
-    expect(refused(pictures, clear(pictures))).toBe("RANGE_SEQUENCE_UNRESOLVED");
+    const session = createRowEditSessionV2(pictures);
+    const result = session.apply(clear(pictures));
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(serializeAuthoringDocumentV2(result.document)).toBe(JSON.stringify(result.document));
+    expect(result.document.activeDraft.blocks[1]).toMatchObject({ type: "visual_only", id: target.id, additionalVisuals: [{}] });
+    const kept = rowAt(result.document).presenterRemoved!;
+    expect(kept.map((entry) => entry.text)).toEqual(["a b c d e.", "F g h i j."]);
+    expect(kept.flatMap((entry) => entry.readings)).toEqual(target.presenterReadings);
+    expect(kept.flatMap((entry) => entry.pickups ?? [])).toEqual(target.presenterPickups);
+    expect(kept.flatMap((entry) => entry.cuts ?? [])).toEqual(target.presenterCuts);
+    expect(kept[0].place).toEqual({ afterTokenId: word(rowAt(pictures), "m"), beforeTokenId: null });
+    expect(session.undo().document.activeDraft).toEqual(pictures.activeDraft);
+    expect(session.redo().document.activeDraft).toEqual(result.document.activeDraft);
+
+    // Nowhere to keep them, or a shortlist, which no other row can keep: refused with a reason, nothing changed.
+    const alone = docOf(target);
+    expect(refused(alone, clear(alone))).toBe("PRESENTER_CHOICES_WOULD_BE_LOST");
+    const pickupOnly = structuredClone(alone);
+    delete rowAt(pickupOnly).presenterReadings;
+    delete rowAt(pickupOnly).presenterCuts;
+    expect(rowAt(pickupOnly).presenterPickups).toEqual(target.presenterPickups);
+    expect(refused(pickupOnly, clear(pickupOnly))).toBe("PRESENTER_CHOICES_WOULD_BE_LOST");
+    const listed = change(pictures, { kind: "set_shortlist", rowId: target.id, takeId: id(71_050), shortlisted: true });
+    expect(refused(listed, clear(listed))).toBe("PRESENTER_CHOICES_WOULD_BE_LOST");
   });
 
   it("a whole-row edit from a page that does not know the choices is refused, in the script and in Stash", () => {

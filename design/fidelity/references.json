@@ -308,6 +308,41 @@
       }
     },
     {
+      "id": "tl1104-shell-r3-research-848",
+      "title": "TL1104 VERA shell r3 with the VERA logo and two-color mode switch (Research #848)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-25",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/848#issuecomment-8069767298",
+        "note": "The Producer approved mark A and the switch colors, as recorded in the issue text and relayed in the linked claim comment. This file copies them from the approved mockup; the Producer has not looked at it separately."
+      },
+      "authority": [
+        "Header row 1: the VERA logo that replaces the badge, and the Research | Authoring switch"
+      ],
+      "background": [
+        "Everything else in this file is r3, unchanged; r3 keeps the account menu, report, gear and tooltip"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/research-issue-848",
+        "files": {
+          "TL1104 VERA shell r3 - Research 848 logo.dc.html": {
+            "size": 176994,
+            "sha256": "8b1c486a042e2d5f1a071c56099b956e941c66fba1de8aa0906a7b787cbd2eb1"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r3 - Research 848 logo.dc.html"
+      }
+    },
+    {
       "id": "f19-compare-r3",
       "title": "F19 Compare pilot r3 (S12-S14)",
       "role": "feature",

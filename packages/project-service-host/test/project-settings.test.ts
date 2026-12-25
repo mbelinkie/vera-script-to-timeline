@@ -91,17 +91,40 @@ describe("a live role change", () => {
 });
 
 describe("project name", () => {
-  it("is never written where the VERA catalog owns it, while other settings still save", async () => {
-    const request = vi.fn<typeof fetch>();
-    const settings = createProjectSettings({ projectId, headers: {}, role: "producer", request, sharedCatalog: true });
+  it("is saved in the VERA catalog where the catalog owns it, by the person using the page", async () => {
+    const request = vi.fn<typeof fetch>(), id = randomUUID(), actorId = randomUUID();
+    const settings = createProjectSettings({ projectId, headers: { "X-VERA-CSRF": "authoring" }, role: "producer", request,
+      mutationId: () => id, sharedCatalog: true, actorId });
     request.mockResolvedValueOnce(Response.json(project(4, "Old")));
     await settings.title.open();
-    settings.title.edit("New"); await settings.title.save(); await settings.title.save(true);
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(settings.title.state()).toMatchObject({ writable: false, current: { value: "Old" } });
-    expect(settings.pace.state().writable).toBe(true);
+    settings.title.edit("x".repeat(161)); // longer than the catalog allows
+    expect(settings.title.state().draft).toBe("Old");
+    settings.title.edit("New");
+    request.mockResolvedValueOnce(Response.json({ authenticated: true, user: { id: actorId }, csrfToken: "research" }))
+      .mockResolvedValueOnce(Response.json({ id: projectId, name: "New", version: 5 }))
+      .mockResolvedValueOnce(Response.json(project(5, "New")));
+    await settings.title.save();
+    expect(request.mock.calls.map(([path]) => path)).toEqual(["/authoring/projects/" + projectId, "/api/session",
+      "/api/projects/" + projectId, "/authoring/projects/" + projectId]);
+    const sent = request.mock.calls[2]![1]!;
+    expect([sent.method, sent.headers]).toEqual(["PATCH", { "Content-Type": "application/json", "X-VERA-CSRF": "research" }]);
+    expect(JSON.parse(sent.body as string)).toEqual({ name: "New", expectedVersion: 4, idempotencyKey: id });
+    expect(settings.title.state()).toMatchObject({ phase: "ready", current: { value: "New", revision: 5 } });
     settings.dispose();
   });
+  it.each([["another person", { user: { id: randomUUID() }, csrfToken: "research" }], ["nobody", { authenticated: false }]])(
+    "sends no rename when Research is signed in as %s", async (_who, session) => {
+      const request = vi.fn<typeof fetch>();
+      const settings = createProjectSettings({ projectId, headers: {}, role: "producer", request, sharedCatalog: true, actorId: randomUUID() });
+      request.mockResolvedValueOnce(Response.json(project(4, "Old")));
+      await settings.title.open();
+      settings.title.edit("New");
+      request.mockResolvedValueOnce(Response.json(session));
+      await settings.title.save();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(settings.title.state().phase).toBe("unavailable");
+      settings.dispose();
+    });
   const project = (projectVersion: number, title: string) => ({ project: { projectId, projectVersion, title, linkedResearchProjectIds: [] } });
   it("renames against the version it read, tells the page, and keeps the attempt through a conflict", async () => {
     const request = vi.fn<typeof fetch>(), id = randomUUID(), onTitle = vi.fn();

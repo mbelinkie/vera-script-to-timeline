@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
-import { ProjectDocumentService } from "@vera/project-documents";
+import { ProjectCommentService, ProjectDocumentService } from "@vera/project-documents";
 import pg from "pg";
 import { chromium, type Browser, type Page } from "playwright";
 import { checkedDocument } from "../../project-documents/src/model.js";
@@ -20,7 +20,8 @@ export const catalogRoles = ["owner", "administrator", "editor", "researcher", "
 export type CatalogPerson = (typeof catalogRoles)[number];
 export type SharedNextHost = Awaited<ReturnType<typeof sharedNextHost>>;
 
-export async function sharedNextHost() {
+/** With a front-door secret, the server takes people only from signed statements and no browser is started. */
+export async function sharedNextHost(frontDoorSecret?: string) {
   const cleanup: (() => unknown)[] = [];
   const stop = async () => {
     const failures: unknown[] = [];
@@ -82,30 +83,41 @@ export async function sharedNextHost() {
     const gate = new SharedAdmissionGate(admission);
     const admissionIdentity = { deployment: randomUUID(), database: identity, epoch: 1 };
     await gate.openVerified(await gate.initializeClosed(admissionIdentity, randomUUID()), () => Promise.resolve("b".repeat(64)));
+    const frontDoorSecretFile = join(root, "front-door.secret");
+    if (frontDoorSecret) await writeFile(frontDoorSecretFile, frontDoorSecret + "\n", { mode: 0o600 });
     const server = await startSharedCatalogServer(config, {
       countdownRoot, admission: { root: admission, identity: admissionIdentity }, collaborationMaterializeDelayMs: 50,
-      verifiedIdentity: { verifyCatalogPerson: request => {
+      ...(frontDoorSecret ? { frontDoorSecretFile } : { verifiedIdentity: { verifyCatalogPerson: (request: Request) => {
         const personId = bearers.get(request.headers.get("authorization") ?? "");
         return personId ? Promise.resolve({ personId }) : Promise.reject(new Error("unverified"));
       } },
-      sessions: { session: request => Promise.resolve(sessions.get(request.headers.get("cookie") ?? "") ?? null),
-        signIn: () => Promise.reject(new Error("front door only")), signOut: () => Promise.reject(new Error("front door only")) },
+      sessions: { session: (request: Request) => Promise.resolve(sessions.get(request.headers.get("cookie") ?? "") ?? null),
+        signIn: () => Promise.reject(new Error("front door only")), signOut: () => Promise.reject(new Error("front door only")) } }),
     });
     cleanup.push(() => server.stop());
     const origin = `http://127.0.0.1:${config.port}`;
-    const browser: Browser = await chromium.launch();
-    cleanup.push(() => browser.close());
+    let browser: Browser;
+    if (!frontDoorSecret) {
+      browser = await chromium.launch();
+      cleanup.push(() => browser.close());
+    }
     const errors: string[] = [];
-    const open = async (who: CatalogPerson, query = ""): Promise<Page> => {
+    const open = async (who: CatalogPerson, query = "", project = projectId, prepare?: (page: Page) => Promise<unknown>): Promise<Page> => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       await context.addCookies([{ name: "s", value: who, url: origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
       page.setDefaultTimeout(10_000);
       page.on("pageerror", error => errors.push(who + ": " + error.message));
-      await page.goto(`${origin}/next/?project=${projectId}${query}`);
+      await prepare?.(page);
+      await page.goto(`${origin}/next/?project=${project}${query}`);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       return page;
     };
-    return { admin, as, documents, errors, ids, open, projectId, stop };
+    /** The browser gateway, as a signed-in person's page calls it. */
+    const call = (who: CatalogPerson, path: string, method = "GET", body?: unknown, extra: Record<string, string> = {}) =>
+      fetch(origin + "/authoring" + path, { method, headers: { cookie: "s=" + who, origin, "sec-fetch-site": "same-origin",
+        "x-vera-authoring": "1", "x-vera-csrf": sessions.get("s=" + who)!.csrfToken, "content-type": "application/json", ...extra },
+        ...(body !== undefined && { body: JSON.stringify(body) }) });
+    return { admin, adminUrl: postgres.url("operator", database), as, call, config, port: config.port, comments: new ProjectCommentService(runtime, auth), documents, errors, ids, open, projectId, stop };
   } catch (error) { await stop().catch(() => undefined); throw error; }
 }

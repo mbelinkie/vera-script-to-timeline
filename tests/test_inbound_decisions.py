@@ -69,7 +69,7 @@ def test_deferred_passage_survives_rebuild_but_stays_with_its_timeline(
     document = case["currentDocument"]
     saved = case["baselineMap"]
     path = memory_path(document, saved)
-    remember_review(path, inbound_review(case, answers={"r11": "Defer"}))
+    remember_review(path, inbound_review(case, answers={"r11": "Defer"}), case)
     rebuilt = memory_path(document, dict(saved, buildId="next"))
     history = last_review(rebuilt)
     assert history["deferred"] == ["r11", "r12", "r13"]

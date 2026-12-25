@@ -56,7 +56,10 @@ type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type Row = Exclude<Block, { type: "section" }>;
 export type { RowGapV2 } from "./generated/contracts-v2.js";
 
-/** D135/D146: use the existing ordered visuals-only row when clearing several pictures. */
+/**
+ * D135/D146: use the existing ordered visuals-only row when clearing several pictures.
+ * `settlePresenterChoicesV2` then keeps the row's take choices in the nearest narration row.
+ */
 function clearToVisualOnlyRow(row: NarrationBlockV2): VisualOnlyBlockV2 | AuthoringDiagnosticV2 | null {
   const sequence = row.primaryVisualSequence;
   if (!sequence) return null;
@@ -71,7 +74,7 @@ function clearToVisualOnlyRow(row: NarrationBlockV2): VisualOnlyBlockV2 | Author
     return diagnostic("RANGE_SEQUENCE_UNRESOLVED", "A clip that plays to its own end cannot be moved to wordless playout without losing its timing.");
   }
   if (row.attachedFootage || row.notes.length || row.overlayEvents.length ||
-      row.annotations?.length || row.performanceBeats?.length || hasPresenterChoicesV2(row) ||
+      row.annotations?.length || row.performanceBeats?.length ||
       slots.some((slot) => slot.kind === "content" &&
         (slot.payload.kind === "undefined" || slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId !== null))) {
     return diagnostic("RANGE_SEQUENCE_UNRESOLVED", "Review the row's additional picture or narration settings before clearing all its words.");
@@ -282,6 +285,8 @@ export type TrustedYouTubePresentationV2 = {
   template: YouTubePresentationV2["template"];
   /** Read from the pinned page by the host. Saved when the page is turned on. */
   measuredPlayer?: YouTubePresentationPlayerRectV2;
+  /** The first comment, read and saved the same way. */
+  measuredComment?: YouTubePresentationV2["topComment"];
   timing: ResearchPresentationTiming;
 };
 
@@ -1691,6 +1696,37 @@ function takeStashRows(document: ScriptDocumentV2, selected: Set<string>, visibl
   return { rows: moved };
 }
 
+// Highlighted Tables validate against their timing bundle's outside neighbours.
+// Refresh only a retained Table edge, and only when the exact old gap and the
+// entire actual insertion order prove adjacency. Ordinary parked overlays keep
+// their historical gap (including the existing join behaviour).
+function refreshPartialRestoreBoundary(
+  before: ScriptDocumentV2, working: ScriptDocumentV2, destination: RowGapV2, inserted: readonly Row[],
+): void {
+  const insertedIds = inserted.map((row) => row.id);
+  if (!insertedIds.length) return;
+  const sameIds = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((id, index) => id === b[index]);
+  const highlightedTable = (row: Row) => row.type === "narration" &&
+    row.overlayEvents.some((event) => event.table?.values.highlightWord !== undefined);
+  for (const bundle of working.stash ?? []) {
+    const old = before.stash?.find((candidate) => candidate.id === bundle.id);
+    const gap = old?.originalGap;
+    if (!old || !gap || old.rows.length <= bundle.rows.length ||
+      gap.sectionId !== destination.sectionId || gap.afterRowId !== destination.afterRowId ||
+      gap.beforeRowId !== destination.beforeRowId) continue;
+    const prior = old.rows.map((row) => row.id);
+    const remaining = bundle.rows.map((row) => row.id);
+    if (highlightedTable(bundle.rows[0]) && sameIds(prior, [...insertedIds, ...remaining])) {
+      bundle.originalGap = { ...gap, afterRowId: insertedIds.at(-1)! };
+    } else if (highlightedTable(bundle.rows.at(-1)!) && sameIds(prior, [...remaining, ...insertedIds])) {
+      bundle.originalGap = { ...gap, beforeRowId: insertedIds[0]! };
+      // The former tail has moved; its historical following heading must not be lent to another row.
+      delete bundle.originalFollowingSection;
+    }
+  }
+}
+
 function moveOutlineRowsToSection(document: ScriptDocumentV2, rowIds: string[], sectionId: string | null): string | null {
   const entries = ensureStashOutline(document);
   const selected = new Set(rowIds);
@@ -2488,7 +2524,7 @@ export function applyRowEditV2(
         !sameAuthoringJsonV2(proof.researchClip, researchClip) ||
         !sameAuthoringJsonV2(proof.frameBinding, frameBinding) ||
         !sameAuthoringJsonV2(proof.selectedSourceRange, selectedSourceRange) ||
-        (proof.measuredPlayer && proof.measuredPlayer.revisionId !== proof.capture.revisionId) ||
+        [proof.measuredPlayer, proof.measuredComment].some(rect => rect && rect.revisionId !== proof.capture.revisionId) ||
         (old && (!sameAuthoringJsonV2(old.capture, proof.capture) || !sameAuthoringJsonV2(old.template, proof.template))))) {
       return refused(document, "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED", "Current verified source timing and immutable capture/template pins are required.");
     }
@@ -2503,6 +2539,7 @@ export function applyRowEditV2(
       if (edit.enabled && proof?.measuredPlayer) {
         candidate.player = { ...candidate.player, measured: structuredClone(proof.measuredPlayer) };
       }
+      if (edit.enabled && proof?.measuredComment) candidate.topComment = structuredClone(proof.measuredComment);
     } else if (edit.kind === "set_player") {
       const player = { ...candidate.player };
       if (edit.rect) player.correction = { revisionId: candidate.capture.revisionId, ...edit.rect };
@@ -3944,6 +3981,9 @@ export function applyRowEditV2(
     };
     blocks.splice(index, 0, ...moved);
   } else return refused(document, "ROW_COMMAND_INVALID", "Unknown row edit command.");
+  if (command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") {
+    refreshPartialRestoreBoundary(document, working, command.destination, moved);
+  }
   const transitionOnly = command.kind === "set_transition_menu" || command.kind === "add_row_transition" || command.kind === "edit_row_transition" || command.kind === "remove_row_transition";
   if (!transitionOnly) {
     if (working.stashSections?.length === 0) delete working.stashSections;
@@ -4023,13 +4063,16 @@ function serializedDocument(document: ScriptDocumentV2): ScriptDocumentV2 | null
   }
 }
 
+/** Problems that mean a saved script cannot be read. Everything else is unfinished authoring. */
+export const UNREADABLE_DOCUMENT_CODES_V2: readonly string[] = ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES];
+
 export function deserializeAuthoringDocumentV2(json: string): { ok: true; document: ScriptDocumentV2 } | { ok: false; diagnostics: AuthoringDiagnosticV2[] } {
   let document: unknown;
   try { document = JSON.parse(json); } catch { return { ok: false, diagnostics: [diagnostic("DOCUMENT_JSON_INVALID", "The saved document is not valid JSON.")] }; }
   const validation = validateScriptDocumentV2(document);
   // A stale match is recoverable authoring state after concurrent cue removal;
   // retain it for an explicit clear and let the compiler refuse to guess.
-  const fatal = validation.diagnostics.filter((item) => ["SCHEMA_INVALID", "PAGE_PLACEMENT_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID", "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "PRESENTER_CHOICES_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "QUOTE_BOX_TEXT_INVALID", "QUOTE_BOX_ITALIC_SPAN_INVALID", ...TABLE_FATAL_CODES].includes(item.code));
+  const fatal = validation.diagnostics.filter((item) => UNREADABLE_DOCUMENT_CODES_V2.includes(item.code));
   return fatal.length ? { ok: false, diagnostics: fatal } : { ok: true, document: document as ScriptDocumentV2 };
 }
 

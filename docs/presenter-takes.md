@@ -25,8 +25,9 @@ uv run --frozen python -m vera_timeline_agent.presenter_takes \
 ```
 
 To find out which sound belongs to which clip, give a shoot's files in any
-order. Each clip is paired, "check sync" or without separate sound; nothing is
-changed or saved:
+order. Each clip is paired, "check sync" or without separate sound. When
+multiple sound files match equally well, it says "check sync" without choosing
+one. Nothing is changed or saved:
 
 ```sh
 uv run --frozen python -m vera_timeline_agent.presenter_pairing /path/to/files/*
@@ -43,7 +44,9 @@ Three kinds of script file work:
   table is bold, the report says the script does not give the camera state.
 - **A prompter file** (RTF or plain text). Each paragraph is a script row.
   `(on)` and `(off)` mark what is on camera and what is covered by footage.
-- `[guide]` pronunciations are understood in all of them.
+  VERA's own prompter export works too: it uses `[OC]` and `[VO]`, and
+  everything else in square brackets is a direction or a note, not spoken.
+- `[guide]` pronunciations are understood in the others.
 
 **The row is the unit.** A take is matched against a whole script row. The
 on-camera and voiceover marks inside a row are recorded word by word, but
@@ -336,8 +339,8 @@ approximate or substituted word is assigned invented timing.
 The command requires an exact, unambiguous correspondence between each
 analyzed `row-N` passage and one active **spoken** V2 narration block and its
 frozen token UUIDs/UTF-16 offsets. Camera markers `(on)/(off)` and
-`(OC)/(VO)` are recognized; standalone `[SECTION:]`, `[BEAT]` and prompter
-annotation cues are not extra passages. If a section, extra cue, beat split,
+`[OC]/[VO]` (or `(OC)/(VO)` in older exports) are recognized; directions,
+`[SECTION:]`, `[BEAT]` and prompter annotation cues are not extra passages. If a section, extra cue, beat split,
 duplicate wording, token discrepancy or reordering prevents proving the
 mapping, the command **refuses instead of guessing**. Multiple unresolved
 approval rows (`undecided`, `needs_pickup`, `needs_another_look`) and unresolved
@@ -445,14 +448,24 @@ It prints one JSON object a line: `progress` (`stage`, `step`, `steps`), then
 - `presenter-analysis.json`: a `presenter-analysis-submission/v1`, checked
   against the contract before it is written.
 - `analysis-notes.json`: what that format has no place for. Sentences nobody
-  read, takes that fit another row equally well, sentences skipped because most
-  words were different, script words with nothing to say, and off-script speech.
+  read, takes that fit another row equally well, ambiguous repeated sentences,
+  sentences skipped because most words were different, script words with nothing
+  to say, and off-script speech. `takesThatFitOtherSentences` lists the take's
+  `order`, `rowId`, possible global `sentenceIndices` (zero-based), and
+  `heardRanges` (half-open recording word-index ranges of the withheld readings).
 
 How to read the result:
 
 - A **take** is one attempt at a row. It has a reading for each sentence it said
   any of, as long as more words were the script's than were replaced. An
   abandoned start or a late pickup counts from two words, whatever came next.
+  When sentences in one row have identical normalized spoken words, a take
+  retains definite readings for those sentences only if every occurrence has
+  its own reading, in order, at separate nonoverlapping heard ranges in that
+  take. The readings need not match the script word for word.
+  Otherwise the ambiguous readings are withheld; the take and its source span
+  remain, as do any distinct sentence readings. Independent pickups do not
+  establish which occurrence was intended.
 - **Times** come only from the engines: `measured` from the aligner, `estimated`
   where only the recogniser placed the word, `missing` otherwise. When several
   changed words cannot be told apart ("kinda" for "kind of"), none gets a time.

@@ -298,11 +298,12 @@ The extension uses the Control key on a Mac too. You can change both at
 
 There are **two versions of the script editor** right now.
 
-- **The original editor** opens by default. It does the most, and it is the one
-  to use for real work today.
-- **The rebuilt editor** is the new design. Add `/next/` after the address to
-  see it, for example `…/next/?project=…`. Parts of it still say "Not available
-  yet". It will replace the original one when it is finished.
+- **The rebuilt editor** opens by default. It is the new design. Parts of it
+  still say "Not available yet".
+- **The original editor** is still there for what the new one can't do yet:
+  the prompter download, the Clip Breaker, adding an audio bed, and adding,
+  changing or removing members (**Manage access**). From an open script, press **VERA** to go home, then **Use classic Authoring**. Its address
+  has `/classic` in it. Both editors open the same saved script.
 
 Everything below is about the original editor unless it says otherwise. The
 rebuilt one has its own section.
@@ -318,6 +319,7 @@ the normal sign-in.
 | **New script** | Type a **Project name** and press **Start script**. | Everyone | **Works** |
 | **Open a saved script** | Paste the script's address or its project ID. | Everyone in the project | **Works** |
 | Rename the project | Click the name beside **Project ·** at the top. | Producers | **Works** |
+| **Lock script for Editors** | A checkbox above the script, in both versions of the editor. While it is ticked only Producers can edit; everyone else can read and comment. | Producers | **Works, by test** |
 | Saving | Happens by itself as you type. The word **Saved** shows at the top. | — | **Works** |
 | **Aa** and **Thumbnails** sliders | Make the text or the pictures bigger. This changes only your own view. | Everyone | **Works** |
 
@@ -326,6 +328,7 @@ the normal sign-in.
 | Feature | What it does, and how to get there | State |
 | --- | --- | --- |
 | **+ Add row** | Adds a new row of narration. | **Works** |
+| **Spell check** | Misspelled words you type get a red underline. Right-click one for suggestions, **Add to project dictionary** or **Ignore**. Quotes and transcripts are never marked. | **Works, by test** |
 | ★ Split a row | Press `Tab` where you want the break. | **Works** |
 | Join two rows | Press `Backspace` at the very start of the second one. | **Works** |
 | ★ Selected-words bar | Select any words and a small bar appears: **Add visual**, **Make stage direction**, **Split into new row**, **Stash words**. | **Works** |
@@ -430,7 +433,7 @@ both editors, and a Viewer posted a reply in the rebuilt one.
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| ★ **Export prompter…** | Makes a plain text file of the spoken words for a teleprompter. It leaves out directions and the Stash. A second file records the beats. | **Works** to prepare both files. They were not downloaded. |
+| ★ **Export prompter…** | Makes a plain text file for a teleprompter: the spoken words, with every stage direction in square brackets. It leaves out the Stash. Words with no camera choice are labeled `[OC]`; nothing unfinished in the script stops it. A second file records the beats. | **Works** to prepare both files. They were not downloaded. |
 | **Latest build** | Shows problems from the last time the video was built, such as music that ends early. | **Works** when there is no build. The rest passes by test. |
 | ★ **Play while you wait** | A small game, Clip Breaker, made from your own script. It is offered while a long build runs. | **Works, by test** |
 
@@ -451,12 +454,13 @@ is **Seen in code only**.
 
 ## The rebuilt editor
 
-What worked on 23 December 2026, at `/next/`.
+What worked on 23 December 2026. It was tested at its old address, `/next/`,
+which still works.
 
 | Feature | State |
 | --- | --- |
 | Typing, `Tab` to split, `Backspace` to join, Undo | **Works** in a small script. In a long sample script, saving stopped with **Sync failed** after a few edits. |
-| First row of an empty script | **Not yet**. There is no way to add one here; add it in the original editor. |
+| First row of an empty script | **Works, by test**. Use **Add row**. |
 | Selected-words bar | **Works** to open. It also has **Add comment**. |
 | **Library**: browse, search, filter, and a clip player | **Works** |
 | Placing a quote | **Partly**. The window opens and asks you to pick a spot. Placing one was not finished by hand. |
