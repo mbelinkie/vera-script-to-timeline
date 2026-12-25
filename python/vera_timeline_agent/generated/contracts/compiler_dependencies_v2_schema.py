@@ -135,13 +135,6 @@ class OrdinaryPdfRectV1(TypedDict):
     height: float
 
 
-class OrdinaryPdfAffineV1(TypedDict):
-    scaleX: float
-    scaleY: float
-    translateX: float
-    translateY: float
-
-
 class OrdinaryPdfGeometryV1(TypedDict):
     source: OrdinaryPdfRectV1
     compositor: OrdinaryPdfRectV1
@@ -456,8 +449,7 @@ class OrdinaryPdfSegmentV11(TypedDict):
     endFrame: NonNegativeSafeInteger
     kind: Literal["still"]
     picture: OrdinaryPdfArtifactV1
-    sourceToDerived: OrdinaryPdfAffineV1
-    sourceCoverage: OrdinaryPdfRectV1
+    cameraBaked: Literal[True]
     frames: list[OrdinaryPdfCameraFrameV1]
     mattes: list[OrdinaryPdfMatteV1]
 

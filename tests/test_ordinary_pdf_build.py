@@ -46,7 +46,10 @@ from vera_timeline_agent.build_media_stage import (
     MediaStagePort,
 )
 from vera_timeline_agent.build_narration_stage import NarrationStagePort
-from vera_timeline_agent.build_package_stage import PackageStagePort
+from vera_timeline_agent.build_package_stage import (
+    PackageStagePort,
+    VerifyPackageStagePort,
+)
 from vera_timeline_agent.build_submission_inputs import (
     AcceptedSourceFile,
     FrozenInputRefusal,
@@ -62,7 +65,20 @@ from vera_timeline_agent.ordinary_pdf_build import (
     OrdinaryPdfRefusal,
     freeze_ordinary_pdf,
 )
-from vera_timeline_agent.v2_package import _compiler_hash
+from vera_timeline_agent.ordinary_pdf_package import NATIVE_REFUSAL
+from vera_timeline_agent.v2_package import (
+    V2PackageError,
+    _canonical_json,
+    _compiler_hash,
+    _make_encoded_bars_evidence,
+    _validate_preparations,
+    build_v2_package,
+    verify_v2_package,
+)
+from vera_timeline_agent.workflow_v2 import (
+    load_verified_package_v2,
+    run_workflow_delivery_v2,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / "packages/public-page-capture/test/support/ordinary-pdf-build-host.ts"
@@ -488,6 +504,9 @@ def test_masks_cover_the_words_in_the_prepared_pictures(
             _check_registration(picture, files[f"{prefix}:matte:{frame}"], cut=False)
     else:
         assert segment["kind"] == "still"
+        # Output-sized, so nothing after this step needs a camera.
+        with Image.open(files[f"{prefix}:picture"]) as image:
+            assert image.size == size
         _check_registration(
             files[f"{prefix}:picture"], files[f"{prefix}:matte:0"], cut=cut
         )
@@ -600,8 +619,12 @@ def _long_sequence(
         paths[f"{prefix}:frame:{index}"] = str(folder / name)
         paths[f"{prefix}:matte:{index}"] = str(folder / f"matte-{index}.png")
     pin = request["source"]["pin"]
+    end = planner["clock"]["out"]
+    lowest = Fraction(end["numerator"], end["denominator"])
     common = {
-        "clock": planner["clock"],
+        # The real adapter freezes its clock in lowest terms.
+        "clock": planner["clock"]
+        | {"out": {"numerator": lowest.numerator, "denominator": lowest.denominator}},
         "output": planner["output"],
         "boundaryFill": "black",
     }
@@ -640,7 +663,7 @@ def _long_sequence(
 
 
 @pytest.mark.slow
-def test_the_longest_moving_shot_passes_the_media_and_compile_stages(
+def test_the_longest_moving_shot_passes_every_stage_through_the_package(
     tmp_path: Path, page: Page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """600 frames is the planner's limit for one move, each with its own mask."""
@@ -653,11 +676,14 @@ def test_the_longest_moving_shot_passes_the_media_and_compile_stages(
     first = agent(pdf)
     assert first.run_one(JOB) == "queued"
     _allow_media(case, first, ports)
-    for _stage in ("resolving_media", "compiling"):
-        assert (
-            agent(pdf).run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
-            == "queued"
-        ), case.transport.reports[-1]
+    for _stage in (
+        "resolving_media",
+        "compiling",
+        "writing_interchange",
+        "verifying_import_package",
+    ):
+        state = agent(pdf).run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+        assert state != "failed", case.transport.reports[-1]
     (compiled,) = (first.root / "outputs").glob("*/compiling/timeline-manifest.json")
     (event,) = [
         e
@@ -665,6 +691,10 @@ def test_the_longest_moving_shot_passes_the_media_and_compile_stages(
         if e["kind"] == "primary_visual"
     ]
     assert len(event["ordinaryPdfComposite"]["backgroundFrames"]) == 600
+    (package,) = (first.root / "outputs").glob("*/package")
+    assert (package.parent / "v2-attestation.json").is_file()
+    assert len(list(package.glob("Media/Pdf/*/*/*-frame-*.png"))) == 600
+    assert len(list(package.glob("Media/Pdf/*/*/*-mask-*.png"))) == 600
 
 
 def _real_ports(
@@ -683,6 +713,7 @@ def _real_ports(
         ),
         "compiling": CompileStagePort(),
         "writing_interchange": PackageStagePort(),
+        "verifying_import_package": VerifyPackageStagePort(),
         "resolving_media": PackageStagePort(),
     }
 
@@ -693,6 +724,7 @@ def _real_ports(
             "prepare-media-v2": "authoring-media-preparation/v1",
             "compiler-v2": "compiler/v2",
             "v2-package": "v2-package/v1",
+            "v2-attestation": "vera-injected-delivery-attestation/v2",
         }
         return result
 
@@ -785,13 +817,292 @@ def test_real_build_prepares_freezes_compiles_and_replays_offline(
         step()
     assert "secret" not in str(refused.value)
     authority.allowed = True
-    # The package half of #1871 is not here yet: it stops, with nothing shipped.
-    step()
-    assert case.transport.reports[-1][:2] in (
-        ("writing_interchange", "failed"),
-        ("writing_interchange", "waiting_reconcile"),
+    assert step() == "queued", case.transport.reports[-1]  # The real package
+    (package,) = (first.root / "outputs").glob("*/package")
+    assert verify_v2_package(package).event_count == 1
+    assert {p: p.read_bytes() for p in inputs.rglob("*") if p.is_file()} == frozen
+
+
+def _mixed_shot(page: Page, size: tuple[int, int]) -> dict[str, Any]:
+    """Rest 24 frames, move for 3, then 3 with the camera off the page."""
+    away = _rect(5000, 5000, 1920, 1080)
+    sources = [MIDDLE] * 24 + [WIDE, MIDDLE, _tight(size)] + [away] * 3
+    request = _request(page, sources, size, still=False)
+    cameras = request["plan"]["cameraFrames"]
+
+    def at(frame: int) -> dict[str, int]:
+        return {
+            "numerator": frame * RATE["denominator"],
+            "denominator": RATE["numerator"],
+        }
+
+    def native(first: int, end: int) -> dict[str, Any]:
+        geometry = cameras[first]["geometry"]
+        return {
+            "kind": "native",
+            "proof": "monotone-axis-aligned",
+            "start": at(first),
+            "end": at(end),
+            "knots": [{"at": at(f), "geometry": geometry} for f in (first, end)],
+        }
+
+    planner = request["plan"]["plannerInput"]
+    planner["clock"]["in"] = at(0)
+    planner["intervals"] = [
+        native(0, 24),
+        {"kind": "frames", "start": at(24), "end": at(27), "frames": cameras[24:27]},
+        native(27, 30),
+    ]
+    request["plan"]["mattes"][0]["endFrame"] = 27
+    return request
+
+
+def _reseal(package: Path) -> None:
+    """Sign changed bytes, as a careless or hostile writer could."""
+    (receipt_path,) = package.glob("Builds/*/package-verification.json")
+    receipt = json.loads(receipt_path.read_bytes())
+    receipt["fileHashes"] = {
+        path.relative_to(package).as_posix(): "sha256:"
+        + hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(package.rglob("*"))
+        if path.is_file() and path != receipt_path
+    }
+    receipt_path.write_bytes(_canonical_json(receipt))
+
+
+@pytest.mark.slow
+def test_the_package_ships_exactly_the_frozen_pdf_pictures(
+    tmp_path: Path, page: Page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    case = _case(tmp_path, page, hold_ms=1251)
+    pdf = case.pdf(FakePdfAuthority(page, [_mixed_shot(page, case.size)]))
+    ports, agent = _real_ports(case)
+    first = agent(pdf)
+    assert first.run_one(JOB) == "queued"
+    _allow_media(case, first, ports)
+    states = [
+        agent(pdf).run_one(JOB, resumed_epoch=1, resumed_digest=SNAPSHOT)
+        for _ in range(4)
+    ]
+    assert "failed" not in states, case.transport.reports[-1]
+    (package,) = (first.root / "outputs").glob("*/package")
+    output, (build,) = package.parent, package.glob("Builds/*")
+    view = json.loads((build / "delivery-view.json").read_bytes())
+    (source,), (event,) = view["sources"], view["events"]
+    assert source["kind"] == "pdf_pictures"
+    assert source["id"] == event["sourceId"] == event["id"]
+
+    # The registered page is archived for provenance and is not timeline media.
+    raster = page.source["rasterDigest"].removeprefix("sha256:")
+    holders = [
+        path.relative_to(package).parts[0]
+        for path in package.rglob("*")
+        if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == raster
+    ]
+    assert holders == ["Builds"]
+    assert {path.name for path in (package / "Media").iterdir()} == {"Pdf"}
+
+    listed = json.loads((package / source["path"]).read_bytes())
+    held, moving, away = listed["clips"]
+    assert [
+        (clip["kind"], clip["startFrame"], clip["durationFrames"])
+        for clip in listed["clips"]
+    ] == [("still", 0, 24), ("sequence", 24, 3), ("fill", 27, 3)]
+    (mask,) = held["masks"]
+    assert (mask["startFrame"], mask["durationFrames"]) == (0, 24)
+    pairs = [(held["picture"], mask)]
+    pairs += [(frame["picture"], frame["mask"]) for frame in moving["frames"]]
+    for picture, matte in pairs:
+        _check_registration(
+            package / picture["path"], package / matte["path"], cut=False
+        )
+    # Resolve reads a digit in a held picture's name as a numbered sequence.
+    for item in (held["picture"], mask, away["picture"]):
+        assert not any(letter.isdigit() for letter in Path(item["path"]).name)
+    names = [path.name for path in package.rglob("*") if path.is_file()]
+    assert len(set(names)) == len(names)
+    with Image.open(package / away["picture"]["path"]) as flat:
+        assert flat.size == case.size
+        assert flat.convert("RGBA").getextrema() == ((0, 0),) * 3 + ((255, 255),)
+
+    otio_path = build / "timeline.otio"
+    timeline = json.loads(otio_path.read_bytes())
+    clips = [
+        clip
+        for track in timeline["tracks"]["children"]
+        for clip in track["children"]
+        if clip["OTIO_SCHEMA"] == "Clip.2"
+    ]
+    references = [c["media_references"]["DEFAULT_MEDIA"] for c in clips]
+    assert [item["OTIO_SCHEMA"] for item in references] == [
+        "ExternalReference.1",
+        "ImageSequenceReference.1",
+        "ExternalReference.1",
+    ]
+    assert references[0]["target_url"] == held["picture"]["path"]
+    numbered = references[1]
+    for index, frame in enumerate(moving["frames"]):
+        number = numbered["start_frame"] + index * numbered["frame_step"]
+        assert frame["picture"]["path"] == (
+            f"{numbered['target_url_base']}{numbered['name_prefix']}"
+            f"{number:0{numbered['frame_zero_padding']}d}{numbered['name_suffix']}"
+        )
+    assert all(clip["effects"] == [] for clip in clips)
+
+    # The Resolve reader accepts the package, but stops before touching Resolve.
+    attestation = output / "v2-attestation.json"
+    signed = hashlib.sha256(attestation.read_bytes()).hexdigest()
+    assert load_verified_package_v2(attestation, signed).view == view
+    refused = run_workflow_delivery_v2(
+        object(),
+        attestation,
+        signed,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        allow_fractional_native=True,
     )
-    assert not list((first.root / "outputs").glob("*/package/Builds"))
+    assert refused["refusal"] == NATIVE_REFUSAL
+    assert refused["status"] == "stopped_safely"
+
+    # Even a package signed again with wrong bytes is refused when read.
+    def drop_mask(copy: Path) -> None:
+        (copy / moving["frames"][1]["mask"]["path"]).unlink()
+
+    def swap_masks(copy: Path) -> None:
+        one, two = (copy / moving["frames"][i]["mask"]["path"] for i in (0, 1))
+        first_bytes = one.read_bytes()
+        one.write_bytes(two.read_bytes())
+        two.write_bytes(first_bytes)
+
+    def recolor_fill(copy: Path) -> None:
+        shutil.copy(copy / held["picture"]["path"], copy / away["picture"]["path"])
+
+    def add_picture(copy: Path) -> None:
+        shutil.copy(
+            copy / held["picture"]["path"],
+            copy / Path(held["picture"]["path"]).with_name("extra.png"),
+        )
+
+    def edit_otio(change: Callable[[list[Any]], None]) -> Callable[[Path], None]:
+        def apply(copy: Path) -> None:
+            (path,) = copy.glob("Builds/*/timeline.otio")
+            document = json.loads(path.read_bytes())
+            (children,) = [
+                track["children"]
+                for track in document["tracks"]["children"]
+                if any(c["OTIO_SCHEMA"] == "Clip.2" for c in track["children"])
+            ]
+            change(children)
+            path.write_text(json.dumps(document))
+
+        return apply
+
+    def show_page(children: list[Any]) -> None:
+        reference = children[0]["media_references"]["DEFAULT_MEDIA"]
+        reference["target_url"] = f"Media/Resolved/{case.source_id}.png"
+
+    changes: list[tuple[Callable[[Path], None], str]] = [
+        (drop_mask, "identity changed"),
+        (swap_masks, "identity changed"),
+        (recolor_fill, "boundary picture differs"),
+        (add_picture, "missing or unrelated artifacts"),
+        (edit_otio(show_page), "PDF pictures differ"),
+        (edit_otio(lambda children: children.pop()), "duration differs"),
+        (edit_otio(lambda children: children.reverse()), "PDF pictures differ"),
+    ]
+    for index, (change, reason) in enumerate(changes):
+        copy = tmp_path / f"copy-{index}"
+        shutil.copytree(package, copy)
+        change(copy)
+        _reseal(copy)
+        with pytest.raises(V2PackageError, match=reason):
+            verify_v2_package(copy)
+
+    # Writing refuses too, and never uses the registered page instead.
+    stage = output / "resolving_media"
+    preparations = {
+        key: Path(value)
+        for key, value in json.loads(
+            (stage / "preparation-paths.json").read_bytes()
+        ).items()
+    }
+    inputs = first.root / "inputs" / JOB
+    frozen = json.loads(next((first.root / "snapshots").glob("*.json")).read_bytes())
+    pictures = {
+        key: Path(value["path"] if isinstance(value, dict) else value)
+        for key, value in frozen["inputs"].items()
+        if key.startswith("ordinary-pdf:")
+    }
+    assert all(path.is_relative_to(inputs) for path in pictures.values())
+    (original,) = (build / "Preparation/original").iterdir()
+    manifest_path = output / "compiling" / "timeline-manifest.json"
+    source_id = json.loads(manifest_path.read_bytes())["sources"][0]["id"]
+    media = {**pictures, f"original:{source_id}": original}
+
+    def write(name: str, files: Mapping[str, Path]) -> Path:
+        target = tmp_path / name
+        build_v2_package(
+            manifest_path,
+            output / "compiling" / "build-report.json",
+            build / "script-document.json",
+            stage / "compiler-dependencies.json",
+            target,
+            media_paths=files,
+            preparation_paths=preparations,
+        )
+        return target
+
+    again = write("again", media)
+    assert {
+        path.relative_to(again): path.read_bytes()
+        for path in again.rglob("*")
+        if path.is_file()
+    } == {
+        path.relative_to(package): path.read_bytes()
+        for path in package.rglob("*")
+        if path.is_file()
+    }
+    for key in (
+        next(k for k in pictures if ":matte:" in k),
+        next(k for k in pictures if ":frame:" in k),
+    ):
+        without = {name: path for name, path in media.items() if name != key}
+        with pytest.raises(V2PackageError, match="media_paths key mismatch"):
+            write("missing", without)
+        with pytest.raises(V2PackageError, match="media_paths key mismatch"):
+            write("missing", {**without, f"source:{source_id}": original})
+        with pytest.raises(V2PackageError, match="media hash mismatch"):
+            write("missing", {**media, key: original})
+    assert not (tmp_path / "missing").exists()
+
+    # With black-bar removal on, a PDF shot keeps its picture; the page it
+    # replaced is not analyzed, and any other request for it is refused.
+    document, dependencies, manifest, report = (
+        json.loads((build / name).read_bytes())
+        for name in (
+            "script-document.json",
+            "compiler-dependencies.json",
+            "timeline-manifest.json",
+            "build-report.json",
+        )
+    )
+    prepared = _validate_preparations(
+        document, dependencies, manifest, report, preparations
+    )
+    dependencies["authoringDefaults"]["hideEncodedBars"] = True
+    intent = {"mode": "keep", "reason": "unsupported_picture_kind"}
+    manifest["events"][0]["encodedBars"] = intent
+    evidence = _make_encoded_bars_evidence(manifest, dependencies, prepared, {})
+    assert evidence is not None
+    assert evidence["events"][0]["decision"] == {
+        "decision": "skip",
+        "reason": "unsupported_picture_kind",
+    }
+    manifest["events"][0]["encodedBars"] = {"mode": "detect_and_fill"}
+    with pytest.raises(V2PackageError, match="no delivered media artifact"):
+        _make_encoded_bars_evidence(manifest, dependencies, prepared, {})
 
 
 def _unused(*_: Any) -> Mapping[str, Any]:

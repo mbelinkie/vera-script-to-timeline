@@ -25,8 +25,13 @@ def verify_ordinary_pdf_artifacts(
     dependencies: Mapping[str, Any],
     locators: Mapping[str, str | Path],
     roots: tuple[Path, ...],
+    *,
+    renamed: bool = False,
 ) -> dict[str, Path]:
-    """Verify every exact frame/matte and retained sequence manifest, fail closed."""
+    """Verify every exact frame/matte and retained sequence manifest, fail closed.
+
+    ``renamed`` is for a package, whose files have their own fixed names.
+    """
     verified: dict[str, Path] = {}
 
     def checked(key: str, digest: str, limit: int) -> Path:
@@ -102,7 +107,7 @@ def verify_ordinary_pdf_artifacts(
                     )
                     frames = segment["frames"]
                     if (
-                        manifest_path.name != "manifest.json"
+                        (not renamed and manifest_path.name != "manifest.json")
                         or identity["pin"] != expected_pin
                         or identity["page"] != pin["pageIndex"]
                         or identity["clock"] != delivery["clock"]
@@ -131,7 +136,7 @@ def verify_ordinary_pdf_artifacts(
                         )
                         name = f"frame-{index + 1:06d}.png"
                         if (
-                            path != manifest_path.parent / name
+                            (not renamed and path != manifest_path.parent / name)
                             or record["name"] != name
                             or record["frame"] != frame["frame"]
                             or record["geometry"] != frame["geometry"]
