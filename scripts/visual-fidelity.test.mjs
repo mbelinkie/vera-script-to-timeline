@@ -314,7 +314,8 @@ test("approved #1108 revisions register every state and preserve legacy overview
       assert.deepEqual(overview.reference, { design: id, entry: "default" });
       assert.deepEqual(overview.viewports, viewports);
       assert.equal(overview.design.selector, null);
-      assert.equal(overview.app, null);
+      if (legacy === "table-card") assert.deepEqual(overview.app, { state: "next-project", selector: null });
+      else assert.equal(overview.app, null);
       const map = (change) => ({ schemaVersion: 1, regions: [{ ...overview, ...change }] });
       assert.throws(() => validateRegionMap(map({ authority: "s03-r36" }), references, book), /scope of authority/);
       assert.throws(() => validateRegionMap(map({ state: oldId }), references, book), /renders/);
