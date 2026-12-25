@@ -50,6 +50,14 @@ NOTHING_TO_UPDATE = (
     "The script change to this row does not alter any clip VERA placed, so "
     "there is nothing to update in Resolve."
 )
+# The one way back after an update stopped partway, wherever it is reported.
+AFTER_A_STOP = (
+    "VERA saved the project just before that update changed anything. If it has "
+    "not been saved since, close it in Resolve without saving, open it again and "
+    "run the update again. If VERA then says that an earlier update stopped "
+    "partway, build the timeline afresh. The archive timeline still has your "
+    "work, but VERA cannot update that copy."
+)
 _EVENT_IDENTITY_FIELDS = frozenset(
     {
         "eventId",
@@ -1670,8 +1678,7 @@ def render_report(report: Mapping[str, Any]) -> str:
         lines.append("Nothing was changed in Resolve.")
     elif report["status"] == "uncertain":
         lines.append(
-            "STOPPED: a change to Resolve could not be confirmed. Do not run "
-            "the update again. The archive copy is the way back."
+            f"STOPPED: a change to Resolve could not be confirmed. {AFTER_A_STOP}"
         )
     if report["archiveTimeline"]:
         lines.append(f"Archive copy kept as: {report['archiveTimeline']}")

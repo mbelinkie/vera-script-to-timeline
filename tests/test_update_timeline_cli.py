@@ -1017,13 +1017,13 @@ def test_unconfirmed_write_stops_and_is_not_retried(
 ) -> None:
     case = Case(tmp_path, monkeypatch, SWAP)
     case.clip("row-2").finalize_ok = False
-    with pytest.raises(UncertainResult, match="do not run the update again"):
+    with pytest.raises(UncertainResult, match="without saving, open it again and run"):
         case.run("safe")
     assert case.read("update-attempt.json")["outcomes"][0]["status"] == "uncertain"
     report = case.read("update-report.json")
     assert report["status"] == "uncertain"
     assert report["rowsUncertain"][0]["rowId"] == "row-2"
-    assert len(case.project.timelines) == 2  # The archive is the way back.
+    assert len(case.project.timelines) == 2  # The archive still has his work.
     assert case.resolve.reopens == 0
     assert not (case.output / "row-timeline-map.json").exists()
     assert not (case.output / "timeline-update.json").exists()
@@ -1523,7 +1523,7 @@ def test_failed_length_change_reports_every_row_as_unconfirmed(
 ) -> None:
     case = Case(tmp_path, monkeypatch, LONGER, version=V212)
     case.clip("row-2").resize_ok = False  # Fails after row 3 has already moved.
-    with pytest.raises(UncertainResult, match="do not run the update again"):
+    with pytest.raises(UncertainResult, match="without saving, open it again and run"):
         case.run("safe")
     attempt = case.read("update-attempt.json")
     assert [o["status"] for o in attempt["outcomes"]] == ["uncertain"]

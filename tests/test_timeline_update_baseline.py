@@ -22,6 +22,7 @@ from test_update_timeline_cli import (
 )
 from vera_timeline_agent import (
     timeline_baseline,
+    timeline_update,
     timeline_update_baseline,
     update_timeline_cli,
 )
@@ -157,6 +158,30 @@ def test_after_a_half_finished_update_its_moves_are_not_taken_for_his(
     case.output = tmp_path / "restored"
     assert case.run("safe")["status"] == "updated"
     assert not (case.baseline / STARTED_NAME).exists()
+
+
+@pytest.mark.parametrize("change", ["length", "swap"])
+def test_a_stopped_update_gives_the_same_way_back_everywhere(
+    change: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report called the archive the way back, which VERA cannot update."""
+    changed = LONGER if change == "length" else SWAP
+    case = Case(tmp_path, monkeypatch, changed, version=V212)
+    if change == "length":
+        case.clip("row-2").resize_ok = False
+    else:
+        case.clip("row-2").finalize_ok = False
+    with pytest.raises(UncertainResult) as stopped:
+        case.run("safe")
+    report = case.said[-1]
+    case.output = tmp_path / "again"
+    with pytest.raises(NeedsAction, match="stopped partway") as rerun:
+        case.run("safe")
+    steps = "close it in Resolve without saving, open it again and run the update"
+    for message in (str(stopped.value), report, str(rerun.value)):
+        assert steps in message
+        assert timeline_update.AFTER_A_STOP in message
+        assert "way back" not in message and "o not run" not in message
 
 
 def test_nothing_is_edited_when_the_start_cannot_be_recorded(
