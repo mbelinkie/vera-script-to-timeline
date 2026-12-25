@@ -1,4 +1,4 @@
-import { isAuthoringReadOnly } from "./authoring-role.js";
+import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { verifyWords, wordElement } from "./narration-region.js";
 import { isFootage, visualOrdinals } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges, joinedBracketSlots, textAttachmentRange } from "./z22-data.js";
@@ -123,7 +123,7 @@ export function holdSelection(document) {
 
 export function mountAnnotations(root, saved, size) {
   const document = root.ownerDocument;
-  const variants = capTemplates(saved.headerContext?.role);
+  const variants = capTemplates(scriptPageRole(saved));
   const owned = [], undo = [], stretches = [];
   const clickable = !!saved.openCommentThread;
   // Wrapping changes with the width, so measure the words that are really there.
@@ -237,7 +237,7 @@ export function mountAnnotations(root, saved, size) {
           // start provenance. Viewer-only display fallback for primary clip
           // cutaways: retain the inert shell, true anchor and accessible label.
           // This is presentation policy, not an inferred timing estimate.
-          if (isAuthoringReadOnly(saved.headerContext?.role) && edge === "start" &&
+          if (isAuthoringReadOnly(scriptPageRole(saved)) && edge === "start" &&
               slot?.kind === "content" && slot.relation?.kind === "cutaway" &&
               slot.payload?.kind === "visual" && slot.payload.pictureKind === "clip") node.dataset.z22Glyph = "";
           if (edge === "start" && joined.has(bracket.slotId)) node.dataset.z22Join = "";

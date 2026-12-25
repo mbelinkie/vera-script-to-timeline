@@ -57,6 +57,12 @@ function lines(png: PNG, left: number, top: number, height: number): [number, nu
 
 describe.each([1400, 1024])("the approved pictures at %i wide", width => {
   const panelTop = 104, height = 580;
+  // The pictures came before the strip a Producer has above the script (#2046), which moves the panel down 33 px.
+  async function openAsDrawn(h: Host) {
+    const page = await open(h, { width });
+    await page.locator("#next-script-lock").evaluate(strip => { strip.style.display = "none"; });
+    return page;
+  }
   async function compare(page: Page, picture: string) {
     await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
     await page.mouse.move(5, 5);
@@ -75,7 +81,7 @@ describe.each([1400, 1024])("the approved pictures at %i wide", width => {
   }
 
   it("F1 to F3: all passages, On camera with the first selected, and no matches", async () => {
-    const page = await open(hosts.some, { width });
+    const page = await openAsDrawn(hosts.some);
     await entries(page).nth(10).waitFor();
     expect(await shown(page)).toEqual([
       "Rewritten· Voice only / “From the end of the pier, you can watch it slide past the pilings.” / Changed 9 Dec",
@@ -117,7 +123,7 @@ describe.each([1400, 1024])("the approved pictures at %i wide", width => {
   });
 
   it("F4 and F5: everything recorded, and before the first shoot", async () => {
-    const [done, unshot] = await Promise.all([open(hosts.done, { width }), open(hosts.unshot, { width })]);
+    const [done, unshot] = await Promise.all([openAsDrawn(hosts.done), openAsDrawn(hosts.unshot)]);
     await done.getByText("Everything is recorded").waitFor();
     expect(await done.locator(".z75-filters").isVisible()).toBe(false);
     await compare(done, "done");
