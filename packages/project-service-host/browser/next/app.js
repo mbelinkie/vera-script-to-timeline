@@ -4,6 +4,8 @@ import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
+import { leaveForProjects, leavingText } from "./project-closure.js";
+import { hasUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -14,6 +16,7 @@ import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
+import { veraLogo } from "./vera-logo.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -109,7 +112,7 @@ function beginView(project) {
 // name or pace also updates the page's own copy, so a later redraw keeps it.
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
-  projectSettings = createProjectSettings({ ...options,
+  projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
@@ -121,12 +124,59 @@ function openSettings(options, loading) {
   });
 }
 
+// The project closed under this page (Research #286): say so, and go to the project list. Nothing typed
+// from here on is sent. Words that were never saved stay on the page if the person chooses not to leave.
+// Settles only for someone who stayed: until then the page opens no new live connection.
+let leaving;
+function leaveProject(left) {
+  if (leaving) return leaving;
+  // This person's own archive or deletion, heard here before its answer: wait, and say what they did.
+  const own = left.interrupted && projectSettings?.closure?.pending;
+  if (own) return own.answer.then(outcome => leaveProject(outcome !== "done" ? { ...left } :
+    { kind: own.kind === "delete" ? "deleted" : "archived", name: left.name }));
+  let stayed;
+  leaving = new Promise(resolve => { stayed = resolve; });
+  const say = staying => {
+    // Kept words follow this in the same narrow line, so nothing more goes in front of them.
+    // They can also come back after this, so each redraw asks again.
+    const text = () => leavingText(left.kind, left.name, staying) +
+      (staying && !edits.hasRetainedInput() ? " Copy anything you want to keep, then reload the page." : "");
+    status.textContent = text();
+    edits.setNotice(text);
+  };
+  status.setAttribute("role", "alert");
+  say(false);
+  leaveForProjects(window, { actorId, ...left });
+  // Still here: the browser asked, and this person chose to stay.
+  setTimeout(() => { say(true); stayed(); }, 1500);
+  return leaving;
+}
+// Access ended for good. Only the catalog can say that the project itself is closed to this person;
+// a sign-in that ended, or no answer, keeps the page and its own message.
+async function explainEnd() {
+  const closure = projectSettings?.closure, name = savedProject?.project.title;
+  if (!closure || !name) return;
+  for (let wait = 500; !leaving && wait <= 8000; wait *= 2) {
+    try {
+      const now = await closure.read();
+      if (now === "gone") leaveProject({ kind: "gone", name, interrupted: true });
+      else if (now.state === "archived") leaveProject({ kind: "archived", name: now.name, interrupted: true });
+      return;
+    } catch { await new Promise(resolve => { setTimeout(resolve, wait); }); }
+  }
+}
+
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
+    accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {
+      // Archived while it was open here. A project opened while archived stays, to be looked at.
+      const left = fresh.archived && !receipt.headerContext.archived && projectSettings?.closure &&
+        leaveProject({ kind: "archived", name: savedProject?.project.title ?? project.project.title, interrupted: true });
+      receipt.headerContext.archived = fresh.archived === true;
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
       const context = receipt.headerContext;
@@ -140,7 +190,7 @@ function regionReceipt(project) {
         activeLoad?.badge?.cancel();
       }
       const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
-      projectSettings?.setAccess({ headers, role: fresh.role });
+      projectSettings?.setAccess({ headers, role: fresh.role, archived: fresh.archived === true });
       membershipVersion = fresh.membershipVersion;
       admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
@@ -152,6 +202,10 @@ function regionReceipt(project) {
         context.memberCount = null;
       }
       syncSpelling();
+      // An open discussion shows its writing controls at once. When the page is closing it stays as it
+      // is, so that words not posted yet can still be copied.
+      if (!left && commentAccount?.setArchived(fresh.archived === true, fresh.role)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+      return left;
     } };
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
     showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
@@ -201,7 +255,7 @@ const openCommentThread = (threadId, { keepCaret = false } = {}) =>
   keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // Only the tab address enters browser history. Capture, proof and draft never do.
 function openComment(anchor, threadId, keepCaret = false) {
-  if (openingComment || !commentAccount?.active || !savedProject) return false;
+  if (openingComment || !commentAccount?.active || !savedProject || !threadId && !commentAccount.canComment) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
     frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
@@ -249,7 +303,7 @@ async function start() {
   }
   if (projectId !== null) {
     frame.dataset.state = "loading";
-    status.textContent = "Loading project…";
+    status.replaceChildren(veraLogo(document, 36), "Loading project…");
   }
   try {
     // The region CSS and the project session are independent requests: start both,
@@ -299,7 +353,7 @@ async function start() {
     // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId, archived: context.archived === true }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
@@ -315,7 +369,7 @@ async function start() {
     // while optional region reads are still settling.
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
-      if ((writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      if ((leaving && hasUnsentComments(commentAccount, savedProject?.commentDiscussions?.view)) || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -350,6 +404,7 @@ const failures = {
   "signed-out": "You’re signed out. Sign in, then come back to this page to open the script.",
   "not-connected": "Open the private link printed by VERA Authoring to connect this browser.",
   "no-access": "Couldn’t open that script. Check the link, or ask a Producer for access.",
+  archived: "This project is archived and has no script yet. A Producer can restore it from the project list.",
   unavailable: "Couldn’t load the script. Check that VERA Authoring is running, then reload this page.",
 };
 

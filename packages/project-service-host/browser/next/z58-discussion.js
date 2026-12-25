@@ -278,6 +278,13 @@ export function renderDiscussion(document, viewport, view, draft = "", actions =
   const messages = template.instantiate(document, viewport, values, {path: "0.3", shallow: true});
   for (const entry of view.entries) messages.append(message(document, viewport, entry, actions.own && {...actions.own, replying: !!draft.trim()}));
   if (view.creating) messages.append(element(document, "span", {"data-cmt-empty": ""}, "No comments yet."));
+  // Archived (Research #286): the discussion is there to read.
+  if (actions.readOnly) {
+    const note = element(document, "div", {"data-cmt-noreply": "1"});
+    note.append(element(document, "span", {}, "This project is archived, so nobody can comment."));
+    root.append(messages, note);
+    return root;
+  }
   root.append(messages, view.noReply ? noReply(document, view, actions) : composer(document, viewport, view, draft, actions));
   return root;
 }

@@ -366,7 +366,7 @@ export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCa
   );
   const expectedRead = new Set([
     "users.id", "users.admission_disabled", "users.admission_generation", "users.handle", "users.display_name",
-    "projects.id", "projects.name", "projects.version", "project_members.project_id", "project_members.user_id", "project_members.role", "project_members.version",
+    "projects.id", "projects.name", "projects.version", "projects.state", "project_members.project_id", "project_members.user_id", "project_members.role", "project_members.version",
   ]);
   for (const column of catalogGrants) {
     const name = column.table_name + "." + column.column_name;
