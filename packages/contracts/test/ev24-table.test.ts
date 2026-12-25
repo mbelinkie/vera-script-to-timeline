@@ -737,6 +737,31 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document)).ok).toBe(true);
   });
 
+  it("restores a deleted preceding row without moving a parked section-end Table", () => {
+    const { a, row, parked } = sectionEnd(true, true);
+    const snapshot = structuredClone(parked);
+    const command = { kind: "delete_rows" as const, rowIds: [a.id] };
+    const deleted = applyRowEditV2(parked, 1, command);
+    expect(deleted.ok, JSON.stringify(deleted.diagnostics)).toBe(true);
+    expect(deleted.document.stash![0]!.rows.map((r) => r.id)).toEqual([row.id]);
+    const currentSnapshot = structuredClone(deleted.document);
+    const state = updateSortingProjectionV2(createSortingProjectionV2(parked), parked, deleted.document, command);
+    const restored = projectSortingDocumentV2(state, deleted.document, "sorting_only");
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    const bundle = restored.document.stash![0]!;
+    expect(bundle.rows.map((r) => r.id)).toEqual([a.id, row.id]);
+    expect(bundle.originalGap).toEqual(parked.stash![0]!.originalGap);
+    expect(bundle.originalFollowingSection).toEqual(parked.stash![0]!.originalFollowingSection);
+    expect((bundle.rows[1] as NarrationBlockV2).overlayEvents).toEqual(row.overlayEvents);
+    expect(diagnosticsOf(restored.document)).toEqual([]);
+    const reopened = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document));
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) throw new Error(JSON.stringify(reopened.diagnostics));
+    expect(reopened.document).toEqual(restored.document);
+    expect(parked).toEqual(snapshot);
+    expect(deleted.document).toEqual(currentSnapshot);
+  });
+
   it("keeps old ordinary parked Tables readable without heading evidence", () => {
     const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;

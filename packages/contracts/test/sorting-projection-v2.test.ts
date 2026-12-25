@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScriptDocumentV2, NarrationBlockV2, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
-import { applyRowEditV2, type RowEditCommandV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, type RowEditCommandV2 } from "../src/authoring-v2-rows.js";
 import { createSortingTrialV2 } from "../src/authoring-v2-sorting.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import {
@@ -49,6 +49,65 @@ function apply(document: ScriptDocumentV2, command: RowEditCommandV2): ScriptDoc
 }
 
 describe("Sorting selective projections", () => {
+  it.each([
+    { label: "first", indices: [0], reverseOutline: false, exact: false },
+    { label: "middle", indices: [1], reverseOutline: false, exact: false },
+    { label: "batch", indices: [0, 1], reverseOutline: false, exact: false },
+    { label: "independent outline", indices: [0, 2], reverseOutline: true, exact: false },
+    { label: "exact sibling batch", indices: [0, 1], reverseOutline: true, exact: true },
+  ])("preserves original timing bundle order on $label restoration", ({ indices, reverseOutline, exact }) => {
+    const rows = [row(901), row(902), row(903), row(904)];
+    const draft = { ...document(), activeDraft: { blocks: rows, supportingItems: [] } };
+    let baseline = apply(draft, { kind: "stash_rows", rowIds: rows.map((r) => r.id), bundleId: id(905) });
+    if (reverseOutline) baseline = apply(baseline, { kind: "set_stash_outline", entries: [...baseline.stashOutline!].reverse() });
+    expect(baseline.stash![0]!.rows.map((r) => r.id)).toEqual(rows.map((r) => r.id));
+    const baselineSnapshot = structuredClone(baseline);
+    const command: RowEditCommandV2 = { kind: "delete_rows", rowIds: indices.map((i) => rows[i]!.id) };
+    const deleted = apply(baseline, command);
+    const currentSnapshot = structuredClone(deleted);
+    const state = updateSortingProjectionV2(createSortingProjectionV2(baseline), baseline, deleted, command);
+    // The exact-sibling path also handles slots without historical return origins.
+    if (exact) for (const tombstone of state.tombstones) delete tombstone.origin;
+    const restored = projectSortingDocumentV2(JSON.parse(JSON.stringify(state)), deleted, "sorting_only");
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.stash![0]!.rows.map((r) => r.id)).toEqual(rows.map((r) => r.id));
+    expect(restored.document.stashOutline).toEqual(baseline.stashOutline);
+    expect(restored.document.stash![0]!.originalGap).toEqual(baseline.stash![0]!.originalGap);
+    const reopened = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document));
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) throw new Error(JSON.stringify(reopened.diagnostics));
+    expect(reopened.document).toEqual(restored.document);
+    expect(baseline).toEqual(baselineSnapshot);
+    expect(deleted).toEqual(currentSnapshot);
+    const edits = projectSortingDocumentV2(state, deleted, "edits_only");
+    expect(edits.ok, JSON.stringify(edits.diagnostics)).toBe(true);
+    expect(edits.document.stash![0]!.rows.map((r) => r.id)).toEqual(rows.filter((_, i) => !indices.includes(i)).map((r) => r.id));
+  });
+
+  it("retains same-bundle evidence through consecutive deletions in a different outline order", () => {
+    const rows = [row(911), row(912), row(913)];
+    const draft = { ...document(), activeDraft: { blocks: rows, supportingItems: [] } };
+    const parked = apply(draft, { kind: "stash_rows", rowIds: rows.map((r) => r.id), bundleId: id(914) });
+    const baseline = apply(parked, { kind: "set_stash_outline", entries: [...parked.stashOutline!].reverse() });
+    let state = createSortingProjectionV2(baseline);
+    let current = baseline;
+    for (const rowId of [rows[1]!.id, rows[0]!.id]) {
+      const command: RowEditCommandV2 = { kind: "delete_rows", rowIds: [rowId] };
+      const after = apply(current, command);
+      state = updateSortingProjectionV2(state, current, after, command);
+      current = after;
+    }
+    const snapshot = structuredClone(current);
+    const restored = projectSortingDocumentV2(state, current, "sorting_only");
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.stash![0]!.rows.map((r) => r.id)).toEqual(rows.map((r) => r.id));
+    // Historical outline return still uses each deletion's own last sibling
+    // gap: both return after C, so A returns between C and B. Timing order
+    // must not follow that independent outline outcome.
+    expect(restored.document.stashOutline?.map((entry) => entry.rowId)).toEqual([rows[2]!.id, rows[0]!.id, rows[1]!.id]);
+    expect(current).toEqual(snapshot);
+  });
+
   it.each(["stash_selected_words", "insert_stash_note_words"] as const)(
     "treats %s on a saved-note copy as authored editing, not a reversible Stash return",
     (gesture) => {
