@@ -26,14 +26,16 @@ When optional print fails or the page cannot be represented faithfully, publish 
 
 Use PDF.js's existing Research page/text-layer and selection model. Timeline's capture viewer gains a selectable PDF text layer paired with the registered page; use selectable glyphs for the user's quote or highlight. Image-only content retains OCR/manual selection. Keep exact text, separate line rectangles, direction-aware selection and existing manual override; no inferred word timing or mutation of existing verified anchors. Unusable Unicode or weak mapping keeps the existing manual/OCR path. Disable document actions, attachments, remote resources and active links in the embedded viewer. Use an isolated worker and authorized private responses; never serve a PDF through a public object URL.
 
-### Amendment, December 24, 2026: the page engine is replaceable
+### Amendment, December 24, 2026: web pages saved from Chrome are pictures with words
 
-Producer decision: ordinary public web pages are captured with Apple's page engine on the Mac, built as a replaceable part so that VERA can also run on a PC. The existing Chrome capture stays as the backup.
+Producer decision, December 24, 2026, about 5:35 pm: a web page is saved by the VERA extension in the person's own Chrome, as pictures with selectable words (Research #865). This replaces the separate page engine and Timeline #2094.
 
-- **One contract.** Research owns it (`packages/contracts/src/page-capture.ts`, Research #867). An engine's name, types and paths stay inside its own folder, and every engine passes the same shared test. A saved capture never needs the engine that made it.
-- **This replaces** any reading of this plan in which the Chromium worker is the only engine for ordinary public pages. YouTube capture (#1809) keeps the existing worker.
-- **Unchanged:** one page per PDF, immutable revisions, exact PNG and PDF registration, the capture limits above and below, no `debugger` permission, and no authenticated page sent to a public capture service.
-- **Page height:** the top 8,000 points, extended to 14,400 to include the quote. A deeper quote gets its own separate piece. A page may be up to two points longer than that so its pixels map exactly.
+- **One contract.** Research owns it (`packages/contracts/src/saved-page.ts`, Research #904). Timeline reads it in its own `packages/contracts/src/saved-page.ts`. A saved page never needs what made it.
+- **Exact version.** Timeline pins the Research project, source, saved page and one digest that covers its sizes, strips and words. A different project, version or changed byte is refused. Nothing reads "the latest".
+- **One position rule.** A picture pixel is a page point times the saved `scale`. Pictures and masks both use it, never picture width divided by window width.
+- **Strips.** Each keeps the 25-million-pixel limit for one picture. They meet at whole pixels, so a shot reads across a join as one picture.
+- **Sharpness.** A saved page is sharp to about 2x on a Retina capture. The existing softness warning says when a shot goes past its pixels, and suggests adding a PDF of the page.
+- **Unchanged:** PDFs people add, YouTube pages (#1809), existing captures and Builds, no `debugger` permission, and no signed-in page sent to a public capture service.
 
 ## 3. Plan from actual camera motion
 

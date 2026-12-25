@@ -2,8 +2,9 @@ name: Validate
 
 # Main runs and manual runs take the ordinary full suite, split across parallel
 # free runners. main-validate.yml starts main's run every three hours when main
-# has moved, and at once after a merge while main is red (not after every merge:
-# that was a fifth of all CI time). The advisory timezone matrix runs in timezones.yml.
+# has moved, and at a merge while main is red or when the newest run started more
+# than three hours ago (not after every merge: that was a fifth of all CI time).
+# The advisory timezone matrix runs in timezones.yml.
 # Plain-Markdown PRs take the fast "Docs only" route.
 # Other PRs always run lint, types and the other TypeScript tests, and run the
 # Python, service-host and design jobs only when they change what those jobs

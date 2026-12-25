@@ -103,6 +103,23 @@ it("serves the rebuilt divider controller, planner and shared row helper", async
   }
 });
 
+it("serves only the shared spelling modules and allows same-origin module workers in both shells", async () => {
+  for (const shell of ["/", "/classic", "/next/"]) {
+    const response = await get(shell);
+    expect(response?.headers.get("content-security-policy")).toContain("worker-src 'self';");
+  }
+  for (const name of ["spellcheck-core", "spellcheck-preference", "spellcheck-worker",
+    "spellcheck-vendor", "spellcheck-dictionary-key", "spellcheck-controller", "spellcheck-input", "spellcheck-menu"]) {
+    const response = await get("/" + name + ".js");
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(response?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(await response?.text()).toBe(await readFile(new URL("../browser/" + name + ".js", import.meta.url), "utf8"));
+  }
+  expect((await get("/spellcheck.css"))?.headers.get("content-type")).toContain("text/css");
+  expect(await get("/spellcheck-vendor.LICENSE.txt")).toBeUndefined();
+});
+
 it("keeps the rebuilt module graph independent of classic view assets", async () => {
   // Public root modules needed by the rebuilt shell, including literal lazy
   // imports. A new dependency must be intentionally classified as shared.
@@ -113,6 +130,8 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
     "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
     "/ev24-lower-third-schema.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
+    "/spellcheck-controller.js", "/spellcheck-core.js", "/spellcheck-dictionary-key.js",
+    "/spellcheck-input.js", "/spellcheck-menu.js", "/spellcheck-preference.js",
   ]);
   const pending = new Set(["/next/app.js"]);
   const visited = new Set<string>();

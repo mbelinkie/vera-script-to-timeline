@@ -4,6 +4,7 @@ import type { LocalPageCaptureIdentityV2, NarratedVisualPayloadV2, StandaloneVis
   PageFramingV2, PageSpotlightCueV2, ScriptDocumentV2, NarrationBlockV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { applyExactPageRevision, readPageRevision, type PageRevision, type ExplicitApply } from "@vera/contracts/page-revision";
 import { pageSource, type ResearchPageKey } from "@vera/contracts/research-clip-client";
+import { readSavedPagePin, type SavedPage, type SavedPagePinV1, type SavedPageText } from "@vera/contracts/saved-page";
 import { advancePageCuePin, pageCueRowPayloads, prunePageCues } from "@vera/contracts/authoring-v2-page";
 import { isWordAnchorCurrentV2, planSpotlightCues, spokenTokensV2 } from "@vera/contracts/authoring-v2";
 import { ProjectDocumentError, ProjectDocumentInputError, requireObject, requireRevision, requireUuid } from "./model.js";
@@ -168,6 +169,16 @@ export function parsePageCapture(value: unknown, route: string): PageBasis & { c
     exact(c, ["kind", "jobId"]); command = { kind: route, jobId: requireUuid(c.jobId) };
   } else throw invalid();
   return { ...parseBasis(r), command };
+}
+
+/** One strip, or the page's details and words when no strip is named. */
+export interface SavedPageRead { pin: SavedPagePinV1; strip?: number; writeSessionId?: string }
+export function parseSavedPageRead(value: unknown): SavedPageRead {
+  const r = exact(value, ["pin"], ["strip", "writeSessionId"]);
+  let pin: SavedPagePinV1;
+  try { pin = readSavedPagePin(r.pin); } catch { throw invalid(); }
+  return { pin, ...(r.strip !== undefined && { strip: requireRevision(r.strip) }),
+    ...(r.writeSessionId !== undefined && { writeSessionId: requireUuid(r.writeSessionId) }) };
 }
 
 /** Traverse all actual visual payloads, including parked/stashed copies. */
@@ -421,6 +432,9 @@ export interface VerifiedPageEvidence {
   local?: LocalPageCaptureIdentityV2;
 }
 export interface PageAuthoringPort {
+  /** One exact saved page, read with this person's own Research access. */
+  readSavedPage?(principal: PrincipalRef, pin: SavedPagePinV1, strip?: number): Promise<
+    { page: SavedPage; text: SavedPageText } | { mimeType: string; base64: string }>;
   /** Independent per-principal exact Research raster verification. */
   readResearch(principal: PrincipalRef, key: ResearchPageKey): Promise<PageRevision>;
   latestResearch(principal: PrincipalRef, key: ResearchPageKey): Promise<PageRevision>;
@@ -564,6 +578,15 @@ export class PageAuthoringService {
     const after = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
     checkCaptureTarget(head, target, after);
     return result;
+  }
+  async savedPage(projectId: string, principal: PrincipalRef, input: SavedPageRead) {
+    if (!this.port.readSavedPage) throw unavailable();
+    const { pin, strip, writeSessionId } = input;
+    await this.documents.getEditableResearchChoiceDocument(projectId, principal, writeSessionId);
+    const read = await this.port.readSavedPage(principal, pin, strip);
+    // Editing can be taken away while Research answers.
+    await this.documents.getEditableResearchChoiceDocument(projectId, principal, writeSessionId);
+    return read;
   }
   async compare(projectId: string, principal: PrincipalRef, input: PageBasis & { target: ResearchPageKey }) {
     const head = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);

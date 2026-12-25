@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { PNG } from "pngjs";
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
+import { createResearchClient } from "@vera/contracts/research-clip-client";
+import type { SavedPage } from "@vera/contracts/saved-page";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { LeaseAssignment, LeaseProof, PublicPageCaptureProvenanceV1, StagedObjectDescriptor } from "@vera/contracts";
@@ -90,6 +92,55 @@ it("routes strict Page commands through authenticated account host and verifies 
     } });
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
     expect((await post("editor", input)).status).toBe(403);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("reads one exact saved page for an editor of the script, through that person's own Research access", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../contracts/test/fixtures/research-saved-page-v1.json", import.meta.url), "utf8")) as
+    { details: SavedPage; words: string; strips: string[] };
+  const { details } = fixture, base = `/api/projects/${details.projectId}/saved-pages/${details.id}`;
+  let refused = 0;
+  const asked: string[] = [];
+  const request = (url: URL | RequestInfo) => {
+    const { pathname } = new URL(url instanceof Request ? url.url : url);
+    asked.push(pathname);
+    if (refused) return Promise.resolve(new Response(null, { status: refused }));
+    const strip = details.strips.find(({ index }) => pathname === `${base}/strips/${index}`);
+    return Promise.resolve(pathname === base ? Response.json(details) :
+      pathname === base + "/words" ? new Response(fixture.words, { headers: { "content-type": "application/json" } }) :
+        strip ? new Response(new Uint8Array(Buffer.from(fixture.strips[strip.index]!, "base64")), { headers: { "content-type": strip.mimeType } }) :
+          new Response(null, { status: 404 }));
+  };
+  const researchFor = vi.fn(() => Promise.resolve(createResearchClient({ bearer: "synthetic", request })));
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, { researchFor });
+  try {
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document: h.document });
+    const writeSessionId = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const pin = { researchProjectId: details.projectId, sourceId: details.sourceId, savedPageId: details.id, digest: "sha256:" + details.sha256 };
+    const post = (who: string, body: unknown) => h.request(`/authoring/projects/${h.projectId}/document/page-authoring/saved-page`, who,
+      { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": writeSessionId }, body: JSON.stringify(body) });
+    for (const who of ["viewer", "outsider"]) expect((await post(who, { pin })).status).toBe(403);
+    expect((await post("editor", { pin, latest: true })).status).toBe(400);
+    expect((await post("editor", { pin: { ...pin, digest: "latest" } })).status).toBe(400);
+    expect(researchFor).not.toHaveBeenCalled();
+
+    const read = await post("editor", { pin });
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual({ page: details, text: JSON.parse(fixture.words) as unknown });
+    expect(researchFor).toHaveBeenLastCalledWith(h.actors.editor);
+    for (const strip of details.strips) {
+      const picture = await post("editor", { pin, strip: strip.index });
+      expect(await picture.json()).toEqual({ mimeType: strip.mimeType, base64: fixture.strips[strip.index] });
+    }
+
+    // Another project, or another version of this page.
+    expect((await post("editor", { pin: { ...pin, researchProjectId: randomUUID() } })).status).toBe(404);
+    asked.length = 0;
+    expect((await post("editor", { pin: { ...pin, digest: "sha256:" + "a".repeat(64) } })).status).toBe(409);
+    expect(asked).toEqual([base]);
+    // Research's own refusal stands.
+    refused = 403;
+    expect((await post("editor", { pin })).status).toBe(403);
   } finally { await h.stop(); }
 }, 90_000);
 
