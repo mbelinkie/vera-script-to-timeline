@@ -4,8 +4,6 @@ import { spokenBoundary } from "./narration-data.js";
 import { resolveSelection } from "./z51-selection-model.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 
-export const pinnedTableSchema = typeof window === "undefined" ? undefined :
-  await import("/ev24-table-schema.js").then(module => module.default, () => undefined);
 const fail = message => ({ ok: false, message });
 export const layoutNames = { auto: "Auto", single: "Single Table", two_groups: "Two Groups" };
 export function blankTable(schema) {

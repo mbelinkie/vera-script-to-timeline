@@ -1,7 +1,8 @@
 import { createFloatingShell } from "./z70-floating-shell.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { el } from "./z73-table-card.js";
-import { blankTable, layoutNames, pasteTable, pinnedTableSchema, rangeTokens,
+import { pinnedTableSchema } from "./z73-pinned-schema.js";
+import { blankTable, layoutNames, pasteTable, rangeTokens,
   tableBasis, tableCheck, tableGroups, tableOccurrence } from "./z73-table-model.js";
 import { verifyWords, wordElement } from "./narration-region.js";
 import { holdSelection } from "./z22-annotations.js";

@@ -9,6 +9,7 @@ import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
+import { pinnedTableSchema } from "./z73-pinned-schema.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
@@ -267,7 +268,7 @@ async function start() {
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
     sessionGet = badgeGet = get;
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
-      libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
+      libraryCatalog: () => (savedProject ?? project).libraryFootage, tableSchema: pinnedTableSchema, ...live,
       onChange: state => {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);

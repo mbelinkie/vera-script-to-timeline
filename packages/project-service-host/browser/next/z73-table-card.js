@@ -1,4 +1,5 @@
-import { layoutNames, pinnedTableSchema, tableCheck, tableSummary } from "./z73-table-model.js";
+import { layoutNames, tableCheck, tableSummary } from "./z73-table-model.js";
+import { pinnedTableSchema } from "./z73-pinned-schema.js";
 
 export function el(document, tag, className, text) {
   const node = document.createElement(tag);

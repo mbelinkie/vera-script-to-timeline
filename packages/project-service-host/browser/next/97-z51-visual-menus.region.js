@@ -1,4 +1,4 @@
-import { pinnedTableSchema } from "./z73-table-model.js";
+import { pinnedTableSchema } from "./z73-pinned-schema.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { mountReselect } from "./z51-reselect.js";
 import { mountSelectionToolbar, selectionStyles } from "./z51-selection-toolbar.js";
