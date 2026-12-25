@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s04.dfz-z77-column.base",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] div:has(> div[aria-label=\"Prompter options\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic Prompter base",
+        "selector": "[data-z77-prompter=\"base\"] .z77-column"
+      },
+      "note": "Pending actual comparison. Approved r3 warning and export behavior supersede S04 where they differ; no lock or pixel claim."
+    },
+    {
+      "id": "s04.dfz-z77-actions.base",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] div:has(> div > button[aria-describedby=\"s04-create-note\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic Prompter base",
+        "selector": "[data-z77-prompter=\"base\"] .z77-actions"
+      },
+      "note": "Pending actual comparison. Approved r3 warning and export behavior supersede S04 where they differ; no lock or pixel claim."
+    },
+    {
+      "id": "s04.dfz-z77-column.missing-camera",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.missing-camera",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] div:has(> div[aria-label=\"Prompter options\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic Prompter missing camera",
+        "selector": "[data-z77-prompter=\"missing-camera\"] .z77-column"
+      },
+      "note": "Pending actual comparison. Approved r3 warning and export behavior supersede S04 where they differ; no lock or pixel claim."
+    },
+    {
+      "id": "s04.dfz-z77-actions.missing-camera",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.missing-camera",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] div:has(> div > button[aria-describedby=\"s04-create-note\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic Prompter missing camera",
+        "selector": "[data-z77-prompter=\"missing-camera\"] .z77-actions"
+      },
+      "note": "Pending actual comparison. Approved r3 warning and export behavior supersede S04 where they differ; no lock or pixel claim."
+    }
+  ]
+}
