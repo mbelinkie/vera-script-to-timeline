@@ -1,3 +1,4 @@
+import { scriptPageRole } from "./authoring-role.js";
 import { capTemplates, holdSelection, mountAnnotations, showsSavedWords } from "./z22-annotations.js";
 
 export default {
@@ -17,7 +18,7 @@ export default {
     const saved = ctx.savedProject;
     saved.commentView = await readCommentEvidence(get, saved.head, saved.headerContext?.mode, scope);
   },
-  styleStates: ctx => capTemplates(ctx.savedProject.headerContext?.role),
+  styleStates: ctx => capTemplates(scriptPageRole(ctx.savedProject)),
   mount(ctx) {
     let mounted = mountAnnotations(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport());
     const changed = () => {

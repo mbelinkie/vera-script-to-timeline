@@ -25,11 +25,17 @@ export const MESSAGE = {
   refused: 5,
   /** Server to client: who is connected. */
   roster: 6,
+  // 7 is the browser socket's heartbeat (browser-socket.ts).
+  /** Server to client: a lock is about to take hold (true), or that is over (false). */
+  lockPending: 8,
+  /** Client to server: every edit made here has been sent, and no more will be. */
+  lockReady: 9,
 } as const;
 
 export interface StatusMessage {
   status: LiveStatus;
   actorId: string;
+  /** False for a read-only role, and for an Editor while the script is locked. */
   canEdit: boolean;
   /** Highest numbered update from this connection that is durably stored. */
   ackedSeq: number;
@@ -51,7 +57,9 @@ export type Message =
   | { type: "awareness"; update: Uint8Array }
   | { type: "status"; body: StatusMessage }
   | { type: "refused"; body: RefusedMessage }
-  | { type: "roster"; body: RosterEntry[] };
+  | { type: "roster"; body: RosterEntry[] }
+  | { type: "lockPending"; body: { pending: boolean } }
+  | { type: "lockReady" };
 
 export function encodeMessage(message: Message): Uint8Array {
   const encoder = encoding.createEncoder();
@@ -70,6 +78,7 @@ export function encodeMessage(message: Message): Uint8Array {
       encoding.writeVarUint8Array(encoder, message.update);
       encoding.writeVarUint(encoder, message.restoreRevision);
       break;
+    case "lockReady": break;
     case "awareness": encoding.writeVarUint8Array(encoder, message.update); break;
     default: encoding.writeVarString(encoder, JSON.stringify(message.body));
   }
@@ -106,6 +115,8 @@ export function decodeMessage(bytes: Uint8Array): Message | null {
       case MESSAGE.status: return { type: "status", body: JSON.parse(decoding.readVarString(decoder)) as StatusMessage };
       case MESSAGE.refused: return { type: "refused", body: JSON.parse(decoding.readVarString(decoder)) as RefusedMessage };
       case MESSAGE.roster: return { type: "roster", body: JSON.parse(decoding.readVarString(decoder)) as RosterEntry[] };
+      case MESSAGE.lockPending: return { type: "lockPending", body: JSON.parse(decoding.readVarString(decoder)) as { pending: boolean } };
+      case MESSAGE.lockReady: return { type: "lockReady" };
       default: return null;
     }
   } catch {

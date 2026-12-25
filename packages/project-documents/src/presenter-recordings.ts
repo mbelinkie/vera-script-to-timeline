@@ -335,7 +335,7 @@ export class PresenterRecordingsService {
   ) {}
 
   private async authorized<T>(
-    projectId: string, principal: PrincipalRef, action: "view_document" | "edit_document",
+    projectId: string, principal: PrincipalRef, action: "view_document" | "work_beside_script",
     work: (db: SqlClient, actor: string) => Promise<T>, sessionId?: string,
   ): Promise<T> {
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -577,7 +577,7 @@ export class PresenterRecordingsService {
     const projectId = requireUuid(projectIdInput);
     const sessionId = writeSessionId === undefined ? undefined : requireUuid(writeSessionId);
     let checked: { submission: PresenterAnalysisSubmissionV1; digest: string } | undefined;
-    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+    return await this.authorized(projectId, principal, "work_beside_script", async (db, actor) => {
       if (!checked) {
         const submission = checkedPresenterSubmission(input, projectId);
         checked = { submission, digest: fingerprint(submission) };

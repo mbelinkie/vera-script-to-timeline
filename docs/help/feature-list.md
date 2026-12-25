@@ -318,6 +318,7 @@ the normal sign-in.
 | **New script** | Type a **Project name** and press **Start script**. | Everyone | **Works** |
 | **Open a saved script** | Paste the script's address or its project ID. | Everyone in the project | **Works** |
 | Rename the project | Click the name beside **Project ·** at the top. | Producers | **Works** |
+| **Lock script for Editors** | A checkbox above the script, in both versions of the editor. While it is ticked only Producers can edit; everyone else can read and comment. | Producers | **Works, by test** |
 | Saving | Happens by itself as you type. The word **Saved** shows at the top. | — | **Works** |
 | **Aa** and **Thumbnails** sliders | Make the text or the pictures bigger. This changes only your own view. | Everyone | **Works** |
 
