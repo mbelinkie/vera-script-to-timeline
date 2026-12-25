@@ -101,31 +101,27 @@ def same_timeline(
     view: Mapping[str, Any],
     other_manifest: Mapping[str, Any],
     other_view: Mapping[str, Any],
-    *,
-    markers: bool = True,
 ) -> bool:
-    """True when two descriptions place exactly the same clips and transitions.
-
-    ``markers=False`` leaves the script's own markers out of the comparison.
-    """
+    """True when two descriptions place exactly the same clips and transitions."""
 
     def key(items: Sequence[Mapping[str, Any]], name: str) -> list[Any]:
-        return sorted(
-            (item for item in items if markers or item.get("kind") != MARKER_KIND),
-            key=lambda item: str(item[name]),
-        )
+        return sorted(items, key=lambda item: str(item[name]))
+
+    def cuts(value: Mapping[str, Any]) -> list[dict[str, Any]]:
+        # Why a transition became a plain cut is a message that names a frame
+        # and the spare footage there. It places nothing.
+        return [
+            {field: fact for field, fact in plan.items() if field != "reason"}
+            for plan in key(value.get("transitions", []), "id")
+        ]
 
     return (
         key(manifest["events"], "eventId") == key(other_manifest["events"], "eventId")
         and key(view["events"], "id") == key(other_view["events"], "id")
-        and key(manifest.get("transitions", []), "id")
-        == key(other_manifest.get("transitions", []), "id")
+        and cuts(manifest) == cuts(other_manifest)
         and view["timeline"] == other_view["timeline"]
-        and (
-            not markers
-            or key(view.get("markers") or [], "id")
-            == key(other_view.get("markers") or [], "id")
-        )
+        and key(view.get("markers") or [], "id")
+        == key(other_view.get("markers") or [], "id")
     )
 
 
@@ -1358,6 +1354,11 @@ def _mixed_transitions(
         value = dict(source)
         for field in ("boundaryFrame", "startFrame", "endFrame"):
             value[field] = source[field] + shift
+        if "reason" in source:  # It says at which frame the plain cut is.
+            value["reason"] = source["reason"].replace(
+                f" at frame {source['boundaryFrame']}:",
+                f" at frame {value['boundaryFrame']}:",
+            )
         if "outgoingEventId" in source and not both:
             value["outgoingEventId"] = _counterpart(
                 source["outgoingEventId"], base, left, events, outgoing=True

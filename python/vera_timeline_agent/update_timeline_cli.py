@@ -428,12 +428,9 @@ def update_once(
                     and _document_rows(document) == new_order
                     # Clips move or change length; a picture swap writes no marker.
                     and places(view) != places(baseline.view)
-                    and same_timeline(
-                        manifest, view, current.manifest, current.view, markers=False
-                    )
                 ):
-                    # Every row is at the script, so its headings and notes
-                    # can be brought there with them.
+                    # Every row with a change is chosen, so this is the script's
+                    # own timeline, headings, notes and messages included.
                     full = True
             except ValueError as error:
                 if not swapped and not isinstance(error, MixedLayoutError):

@@ -299,3 +299,25 @@ def test_an_overlay_moves_inside_its_row_while_a_heading_changes(
     _assert_at_the_script(case)
     notes = [marker["note"] for marker in case.timeline.markers.values()]
     assert notes == list(after.values())
+
+
+@pytest.mark.parametrize("longer", [1, 2, 4])
+def test_a_dissolve_built_as_a_plain_cut_does_not_stop_a_length_change(
+    longer: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The build says why in words that name the cut's frame, which moves."""
+    after = [(row, 14 if row == longer else 10) for row, _ in FOUR]
+    old = _compiled(monkeypatch, "build-1", FOUR)
+    new = _compiled(monkeypatch, "build-2", after)
+    for script, cut in ((old, 20), (new, 24 if longer < 3 else 20)):
+        _dissolve(script, 2, 3, cut)
+        spare = cut - 20 if longer == 2 else 0
+        script[1]["transitions"][0] |= {
+            "disposition": "cut_insufficient_handles",
+            "reason": f"Transition d (2 -> 3) at frame {cut}: {spare} spare frames",
+        }
+    case = Finished(tmp_path, monkeypatch, old, new)
+    report = case.run("safe")
+    assert report["status"] == "updated" and not report["rowsRefused"]
+    _assert_at_the_script(case)
+    _assert_reads_back(case)
