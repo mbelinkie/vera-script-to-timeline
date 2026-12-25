@@ -1,4 +1,5 @@
 import { mountSpellcheckMenu } from "../spellcheck-menu.js";
+import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { createSpellcheckController } from "../spellcheck-controller.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
@@ -81,7 +82,8 @@ function syncSpelling(project = savedProject) {
     writable: ["editor", "producer"].includes(project.headerContext?.role) && edits.writable && !edits.state()?.restoreLocked });
 }
 edits.subscribe(() => syncSpelling());
-const unmountSpellingMenu = mountSpellcheckMenu(document, spelling);
+const unmountSpellingMenu = mountSpellcheckMenu(document, spelling, {
+  claim: close => claimOverlay(document, close), release: close => releaseOverlay(document, close) });
 addEventListener("pagehide", event => { if (!event.persisted) { unmountSpellingMenu(); spelling.dispose(); } });
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }

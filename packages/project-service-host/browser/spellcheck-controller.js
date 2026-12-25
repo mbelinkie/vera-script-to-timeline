@@ -109,7 +109,7 @@ export function createSpellcheckController({
   const notifyInvalidation = () => { for (const fn of invalidations) fn(); };
   let context = null, generation = 0, dictionaryGeneration = 0, dictionary = null,
     ignored = new Set(), read = null, retryAt = 0, timer, disposed = false,
-    typing = false;
+    typing = false, failures = 0;
   // Only a word still being typed is spared. Clicking or stepping into a
   // finished word must keep its underline and its menu.
   const beingTyped = (flag, caret) => typing && containsCaret(flag, caret);
@@ -181,7 +181,10 @@ export function createSpellcheckController({
       const keys = dictionaryKeys(receipt, projectId);
       if (!keys) throw Error("Invalid dictionary receipt");
       dictionary = keys;
-    }).catch(() => { if (own === generation && version === dictionaryGeneration) retryAt = now() + 3000; })
+      failures = 0;
+    }).catch(() => {
+      if (own === generation && version === dictionaryGeneration) retryAt = now() + Math.min(60_000, 3000 * 2 ** failures++);
+    })
       .finally(() => { if (read === task) read = null; });
     read = task;
     return task;
@@ -209,7 +212,12 @@ export function createSpellcheckController({
     await ensureDictionary();
     if (own !== generation || !enabled()) return;
     // A failed dictionary read must not pretend project names are misspelled.
-    if (!dictionary) return;
+    // Ask again by itself, less often each time, even if nobody types.
+    if (!dictionary) {
+      view.clearTimeout(timer);
+      timer = view.setTimeout(scan, Math.max(debounce, retryAt - now()));
+      return;
+    }
     const version = dictionaryGeneration;
     const accepted = [...new Set([...dictionary, ...ignored])];
     for (const field of visible) {
@@ -232,10 +240,14 @@ export function createSpellcheckController({
       const signature = JSON.stringify(tokens);
       if (state.text === text && state.signature === signature && state.version === version &&
           state.hits.every(item => item.range.toString() === item.flag.value)) continue;
-      state.hits = [];
-      state.text = null;
-      notifyInvalidation();
-      if (!tokens.length) { state.text = text; state.signature = signature; state.version = version; continue; }
+      // The same words after a scroll or a field's change event: keep what is
+      // shown, and any open menu, until the new answer arrives.
+      if (state.text !== text || state.version !== version) {
+        state.hits = [];
+        state.text = null;
+        notifyInvalidation();
+      }
+      if (!tokens.length) { state.hits = []; state.text = text; state.signature = signature; state.version = version; continue; }
       const job = { type: "check", tokens, accepted };
       void checker.run(job).then(reply => {
         if (own !== generation || version !== dictionaryGeneration || !eligible(field) ||
@@ -244,7 +256,11 @@ export function createSpellcheckController({
         if (!Array.isArray(reply?.flags)) return;
         const fresh = textRanges(field.matches("input") ? state.mirror.sync(state.rect) : field);
         if (fresh.text !== text) return;
+        const shown = state.hits;
         state.hits = reply.flags.flatMap(flag => {
+          const same = shown.find(({ flag: old, range }) => old.start === flag.start && old.end === flag.end &&
+            old.value === flag.value && range.toString() === flag.value);
+          if (same) return [same];
           const range = fresh.range(flag);
           return range && [...range.getClientRects()].some(r => overlaps(r, state.rect)) ? [{ flag, range }] : [];
         });

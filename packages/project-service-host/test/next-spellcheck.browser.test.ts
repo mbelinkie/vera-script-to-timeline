@@ -109,6 +109,23 @@ it("replaces a word from the menu, and one Undo brings back only that word", asy
   });
 }, 90_000);
 
+it("keeps the menu open while a colleague edits another row", async () => {
+  await studio(["The harbr was quiet", "Another row"], async ({ h, rows, open }) => {
+    const [page, other] = await Promise.all([open("editor"), open("owner")]);
+    await flags(page, ["harbr"]);
+    await rightClick(page, rows[0]!, "harbr");
+    const choice = menu(page).getByRole("menuitem", { name: "harbor", exact: true });
+    await choice.waitFor();
+    await caret(other, rows[1]!, 11);
+    await other.keyboard.type(" changes");
+    // Longer than a waiting change is ever held back once nothing is open.
+    await page.waitForTimeout(2_500);
+    await choice.click({ timeout: 1_000 });
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["The harbor was quiet", "Another row changes"]);
+    await expect.poll(() => prose(page, rows[1]!).textContent(), { timeout: 5_000 }).toBe("Another row changes");
+  });
+}, 90_000);
+
 it("adds a name for the whole project, and ignores a word only until reload", async () => {
   await studio(["Zorvellan met the crew.", "Later, Zorvellan’s boat left the qwindle.", "The qwindle was empty."], async ({ h, rows, open }) => {
     const page = await open("editor");

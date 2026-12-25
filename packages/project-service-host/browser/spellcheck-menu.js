@@ -21,7 +21,8 @@ export function performSpellingReplacement(controller, hit, adapter, suggestion)
   return !!edit && controller.valid(hit) && adapter.valid() && adapter.replace(edit) !== false;
 }
 
-export function mountSpellcheckMenu(document, controller) {
+/** `claim` and `release` let a page treat this like its other open menus. */
+export function mountSpellcheckMenu(document, controller, { claim, release } = {}) {
   const view = document.defaultView;
   let active = null, pressed = null;
   const fieldFor = target => target?.closest?.("[data-vera-spelling]");
@@ -30,6 +31,7 @@ export function mountSpellcheckMenu(document, controller) {
     const menu = active;
     active = null;
     if (!menu) return;
+    release?.(dismiss);
     const focus = restore && valid(menu);
     if (focus) menu.hit.field.focus({ preventScroll: true });
     menu.node.remove();
@@ -74,6 +76,7 @@ export function mountSpellcheckMenu(document, controller) {
     status.textContent = "Checking suggestions…";
     const menu = { hit, adapter, node, busy: false };
     active = menu;
+    claim?.(dismiss);
     function button(label, action) {
       const b = document.createElement("button");
       b.type = "button";

@@ -2362,9 +2362,21 @@ describe("browser authoring over the local project service", () => {
         return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
       }, from);
       await page.mouse.click(at.x, at.y, { button: "right" });
-      await page.getByRole("menu", { name: "Spelling suggestions" }).getByRole("menuitem", { name: to, exact: true }).click();
+      const choice = page.getByRole("menu", { name: "Spelling suggestions" }).getByRole("menuitem", { name: to, exact: true });
+      await choice.waitFor();
+      // Nobody picks at once: no redraw or later check may take the menu away meanwhile.
+      await page.waitForTimeout(800);
+      await choice.click({ timeout: 1_000 });
     };
     const savedText = async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.text;
+    // Typed just now, so the row still has a redraw waiting.
+    await placeCaret(editor, 23);
+    await page.keyboard.type(" todayy ok");
+    await choose("todayy", "today");
+    await expect.poll(savedText).toBe("The harbr sang The Code today ok");
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(savedText).toBe("The harbr sang The Code");
     await flags(["harbr"]);
     expect(await editor.getAttribute("spellcheck")).toBe("false");
     await choose("harbr", "harbor");
@@ -2391,6 +2403,25 @@ describe("browser authoring over the local project service", () => {
     await choose("quiett", "quiet");
     await dialog.getByRole("button", { name: "Place" }).click();
     await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.overlayEvents[0]?.lowerThird?.values.bottomLineOverride).toBe("A quiet night");
+
+    // On a card in the script, at a larger writing size, the underline still sits under its letters.
+    await page.evaluate(() => { document.documentElement.style.setProperty("--authoring-zoom", "1.5"); });
+    const card = page.locator(".visual-card").filter({ hasText: "EV24 Lower Third" });
+    await card.getByText("Edit graphic fields").click();
+    const cardLine = card.getByLabel("Bottom Line", { exact: true });
+    await cardLine.fill("A quiett night");
+    await flagged("quiett");
+    const [drawn, letters] = await cardLine.evaluate(input => {
+      const style = getComputedStyle(input), probe = document.createElement("span");
+      probe.textContent = "quiett";
+      Object.assign(probe.style, { font: style.font, letterSpacing: style.letterSpacing, position: "absolute", whiteSpace: "pre" });
+      input.parentElement!.append(probe);
+      const width = probe.getBoundingClientRect().width;
+      probe.remove();
+      const range = [...CSS.highlights.get("vera-spelling")!].find(range => String(range) === "quiett") as Range;
+      return [range.getBoundingClientRect().width, width];
+    });
+    expect(Math.abs(drawn! - letters!)).toBeLessThan(1);
     await page.close();
   }, 45_000);
 

@@ -11,15 +11,17 @@ export function createInputMirror(input) {
   document.body.append(mirror);
   function sync(visibleRect) {
     const rect = input.getBoundingClientRect(), style = view.getComputedStyle(input);
-    Object.assign(mirror.style, {
-      left: rect.left + "px", top: rect.top + "px", width: rect.width + "px", height: rect.height + "px",
+    // Rectangles include the writing zoom; computed fonts and padding do not.
+    const zoom = rect.width / input.offsetWidth || 1, px = n => n / zoom + "px";
+    Object.assign(mirror.style, { zoom: String(zoom),
+      left: px(rect.left), top: px(rect.top), width: px(rect.width), height: px(rect.height),
       font: style.font, letterSpacing: style.letterSpacing, wordSpacing: style.wordSpacing,
       textAlign: style.textAlign, direction: style.direction, padding: style.padding,
       borderWidth: style.borderWidth, lineHeight: style.lineHeight,
     });
     if (visibleRect) {
       const inset = [visibleRect.top - rect.top, rect.right - visibleRect.right,
-        rect.bottom - visibleRect.bottom, visibleRect.left - rect.left].map(n => Math.max(0, n) + "px");
+        rect.bottom - visibleRect.bottom, visibleRect.left - rect.left].map(n => px(Math.max(0, n)));
       mirror.style.clipPath = `inset(${inset.join(" ")})`;
     }
     // Dialogs live in the top layer. Place the mirror inside the same dialog.

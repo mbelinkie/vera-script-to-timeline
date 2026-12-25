@@ -1745,6 +1745,8 @@ function scheduleRender(force = false) {
     if (!renderRequested || pendingExtras || editRefused || conflicted || accountHold || commandsPending ||
         sortingTrial?.pending || sortingTrial?.busy || composingRows.size) return;
     const root = element("script-rows");
+    // The spelling menu acts on the row it was opened from; closing it schedules this again.
+    if (!forceRender && document.querySelector("[data-vera-spelling-menu]")) return;
     const selection = document.getSelection();
     // Programmatic word selections do not necessarily focus the textbox, and
     // pointer-driven row controls need to survive a pending projection refresh.
