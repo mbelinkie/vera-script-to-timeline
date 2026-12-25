@@ -28,6 +28,7 @@ function liveRow(document: ReturnType<typeof scriptFor>, rowIndex: number) {
   let script = presenterScript([row()]);
   return {
     row,
+    equivalentWordIds: () => script.equivalentWordIds,
     use: (from = 0, to = words.length - 1): PresenterReadingUse => ({ readingId: "T1", words, from, to }),
     replace(from: string, to: string) {
       const shared = findDraftRowText(doc, rowId)!;
@@ -177,6 +178,20 @@ describe("recording ownership after repeated punctuation edits (#2050)", () => {
     return script;
   };
   const LIGHTS = "The lights went out. Everyone cheered.";
+
+  it("only unchanged spoken words can carry ownership through replaced IDs", () => {
+    const script = live("Birds fly. Fish swim. Bees buzz.");
+    const original = presenterWords(script.row());
+    script.replace("fly. Fish", "fly, fish");
+    const joined = presenterWords(script.row());
+    expect(joined[2]!.wordId).not.toBe(original[2]!.wordId);
+    expect(script.equivalentWordIds()?.get(original[2]!.wordId)).toBe(joined[2]!.wordId);
+    script.replace("fish", "frogs");
+    const changed = presenterWords(script.row());
+    expect(changed[2]!.wordId).not.toBe(joined[2]!.wordId);
+    expect(script.equivalentWordIds()?.size).toBe(0);
+    expect(script.outcomes(script.use())).toEqual(["changed", "4-5"]);
+  });
 
   it("a join, a split and another join keep the first four words", () => {
     const script = joinedSplitJoined();
