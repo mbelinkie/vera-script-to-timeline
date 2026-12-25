@@ -100,7 +100,8 @@ test("real region runtime composes into Z70 once, replaces on resize and reads n
   const panel = () => frame.querySelector('[data-f="float"]');
   const body = () => panel().children[1];
   assert.equal(frame.children.length, 1);
-  assert.equal(panel().children.length, 2);
+  assert.equal(panel().children.length, 3);
+  assert.equal(panel().children[2].attrs["data-f"], "tfoot");
   assert.equal(panel().attrs["data-z70-dark-panel"], "cue");
   assert.equal(body().attrs["data-z71-music-body"], "cue");
   const oldPanel = panel();

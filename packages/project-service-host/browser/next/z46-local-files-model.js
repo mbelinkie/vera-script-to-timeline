@@ -1,5 +1,5 @@
 // #85: files added from this Mac. Words, filtering and the placed row; no DOM and no requests.
-import { rowGaps, rowLabel } from "../rows-editor.js";
+import { rowGaps, rowLabel } from "../row-model.js";
 import { z20Blocks } from "./z20-model.js";
 import { gapKey } from "./z57-placement-model.js";
 

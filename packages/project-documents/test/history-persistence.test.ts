@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
 import {
-  applyProjectAuthorizationMigration, MIGRATION_DIGEST, RESEARCHER_ROLE_MIGRATION_DIGEST, ProjectAuthorizationService, type SqlPool, type SuiteIdentityPort,
+  applyProjectAuthorizationMigration, MIGRATION_DIGEST, RESEARCHER_ROLE_MIGRATION_DIGEST, SCRIPT_LOCK_MIGRATION_DIGEST, ProjectAuthorizationService, type SqlPool, type SuiteIdentityPort,
 } from "@vera/project-authorization";
 import { expect, it, vi } from "vitest";
 
@@ -14,7 +14,7 @@ import { ProjectCommentService } from "../src/comments.js";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
-  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
+  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_COMMENT_DELETION_MIGRATION_DIGEST, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION, PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION_DIGEST, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST, PROJECT_VERSION_STORAGE_MIGRATION_DIGEST,
   PROJECT_DICTIONARY_MIGRATION_DIGEST,
@@ -44,8 +44,9 @@ async function migrate(db: PGlite) {
 const migrationScriptDigests = [
   MIGRATION_DIGEST,
   RESEARCHER_ROLE_MIGRATION_DIGEST,
+  SCRIPT_LOCK_MIGRATION_DIGEST,
   PROJECT_DOCUMENTS_MIGRATION_DIGEST,
-  PROJECT_COMMENTS_MIGRATION_DIGEST,
+  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,

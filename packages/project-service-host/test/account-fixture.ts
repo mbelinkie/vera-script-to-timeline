@@ -18,6 +18,7 @@ import type { AccountMode } from "../src/account-session.js";
 import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
+import type { PreviewVoice } from "../src/preview-voice.js";
 import type { ResearchReaders } from "../src/research-readers.js";
 import type { LocalFilesConfig } from "../src/local-file-authoring.js";
 import type { ProblemReportConfig } from "../src/problem-reports.js";
@@ -34,8 +35,8 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
-  accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture">,
-  seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig) {
+  accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability">,
+  seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   // A measurement may bring its own disposable database and real connection pool.
   const db = database?.db ?? new PGlite(); await db.waitReady;
@@ -108,6 +109,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(countdownRoot && { countdownRoot }),
       ...(localFiles && { localFiles }),
       ...accountResearch,
+      ...(previewVoice && { previewVoice }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];

@@ -366,7 +366,7 @@ export default {
           // The classic app must actually paint the same saved occurrence's count.
           const classic = await browser.newPage({ storageState: account.storageState, viewport: size });
           try {
-            await classic.goto(account.origin + "/?project=" + saved.projectId);
+            await classic.goto(account.origin + "/classic?project=" + saved.projectId);
             const sameClip = classic.locator('[data-row-id="' + oracle.rowId + '"] .visual-card[data-payload-id="' +
               oracle.payloadId + '"][data-footage-placement="' + oracle.placementId + '"]');
             const classicMarker = sameClip.locator("[data-comment-marker]");

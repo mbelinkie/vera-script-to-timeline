@@ -11,6 +11,8 @@ export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text
 // The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
+// Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -144,7 +146,10 @@ export function createEdits({ document, status, remount }) {
   const notify = () => {
     const state = writer?.read();
     // Preserve pending input and the writer's explanation; invalidate an obsolete trim receipt.
-    if (state) status.textContent = [state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    // One sentence for words a lock refused, so that the words themselves come into view.
+    const instead = retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
+    if (state) status.textContent = instead ? instead + retainedInput
+      : [state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
@@ -335,6 +340,7 @@ export function createEdits({ document, status, remount }) {
     get live() { return !!writer?.live; },
     get request() { return writer?.request; },
     settledHead: () => writer?.settledHead?.(),
+    setScriptLock: on => writer?.setScriptLock?.(on) ?? Promise.resolve(false),
     get openPresence() { return writer?.openPresence; },
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
@@ -343,7 +349,8 @@ export function createEdits({ document, status, remount }) {
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
       if (!writer || writing || composing || redraws) return;
-      const rowId = activeRow();
+      // Nothing typed into a script that takes no edits is kept for later, as before the redraw.
+      const rowId = edits.writable ? activeRow() : null;
       await runWriting(rowId ?? null, async () => {
         let place = null;
         await redraw(taking => { place = restore(taking); });
@@ -351,6 +358,18 @@ export function createEdits({ document, status, remount }) {
         place ??= restore(null);
         return { ok: true, focus: place };
       });
+    },
+    /** Redraw for another view (#1982). False: something is being written or redrawn, so ask again. */
+    async show() {
+      if (!writer || writing || composing || redraws) return false;
+      // As in refresh(): a locked script keeps nothing typed for later.
+      const prose = edits.writable ? editableProse(document.activeElement) : null;
+      const focus = prose ? { rowId: activeRow(), offset: caretOffset(prose, document.getSelection()) ?? 0 } : null;
+      await runWriting(focus?.rowId ?? null, async () => {
+        await redraw(focus, { preventScroll: true });
+        return { ok: true, focus };
+      });
+      return true;
     },
     attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
@@ -806,7 +825,11 @@ export function mountTyping(root, edits, footer) {
     composing = false;
     edits.composition(false);
     const prose = editableProse(event.target);
-    if (prose && edits.writable && !root.hasAttribute("data-z51-reselect-active")) flush(prose);
+    if (prose && edits.writable) {
+      if (!root.hasAttribute("data-z51-reselect-active")) flush(prose);
+    }
+    // The script stopped taking edits while this was being composed: keep it to copy.
+    else if (prose && event.data) edits.retain(event.data);
   };
   const keydown = (event) => {
     const prose = editableProse(event.target);
@@ -883,7 +906,7 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
-        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.("#next-side-panel")) return;
+        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
   };
   const pointerup = event => {

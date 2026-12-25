@@ -2,7 +2,7 @@
 // text, picture resolution, provenance and the actual document mutation.
 import { captureSelection } from "./z51-selection-model.js";
 import { selectedDropPlacement } from "../visual-selection.js";
-import { rowGaps } from "../rows-editor.js";
+import { rowGaps } from "../row-model.js";
 import { validId } from "./z42-quote-model.js";
 
 const version = value => Number.isSafeInteger(value) && value > 0 && value < Number.MAX_SAFE_INTEGER;

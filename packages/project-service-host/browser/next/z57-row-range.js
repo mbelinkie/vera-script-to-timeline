@@ -1,5 +1,5 @@
 /** Exact, section-local Draft row intent for the rebuilt row menu. */
-import { rowRange, rowSections } from "../rows-editor.js";
+import { rowRange, rowSections } from "../row-model.js";
 import { captureWholeRowStash } from "../stash-actions.js";
 
 export const rangeBoundaryMessage = "A range stays within one section. Choose a row in the same section.";

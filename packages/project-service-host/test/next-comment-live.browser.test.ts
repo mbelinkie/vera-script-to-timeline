@@ -207,6 +207,97 @@ it("shows what a reload was asked for as soon as it can be read, and goes on sho
   });
 }, 90_000);
 
+const html = (page: Page) => page.evaluate(() => document.documentElement.outerHTML);
+const focusedOn = (page: Page) => page.evaluate(() => {
+  const name = document.activeElement?.getAttributeNames().find(attribute => attribute.startsWith("data-cmt-"));
+  return name && [name, document.activeElement!.getAttribute(name)];
+});
+
+it("keeps a delete confirmation open through both people's edits, and takes the words off the other person's page", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const { threadId, messages } = await thread(h, rows[1]!, [["owner", "Secret first words"], ["editor", "An answer"]]);
+    await operate(h, "owner", { kind: "edit", threadId, messageId: messages[0], body: "Secret second words", mentionActorIds: [] });
+    const [a, b] = await Promise.all([open("owner", "&panel=comments"), open("editor", "&panel=comments")]);
+    await Promise.all([a, b].map(page => openItem(page, threadId)));
+    // The reader has the earlier versions open, and an unsent reply.
+    await b.locator(`[data-cmt-edited="${messages[0]!}"]`).click();
+    await expect.poll(() => html(b)).toContain("Secret first words");
+    await composer(b).fill("Half a reply");
+
+    await a.locator(`[data-cmt-delbtn="${messages[0]!}"]`).click();
+    await mark(a, "[data-cmt-delconfirm]");
+    await split(b, rows[0]!, 5);
+    await shows(a, ["alpha", "one", "beta two", "gamma three"]);
+    expect(await kept(a, "[data-cmt-delconfirm]")).toBe(true);
+    expect(await focusedOn(a)).toEqual(["data-cmt-delcancel", messages[0]]);
+    await split(a, rows[1]!, 4);
+    await shows(b, ["alpha", "one", "beta", "two", "gamma three"]);
+    await undo(a);
+    await shows(b, ["alpha", "one", "beta two", "gamma three"]);
+    expect((await saved(h)).threads[0]!.messages[0]!.body).toBe("Secret second words");
+
+    await a.locator(`[data-cmt-delok="${messages[0]!}"]`).click();
+    for (const page of [a, b]) {
+      await expect.poll(() => message(page, messages[0]!).innerText(), { timeout: 8_000 }).toContain("Comment deleted");
+      expect(await html(page)).not.toMatch(/Secret (?:first|second) words/u);
+    }
+    expect(await composer(b).inputValue()).toBe("Half a reply");
+  });
+}, 120_000);
+
+it("never draws deleted words again, even when the script is redrawn before the comments are read again", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const gone = await thread(h, rows[0]!, [["owner", "Secret words"]]);
+    await thread(h, rows[1]!, [["owner", "Another note"]]);
+    const [a, b] = await Promise.all([open("owner", "&panel=comments"), open("viewer", "&panel=comments")]);
+    // The page reads about the deletion once; every later read is slow.
+    await b.addInitScript(() => {
+      const native = window.fetch.bind(window);
+      let known = false;
+      window.fetch = async (input, options) => {
+        const held = known, response = await native(input, options);
+        if (!response.url.endsWith("/comments")) return response;
+        known ||= !(await response.clone().text()).includes("Secret words");
+        if (held) await new Promise(resolve => setTimeout(resolve, 5_000));
+        return response;
+      };
+    });
+    await b.reload();
+    await item(b, gone.threadId).waitFor();
+    expect(await html(b)).toContain("Secret words");
+    await openItem(a, gone.threadId);
+    await a.locator(`[data-cmt-delbtn="${gone.messages[0]!}"]`).click();
+    await a.locator("[data-cmt-delok]").click();
+    await expect.poll(() => html(b), { timeout: 8_000 }).not.toContain("Secret words");
+    await b.evaluate(() => {
+      const seen = window as unknown as { secret: number };
+      seen.secret = 0;
+      new MutationObserver(() => { if (document.documentElement.outerHTML.includes("Secret words")) seen.secret++; })
+        .observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    await split(a, rows[0]!, 5);
+    await shows(b, ["alpha", "one", "beta two"]);
+    await b.waitForTimeout(2_000);
+    expect(await b.evaluate(() => (window as unknown as { secret: number }).secret)).toBe(0);
+    expect(await b.locator("[data-cmt-item]").count()).toBe(1);
+  });
+}, 90_000);
+
+it("leaves the reader in the list when the thread they have open is deleted after the script was redrawn", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const gone = await thread(h, rows[0]!, [["owner", "A note"]]), other = await thread(h, rows[1]!, [["owner", "Another note"]]);
+    const [a, b] = await Promise.all([open("viewer", "&panel=comments"), open("editor")]);
+    await split(b, rows[1]!, 4);
+    await shows(a, ["alpha one", "beta", "two"]);
+    await openItem(a, gone.threadId);
+    await composer(a).fill("Half a reply");
+    await operate(h, "owner", { kind: "delete", threadId: gone.threadId, messageId: gone.messages[0] });
+    await a.locator("[data-z58-discussion]").waitFor({ state: "detached" });
+    await expect.poll(() => focusedOn(a)).toEqual(["data-cmt-item", other.threadId]);
+    expect(await a.locator("body").innerText()).toContain("This comment was deleted, so your reply can’t be posted.");
+  });
+}, 90_000);
+
 it("takes a comment or a reply as posted once it is seen saved, when only its answer was lost", async () => {
   await studio(["hello wide world"], async ({ h, rows, open }) => {
     const { threadId } = await thread(h, rows[0]!, [["owner", "First note"]]);

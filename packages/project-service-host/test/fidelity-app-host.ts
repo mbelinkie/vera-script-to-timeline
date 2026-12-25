@@ -37,6 +37,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
+  applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
 } from "@vera/project-documents";
 
@@ -133,6 +134,7 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
     await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);

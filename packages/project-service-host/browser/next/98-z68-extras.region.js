@@ -1,7 +1,7 @@
 import { renderZ68, viewAddress, z68Template } from "./z68-extras.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
-import { closeExtrasAddress, rememberArrival } from "./sidebar-navigation.js";
+import { closeExtrasAddress, openAddress, rememberArrival } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 
 // DF-68 (#1171): Stash's From the script view (TL1107 r4), on the Stash tab when
@@ -28,7 +28,7 @@ export default {
         const destination = closeExtrasAddress(view.location.href);
         // The approved close action returns focus to the Stash toolbar tab.
         rememberArrival(view, "stash", destination);
-        view.location.assign(destination);
+        openAddress(ctx.savedProject, view, destination);
       };
       if (sortingRequested(ctx.params)) requestSortExit(view, ctx.savedProject, go);
       else go();
@@ -37,7 +37,7 @@ export default {
       const size = ctx.viewport();
       const next = renderZ68(ctx.document, size, ctx.savedProject, {
         section,
-        pick: picked => { if (picked !== "script") view.location.assign(viewAddress(view.location.href, picked)); },
+        pick: picked => { if (picked !== "script") openAddress(ctx.savedProject, view, viewAddress(view.location.href, picked)); },
         filter: key => { section = key; focusFilter = true; render(); },
       });
       const slot = ctx.requireSlot("sidePanel");

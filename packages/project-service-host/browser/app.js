@@ -3,6 +3,8 @@ import { lowerThirdForm } from "./lower-third.js";
 import { openLiveAuthoring } from "./live-authoring.js";
 import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
+import { trackTypedDrafts } from "./typed-drafts.js";
+import { mountScriptLock } from "./next/z59-script-lock.js";
 import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
@@ -88,6 +90,8 @@ let lastSplit = null;
 let pendingName;
 let nameSaveFailure;
 let pendingCreate;
+// A created script whose rebuilt editor page has not replaced this one yet.
+let createdScript;
 let saveTimer;
 let saving = false;
 let opening = false;
@@ -274,6 +278,19 @@ let accountGeneration = 0;
 let accountAccess;
 let projectLifetime;
 let liveAuthoring;
+let drawnLocked = false;
+// #2046: the host waits up to two seconds for this before it locks the script.
+async function finishTyping() {
+  const stopAt = performance.now() + 2_000;
+  const settle = async () => {
+    do await new Promise(resolve => setTimeout(resolve, 20));
+    while (performance.now() < stopAt && (commandsPending || extrasRunning || composingRows.size));
+    return performance.now() < stopAt;
+  };
+  if (await settle()) await typedDrafts.save(settle);
+}
+const typedDrafts = trackTypedDrafts([element("script-rows"), element("stash-panel")], () => liveAuthoring?.read().document);
+let scriptLock;
 let collaborationPanel;
 let liveSavedHead;
 let observedRestoreRevision;
@@ -300,6 +317,9 @@ function closeLiveAuthoring() {
   clipBreaker.stop();
   collaborationPanel?.destroy();
   collaborationPanel = undefined;
+  scriptLock?.();
+  scriptLock = undefined;
+  typedDrafts.forget();
   projectLifetime?.abort();
   projectLifetime = undefined;
   clearTimeout(projectionTimer);
@@ -307,6 +327,7 @@ function closeLiveAuthoring() {
   cancelScheduledRender();
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
+  drawnLocked = false;
   observedRestoreRevision = undefined;
   observedLibraryHead = undefined;
   liveReadReady = false;
@@ -327,6 +348,25 @@ function mountLivePanel(binding, signal) {
         .find(card => card.dataset.slotId === id)?.getAttribute("aria-label");
     },
   });
+  // A Producer's checkbox. Everyone else reads the lock beside the save status above.
+  scriptLock?.();
+  scriptLock = mountScriptLock(authoring, {
+    state: () => {
+      const { scriptLock: on, state } = binding.readState();
+      return { lock: accountRole === "producer" && state !== "offline" ? { role: "producer", on: !!on } : null };
+    },
+    subscribe: listener => binding.subscribe(listener),
+    async setScriptLock(on) {
+      const response = await accountFetch(`/authoring/projects/${binding.projectId}/script-lock`, { method: "PUT",
+        headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof },
+        body: JSON.stringify({ locked: on }), signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+      for (const stopAt = performance.now() + 5_000; response.ok && performance.now() < stopAt;) {
+        if (!!binding.readState().scriptLock === on) return true;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      return false;
+    },
+  }, strip => root.parentElement.before(strip));
   let previous = "";
   function announce(target) {
     if (signal.aborted || binding !== liveAuthoring || accountHold) return;
@@ -433,6 +473,9 @@ function liveHeadReady() {
 function observeLiveAuthoring(binding) {
   if (binding !== liveAuthoring || applyingLiveChange || accountHold) return;
   const live = binding.read();
+  // Before anything below redraws the rows. Once all is saved and unlocked there is nothing to hand back.
+  if (live.lockedOut || live.state !== "synced") typedDrafts.hold();
+  else typedDrafts.release();
   const wasReady = liveReadReady;
   liveReadReady = Boolean(live.documentReady && live.document);
   if (liveReadReady && (!wasReady || JSON.stringify(scriptDocument) !== JSON.stringify(live.document))) {
@@ -442,6 +485,18 @@ function observeLiveAuthoring(binding) {
     void refreshProjection(scriptDocument, true, visualProjection);
     scheduleRender(true);
   } else if (wasReady && !liveReadReady) {
+    renderEditor();
+  }
+  // A lock is drawn like a read-only role, and lifted again, without a reload (#2046).
+  const locked = Boolean(live.scriptLock && live.lockedOut);
+  if (locked !== drawnLocked) {
+    drawnLocked = locked;
+    if (locked) {
+      const lost = typedDrafts.unsaved();
+      typedDrafts.forget();
+      if (lost.length) binding.keepWords(lost);
+    }
+    updateAccountAccess({ role: accountRole });
     renderEditor();
   }
   const status = live.status;
@@ -485,8 +540,9 @@ function observeLiveAuthoring(binding) {
   }
   comments?.sync();
 }
-const canEditAccount = () => !accountPanel.accountMode() ||
+const mayEditAccount = () => !accountPanel.accountMode() ||
   !accountHold && !accountEnded && (accountRole === "producer" || accountRole === "editor");
+const canEditAccount = () => mayEditAccount() && (!accountPanel.accountMode() || !liveAuthoring?.readState().lockedOut);
 const canRename = () => !accountPanel.accountMode() || accountRole === "producer" && !accountPanel.catalogManaged();
 const accountPanel = mountAccountPanel({
   root: element("account-panel"), request: api,
@@ -559,10 +615,12 @@ element("account-discard").addEventListener("click", async () => {
 async function accountFetch(path, options = {}) {
   // Discussion actions have their own server-side role and lease checks.
   const commentOperation = /^\/authoring\/projects\/[a-f0-9-]{36}\/comments\/operations$/iu.test(path);
+  // Naming a saved version changes no words, so it goes on while the script is locked (#2046).
+  const namesVersion = options.method === "POST" && /^\/authoring\/projects\/[a-f0-9-]{36}\/checkpoints$/iu.test(path);
   if (accountPanel.accountMode() && options.method && options.method !== "GET" &&
       !path.endsWith("/projection") && !path.endsWith("/prompter-export") &&
       !path.endsWith("/visual-preview") && !path.endsWith("/write-session") && path !== "/authoring/projects" &&
-      !commentOperation && !canEditAccount()) {
+      !commentOperation && !(namesVersion ? mayEditAccount() : canEditAccount())) {
     throw new ApiError(403, { error: "action_not_allowed" });
   }
   const generation = accountGeneration;
@@ -572,7 +630,9 @@ async function accountFetch(path, options = {}) {
   if (accountPanel.accountMode() && generation !== accountGeneration) {
     throw new ApiError(409, { error: "access_changed" });
   }
-  if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status)) {
+  if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status) &&
+      // A lock refuses the edit, not the person: their access and connection stay as they are.
+      (await response.clone().json().catch(() => null))?.error !== "script_locked") {
     if (!commentOperation && options.method && options.method !== "GET") {
       updateAccountAccess({ role: accountRole, unavailable: true });
     }
@@ -856,17 +916,23 @@ function viewPreference(id, property, defaultValue) {
 viewPreference("authoring-size", "--authoring-zoom", 100);
 viewPreference("thumbnail-size", "--thumbnail-scale", 22);
 
+const classicEntry = location.pathname === "/classic";
+const editorEntry = classicEntry ? "/classic" : "/";
 function projectLink(projectId) {
-  return `/?project=${projectId}`;
+  return `${editorEntry}?project=${projectId}`;
 }
+
+const otherEditor = element("other-editor");
+otherEditor.textContent = classicEntry ? "Use rebuilt Authoring" : "Use classic Authoring for Prompter, Clip Breaker, audio beds and managing members";
+element("project-home").href = editorEntry;
 
 function readProjectId(text) {
   let candidate = text.trim();
   if (!uuid.test(candidate)) {
     try {
       const url = new URL(candidate, location.origin);
-      candidate = url.origin === location.origin && url.pathname === "/" ?
-        url.searchParams.get("project") ?? "" : "";
+      candidate = url.origin === location.origin && ["/", "/classic", "/next", "/next/"].includes(url.pathname) ?
+        url.searchParams.get("project") ?? url.searchParams.get("open") ?? "" : "";
     } catch { return null; }
   }
   return uuid.test(candidate) ? candidate.toLowerCase() : null;
@@ -916,7 +982,7 @@ async function showScript(projectId) {
   if (accountPanel.accountMode()) {
     const binding = await openLiveAuthoring({ ...accountAccess, projectId,
       csrfToken: accountPanel.headers()["X-VERA-CSRF"] }, generationForProject, {
-      signal: lifetime.signal,
+      signal: lifetime.signal, beforeLock: finishTyping,
       onAccessEnded(denied) {
         updateAccountAccess({ role: denied ? null : accountRole, denied, changed: !denied });
         void accountPanel.refresh();
@@ -973,6 +1039,7 @@ async function showScript(projectId) {
   projectTitle.value = project.title;
   openSaved.href = projectLink(projectId);
   history.replaceState(null, "", projectLink(projectId));
+  element("project-home").href = `${editorEntry}?open=${projectId}`;
   home.hidden = true;
   authoring.hidden = false;
   clipBreaker.start({ projectId, ...savedScript }, lifetime.signal);
@@ -4709,7 +4776,18 @@ async function openScript(projectId) {
   const request = openRequest = { projectId };
   occurrenceFootage?.update();
   homeStatus.textContent = "Opening script…";
-  try { await showScript(projectId); }
+  try {
+    if (classicEntry) await showScript(projectId);
+    else {
+      // Retain the chooser's existing authorization/error feedback. The new
+      // page independently reads the requested project's saved receipt.
+      await api(`/${projectId}`);
+      if (openRequest === request) {
+        homeStatus.textContent = "Opening script… If it doesn’t open, press Open script again.";
+        location.assign(projectLink(projectId));
+      }
+    }
+  }
   catch (error) { if (openRequest === request && !accountEnded) showOpenError(error); }
   finally {
     if (openRequest === request) {
@@ -4742,6 +4820,9 @@ newForm.addEventListener("submit", async (event) => {
     homeStatus.textContent = "Enter a name for the new script.";
     return;
   }
+  // This page stays usable until the editor's page arrives. Pressing Start again opens
+  // the script just made; it never makes a second one.
+  if (createdScript?.title === title) { location.assign(projectLink(createdScript.projectId)); return; }
   opening = true;
   newTitle.readOnly = true;
   homeStatus.textContent = "Saving new script…";
@@ -4750,8 +4831,14 @@ newForm.addEventListener("submit", async (event) => {
   try {
     await api("", "POST", pendingCreate);
     created = true;
-    await showScript(pendingCreate.projectId);
+    const projectId = pendingCreate.projectId;
+    if (classicEntry) await showScript(projectId);
     pendingCreate = undefined;
+    if (!classicEntry) {
+      createdScript = { projectId, title };
+      homeStatus.textContent = "Script saved. Opening it… If it doesn’t open, press Start script again.";
+      location.assign(projectLink(projectId));
+    }
   } catch (error) {
     homeStatus.textContent = error instanceof ApiError && error.status === 401 ? browserRequired : created ?
       "Script saved. Couldn’t open it. Try Start script again." :
@@ -4770,10 +4857,6 @@ openForm.addEventListener("submit", (event) => {
   if (id) void openScript(id);
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 });
-
-// The page shows these buttons before this module runs. Until both handlers exist, a click would
-// submit the form natively, which the page's form-action policy blocks: nothing would happen.
-for (const form of [newForm, openForm]) form.querySelector("button[type=submit]").disabled = false;
 
 function setSaveStatus(message = "Saved") {
   // A failure belongs to its outstanding mutation, not the last UI event.
@@ -4928,6 +5011,7 @@ async function connectBrowser() {
   if (!sessionProof) homeStatus.textContent = browserRequired;
 }
 
+const launchOnArrival = new URLSearchParams(location.hash.slice(1)).has("launch");
 const connecting = connectBrowser();
 const stashActions = createStashActions((command, label, options) => {
   const projectId = activeProjectId;
@@ -5111,7 +5195,8 @@ comments = mountAuthoringComments({
       ["producer", "editor", "researcher", "viewer"].includes(accountRole) && scriptDocument?.projectId === activeProjectId;
     return {
       projectId: activeProjectId, actorId: accountAccess?.actorId,
-      canComment: Boolean(member), canEdit: Boolean(member && canEditAccount()),
+      // Resolving a comment changes no words, so an Editor may while the script is locked (#2046).
+      canComment: Boolean(member), canEdit: Boolean(member && mayEditAccount()),
       liveSequence: liveAuthoring?.read().status?.liveSequence,
     };
   },
@@ -5283,9 +5368,30 @@ element("history-sidebar").addEventListener("keydown", event => {
   if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeHistory(); }
 });
 
-const initialProject = new URLSearchParams(location.search).get("project");
+const entryParams = new URLSearchParams(location.search);
+const selectedProject = readProjectId(entryParams.get("open") ?? "");
+otherEditor.href = classicEntry ? "/" : "/classic";
+if (selectedProject) {
+  if (!openLink.value) openLink.value = selectedProject;
+  otherEditor.href = classicEntry ? `/?open=${selectedProject}` : `/classic?project=${selectedProject}`;
+}
+const initialProject = entryParams.get("project");
 if (initialProject !== null) {
   openLink.value = initialProject;
   if (uuid.test(initialProject)) void openScript(initialProject.toLowerCase());
   else homeStatus.textContent = "Enter a saved script link or project ID.";
 }
+// A browser that keeps this page for Back restores it as it was left: start afresh.
+window.addEventListener("pageshow", event => {
+  if (!event.persisted || !createdScript) return;
+  createdScript = undefined;
+  newTitle.value = homeStatus.textContent = "";
+});
+// The rebuilt page hands a private launch link here to connect the browser, then opens its script.
+if (selectedProject && !classicEntry && launchOnArrival) {
+  void connecting.then(() => { if (sessionProof) void openScript(selectedProject); });
+}
+// Activate chooser controls only after both handlers and the selected-project links are ready.
+// Before hydration a classic link must not silently lose the project being reopened.
+otherEditor.removeAttribute("aria-disabled");
+for (const form of [newForm, openForm]) form.querySelector("button[type=submit]").disabled = false;

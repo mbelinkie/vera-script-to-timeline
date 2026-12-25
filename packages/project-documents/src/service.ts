@@ -883,7 +883,7 @@ export class ProjectDocumentService {
   }
 
   private async authorizedDictionaryWrite<T>(projectId: string, principal: PrincipalRef,
-    action: "edit_document" | "manage_settings", operation: (db: SqlClient) => Promise<T>): Promise<T> {
+    action: "work_beside_script" | "manage_settings", operation: (db: SqlClient) => Promise<T>): Promise<T> {
     return await retryTransaction(async () => await this.auth.withAuthorizedMutation(projectId, principal, action, operation),
       DICTIONARY_WRITE_ATTEMPTS, DICTIONARY_RETRY_PAUSE_MS);
   }
@@ -1658,7 +1658,8 @@ export class ProjectDocumentService {
     const projectId = requireUuid(projectIdInput);
     if (!isProjectDictionaryWord(word)) throw new ProjectDocumentInputError("Invalid dictionary word.");
     const key = projectDictionaryWordKey(word);
-    return await this.authorizedDictionaryWrite(projectId, principal, "edit_document", async (db) => {
+    // The word list sits beside the script, so an Editor may add to it while the script is locked (#2046).
+    return await this.authorizedDictionaryWrite(projectId, principal, "work_beside_script", async (db) => {
       await this.selectProject(db, projectId);
       const prior = await db.query<{ word: string }>(
         "SELECT word FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2", [projectId, key]);

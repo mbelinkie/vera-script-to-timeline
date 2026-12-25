@@ -1,6 +1,6 @@
 // DF-58 (#1165): one saved discussion in r36's discussion view (S03 Comment
 // Discussion r32, `cmPanel`), from the saved comment view only.
-import { sameCommentAnchor } from "../comments-composer.js";
+import { sameCommentAnchor } from "../comment-model.js";
 import { commentTargets, firstLast } from "./z45-comments-model.js";
 import { textAttachmentRange } from "./z22-data.js";
 import { COMMENT_TYPES, TYPE_ORDER, commentTime, typeName, typeOf } from "./comment-types.js";
@@ -25,6 +25,12 @@ function displayLabel(value) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+// What deleting this message leaves: the server applies the same rule.
+function leavesBehind(thread, index) {
+  if (!thread.messages.some((other, i) => i !== index && !other.deleted)) return "nothing";
+  return index ? "thread" : "replies";
+}
+
 function personEntry(message) {
   const authorLabel = displayLabel(message.authorLabel);
   const timeLabel = displayLabel(message.timeLabel) ?? commentTime(message.postedAt);
@@ -35,6 +41,7 @@ function personEntry(message) {
 
 // r2: what the reader can do with a message, and its earlier versions, newest first.
 function messageFacts(message, index, type, actorId) {
+  if (message.deleted) return {id: message.id, deleted: true};
   const facts = {id: message.id, mine: message.actorId === actorId, noun: index ? "reply" : typeName(type).toLowerCase(),
     time: displayLabel(message.timeLabel) ?? commentTime(message.postedAt) ?? ""};
   if (!message.versions?.length) return facts;
@@ -49,8 +56,9 @@ function messageFacts(message, index, type, actorId) {
 // messages are shown alone. Reattachment lines need the target's name, which
 // the history does not keep, so they are left out.
 function entries(thread, actorId) {
-  const messages = thread.messages.map((message, index) => ({...personEntry(message),
-    ...(actorId !== undefined && {message: messageFacts(message, index, typeOf(thread), actorId)})}));
+  const messages = thread.messages.map((message, index) => ({...personEntry(message), ...(message.deleted && {deleted: true}),
+    ...(actorId !== undefined && {message: {...messageFacts(message, index, typeOf(thread), actorId),
+      ...(!message.deleted && {leaves: leavesBehind(thread, index)})}})}));
   const history = Array.isArray(thread.history) ? thread.history : [];
   const result = [];
   let next = 0;
@@ -179,6 +187,13 @@ export function editRequest(view, threadId, messageId, draft, makeId = () => cry
   // Mentions belong to the message; this page has no way to add or remove one yet.
   return Object.freeze({expectedCommentRevision: view.commentRevision, clientMutationId: makeId(),
     operation: Object.freeze({kind: "edit", threadId, messageId, body, mentionActorIds: [...message.mentionActorIds ?? []]})});
+}
+
+export function deleteRequest(view, threadId, messageId, makeId = () => crypto.randomUUID()) {
+  const message = view?.threads?.find(thread => thread.id === threadId)?.messages.find(item => item.id === messageId);
+  if (!message || message.deleted) return null;
+  return Object.freeze({expectedCommentRevision: view.commentRevision, clientMutationId: makeId(),
+    operation: Object.freeze({kind: "delete", threadId, messageId})});
 }
 
 /** An explicit action on the observed thread, never an implicit toggle. */

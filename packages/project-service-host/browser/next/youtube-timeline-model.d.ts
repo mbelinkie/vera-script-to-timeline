@@ -1,3 +1,4 @@
+import type { YouTubeCameraPreset } from "@vera/contracts/youtube-camera-presets";
 /** Explicit half-open source-clock seconds (not project or cut-relative time). */
 export interface SourceSpan {
   readonly startSeconds: number;
@@ -47,6 +48,12 @@ export interface TimelineState extends TimelineInput {
   readonly editable?: boolean;
   readonly selected?: TimelineSelection | null;
   readonly pairs?: readonly CameraHoldPair[];
+  /** The framings "Add camera frame" offers, with the page picture they are drawn from. */
+  readonly framings?: TimelineFramings | null;
+}
+export interface TimelineFramings {
+  readonly src: string;
+  readonly choices: readonly YouTubeCameraPreset[];
 }
 export interface ValidatedTimelineState extends TimelineModel {
   readonly sourceTimeSeconds: number | null;

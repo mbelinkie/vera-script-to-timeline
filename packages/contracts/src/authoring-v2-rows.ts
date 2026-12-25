@@ -285,6 +285,8 @@ export type TrustedYouTubePresentationV2 = {
   template: YouTubePresentationV2["template"];
   /** Read from the pinned page by the host. Saved when the page is turned on. */
   measuredPlayer?: YouTubePresentationPlayerRectV2;
+  /** The first comment, read and saved the same way. */
+  measuredComment?: YouTubePresentationV2["topComment"];
   timing: ResearchPresentationTiming;
 };
 
@@ -2491,7 +2493,7 @@ export function applyRowEditV2(
         !sameAuthoringJsonV2(proof.researchClip, researchClip) ||
         !sameAuthoringJsonV2(proof.frameBinding, frameBinding) ||
         !sameAuthoringJsonV2(proof.selectedSourceRange, selectedSourceRange) ||
-        (proof.measuredPlayer && proof.measuredPlayer.revisionId !== proof.capture.revisionId) ||
+        [proof.measuredPlayer, proof.measuredComment].some(rect => rect && rect.revisionId !== proof.capture.revisionId) ||
         (old && (!sameAuthoringJsonV2(old.capture, proof.capture) || !sameAuthoringJsonV2(old.template, proof.template))))) {
       return refused(document, "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED", "Current verified source timing and immutable capture/template pins are required.");
     }
@@ -2506,6 +2508,7 @@ export function applyRowEditV2(
       if (edit.enabled && proof?.measuredPlayer) {
         candidate.player = { ...candidate.player, measured: structuredClone(proof.measuredPlayer) };
       }
+      if (edit.enabled && proof?.measuredComment) candidate.topComment = structuredClone(proof.measuredComment);
     } else if (edit.kind === "set_player") {
       const player = { ...candidate.player };
       if (edit.rect) player.correction = { revisionId: candidate.capture.revisionId, ...edit.rect };

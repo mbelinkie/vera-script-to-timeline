@@ -1329,6 +1329,8 @@ function infra() {
       id: randomUUID(), disabled_at: null,
     }] });
     if (sql.includes("SELECT m.role")) return Promise.resolve({ rows: [] });
+    // #2046: an Editor's edit asks whether the script is locked. These never were.
+    if (sql.includes("FROM vera_script_locks")) return Promise.resolve({ rows: [] });
     // Startup recovery (#384): nothing was left waiting to be written back.
     if (sql.includes("FROM stt_live_heads WHERE materialization='pending'")) return Promise.resolve({ rows: [] });
     return Promise.reject(new Error(`unexpected SQL: ${sql}`));
@@ -1565,8 +1567,8 @@ function fakeResearchCatalog() {
 async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429",
   omitMembers = false, separateSavedHead = false, youtubePresentation?: YouTubePresentationHostPort) {
   const fake = fakeResearchCatalog();
-  const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
-    id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
+  const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document") =>
+    id === TIMELINE_PROJECT && (action === "view_document" || action === "work_beside_script" || action === "edit_document")
       ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
   const projects = vi.fn<(request: Request) => Promise<Response>>((request) =>
     Promise.resolve(new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/quote-template-options`
@@ -4418,6 +4420,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const pins = { capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
       template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
     const measured = { revisionId: pins.capture.revisionId, x: 0, y: 112, width: 1280, height: 960 };
+    const measuredComment = { revisionId: pins.capture.revisionId, x: 32, y: 1750, width: 1200, height: 324, textRight: 968 };
     const save: YouTubePresentationHostPort["save"] = (_projectId, input) => {
       const result = applyRowEditV2(f.head.document, input.expectedRowEditRevision, input.command,
         undefined, undefined, [], undefined, undefined, undefined, input.evidence);
@@ -4429,7 +4432,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
     };
     const h = await researchBrowserRequests(cut.config, undefined, false, false,
-      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured }) });
+      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured, measuredComment }) });
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     h.fake.state.clipExtras = { version: OLD_VERSION };
     confirmTranscript(h);
@@ -4462,11 +4465,15 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       timeline: { footage: { startSeconds: 1.5 }, words: [{ id: tokenId, text: "Again" }] },
       staticPreview: { crop: { x: 0, y: 0, width: 1280 } },
     });
+    // Reading it is not an edit, so a lock (#2046) leaves it alone; turning it on is one.
+    expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "work_beside_script");
+    expect(h.authorizeTimelineProject).not.toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     const enabled = await readPresentation();
     expect(enabled.status).toBe(200);
     expect(await enabled.json()).toMatchObject({
-      saved: { enabled: true, ...pins, player: { measured }, frames: [], groups: [] }, canDisable: true, canEnable: false,
+      saved: { enabled: true, ...pins, player: { measured }, topComment: measuredComment, frames: [], groups: [] }, canDisable: true, canEnable: false,
       captureStatus: "unavailable", resolution: { status: "ready" },
     });
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
@@ -4476,6 +4483,15 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
       payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
     });
+    // A page saved before its comment was measured gets it by being turned off and on, and loses nothing else.
+    const older = (f.head.document.activeDraft.blocks[0] as typeof row).payload.youtubePresentation!;
+    delete older.topComment;
+    f.head.digest = checkedDocument(f.head.document, TIMELINE_PROJECT).digest;
+    expect((await post({ kind: "set_enabled", enabled: false })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).not.toHaveProperty("payload.youtubePresentation.topComment");
+    expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
+      enabled: true, player: { measured }, topComment: measuredComment, frames: [frame] } } });
     const rect = { x: 0, y: 130, width: 1280, height: 720 };
     expect((await post({ kind: "set_player", rect: { ...rect, revisionId: researchId(990009) } })).status).toBe(400);
     expect((await post({ kind: "set_player", rect })).status).toBe(200);

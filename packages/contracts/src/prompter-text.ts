@@ -51,7 +51,7 @@ export function renderPrompterText(items: readonly PrompterItem[], includeBeatNu
       const label = cameraLabel(item.cameras, word, camera);
       const cues = lines.get(word);
       if (label === undefined && cues === undefined) continue;
-      const position = cuePosition(item, word);
+      const position = prompterCuePosition(item, word);
       text += textWithDirections(item, cursor, position);
       cursor = position;
       if (cues !== undefined) {
@@ -86,7 +86,7 @@ function cameraLabel(
 }
 
 /** Before the word, its opening punctuation and any directions right in front of it. */
-function cuePosition(item: PrompterSpokenItem, word: number): number {
+export function prompterCuePosition(item: Pick<PrompterSpokenItem, "text" | "words" | "directions">, word: number): number {
   if (word === 0) return /^\s*/u.exec(item.text)![0].length;
   const floor = item.words[word - 1]!.end;
   const before = item.directions.filter(({ start, end }) => start >= floor && end <= item.words[word]!.start);

@@ -83,6 +83,9 @@ export async function readScriptPresenceAccess(projectId, expectedActorId, reque
   }
 }
 
+// Why a project could not be read, so the page can say what to do next.
+const refusal = (reason, message) => Object.assign(new Error(message), { reason });
+
 /** Existing account session or local enrollment; never create a lease or write a document. */
 export async function readProjectSession(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includePictureHeaders = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
@@ -106,18 +109,22 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
   const identity = await account.json();
   if (account.status === 404 && identity?.mode === "local") {
     if (typeof sessionProof !== "string" || !/^[0-9a-f]{64}$/u.test(sessionProof)) {
-      throw new Error("Open the project in an enrolled browser.");
+      throw refusal("not-connected", "Open the project in an enrolled browser.");
     }
     headers["X-VERA-Session"] = sessionProof;
   } else if (account.ok && identity?.mode === "account" &&
       typeof identity.csrfToken === "string" && identity.csrfToken.length > 0) {
     headers["X-VERA-CSRF"] = identity.csrfToken;
   } else {
-    throw new Error("Project access unavailable.");
+    throw refusal(account.status === 401 ? "signed-out" : undefined, "Project access unavailable.");
   }
   const path = `/authoring/projects/${projectId}`;
   const [metadata, saved] = await Promise.all([get(path), get(path + "/document")]);
-  if (!metadata.ok || !saved.ok) throw new Error("Project access unavailable.");
+  if (!metadata.ok || !saved.ok) {
+    const { status } = metadata.ok ? saved : metadata;
+    throw refusal(status === 401 ? (identity.mode === "local" ? "not-connected" : "signed-out") :
+      [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
+  }
   const [{ project }, head] = await Promise.all([metadata.json(), saved.json()]);
   const document = head?.document;
   if (project?.projectId !== projectId || typeof project.title !== "string" ||

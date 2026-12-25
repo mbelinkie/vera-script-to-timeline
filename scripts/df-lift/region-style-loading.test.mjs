@@ -159,7 +159,7 @@ const stashBase = "z44-stash-base.generated.css", stashEmpty = "z44-stash-empty.
   stashPopulated = "z44-stash-populated.generated.css", stashHand = "z44-stash.css";
 const commentsFiles = ["z45-comments-header.generated.css", "z45-comments-list.generated.css", "z45-comments.css"];
 const noteFile = "z60-read-only-note.generated.css";
-const historyFiles = ["z62-history.generated.css","z62-checkpoint-label.generated.css","z62-checkpoint-controls.generated.css","z62-history.css"];
+const historyFiles = ["z62-history.generated.css","z62-checkpoint-label.generated.css","z62-checkpoint-controls.generated.css","z62-history.css","history-visual-compare.css"];
 const floatFiles = ["z70-floating-shell.generated.css", "z70-side-shell.generated.css", "z70-side-header.generated.css", "z70-dark-panel.css"];
 const lowerFiles = ["z72-fields-base.generated.css", "z72-template-missing.generated.css"];
 

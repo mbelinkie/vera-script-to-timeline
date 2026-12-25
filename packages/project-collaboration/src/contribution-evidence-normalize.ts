@@ -1,5 +1,6 @@
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import type { CurrentContributionTarget } from "./contribution-projection.js";
 
 import { sameJson } from "./tree.js";
 
@@ -171,6 +172,21 @@ function entities(document: ScriptDocumentV2): Map<string, Entity> {
     add("stash", "research_item", item.id, item, item.noteRowId, item.sectionId);
   }
   return result;
+}
+
+/** Use exactly the same semantic identities, placements and text intervals as
+ * evidence normalization. A complete document can prove absence; a missing or
+ * invalid document must never be passed here as an empty one. */
+export function documentContributionTargets(document: ScriptDocumentV2,
+  requested: readonly Pick<CurrentContributionTarget, "collection" | "semanticId">[]): CurrentContributionTarget[] {
+  const view = entities(document);
+  const collections = new Set(["document", "row", "visual", "overlay", "supporting_item", "transition", "audio",
+    "reference", "section", "group", "research_item"]);
+  return requested.map(target => {
+    const entity = view.get(JSON.stringify([target.collection, target.semanticId]));
+    return entity ? { ...target, state: "present", location: entity.location, text: entity.text, contentId: entity.contentId }
+      : { ...target, state: collections.has(target.collection) ? "absent" : "unknown", location: null };
+  });
 }
 
 function sameContainer(left: ContributionLocation, right: ContributionLocation): boolean {

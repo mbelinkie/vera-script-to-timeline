@@ -76,7 +76,7 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
 
   it("keeps the older page's name field read-only too", async () => {
     const page = await h.open("owner");
-    await page.goto(new URL("/?project=" + h.projectId, page.url()).href);
+    await page.goto(new URL("/classic?project=" + h.projectId, page.url()).href);
     const name = page.locator("#project-title");
     await expect.poll(() => name.inputValue()).toBe("Synthetic");
     await expect.poll(() => name.evaluate((el: HTMLInputElement) => el.readOnly)).toBe(true);

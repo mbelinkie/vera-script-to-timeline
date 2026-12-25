@@ -140,3 +140,12 @@ export function setAuthoredBody(projectId, head, card, projection, frames, group
       expectedRowVersion: i.rowVersion, expectedSequenceVersion: i.sequenceVersion,
       expectedSlotVersion: i.slotVersion, edit: { kind: "set_authored", frames, groups } } };
 }
+
+// Turning a page on may measure it again: only its measurements may differ from what was saved.
+export function remeasured(prior, state) {
+  const { player, topComment: _comment, ...rest } = state;
+  const { measured: _measured, ...kept } = player ?? {};
+  const before = prior.player?.measured;
+  const restored = { ...kept, ...(before && { measured: before }) };
+  return { ...rest, ...(Object.keys(restored).length && { player: restored }), ...(prior.topComment && { topComment: prior.topComment }) };
+}

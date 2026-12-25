@@ -8,9 +8,9 @@ import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { accountFixture, holdCommentRefresh, isPresenceTicket } from "./account-fixture.js";
 
 // Everything here is posted within the minute, so each message's time reads "Just now", and your own
-// messages have Edit (r2). Both have their own checks in next-comment-types and next-comment-edit.
+// messages have Edit and Delete (r2). These have their own checks in next-comment-types, -edit and -delete.
 const lines = async (locator: { innerText(): Promise<string> }) =>
-  (await locator.innerText()).split("\n").filter(line => line && !["Just now", "Edit"].includes(line));
+  (await locator.innerText()).split("\n").filter(line => line && !["Just now", "Edit", "Delete"].includes(line));
 
 // #1562: a request-start event alone cannot distinguish a rejected mutation,
 // a failed/stale readback, or a saved reply that never reaches the discussion.
@@ -638,14 +638,15 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
         response.ok() && new URL(response.url()).pathname === path + "/collaboration-ticket";
       await Promise.all([page.waitForResponse(isTicket), page.goto(address)]);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
-      // Capture opens one connection. Remounting from Library to Comments
-      // must also reconnect the page's presence subscription.
+      // Capture opens one connection of its own. #1982: going from Library to Comments
+      // keeps the page's, with its presence, so nothing connects a second time.
       let tickets = 0;
+      page.on("response", response => { if (isTicket(response)) tickets++; });
       expect(commentStyles).toEqual([]);
-      await Promise.all([
-        page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
-        open(page,token,who!=="owner"),
-      ]);
+      await open(page,token,who!=="owner");
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.waitForTimeout(1_000);
+      expect(tickets).toBe(1);
       // Library loaded no Comments CSS; opening Comments in this same page loads
       // each file once, and the panel, its header and the read-only note are painted.
       expect([...commentStyles].sort()).toEqual(["/next/z45-comments-header.generated.css",
