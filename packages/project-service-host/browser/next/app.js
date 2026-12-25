@@ -1,5 +1,6 @@
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
+import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
@@ -63,6 +64,14 @@ const views = createViewSwitch({ view: window, frame, params, runtime, edits, pa
     return !!sortTrial;
   },
 } });
+const spelling = mountSpelling(document, () => requestHeaders);
+function syncSpelling(project = savedProject) {
+  spelling.setAccess(project && { projectId: project.project.projectId,
+    accessId: JSON.stringify([actorId, membershipVersion, admissionGeneration, project.headerContext?.role,
+      requestHeaders?.["X-VERA-CSRF"]]),
+    writable: ["editor", "producer"].includes(project.headerContext?.role) && edits.writable && !edits.state()?.restoreLocked });
+}
+edits.subscribe(() => syncSpelling());
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -142,6 +151,7 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      syncSpelling();
     } };
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
     showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
@@ -314,6 +324,7 @@ async function start() {
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
+    syncSpelling(project);
     if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -360,6 +371,7 @@ function signInButton() {
 }
 
 function failProject(reason) {
+  spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
   // A real teardown, not a remount: regions also release what outlives remounts.

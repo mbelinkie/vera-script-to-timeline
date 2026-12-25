@@ -1,0 +1,54 @@
+::highlight(vera-spelling) {
+  text-decoration: underline wavy #d42c39;
+  text-decoration-skip-ink: none;
+}
+.vera-spelling-mirror {
+  position: fixed;
+  z-index: 1;
+  pointer-events: none;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: transparent;
+  overflow: hidden;
+  white-space: pre;
+  display: flex;
+  align-items: center;
+  color: transparent;
+}
+.vera-spelling-mirror[hidden] { display: none; }
+.vera-spelling-mirror span { display: block; min-width: 100%; flex: none; }
+.vera-spelling-menu {
+  position: fixed;
+  z-index: 10000;
+  display: grid;
+  min-width: 12rem;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow: auto;
+  padding: 0.3rem;
+  border: 1px solid #c49b50;
+  border-radius: 0.55rem;
+  background: #fffaf0;
+  color: #3b2d16;
+  box-shadow: 0 5px 15px #30250f26;
+  font: 13px/1.35 system-ui, sans-serif;
+}
+.vera-spelling-menu > div:first-child { display: grid; }
+.vera-spelling-menu button {
+  padding: 0.45rem 0.65rem;
+  border: 0;
+  border-radius: 0.3rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.vera-spelling-menu button:is(:hover,:focus-visible) {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+  background: #f5ead1;
+}
+.vera-spelling-status { padding: 0.35rem 0.65rem; font-size: 12px; }
+.vera-spelling-status:empty { display: none; }
+.vera-spelling-menu button[role="menuitem"]:nth-last-child(2) { border-top: 1px solid #d6c5a7; }
