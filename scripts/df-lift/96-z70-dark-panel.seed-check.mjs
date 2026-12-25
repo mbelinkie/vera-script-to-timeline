@@ -107,7 +107,8 @@ export default {
     assert.ok(cue?.id && cue.source?.researchSelection?.title, "seed has a saved named music cue");
     const regions = inputs.regions.regions.filter(stateHook.matches);
     assert.deepEqual(regions.map(region => region.id), [floatingRegionId, audioRegionId, sideRegionId]);
-    assert.ok(regions.every(region => region.status === "pending" && region.authority === "s17-r10"));
+    assert.deepEqual(regions.map(region => region.status), ["locked", "locked", "pending"]);
+    assert.ok(regions.every(region => region.authority === "s17-r10"));
     return { cue, fieldsRegion: regions[0], audioRegion: regions[1] };
   },
   async afterLoad({ next, viewport }) {

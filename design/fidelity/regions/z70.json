@@ -4,7 +4,7 @@
     {
       "id": "s17.dfz-z70-floating-base.fields",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s17-r10",
       "reference": {
         "design": "s17-r10",
@@ -62,7 +62,7 @@
     {
       "id": "s17.dfz-z70-floating-base.audio-trim",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s17-r10",
       "reference": {"design": "s17-r10", "entry": "default"},
       "state": "s17.2a",
@@ -86,7 +86,7 @@
         "selector": "[data-df-lift=\"z70-side-shell\"]",
         "unreachable": "The shared side-shell factory has no mounted role-chooser consumer yet; the existing Library column belongs to Z12 and must not be replaced by a synthetic panel."
       },
-      "note": "S17 3a: reusable side shell and header. Pending until a real feature mounts this shell; do not capture the unrelated Library column."
+      "note": "S17 3a: reusable side shell and header. Director decision on #1175 (2026-12-25): #1124 owns placement and must verify and lock this region once the real role chooser is mounted. Do not capture the unrelated Library column."
     }
   ]
 }

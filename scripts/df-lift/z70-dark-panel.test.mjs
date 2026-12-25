@@ -250,7 +250,7 @@ async function fieldsCapture() {
 test("Z70 fields manifest selects the real lower-third root", async () => {
   const { region } = await fieldsCapture();
   assert.equal(region.app.selector, "[data-z72-panel]");
-  assert.equal(region.status, "pending");
+  assert.equal(region.status, "locked");
   assert.deepEqual(region.viewports, viewports);
 });
 
@@ -300,7 +300,7 @@ test("Z70 audio capture reaches the matching saved cue and real trim body at bot
   const { stateHook, audioRegionId } = await import("./z70-dark-panel.measure-state.mjs");
   const { regions } = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z70.json", import.meta.url), "utf8"));
   const region = regions.find(r => r.id === audioRegionId);
-  assert.equal(region.status, "pending");
+  assert.equal(region.status, "locked");
   assert.equal(region.state, "s17.2a");
   assert.deepEqual(region.viewports, viewports);
   const plan = stateHook.plan(region);
@@ -337,6 +337,7 @@ test("Z70 side base remains pending and cannot substitute the Library column for
   assert.equal(region.state, "s17.3a");
   assert.equal(region.app.selector, '[data-df-lift="z70-side-shell"]');
   assert.match(region.app.unreachable, /no mounted role-chooser consumer/);
+  assert.match(region.note, /#1124 owns placement and must verify and lock this region/);
   assert.deepEqual(region.viewports, viewports);
   assert.equal(stateHook.plan(region), null);
 });
