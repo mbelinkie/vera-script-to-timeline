@@ -151,9 +151,14 @@ function containingTest(node) {
         callee = callee.expression;
       }
     }
-    if (!ts.isIdentifier(callee) || !["test", "it", "describe", "suite"].includes(callee.text)) continue;
     const literal = parent.arguments[0];
     const callback = parent.arguments.includes(child) && (ts.isArrowFunction(child) || ts.isFunctionExpression(child));
+    if (!ts.isIdentifier(callee) || !["test", "it", "describe", "suite"].includes(callee.text)) {
+      // An alias or named registration wrapper may contribute an unknown
+      // suite prefix. Never suppress a warning on a partial runtime name.
+      if (callback && literal && ts.isStringLiteralLike(literal)) uncertain = true;
+      continue;
+    }
     if (complex || !callback || !literal || !ts.isStringLiteralLike(literal)) {
       uncertain = true;
     } else if (["describe", "suite"].includes(callee.text)) {
@@ -212,7 +217,7 @@ function directBrowserLaunches(file, source) {
   const results = [];
   function walk(node) {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-        ["launch", "launchPersistentContext"].includes(node.expression.name.text)) {
+        ["launch", "launchPersistentContext", "launchServer"].includes(node.expression.name.text)) {
       const receiver = node.expression.expression;
       const direct = ts.isIdentifier(receiver) && types.has(checker.getSymbolAtLocation(receiver));
       const namespace = ts.isPropertyAccessExpression(receiver) && browserTypes.has(receiver.name.text) &&

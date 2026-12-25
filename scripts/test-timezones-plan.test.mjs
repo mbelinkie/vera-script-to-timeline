@@ -143,7 +143,8 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   const accountCase = "live account menu: keyboard, resize, outside dismissal and fake signout";
   const mixedFile = host + "history-panel.test.ts";
   put(runs[0], `import { chromium as engine } from "playwright";
-    test("listed launch", async () => engine.launch());`);
+    test("listed launch", async () => engine.launch());
+    test("server launch", async () => engine.launchServer());`);
   inventory.root.push(runs[0]);
   put(runs[2], `import * as pw from "playwright";
     it("unlisted launch", async () => pw.firefox.launchPersistentContext("scratch"));`);
@@ -167,7 +168,10 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
     describe.each(["x"])("computed %s", () => {
       it("not in positive pattern", async () => chromium.launch());
     });
-    it("not in positive pattern", chromium.launch());`);
+    it("not in positive pattern", chromium.launch());
+    group("history controls using stored, attributed HTTP fixtures", () => {
+      it("pages stable identities, gates actions and retries an identical committed checkpoint/approval after a lost response", async () => chromium.launch());
+    });`);
   put(runs[1], `import { chromium as real } from "playwright";
     const chromium = { launch() {} };
     test("shadowed", () => { const real = chromium; real.launch(); });
@@ -179,11 +183,11 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   put(listFile, JSON.stringify(inventory));
   const audited = buildTimezonePlan(scratch);
   const launches = audited.warnings.filter(w => w.startsWith("Possible browser launch"));
-  for (const [file, name] of [[runs[0], "listed launch"], [runs[2], "unlisted launch"],
+  for (const [file, name] of [[runs[0], "listed launch"], [runs[0], "server launch"], [runs[2], "unlisted launch"],
     [liftFile, "new mixed launch"], [mixedFile, "pages stable identities"]]) {
     assert.ok(launches.some(w => w.includes(file + ":") && w.includes(name)), `${file}: ${name}`);
   }
-  assert.equal(launches.filter(w => w.includes(mixedFile + ":") && w.includes("unknown test")).length, 3);
+  assert.equal(launches.filter(w => w.includes(mixedFile + ":") && w.includes("unknown test")).length, 4);
   assert.ok(launches.some(w => w.includes(runs[0] + ":") && w.includes("live account menu:")));
   assert.ok(launches.some(w => w.includes(otherLiftFile + ":") && w.includes(" :: " + accountCase + ";")));
   assert.ok(launches.some(w => w.includes(liftFile + ":") && w.includes(" :: " + accountCase + " follow-up;")));
