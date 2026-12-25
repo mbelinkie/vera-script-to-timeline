@@ -9,6 +9,7 @@ import { firstSavedMusicPanel } from "./z70-dark-panel-model.js";
 export function createFloatingPanel(document, viewport, cue) {
   const root = createFloatingShell(document, viewport, cue.title);
   root.setAttribute("data-z70-dark-panel", cue.id);
+  root.setAttribute("data-z70-shell-tone", "audio-trim");
   return root;
 }
 
