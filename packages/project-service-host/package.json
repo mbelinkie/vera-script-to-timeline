@@ -13,6 +13,7 @@
     "test": "vitest run --maxWorkers=1",
     "test:fast": "vitest run --maxWorkers=1 --exclude test/postgres.integration.test.ts --exclude test/authoring.browser.test.ts",
     "serve:qa": "tsx src/serve.ts",
+    "serve:shared": "node --import tsx src/serve-shared.ts",
     "shared:migrate": "tsx src/migrate-shared.ts",
     "export:script": "tsx src/export-authoring.ts",
     "measure:preview": "tsx test/preview-player-measure.ts",
@@ -40,6 +41,7 @@
     "@types/pngjs": "6.0.5",
     "dictionary-en": "4.0.0",
     "nspell": "2.1.5",
+    "pdfjs-dist": "6.5.438",
     "playwright": "1.63.0"
   }
 }

@@ -94,7 +94,8 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
     inventory.workspaces[dir.slice("packages/".length)] = present.filter(file => file.startsWith(dir + "/")).map(file => file.slice(dir.length + 1));
   }
   put(listFile, JSON.stringify(inventory));
-  assert.deepEqual(buildTimezonePlan(scratch).warnings, []);
+  // Everything is listed. Only a real browser test nobody has sorted yet may still be named here.
+  assert.deepEqual(buildTimezonePlan(scratch).warnings.filter(text => !text.includes("not excluded as browser tests")), []);
 
   const host = "packages/project-service-host/test/";
   const runs = ["scripts/new-unit.test.mjs", "scripts/df-lift/new-value.test.mjs", host + "new-unit.test.ts"];
@@ -113,6 +114,27 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   const text = warnings.join("\n");
   for (const file of [...runs, ...browser].map(file => file.replace("packages/project-service-host/", ""))) assert.ok(text.includes(file), file);
   assert.match(text, /in the inventory but deleted: scripts\/deleted\.test\.mjs/u);
+
+  // Listing a browser test without excluding it turned the nightly run red on December 24. It must not run.
+  inventory.root.push(browser[0]);
+  inventory.workspaces["project-service-host"].push("test/new-screen.browser.test.ts");
+  put(listFile, JSON.stringify(inventory));
+  const listed = buildTimezonePlan(scratch);
+  for (const file of browser) {
+    assert.ok(!listed.suites.some(suite => suite.files.includes(file)), file);
+    assert.ok(listed.skipped.some(entry => entry.file === file && !entry.test), file);
+  }
+  assert.ok(listed.suites.find(suite => suite.id === "@vera/project-service-host").args.includes("test/new-screen.browser.test.ts"));
+  const said = listed.warnings.join("\n");
+  assert.match(said, /root test files in the inventory but not excluded as browser tests, so skipped: scripts\/df-lift\/new-screen\.browser\.test\.mjs/u);
+  assert.match(said, /project-service-host test files in the inventory but not excluded as browser tests, so skipped: test\/new-screen\.browser\.test\.ts/u);
+});
+
+test("the PDF selection browser test is skipped here as a browser test", () => {
+  const { suites, skipped } = buildTimezonePlan(root);
+  const file = "packages/project-service-host/test/capture-pdf-selection.browser.test.ts";
+  assert.ok(!suites.some(suite => suite.files.includes(file)));
+  assert.ok(skipped.some(entry => entry.file === file && entry.reason.startsWith("Chromium")));
 });
 
 test("audited discovery includes the two new units without recursion and lists real skips", () => {

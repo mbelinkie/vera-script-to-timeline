@@ -28,6 +28,7 @@ function liveRow(document: ReturnType<typeof scriptFor>, rowIndex: number) {
   let script = presenterScript([row()]);
   return {
     row,
+    equivalentWordIds: () => script.equivalentWordIds,
     use: (from = 0, to = words.length - 1): PresenterReadingUse => ({ readingId: "T1", words, from, to }),
     replace(from: string, to: string) {
       const shared = findDraftRowText(doc, rowId)!;
@@ -166,10 +167,9 @@ describe("one ordinary punctuation edit in live editing keeps the recording", ()
   });
 });
 
-// These pin the safe side of a limit that was left out on purpose. "changed" is
-// NOT the wanted answer for the unchanged sentences here: #2050 says what is.
-// What must hold is that a sentence with wrong or missing words never matches.
-describe("known limit #2050, not the wanted behavior: an unchanged sentence asks for a re-check", () => {
+// Preserve recording ownership through repeated resegmentation, without ever
+// treating missing or different words as recorded.
+describe("recording ownership after repeated punctuation edits (#2050)", () => {
   const joinedSplitJoined = () => {
     const script = live("Birds fly. Fish swim. Bees buzz.");
     script.replace("swim.", "swim,");
@@ -179,22 +179,64 @@ describe("known limit #2050, not the wanted behavior: an unchanged sentence asks
   };
   const LIGHTS = "The lights went out. Everyone cheered.";
 
-  it("a join, a split and another join show changed (wanted: 0-3)", () => {
-    const script = joinedSplitJoined();
-    expect(script.outcomes(script.use())).toEqual(["changed", "not_linked"]);
+  it("only unchanged spoken words can carry ownership through replaced IDs", () => {
+    const script = live("Birds fly. Fish swim. Bees buzz.");
+    const original = presenterWords(script.row());
+    script.replace("fly. Fish", "fly, fish");
+    const joined = presenterWords(script.row());
+    expect(joined[2]!.wordId).not.toBe(original[2]!.wordId);
+    expect(script.equivalentWordIds()?.get(original[2]!.wordId)).toBe(joined[2]!.wordId);
+    script.replace("fish", "frogs");
+    const changed = presenterWords(script.row());
+    expect(changed[2]!.wordId).not.toBe(joined[2]!.wordId);
+    expect(script.equivalentWordIds()?.size).toBe(0);
+    expect(script.outcomes(script.use())).toEqual(["changed", "4-5"]);
   });
 
-  it("the middle sentence already shows changed after the split (wanted: 2-3)", () => {
+  it("a join, a split and another join keep the first four words", () => {
+    const script = joinedSplitJoined();
+    expect(script.outcomes(script.use())).toEqual(["0-3", "not_linked"]);
+    expect(script.outcomes(script.use(0, 1), script.use(2, 3), script.use(4, 5))).toEqual(["0-1 + 2-3", "not_linked"]);
+  });
+
+  it("the middle sentence keeps its own words after the split", () => {
     const script = live("Birds fly. Fish swim. Bees buzz.");
     script.replace("swim.", "swim,");
     script.replace("swim, Bees buzz.", "swim. Bees buzz.");
-    expect(script.outcomes(script.use())).toEqual(["0-1", "changed", "not_linked"]);
+    expect(script.outcomes(script.use())).toEqual(["0-1", "2-3", "not_linked"]);
   });
 
-  it("a retyped join of one reading saved as two ranges shows changed (wanted: 0-3 + 4-5)", () => {
+  it("a retyped join of one reading saved as two ranges keeps both pieces", () => {
     const script = live(LIGHTS);
     script.replace("The lights went out.", "The lights went out,");
-    expect(script.outcomes(script.use(0, 3), script.use(4, 5))).toEqual(["changed"]);
+    expect(script.outcomes(script.use(0, 3), script.use(4, 5))).toEqual(["0-3 + 4-5"]);
+    expect(script.outcomes(script.use(4, 5), script.use(0, 3))).toEqual(["0-3 + 4-5"]);
+    const first = script.use(0, 3);
+    expect(script.outcomes({ ...first, words: structuredClone(first.words) }, script.use(4, 5))).toEqual(["0-3 + 4-5"]);
+    expect(script.outcomes(script.use(4, 5))).toEqual(["changed"]);
+    expect(script.outcomes({ ...script.use(0, 3), readingId: "T2" }, script.use(4, 5))).toEqual(["changed"]);
+  });
+
+  it.each([[", ", ", really "], [" fish", " really fish"]])("a pickup between adjacent recording ranges plays in script order (replace %s)", (from, to) => {
+    const script = live("Birds fly, fish swim.");
+    script.replace(from, to);
+    const pickup: PresenterReadingUse = { readingId: "T2", words: presenterWords(script.row()).slice(2, 3), from: 0, to: 0 };
+    const first = script.use(0, 1);
+    const last = script.use(2, 3);
+    expect(script.outcomes(first, last)).toEqual(["changed"]);
+    expect(script.outcomes(first, pickup, last)).toEqual(["0-1 + 0-0 + 2-3"]);
+    expect(script.outcomes(last, first, pickup)).toEqual(["0-1 + 0-0 + 2-3"]);
+    script.replace("really", "rarely");
+    expect(script.outcomes(first, pickup, last)).toEqual(["changed"]);
+  });
+
+  it("adjacent ranges cannot invent a missing range or a link to a wholly retyped line", () => {
+    const script = live("Birds fly. Fish swim. Bees buzz.");
+    script.replace("Birds fly. Fish swim.", "Birds fly, fish swim,");
+    expect(script.outcomes(script.use(0, 1), script.use(2, 3), script.use(4, 5))).toEqual(["0-1 + 2-3 + 4-5"]);
+    expect(script.outcomes(script.use(0, 1), script.use(4, 5))).toEqual(["changed"]);
+    script.replace("Birds fly, fish swim, Bees buzz.", "Birds fly, fish swim, bees buzz.");
+    expect(script.outcomes(script.use(0, 1), script.use(2, 3), script.use(4, 5))).toEqual(["not_linked"]);
   });
 
   it.each([

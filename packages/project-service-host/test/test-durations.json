@@ -57,6 +57,7 @@
   "test/next-z58-account.test.ts": 49.1,
   "test/page-authoring.test.ts": 13.7,
   "test/pg-pool.test.ts": 0.0,
+  "test/preview-narration.test.ts": 4.5,
   "test/problem-reports.test.ts": 8.8,
   "test/prompter-authoring.test.ts": 0.0,
   "test/qa-config.test.ts": 0.0,
@@ -101,5 +102,8 @@
   "test/youtube-timeline.browser.test.ts": 2.2,
   "test/youtube-trim-impact.test.ts": 0.0,
   "test/youtube-viewport-model.test.ts": 0.0,
-  "test/youtube-viewport.browser.test.ts": 6.8
+  "test/youtube-viewport.browser.test.ts": 6.8,
+  "test/serve-shared.postgres.test.ts": 78.8,
+  "test/shared-front-door.postgres.test.ts": 15.4,
+  "test/shared-server.postgres.test.ts": 6.6
 }

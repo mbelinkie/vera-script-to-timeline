@@ -40,6 +40,7 @@ from .media_preparation import (
     _reuse,
     prepare_media,
 )
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from .prep_media_inputs import (
     frozen_still_background,
     planned_still_backgrounds,
@@ -101,7 +102,9 @@ class MediaStagePort:
         ):
             raise BuildJobError("media output must be under frozen build write root")
         sources = [
-            path for name, path in snapshot.inputs.items() if name.startswith("source:")
+            path
+            for name, path in snapshot.inputs.items()
+            if name.startswith(("source:", "ordinary-pdf:"))
         ]
         for source in sources:
             if not any(
@@ -279,6 +282,14 @@ class MediaStagePort:
                 EffectState.UNCERTAIN, reason="incomplete media preparation record"
             )
         authorization = self._authorized(snapshot)
+        # Every inspection rehashes each picture and mask. The receipt already
+        # binds them: the dependencies list each digest, and the snapshot pins
+        # each file. Naming up to 1,200 per move would overflow the receipt.
+        verify_ordinary_pdf_artifacts(
+            self._frozen_deps(snapshot),
+            snapshot.inputs,
+            authorization.read_roots,
+        )
         expected_input = canonical_json(self._input_deps(context, snapshot))
         if paths["needsInput"].read_bytes() != expected_input:
             raise BuildJobError(
@@ -395,6 +406,7 @@ class MediaStagePort:
         authorization = self._authorized(snapshot)
         paths = self.paths(context, snapshot)
         source = self._input_deps(context, snapshot)
+        verify_ordinary_pdf_artifacts(source, snapshot.inputs, authorization.read_roots)
         context.renew_lease()
         # Preflight background plans before publishing stage records, so a correctable
         # mixed-framing refusal does not leave a partially published stage.

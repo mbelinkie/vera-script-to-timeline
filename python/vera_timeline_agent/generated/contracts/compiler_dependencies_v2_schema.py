@@ -128,6 +128,41 @@ class LogicalSourceBoundsV2(TypedDict):
     frameRate: RationalRate
 
 
+class OrdinaryPdfRectV1(TypedDict):
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class OrdinaryPdfGeometryV1(TypedDict):
+    source: OrdinaryPdfRectV1
+    compositor: OrdinaryPdfRectV1
+    footprint: OrdinaryPdfRectV1
+
+
+class OrdinaryPdfCameraFrameV1(TypedDict):
+    frame: NonNegativeSafeInteger
+    geometry: OrdinaryPdfGeometryV1
+
+
+class OrdinaryPdfSegmentV13(TypedDict):
+    firstFrame: NonNegativeSafeInteger
+    endFrame: NonNegativeSafeInteger
+    kind: Literal["fill"]
+    frames: list[OrdinaryPdfCameraFrameV1]
+
+
+Clock = TypedDict(
+    "Clock",
+    {
+        "in": RationalTime,
+        "out": RationalTime,
+        "fps": RationalRate,
+    },
+)
+
+
 class PixelSizeV1(TypedDict):
     width: PositiveSafeInteger
     height: PositiveSafeInteger
@@ -387,6 +422,70 @@ type SelectedPageIdentityV2 = (
     script_document_v2_schema.LocalPageCaptureIdentityV2
     | script_document_v2_schema.ResearchPageRevisionSourceV2
 )
+
+
+class OrdinaryPdfArtifactV1(TypedDict):
+    digest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+class OrdinaryPdfMatteV1(TypedDict):
+    firstFrame: NonNegativeSafeInteger
+    endFrame: NonNegativeSafeInteger
+    pictureDigest: ContentHash
+    receiptDigest: ContentHash
+    artifact: OrdinaryPdfArtifactV1
+
+
+class OrdinaryPdfSequenceFrameV1(TypedDict):
+    frame: NonNegativeSafeInteger
+    geometry: OrdinaryPdfGeometryV1
+    picture: OrdinaryPdfArtifactV1
+
+
+class OrdinaryPdfSegmentV11(TypedDict):
+    firstFrame: NonNegativeSafeInteger
+    endFrame: NonNegativeSafeInteger
+    kind: Literal["still"]
+    picture: OrdinaryPdfArtifactV1
+    cameraBaked: Literal[True]
+    frames: list[OrdinaryPdfCameraFrameV1]
+    mattes: list[OrdinaryPdfMatteV1]
+
+
+class OrdinaryPdfSegmentV12(TypedDict):
+    firstFrame: NonNegativeSafeInteger
+    endFrame: NonNegativeSafeInteger
+    kind: Literal["sequence"]
+    cameraBaked: Literal[True]
+    manifestDigest: ContentHash
+    frames: list[OrdinaryPdfSequenceFrameV1]
+    mattes: list[OrdinaryPdfMatteV1]
+
+
+type OrdinaryPdfSegmentV1 = (
+    OrdinaryPdfSegmentV11 | OrdinaryPdfSegmentV12 | OrdinaryPdfSegmentV13
+)
+
+
+class OrdinaryPdfPinV1(TypedDict):
+    projectId: EntityId
+    selectedPage: SelectedPageIdentityV2
+    rasterArtifactId: EntityId
+    pdfArtifactId: EntityId
+    pdfDigest: ContentHash
+    manifestDigest: ContentHash
+    pageIndex: int
+
+
+class OrdinaryPdfDeliveryV1(TypedDict):
+    payloadId: EntityId
+    pin: OrdinaryPdfPinV1
+    clock: Clock
+    output: PixelSizeV1
+    boundaryFill: Literal["black", "transparent"]
+    segments: list[OrdinaryPdfSegmentV1]
 
 
 class YouTubePageInputV1(TypedDict):
@@ -810,6 +909,7 @@ class CompilerDependenciesV2(TypedDict):
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]
+    ordinaryPdfDeliveries: NotRequired[list[OrdinaryPdfDeliveryV1]]
     youtubePages: NotRequired[list[YouTubePageInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]

@@ -289,6 +289,9 @@ test("real lifted controls bind saved and verified values, option selection and 
     assert.equal(root.querySelectorAll("form, [href], [contenteditable]").length, 0);
     assert.match(root.textContent, /Real saved words/u);
     assert.match(root.textContent, /Template installation not verified/u);
+    assert.equal(get("0.5").getAttribute("data-f"), "lookupnote");
+    assert.match(get("0.5").textContent, /Automatic text available/u);
+    assert.match(get("0.6").textContent, /BadgeBuilt-in badge/u);
     const unknown = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), null), viewport);
     assert.equal(unknown.querySelector("select").children.length, 1);
     assert.equal(unknown.querySelector("select").value, "otis");

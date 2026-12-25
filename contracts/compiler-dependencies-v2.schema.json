@@ -83,6 +83,11 @@
         "$ref": "#/$defs/PreparedMediaBindingV1"
       }
     },
+    "ordinaryPdfDeliveries": {
+      "description": "Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/OrdinaryPdfDeliveryV1" }
+    },
     "youtubePages": {
       "description": "Verified page pictures for enabled YouTube presentations. Absent when none is enabled.",
       "type": "array",
@@ -1141,6 +1146,344 @@
         { "$ref": "script-document-v2.schema.json#/$defs/LocalPageCaptureIdentityV2" },
         { "$ref": "script-document-v2.schema.json#/$defs/ResearchPageRevisionSourceV2" }
       ]
+    },
+    "OrdinaryPdfRectV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "OrdinaryPdfGeometryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "compositor",
+        "footprint"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/OrdinaryPdfRectV1"
+        },
+        "compositor": {
+          "$ref": "#/$defs/OrdinaryPdfRectV1"
+        },
+        "footprint": {
+          "$ref": "#/$defs/OrdinaryPdfRectV1"
+        }
+      }
+    },
+    "OrdinaryPdfArtifactV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "digest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "OrdinaryPdfMatteV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "firstFrame",
+        "endFrame",
+        "pictureDigest",
+        "receiptDigest",
+        "artifact"
+      ],
+      "properties": {
+        "firstFrame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "endFrame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "pictureDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "receiptDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "artifact": {
+          "$ref": "#/$defs/OrdinaryPdfArtifactV1"
+        }
+      }
+    },
+    "OrdinaryPdfCameraFrameV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frame",
+        "geometry"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "geometry": {
+          "$ref": "#/$defs/OrdinaryPdfGeometryV1"
+        }
+      }
+    },
+    "OrdinaryPdfSequenceFrameV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frame",
+        "geometry",
+        "picture"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "geometry": {
+          "$ref": "#/$defs/OrdinaryPdfGeometryV1"
+        },
+        "picture": {
+          "$ref": "#/$defs/OrdinaryPdfArtifactV1"
+        }
+      }
+    },
+    "OrdinaryPdfSegmentV1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "firstFrame",
+            "endFrame",
+            "kind",
+            "cameraBaked",
+            "picture",
+            "frames",
+            "mattes"
+          ],
+          "properties": {
+            "firstFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "endFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "kind": {
+              "const": "still"
+            },
+            "picture": {
+              "$ref": "#/$defs/OrdinaryPdfArtifactV1"
+            },
+            "cameraBaked": {
+              "const": true
+            },
+            "frames": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfCameraFrameV1"
+              }
+            },
+            "mattes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfMatteV1"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "firstFrame",
+            "endFrame",
+            "kind",
+            "cameraBaked",
+            "manifestDigest",
+            "frames",
+            "mattes"
+          ],
+          "properties": {
+            "firstFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "endFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "kind": {
+              "const": "sequence"
+            },
+            "cameraBaked": {
+              "const": true
+            },
+            "manifestDigest": {
+              "$ref": "#/$defs/ContentHash"
+            },
+            "frames": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfSequenceFrameV1"
+              }
+            },
+            "mattes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfMatteV1"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "firstFrame",
+            "endFrame",
+            "kind",
+            "frames"
+          ],
+          "properties": {
+            "firstFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "endFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "kind": {
+              "const": "fill"
+            },
+            "frames": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfCameraFrameV1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "OrdinaryPdfPinV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "selectedPage",
+        "rasterArtifactId",
+        "pdfArtifactId",
+        "pdfDigest",
+        "manifestDigest",
+        "pageIndex"
+      ],
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "selectedPage": {
+          "$ref": "#/$defs/SelectedPageIdentityV2"
+        },
+        "rasterArtifactId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pdfArtifactId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pdfDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "manifestDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "pageIndex": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    "OrdinaryPdfDeliveryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "payloadId",
+        "pin",
+        "clock",
+        "output",
+        "boundaryFill",
+        "segments"
+      ],
+      "properties": {
+        "payloadId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pin": {
+          "$ref": "#/$defs/OrdinaryPdfPinV1"
+        },
+        "clock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "in",
+            "out",
+            "fps"
+          ],
+          "properties": {
+            "in": {
+              "$ref": "#/$defs/RationalTime"
+            },
+            "out": {
+              "$ref": "#/$defs/RationalTime"
+            },
+            "fps": {
+              "$ref": "#/$defs/RationalRate"
+            }
+          }
+        },
+        "output": {
+          "$ref": "#/$defs/PixelSizeV1"
+        },
+        "boundaryFill": {
+          "enum": [
+            "black",
+            "transparent"
+          ]
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrdinaryPdfSegmentV1"
+          }
+        }
+      }
     },
     "YouTubePageInputV1": {
       "description": "raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.",

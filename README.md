@@ -98,6 +98,9 @@ macOS Keychain:
 export VERA_INTAKE_GITHUB_TOKEN="$(security find-generic-password -s vera-intake-github-token -w)"
 ```
 
+Shared mode (Research #287) reads the same token from a private file instead; see
+Research's shared catalog runbook.
+
 Reports are accepted from the project's Authoring members (Viewer and up). A
 person who is only a Research member gets 403 for now; that is cut to #1411.
 
@@ -190,6 +193,11 @@ prepared inputs directory for that project. Authoring uses the prepared
 narration timing and checks the audio against its saved hash. Refresh the
 prepared inputs after changing the narration. A replacement also needs a
 verified Research cut in the configured project media or export root.
+
+The script preview plays that same prepared narration while it matches a row's
+words. On a Mac, other spoken rows use the built-in `say` voice, made and kept
+on that computer; elsewhere they are silent for their estimated length. The
+computer voice is never used in a build.
 
 Narration uses the selected voice profile and the same project-local cache on
 each run. If the script needs narration, pass the matching `--data-policy`.

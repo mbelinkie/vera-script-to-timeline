@@ -26,7 +26,9 @@ import {
   renderPrompterText,
   type PrompterCamera,
   type PrompterItem,
+  type PrompterSpokenItem,
 } from "./prompter-text.js";
+import { isSentenceEnd, textStart } from "./sentence-end.js";
 import {
   type ValidationDiagnostic,
   validateScriptDocument,
@@ -101,12 +103,6 @@ type PrompterNarration = Pick<
   NarrationBlock,
   "id" | "text" | "annotations" | "performanceBeats"
 > & { tokens: NarrationBlock["tokens"][number][] };
-
-/** The narration text and word offsets that decide where sentences end. */
-export interface SentenceText {
-  text: string;
-  tokens: readonly { value: string; startOffset: number; endOffset: number }[];
-}
 
 interface SourceDocumentIdentity {
   id: string;
@@ -349,6 +345,10 @@ function unresolvedPassages(states: readonly PrompterCamera[]): ResolvedRange[] 
 
 function prompterItem(row: BlockPlan | DirectionPlan, includeAnnotations: boolean): PrompterItem {
   if ("direction" in row) return { kind: "direction", sections: row.labelSections, text: row.direction };
+  return prompterSpokenItem(row, includeAnnotations);
+}
+
+function prompterSpokenItem(row: BlockPlan, includeAnnotations: boolean): PrompterSpokenItem {
   const { text, words, directions } = includeAnnotations
     ? row.reading
     : { text: row.block.text, words: row.block.tokens, directions: [] };
@@ -363,6 +363,22 @@ function prompterItem(row: BlockPlan | DirectionPlan, includeAnnotations: boolea
     notes: row.annotations
       .filter(({ annotation }) => includeAnnotations && annotation.includeInPrompter)
       .map(({ annotation, start }) => ({ word: start, cue: annotationCue(annotation) })),
+  };
+}
+
+/** The same saved words, camera choices, directions and validated notes as the full prompter.
+ * Pickup scripts choose sentences from these rows, without creating a full-script sidecar. */
+export function pickupPrompterRowsV2(document: ScriptDocumentV2) {
+  const { diagnostics } = validateScriptDocumentV2(document);
+  const { rows, warnings } = planScript(document, camerasV2(document), diagnostics, {
+    includeSectionNavigation: false, includeBeatNumbers: false,
+  });
+  return {
+    rows: rows.map((row) => "direction" in row
+      ? { kind: "direction" as const, text: row.direction }
+      : { kind: "spoken" as const, rowId: row.block.id, tokenIds: row.block.tokens.map(({ id }) => id),
+        annotated: prompterSpokenItem(row, true), plain: prompterSpokenItem(row, false) }),
+    warnings,
   };
 }
 
@@ -421,30 +437,6 @@ function deriveSentenceBeats(
 function isV2Document(input: unknown): input is ScriptDocumentV2 {
   return typeof input === "object" && input !== null &&
     "schemaVersion" in input && input.schemaVersion === "script-document/v2";
-}
-
-// Frozen, token-aligned sentence rule: no locale/ICU/provider dependency.
-// Punctuation may be inside or outside the spoken token. Tokens are atomic;
-// explicit authored beats override this default segmentation.
-// Callers pass the index of a word that has another word after it.
-export function isSentenceEnd(block: SentenceText, index: number): boolean {
-  const next = block.tokens[index + 1]!;
-  const end = textStart(block, index + 1);
-  const prefix = block.text.slice(0, end).trimEnd();
-  if (!/[.!?。！？]["'”’\])}]*$/u.test(prefix)) return false;
-  // A decimal point inside a number does not end a sentence even when a
-  // tokenizer supplied its digits as separate spoken tokens.
-  if (/\d\.$/u.test(prefix) && /^\d/u.test(next.value) && !/\s$/u.test(block.text.slice(0, end))) return false;
-  if (/(?:\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc)|\b[A-Z]|\be\.g|\bi\.e)\.$/u.test(prefix)) return false;
-  return true;
-}
-
-function textStart(block: SentenceText, tokenIndex: number): number {
-  if (tokenIndex === 0) return 0;
-  const offset = block.tokens[tokenIndex]!.startOffset;
-  const gap = block.text.slice(block.tokens[tokenIndex - 1]!.endOffset, offset);
-  const opening = /(?:^|\s)([“‘"([{]+)$/u.exec(gap)?.[1];
-  return offset - (opening?.length ?? 0);
 }
 
 function resolveRange(

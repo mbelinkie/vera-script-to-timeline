@@ -1,16 +1,10 @@
+export { cardCommentCount } from "./comment-model.js";
+
 /** r29 row label: preserve short rows and keep the selected quotation separate. */
 export function commentRowLabel(text) {
   const words = String(text ?? "").replace(/\[[^\]]*\]/g, " ").trim().split(/\s+/).filter(Boolean);
   if (words.length <= 8) return words.join(" ");
   return words.slice(0, 3).join(" ").replace(/[,;:.]+$/, "") + "… " + words.slice(-5).join(" ");
-}
-
-/** A single card marker counts distinct active, attached discussions, plus one available Research thread. */
-export function cardCommentCount(view, blockId, cardId, hasResearchThread = false) {
-  const ids = new Set((view?.threads ?? []).filter(({ attachment, resolved }) =>
-    !resolved && attachment.status === "attached" && attachment.anchor.kind === "card" &&
-    attachment.anchor.blockId === blockId && attachment.anchor.cardId === cardId).map(({ id }) => id));
-  return ids.size + (hasResearchThread ? 1 : 0);
 }
 
 /**
@@ -269,13 +263,13 @@ export function mountCommentsPanel({ root, ...initial }) {
       if (open) {
         if (!list.length) group.append(node("p", "No open discussions."));
         for (const thread of list) {
-          const last = thread.messages.at(-1);
+          const last = thread.messages.at(-1), count = thread.messages.filter(message => !message.deleted).length;
           const item = button(summaryTitle(thread), () => openThread(thread.id));
           item.className = "comments-panel__thread";
           item.dataset.commentThread = thread.id;
           item.append(...typePill(thread), node("span", statusFor(thread), "comments-panel__status"),
             node("span", thread.attachment.quotedText || last?.body || "No comments yet"),
-            node("span", thread.messages.length + (thread.messages.length === 1 ? " comment" : " comments") +
+            node("span", count + (count === 1 ? " comment" : " comments") +
               (last ? " · last " + labelForActor(last.actorId) : "") +
               (drafts.get(threadKey(thread.id))?.trim() || props.hasReplyDraft?.(thread.id) ? " · Draft" : ""), "comments-panel__status"));
           group.append(item);
@@ -357,6 +351,7 @@ export function mountCommentsPanel({ root, ...initial }) {
     const messages = node("ol", undefined, "comments-panel__messages");
     for (const message of thread.messages) {
       const entry = node("li");
+      if (message.deleted) { entry.append(node("em", "Comment deleted")); messages.append(entry); continue; }
       entry.append(node("strong", labelForActor(message.actorId)), node("p", message.body));
       if (message.mentionActorIds.length) entry.append(node("span",
         "Mentions: " + message.mentionActorIds.map(labelForActor).join(", "), "comments-panel__status"));

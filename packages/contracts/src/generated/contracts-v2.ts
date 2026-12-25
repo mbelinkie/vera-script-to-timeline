@@ -41,6 +41,36 @@ export type NarrationBlockV2 = {
    * Deliberately placed visuals that lost every anchor word in a range edit. They are kept for Attach to words recovery and are never built. On Camera is never stored here. Omission is equivalent to an empty array.
    */
   unattachedVisuals?: UnattachedVisualV2[];
+  /**
+   * The take chosen for each run of words, in the order chosen. Omitted when empty. Where a live merge leaves two items on one word, the later item applies.
+   *
+   * @minItems 1
+   */
+  presenterReadings?: [PresenterReadingChoiceV2, ...PresenterReadingChoiceV2[]];
+  /**
+   * Words marked to be recorded again. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterPickups?: [PresenterPickupV2, ...PresenterPickupV2[]];
+  /**
+   * What was decided about individual cuts. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterCuts?: [PresenterCutV2, ...PresenterCutV2[]];
+  /**
+   * Takes shortlisted for this row. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterShortlist?: [PresenterShortlistedTakeV2, ...PresenterShortlistedTakeV2[]];
+  /**
+   * Deleted sentences that had take choices, kept so the choices are not lost. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterRemoved?: [PresenterRemovedSentenceV2, ...PresenterRemovedSentenceV2[]];
 };
 export type NarratedVisualPayloadV2 = {
   [k: string]: unknown;
@@ -573,6 +603,7 @@ export type TimelineEventV2 = {
           | "motion_route_unproven"
           | "unsupported_picture_kind";
       };
+  ordinaryPdfComposite?: OrdinaryPdfCompositeV1;
   youtubePageComposite?: YouTubePageCompositeV1;
   music?: MusicEventV2;
   pictureTreatment?:
@@ -1096,6 +1127,7 @@ export interface YouTubePresentationV2 {
   capture: YouTubePresentationCapturePinV2;
   template: YouTubePresentationTemplatePinV2;
   player?: YouTubePresentationPlayerV2;
+  topComment?: YouTubePresentationCommentRectV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1133,12 +1165,27 @@ export interface YouTubePresentationPlayerRectV2 {
   width: number;
   height: number;
 }
+/**
+ * The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.
+ */
+export interface YouTubePresentationCommentRectV2 {
+  revisionId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  textRight?: number;
+}
 export interface YouTubePresentationFrameV2 {
   id: string;
   first: YouTubePresentationWordV2;
   last: YouTubePresentationWordV2;
   crop: YouTubePresentationCropV2;
   outgoing: "ease" | "linear" | "cut";
+  /**
+   * The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.
+   */
+  preset?: "whole_player" | "video" | "details" | "top_comment";
 }
 export interface YouTubePresentationWordV2 {
   ref: YouTubePresentationWordRefV2;
@@ -1154,6 +1201,9 @@ export interface YouTubePresentationWordRefV2 {
   trackVersion: number;
   tokenId: string;
 }
+/**
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
+ */
 export interface YouTubePresentationCropV2 {
   x: number;
   y: number;
@@ -1636,6 +1686,109 @@ export interface UnattachedVisualV2 {
   payload: NarratedVisualPayloadV2;
   version: number;
 }
+export interface PresenterReadingChoiceV2 {
+  id: string;
+  /**
+   * A reading in the project's presenter recordings catalogue.
+   */
+  readingId: string;
+  words: PresenterReadingWordsV2;
+  chosenBy: "editor" | "suggestion";
+  /**
+   * The editor listened to uncertain timing and accepted it.
+   */
+  timingAccepted?: true;
+}
+/**
+ * A run of script words and the words of the reading they use. One value, so a live merge never mixes two people's edges. A word ID missing from the script means the words changed since; it is never invalid.
+ */
+export interface PresenterReadingWordsV2 {
+  startTokenId: string;
+  endTokenId: string;
+  /**
+   * First position used in the reading's words.
+   */
+  from: number;
+  /**
+   * Last position used, included.
+   */
+  to: number;
+  /**
+   * One mark for each position from from to to.
+   */
+  wordMarks: string;
+}
+export interface PresenterPickupV2 {
+  id: string;
+  words: {
+    startTokenId: string;
+    endTokenId: string;
+    /**
+     * Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.
+     */
+    wordMarks: string;
+  };
+  note: string;
+}
+export interface PresenterCutV2 {
+  id: string;
+  /**
+   * The word the cut leads into and the reading on each side; null is no reading. When the script no longer has this cut, the record waits and does not apply.
+   */
+  at: {
+    tokenId: string;
+    fromReadingId: string | null;
+    toReadingId: string | null;
+  };
+  flag?: {
+    note: string;
+    /**
+     * Flagging this cut also cleared an uncertain timing warning, which returns with the flag's removal.
+     */
+    clearedTiming: boolean;
+  };
+  /**
+   * The editor chose to keep this jump cut.
+   */
+  keptJumpCut?: true;
+  /**
+   * The visual added to cover this jump cut.
+   */
+  coverPayloadId?: string;
+}
+export interface PresenterShortlistedTakeV2 {
+  /**
+   * The take's ID in the presenter recordings catalogue.
+   */
+  id: string;
+}
+export interface PresenterRemovedSentenceV2 {
+  id: string;
+  /**
+   * The sentence as it stood. Null when it had already lost words before the last of it was deleted, such as by backspacing; the readings then say what it was.
+   */
+  text: string | null;
+  /**
+   * Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.
+   */
+  wordMarks: string;
+  /**
+   * The nearest surviving words of this row on each side when the sentence was deleted.
+   */
+  place: {
+    afterTokenId: string | null;
+    beforeTokenId: string | null;
+  };
+  readings: PresenterReadingChoiceV2[];
+  /**
+   * @minItems 1
+   */
+  pickups?: [PresenterPickupV2, ...PresenterPickupV2[]];
+  /**
+   * @minItems 1
+   */
+  cuts?: [PresenterCutV2, ...PresenterCutV2[]];
+}
 export interface DirectionBlock {
   type: "direction";
   id: string;
@@ -2048,6 +2201,10 @@ export interface CompilerDependenciesV2 {
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
   /**
+   * Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.
+   */
+  ordinaryPdfDeliveries?: OrdinaryPdfDeliveryV1[];
+  /**
    * Verified page pictures for enabled YouTube presentations. Absent when none is enabled.
    */
   youtubePages?: YouTubePageInputV1[];
@@ -2357,6 +2514,91 @@ export interface PreparedBlurredCopyStillBackgroundV1 {
   width: number;
   height: number;
 }
+export interface OrdinaryPdfDeliveryV1 {
+  payloadId: string;
+  pin: OrdinaryPdfPinV1;
+  clock: {
+    in: RationalTime;
+    out: RationalTime;
+    fps: RationalRate;
+  };
+  output: PixelSizeV1;
+  boundaryFill: "black" | "transparent";
+  segments: (
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "still";
+        picture: OrdinaryPdfArtifactV1;
+        cameraBaked: true;
+        frames: OrdinaryPdfCameraFrameV1[];
+        mattes: OrdinaryPdfMatteV1[];
+      }
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "sequence";
+        cameraBaked: true;
+        manifestDigest: string;
+        frames: OrdinaryPdfSequenceFrameV1[];
+        mattes: OrdinaryPdfMatteV1[];
+      }
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "fill";
+        frames: OrdinaryPdfCameraFrameV1[];
+      }
+  )[];
+}
+export interface OrdinaryPdfPinV1 {
+  projectId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  rasterArtifactId: string;
+  pdfArtifactId: string;
+  pdfDigest: string;
+  manifestDigest: string;
+  pageIndex: number;
+}
+export interface PixelSizeV1 {
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfArtifactV1 {
+  digest: string;
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfCameraFrameV1 {
+  frame: number;
+  geometry: OrdinaryPdfGeometryV1;
+}
+export interface OrdinaryPdfGeometryV1 {
+  source: OrdinaryPdfRectV1;
+  compositor: OrdinaryPdfRectV1;
+  footprint: OrdinaryPdfRectV1;
+}
+export interface OrdinaryPdfRectV1 {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfMatteV1 {
+  firstFrame: number;
+  endFrame: number;
+  pictureDigest: string;
+  receiptDigest: string;
+  artifact: OrdinaryPdfArtifactV1;
+}
+export interface OrdinaryPdfSequenceFrameV1 {
+  frame: number;
+  geometry: OrdinaryPdfGeometryV1;
+  picture: OrdinaryPdfArtifactV1;
+}
 /**
  * raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.
  */
@@ -2367,12 +2609,8 @@ export interface YouTubePageInputV1 {
   clip: PixelSizeV1;
   framing?: YouTubePresentationCropV21;
 }
-export interface PixelSizeV1 {
-  width: number;
-  height: number;
-}
 /**
- * The one framing held for this use. Absent when the placement moves the camera or lights a highlight.
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
  */
 export interface YouTubePresentationCropV21 {
   x: number;
@@ -2686,6 +2924,16 @@ export interface EventProvenanceV2 {
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
 }
 /**
+ * Original camera stays available to overlays; background samples are rebased into delivered PNG space.
+ */
+export interface OrdinaryPdfCompositeV1 {
+  delivery: OrdinaryPdfDeliveryV1;
+  backgroundFrames: {
+    frame: number;
+    geometry: OrdinaryPdfGeometryV1 | null;
+  }[];
+}
+/**
  * Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event.
  */
 export interface YouTubePageCompositeV1 {
@@ -2713,6 +2961,10 @@ export interface YouTubePageCompositeV1 {
     height: number;
   };
   fill: "#000000";
+  /**
+   * Present when the framing reaches past the page: what shows there.
+   */
+  beyondPage?: "#FFFFFF";
   framing: YouTubePresentationCropV2;
 }
 /**

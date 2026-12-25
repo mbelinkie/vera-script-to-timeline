@@ -1,6 +1,6 @@
 // #2034: a script with no rows has no divider to hold + Add row. It is drawn as
 // S03 r36 draws an empty section: a dashed box with + Add row always in view.
-import { rowGaps, rowSections } from "../rows-editor.js";
+import { rowGaps, rowSections } from "../row-model.js";
 import { blankRow } from "./z50-script-writer.js";
 
 const addFocus = { selector: "[data-z20-first-row] button" };

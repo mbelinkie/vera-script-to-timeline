@@ -22,3 +22,9 @@ export { pillowDirectImageInspector, type DirectImageInspector } from "./direct-
 export { ProjectDirectImageStore } from "./direct-image-store.js";
 
 export * from "./authoring-capture.js";
+export * from "./pdf-crop-worker.js";
+export * from "./pdf-crop-sandbox.js";
+export * from "./pdf-spotlight-sequence.js";
+
+export * from "./ordinary-pdf-spotlight.js";
+export * from "./ordinary-pdf-build.js";

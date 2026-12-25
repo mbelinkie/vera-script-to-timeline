@@ -26,6 +26,15 @@ When optional print fails or the page cannot be represented faithfully, publish 
 
 Use PDF.js's existing Research page/text-layer and selection model. Timeline's capture viewer gains a selectable PDF text layer paired with the registered page; use selectable glyphs for the user's quote or highlight. Image-only content retains OCR/manual selection. Keep exact text, separate line rectangles, direction-aware selection and existing manual override; no inferred word timing or mutation of existing verified anchors. Unusable Unicode or weak mapping keeps the existing manual/OCR path. Disable document actions, attachments, remote resources and active links in the embedded viewer. Use an isolated worker and authorized private responses; never serve a PDF through a public object URL.
 
+### Amendment, December 24, 2026: the page engine is replaceable
+
+Producer decision: ordinary public web pages are captured with Apple's page engine on the Mac, built as a replaceable part so that VERA can also run on a PC. The existing Chrome capture stays as the backup.
+
+- **One contract.** Research owns it (`packages/contracts/src/page-capture.ts`, Research #867). An engine's name, types and paths stay inside its own folder, and every engine passes the same shared test. A saved capture never needs the engine that made it.
+- **This replaces** any reading of this plan in which the Chromium worker is the only engine for ordinary public pages. YouTube capture (#1809) keeps the existing worker.
+- **Unchanged:** one page per PDF, immutable revisions, exact PNG and PDF registration, the capture limits above and below, no `debugger` permission, and no authenticated page sent to a public capture service.
+- **Page height:** the top 8,000 points, extended to 14,400 to include the quote. A deeper quote gets its own separate piece. A page may be up to two points longer than that so its pixels map exactly.
+
 ## 3. Plan from actual camera motion
 
 Run one pure planner on evaluated source rectangles and compositor footprints plus rational output frame grid and sampling mode. Reuse the active compiler and presentation evaluators. Derive source time from the plan's trim and source clock; enumerate `[In, Out)` by integer frame index. In a continuous native segment include its analytic extrema, clip boundaries and filter footprint, and treat cuts as separate intervals. For current YouTube interpolation, x, y and width mix with one monotone (linear or smoothstep) parameter. Its axis-aligned crop edges and scale have endpoint extrema per uninterrupted segment after trimming. This proof is specific to that evaluator. For additional transforms require a conservative bound over each rendered sample, including projected overscan, mattes, transition overlaps and pixel aspect. Reject an unsupported transform rather than clamp silently. An adapter may supply output-sized frame geometry where a safe native envelope cannot be proven.

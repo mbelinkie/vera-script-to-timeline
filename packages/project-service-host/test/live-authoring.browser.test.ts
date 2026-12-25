@@ -5,13 +5,14 @@ import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX } from "@vera/pro
 import { chromium, type Browser, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { actAndHold, interceptable } from "./next-live-studio.js";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { placePreparedRowAudioV2 } from "../src/authoring.js";
 import { captureResearchStashItemV2 } from "@vera/contracts/authoring-v2";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 
-async function editorPage(browser: Browser, h: Fixture, who: string): Promise<Page> {
+async function editorPage(browser: Browser, h: Fixture, who: string, beforeLoad?: (page: Page) => Promise<void>): Promise<Page> {
   const context = await browser.newContext();
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
     url: h.origin, httpOnly: true, sameSite: "Strict" }]);
@@ -25,7 +26,8 @@ async function editorPage(browser: Browser, h: Fixture, who: string): Promise<Pa
     };
   });
   const page = await context.newPage();
-  await page.goto(h.origin + `/?project=${h.projectId}`);
+  await beforeLoad?.(page);
+  await page.goto(h.origin + `/classic?project=${h.projectId}`);
   await expect.poll(() => page.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
   await page.locator("[data-narration-editor]").first().waitFor();
   return page;
@@ -270,7 +272,7 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
     ownerBrowser = await chromium.launch();
     editorBrowser = await chromium.launch();
     const owner = await editorPage(ownerBrowser, h, "owner");
-    const editor = await editorPage(editorBrowser, h, "editor");
+    const editor = await editorPage(editorBrowser, h, "editor", interceptable);
     const rows = (page: Page) => page.locator("[data-narration-editor]");
     const saved = (page: Page) => expect.poll(() => page.locator("#open-prompter").isEnabled(),
       { timeout: 15_000 }).toBe(true);
@@ -357,21 +359,11 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
     await verify(earlier, false);
 
     // Move the affected row as a peer while the editor's Undo is already in flight.
-    let received!: () => void;
-    let release!: () => void;
-    const prepared = new Promise<void>((resolve) => { received = resolve; });
-    const held = new Promise<void>((resolve) => { release = resolve; });
     const path = `/authoring/projects/${h.projectId}/document/extras-operations`;
-    await editor.route(`**${path}`, async (route) => {
-      received();
-      await held;
-      await route.continue();
-    }, { times: 1 });
     const staleResponse = editor.waitForResponse((response) =>
       response.url().endsWith(path) && response.request().method() === "POST");
+    const undoing = await actAndHold(editor, "extras-operations", "the Undo", () => undo("Undo Stash row"));
     try {
-      await undo("Undo Stash row");
-      await prepared;
       const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
       const destination = { sectionId: null, afterRowId: head.document.activeDraft.blocks[0]?.id, beforeRowId: null };
       expect(await owner.evaluate<boolean>(`import('/app.js').then(app => app.queueExtrasOperation(
@@ -379,7 +371,7 @@ it("#827 orders narration and Stash history and preserves peer edits and moves",
         'Place Stash row'))`)).toBe(true);
       await saved(owner);
     } finally {
-      release();
+      await undoing.continue();
     }
     const refusal = await staleResponse;
     expect(refusal.status(), await refusal.text()).toBe(409);
@@ -710,7 +702,7 @@ it("merges offline and disjoint editor changes and refuses a stale structural co
     });
     browser = await chromium.launch();
     const owner = await editorPage(browser, h, "owner");
-    const editor = await editorPage(browser, h, "editor");
+    const editor = await editorPage(browser, h, "editor", interceptable);
     const first = (page: Page) => page.locator("[data-narration-editor]").first();
     const original = await first(owner).innerText();
     const puts: string[] = [];
@@ -755,26 +747,15 @@ it("merges offline and disjoint editor changes and refuses a stale structural co
       .getAttribute("aria-pressed")).toBe("true");
     expect(await rows(owner).last().innerText()).toContain("Second row by editor.");
 
-    let release!: () => void;
-    let arrived!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const staged = new Promise<void>((resolve) => { arrived = resolve; });
-    await editor.route("**/authoring/command", async (route) => {
-      arrived();
-      await held;
-      await route.continue();
-    });
+    const adding = await actAndHold(editor, "command", "the added row", () => addRow(editor).click());
     try {
-      await addRow(editor).click();
-      await staged;
       await first(owner).fill((await first(owner).innerText()) + " Accepted while command waited.");
       await first(owner).blur();
       await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
-    } finally { release(); }
+    } finally { await adding.continue(); }
     await expect.poll(() => editor.locator("#save-status").innerText()).toContain("script changed");
     expect(await rows(editor).count()).toBe(2);
     expect(await first(editor).innerText()).toContain("Accepted while command waited.");
-    await editor.unroute("**/authoring/command");
     const movedId = await rows(owner).last().locator("xpath=ancestor::*[@data-row-id][1]").getAttribute("data-row-id");
     const moved = owner.locator(`#script-rows [data-row-id="${movedId}"]`);
     await expect.poll(() => owner.locator("#save-status").innerText(), { timeout: 15_000 }).toBe("Saved");
@@ -994,7 +975,8 @@ it("#785 previews the typed words promptly after typing stops, on the scheduled 
     // included, so that poll is cut off here and no other one may be sent.
     const buildPoll = "/builds/latest-display";
     await editor.route("**" + buildPoll, (route) => route.abort());
-    const neverSave = ["/access", "/comments", buildPoll];
+    // The spelling dictionary skips the host's flush-before-read, like comments (serve.ts).
+    const neverSave = ["/access", "/comments", "/dictionary", buildPoll];
     const forcedSaves: string[] = [];
     editor.on("request", (sent) => {
       const { pathname } = new URL(sent.url());

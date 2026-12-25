@@ -236,3 +236,15 @@
   border: 1px dotted var(--ytl-muted);
 }
 .youtube-timeline__connector[aria-pressed="true"] { outline: 2px solid var(--ytl-gold); outline-offset: -2px; }
+
+/* The four framings (#2004), here and in the inspector. */
+.youtube-timeline__menu-title { font-weight: 600; padding: 2px 4px; }
+.yt-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.youtube-timeline__menu .yt-presets { width: 408px; }
+.youtube-timeline__menu .yt-presets + .youtube-timeline__menu-reason { max-width: 408px; }
+button.yt-preset { display: block; min-width: 0; padding: 2px 2px 4px; border: 1px solid #555a63; border-radius: 5px; background: #30343c; color: #ececf0; font: 500 11px/1.3 Inter, system-ui, sans-serif; text-align: center !important; cursor: pointer; overflow: hidden; }
+button.yt-preset:hover:enabled, button.yt-preset[aria-pressed="true"] { border-color: #f0c56c; color: #f0c56c; }
+button.yt-preset:focus-visible { outline: 2px solid #f0c56c; outline-offset: 1px; }
+button.yt-preset:disabled, button.yt-preset[aria-disabled="true"] { opacity: .45; cursor: default; }
+.yt-preset__shot { position: relative; display: block; aspect-ratio: 16 / 9; margin-bottom: 3px; overflow: hidden; border-radius: 3px; background: #fff; }
+.yt-preset__shot img { position: absolute; display: block; height: auto; max-width: none; }

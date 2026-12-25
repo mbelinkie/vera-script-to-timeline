@@ -104,12 +104,12 @@ export function commentPanelView(view, head, includeItems = true) {
     if (!includeItems) { threads.push({ key }); continue; }
     const {attachment: {anchor, quotedText}, messages} = thread;
     const status = key === "active" ? "" : why;
-    const last = messages.at(-1);
+    const written = messages.filter(message => !message.deleted), last = written.at(-1) ?? messages.at(-1);
     const full = anchor.kind === "text" && quotedText ? quote(quotedText) : last.body;
     const type = typeOf(thread);
     // r2: a citation takes no replies, so its line says when it was posted instead of a count.
     const count = type === "citation" && commentTime(messages[0].postedAt) ||
-      messages.length + (messages.length === 1 ? " comment" : " comments");
+      written.length + (written.length === 1 ? " comment" : " comments");
     threads.push({id: thread.id, key, target, status,
       snippet: full.length > 110 ? cut(full, 108) + "…" : full, meta: count, ...(type !== "ordinary" && {type}),
       aria: (type === "ordinary" ? "" : typeName(type) + ". ") + target + ". " + (status ? status + ". " : "") + count + ".",

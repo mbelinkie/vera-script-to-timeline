@@ -12,7 +12,7 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
     if (who) await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
       url: h.origin, httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage(); page.on("pageerror", (e) => errors.push(e.message));
-    await page.goto(h.origin + `/?project=${h.projectId}`);
+    await page.goto(h.origin + `/classic?project=${h.projectId}`);
     return page;
   };
   const visible = async (page: Page, selector: string) => {

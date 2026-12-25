@@ -2,7 +2,7 @@ import { mountSectionControls } from "./z20-section-controls.js";
 import { mountFirstRow } from "./z20-first-row.js";
 import { mountGapControls } from "./z20-gap-controls.js";
 import { mountZ20 } from "./z20-row-frame.js";
-import { canEditAuthoring } from "./authoring-role.js";
+import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 
 export default {
   id: "z20-rows",
@@ -18,7 +18,7 @@ export default {
     "z20-section-controls.css",
   ],
   mount(ctx) {
-    const role = ctx.savedProject.headerContext?.role;
+    const role = scriptPageRole(ctx.savedProject);
     const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role, ctx.compact);
     const disposeGaps = canEditAuthoring(role)
       ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits) : () => {};

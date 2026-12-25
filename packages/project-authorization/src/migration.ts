@@ -17,9 +17,15 @@ const RESEARCHER_ROLE_SQL = readFileSync(
 );
 export const RESEARCHER_ROLE_MIGRATION_DIGEST = createHash("sha256").update(RESEARCHER_ROLE_SQL).digest("hex");
 
+// 003 and 004 are shared-only (below).
+export const SCRIPT_LOCK_MIGRATION = "vera_script_lock_005";
+const SCRIPT_LOCK_SQL = readFileSync(new URL("../migrations/005_script_lock.sql", import.meta.url), "utf8");
+export const SCRIPT_LOCK_MIGRATION_DIGEST = createHash("sha256").update(SCRIPT_LOCK_SQL).digest("hex");
+
 const migrations = [
   { name: MIGRATION_NAME, version: 1, digest: MIGRATION_DIGEST, sql: SQL },
   { name: RESEARCHER_ROLE_MIGRATION, version: 2, digest: RESEARCHER_ROLE_MIGRATION_DIGEST, sql: RESEARCHER_ROLE_SQL },
+  { name: SCRIPT_LOCK_MIGRATION, version: 5, digest: SCRIPT_LOCK_MIGRATION_DIGEST, sql: SCRIPT_LOCK_SQL },
 ] as const;
 
 export async function applyProjectAuthorizationMigration(

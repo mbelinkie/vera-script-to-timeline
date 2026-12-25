@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
 } from "@vera/contracts/authoring-v2-local-relink";
@@ -55,6 +55,7 @@ import {
 import { reconcileCommentsForDocumentRevision } from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
+import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
@@ -116,29 +117,25 @@ interface IdeasReceiptRow {
   revision_expected: string | null;
   revision_number: string | null;
 }
-interface PromotionDocumentRow {
+interface PromotionDocumentRow extends StoredVersion {
   revision: string;
   expected_revision: string | null;
   document_id: string;
   actor_id: string;
   client_mutation_id: string;
   request_digest: string;
-  content_digest: string;
-  document_json: string;
 }
 interface TitleMutationRow {
   request_digest: string;
   project_version: string;
   title: string;
 }
-interface RevisionRow {
+interface StoredRevisionRow extends StoredVersion {
   document_id: string;
   revision: string;
   expected_revision: string | null;
   actor_id: string;
   client_mutation_id: string;
-  content_digest: Digest;
-  document_json: string;
   created_at: Date | string;
   restore_checkpoint_id: string | null;
   restore_source_revision: string | null;
@@ -146,6 +143,7 @@ interface RevisionRow {
   restored_by: string | null;
   restore_mutation_id: string | null;
 }
+type RevisionRow = OpenedVersion<StoredRevisionRow>;
 
 interface CheckpointRow {
   project_id: string;
@@ -160,7 +158,8 @@ interface CheckpointRow {
   request_digest: string;
   created_at: Date | string;
   revision_document_id: string;
-  revision_document_json: string;
+  /** Null when the source version is stored as a difference. */
+  revision_document_json: string | null;
   revision_digest: string;
   approved_by: string | null;
   approval_mutation_id: string | null;
@@ -183,7 +182,7 @@ const CHECKPOINT_FROM =
 // Restoration attribution lives in the separate append-only provenance table.
 const REVISION_COLUMNS =
   "r.document_id,r.revision::text,r.expected_revision::text,r.actor_id," +
-  "r.client_mutation_id,r.content_digest,r.document_json,r.created_at," +
+  "r.client_mutation_id," + STORED_VERSION_COLUMNS + ",r.created_at," +
   "x.checkpoint_id AS restore_checkpoint_id,x.source_revision::text AS restore_source_revision," +
   "x.source_digest AS restore_source_digest,x.restored_by," +
   "x.client_mutation_id AS restore_mutation_id";
@@ -464,6 +463,8 @@ export interface MutationReceipt {
   revision: number;
   digest: string;
   duplicateDelivery: boolean;
+  /** The save succeeded, but the person should know this about it. Absent when there is nothing to say. */
+  warnings?: { code: string; message: string; rowId?: string }[];
 }
 
 export interface ResearchKeepReceipt {
@@ -472,6 +473,13 @@ export interface ResearchKeepReceipt {
   revision: number;
   digest: string;
   unchanged: true;
+}
+
+/** What a copy left out, for its receipt; nothing at all when it left nothing out. */
+function savedWarnings(diagnostics: readonly AuthoringDiagnosticV2[] = []): Pick<MutationReceipt, "warnings"> {
+  const warnings = diagnostics.filter((item) => item.severity === "warning")
+    .map(({ code, message, blockId }) => ({ code, message, ...(blockId ? { rowId: blockId } : {}) }));
+  return warnings.length ? { warnings } : {};
 }
 
 const unavailable = (): ProjectDocumentError =>
@@ -688,13 +696,14 @@ function asIso(value: Date | string): string {
   return date.toISOString();
 }
 
-/** Verify the immutable checkpoint against its immutable source, not just its own hash. */
+/** Verify the immutable checkpoint against its immutable source, not just its own hash. A source stored as a
+ * difference is compared by digest, so damage to its full copy cannot take the checkpoint with it. */
 function verifiedCheckpoint(projectId: string, row: CheckpointRow): CheckpointView {
   const sourceRevision = int(row.source_revision);
   if (row.project_id !== projectId ||
       row.document_id !== row.revision_document_id ||
       row.source_digest !== row.revision_digest ||
-      row.document_json !== row.revision_document_json ||
+      (row.revision_document_json !== null && row.document_json !== row.revision_document_json) ||
       sha256(row.document_json) !== row.source_digest ||
       row.request_digest !== fingerprint({ kind: "create_checkpoint", projectId,
         checkpointId: row.checkpoint_id, name: row.name, sourceRevision })) throw unavailable();
@@ -874,7 +883,7 @@ export class ProjectDocumentService {
   }
 
   private async authorizedDictionaryWrite<T>(projectId: string, principal: PrincipalRef,
-    action: "edit_document" | "manage_settings", operation: (db: SqlClient) => Promise<T>): Promise<T> {
+    action: "work_beside_script" | "manage_settings", operation: (db: SqlClient) => Promise<T>): Promise<T> {
     return await retryTransaction(async () => await this.auth.withAuthorizedMutation(projectId, principal, action, operation),
       DICTIONARY_WRITE_ATTEMPTS, DICTIONARY_RETRY_PAUSE_MS);
   }
@@ -907,19 +916,23 @@ export class ProjectDocumentService {
     }
     return await this.transaction(async db => {
       let before: number | null = null;
+      const versions = new SavedVersions(db, projectId);
       for (;;) {
         // Text matches are candidate filters; verify the stored digest,
         // typed document identity, exact stamp and actual active visual owner.
-        const result: { rows: readonly RevisionRow[] } = await db.query<RevisionRow>(
+        const result: { rows: readonly StoredRevisionRow[] } = await db.query<StoredRevisionRow>(
           "SELECT " + REVISION_COLUMNS + REVISION_FROM +
-            " WHERE r.project_id=$1 AND r.document_id=$2 AND strpos(r.document_json,$3)>0" +
-            " AND strpos(r.document_json,$4)>0 AND ($5::bigint IS NULL OR r.revision<$5)" +
+            " WHERE r.project_id=$1 AND r.document_id=$2 AND (r.document_json IS NULL OR" +
+            " (strpos(r.document_json,$3)>0 AND strpos(r.document_json,$4)>0)) AND ($5::bigint IS NULL OR r.revision<$5)" +
             " ORDER BY r.revision DESC LIMIT 16",
           [projectId, reference.resourceId, reference.resourceVersionDigest, reference.occurrenceId, before],
         );
         for (const row of result.rows) {
-          const saved = verifiedRevision(projectId, row);
-          before = saved.revision;
+          before = int(row.revision);
+          const opened = await versions.open(row);
+          if (row.document_json === null && !(opened.document_json.includes(reference.resourceVersionDigest) &&
+              opened.document_json.includes(reference.occurrenceId))) continue;
+          const saved = verifiedRevision(projectId, opened);
           if (saved.document.id !== reference.resourceId ||
               saved.document.liveContentHash !== reference.resourceVersionDigest) continue;
           try {
@@ -936,12 +949,12 @@ export class ProjectDocumentService {
 
   /** Only call inside a transaction that has already passed view_history authorization. */
   private async selectRevision(db: SqlClient, projectId: string, revision: number): Promise<DocumentRevisionView> {
-    const result = await db.query<RevisionRow>(
+    const result = await db.query<StoredRevisionRow>(
       "SELECT " + REVISION_COLUMNS + REVISION_FROM + " WHERE r.project_id=$1 AND r.revision=$2",
       [projectId, revision],
     );
     if (!result.rows[0]) throw missing();
-    return verifiedRevision(projectId, result.rows[0]);
+    return verifiedRevision(projectId, await new SavedVersions(db, projectId).open(result.rows[0]));
   }
 
   private async selectCheckpoint(db: SqlClient, projectId: string, checkpointId: string): Promise<CheckpointView> {
@@ -1023,24 +1036,33 @@ export class ProjectDocumentService {
     return verifiedIdeas(projectId, current.document_id, head.rows[0]);
   }
 
+  /** PostgreSQL cannot search a version stored as a difference, so it returns every one
+   * and the same search runs here. Undefined when the text is not in it. */
+  private async openedMatch(versions: SavedVersions, row: StoredRevisionRow, text: string): Promise<RevisionRow | undefined> {
+    const opened = await versions.open(row);
+    return row.document_json === null && !opened.document_json.toLowerCase().includes(text) ? undefined : opened;
+  }
+
   /** Find the most recent actual owner before the locked head. Text search is
    * only a candidate filter; the typed, digest-verified revision decides identity.
    * Page candidates so an absent or forged identity cannot load all history at once. */
   private async lastSavedYouTubeOwner(db: SqlClient, projectId: string, documentId: string,
     beforeRevision: number, payloadId: string): Promise<string | undefined> {
     let before = beforeRevision;
+    const versions = new SavedVersions(db, projectId);
     for (;;) {
-      const result = await db.query<RevisionRow>(
+      const result = await db.query<StoredRevisionRow>(
         "SELECT " + REVISION_COLUMNS + REVISION_FROM +
           " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
-          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+          " AND (r.document_json IS NULL OR strpos(lower(r.document_json), $4) > 0) ORDER BY r.revision DESC LIMIT 16",
         [projectId, documentId, before, payloadId],
       );
       for (const row of result.rows) {
-        const saved = verifiedRevision(projectId, row);
-        const owner = youtubePresentationOwnerFingerprint(saved.document, payloadId);
+        before = int(row.revision);
+        const opened = await this.openedMatch(versions, row, payloadId);
+        if (!opened) continue;
+        const owner = youtubePresentationOwnerFingerprint(verifiedRevision(projectId, opened).document, payloadId);
         if (owner !== undefined) return owner;
-        before = saved.revision;
       }
       if (result.rows.length < 16) return undefined;
     }
@@ -1051,18 +1073,20 @@ export class ProjectDocumentService {
   private async lastSavedPageState(db: SqlClient, projectId: string, documentId: string,
     beforeRevision: number, payloadId: string): Promise<unknown> {
     let before = beforeRevision;
+    const versions = new SavedVersions(db, projectId);
     for (;;) {
-      const result = await db.query<RevisionRow>(
+      const result = await db.query<StoredRevisionRow>(
         "SELECT " + REVISION_COLUMNS + REVISION_FROM +
           " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
-          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+          " AND (r.document_json IS NULL OR strpos(lower(r.document_json), $4) > 0) ORDER BY r.revision DESC LIMIT 16",
         [projectId, documentId, before, payloadId.toLowerCase()],
       );
       for (const row of result.rows) {
-        const saved = verifiedRevision(projectId, row);
-        const state = pageRestorationState(saved.document, payloadId);
+        before = int(row.revision);
+        const opened = await this.openedMatch(versions, row, payloadId.toLowerCase());
+        if (!opened) continue;
+        const state = pageRestorationState(verifiedRevision(projectId, opened).document, payloadId);
         if (state !== undefined) return state;
-        before = saved.revision;
       }
       if (result.rows.length < 16) return undefined;
     }
@@ -1075,15 +1099,19 @@ export class ProjectDocumentService {
     revision: number, payloadId: string, proposed: unknown): Promise<boolean> {
     if (isDeepStrictEqual(pageCueRestorationState(saved, payloadId), proposed)) return true;
     let cursor = saved, before = revision;
+    const versions = new SavedVersions(db, projectId);
     for (let page = 0; page < 16; page++) {
-      const result = await db.query<RevisionRow>(
+      const result = await db.query<StoredRevisionRow>(
         "SELECT " + REVISION_COLUMNS + REVISION_FROM +
           " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
-          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+          " AND (r.document_json IS NULL OR strpos(lower(r.document_json), $4) > 0) ORDER BY r.revision DESC LIMIT 16",
         [projectId, saved.id, before, payloadId.toLowerCase()],
       );
       for (const row of result.rows) {
-        const prior = verifiedRevision(projectId, row);
+        const opened = await this.openedMatch(versions, row, payloadId.toLowerCase());
+        // A version without this page breaks the unbroken history this walk needs.
+        if (!opened) return false;
+        const prior = verifiedRevision(projectId, opened);
         if (prior.revision !== before - 1 || !pageCueHistoryStep(prior.document, cursor, payloadId)) return false;
         if (isDeepStrictEqual(pageCueRestorationState(prior.document, payloadId), proposed)) return true;
         cursor = prior.document;
@@ -1283,14 +1311,14 @@ export class ProjectDocumentService {
         return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: true };
       }
       // Re-read immutable source bytes in the authorized transaction; no payload comes from the caller.
-      const revision = await db.query<RevisionRow>(
+      const revision = await db.query<StoredRevisionRow>(
         "SELECT " + REVISION_COLUMNS + REVISION_FROM +
           " WHERE r.project_id=$1 AND r.revision=$2",
         [projectId, sourceRevision],
       );
       if (!revision.rows[0]) throw missing();
-      verifiedRevision(projectId, revision.rows[0]);
-      const source = revision.rows[0];
+      const source = await new SavedVersions(db, projectId).open(revision.rows[0]);
+      verifiedRevision(projectId, source);
       await db.query(
         "INSERT INTO stt_document_checkpoints(project_id,checkpoint_id,name,source_revision," +
           "document_id,document_json,source_digest,created_by,client_mutation_id,request_digest)" +
@@ -1463,7 +1491,7 @@ export class ProjectDocumentService {
     const limit = requireHistoryLimit(options.limit ?? 50);
     const before = options.beforeRevision === undefined ? null : requireRevision(options.beforeRevision);
     return await this.authorized(projectId, principal, "view_history", async (db) => {
-      const result = await db.query<RevisionRow>(
+      const result = await db.query<StoredRevisionRow>(
         "SELECT " + REVISION_COLUMNS + REVISION_FROM +
           " WHERE r.project_id=$1 AND ($2::bigint IS NULL OR r.revision < $2)" +
           " ORDER BY r.revision DESC LIMIT $3",
@@ -1471,7 +1499,9 @@ export class ProjectDocumentService {
       );
       // The existing lookahead row is also the oldest displayed row's predecessor.
       // Verify both snapshots before deriving any presentation data.
-      const snapshots = result.rows.map(row => verifiedRevision(projectId, row));
+      const versions = new SavedVersions(db, projectId);
+      const snapshots: DocumentRevisionView[] = [];
+      for (const row of result.rows) snapshots.push(verifiedRevision(projectId, await versions.open(row)));
       const displayed = snapshots.slice(0, limit);
       const verifiedEntries = displayed.map((row, index) => {
         const previous = snapshots[index + 1];
@@ -1628,7 +1658,8 @@ export class ProjectDocumentService {
     const projectId = requireUuid(projectIdInput);
     if (!isProjectDictionaryWord(word)) throw new ProjectDocumentInputError("Invalid dictionary word.");
     const key = projectDictionaryWordKey(word);
-    return await this.authorizedDictionaryWrite(projectId, principal, "edit_document", async (db) => {
+    // The word list sits beside the script, so an Editor may add to it while the script is locked (#2046).
+    return await this.authorizedDictionaryWrite(projectId, principal, "work_beside_script", async (db) => {
       await this.selectProject(db, projectId);
       const prior = await db.query<{ word: string }>(
         "SELECT word FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2", [projectId, key]);
@@ -1951,13 +1982,14 @@ export class ProjectDocumentService {
         [projectId, actor, mutationId],
       );
       const priorDocument = await db.query<PromotionDocumentRow>(
-        "SELECT revision::text,expected_revision::text,document_id,actor_id,client_mutation_id," +
-          "request_digest,content_digest,document_json FROM stt_document_revisions" +
+        "SELECT r.revision::text,r.expected_revision::text,r.document_id,r.actor_id,r.client_mutation_id," +
+          "r.request_digest," + STORED_VERSION_COLUMNS + " FROM stt_document_revisions r" +
           " WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
         [projectId, actor, mutationId],
       );
       const receipt = prior.rows[0];
-      const savedDocument = priorDocument.rows[0];
+      const savedDocument = priorDocument.rows[0] &&
+        await new SavedVersions(db, projectId).open(priorDocument.rows[0]);
       if (receipt) {
         if (receipt.operation !== "promote_idea" || receipt.request_digest !== requestDigest) throw reused();
         if (!savedDocument || receipt.document_revision === null || receipt.document_digest === null ||
@@ -2425,12 +2457,15 @@ export class ProjectDocumentService {
     db: SqlClient, projectIdInput: string, documentRevision: number, ideasRevision: number,
   ): Promise<{ document: ScriptDocumentV2; ideas: IdeaOutlineV1 }> {
     const projectId = requireUuid(projectIdInput);
-    const saved = await db.query<{ document_id: string; document_json: string }>(
-      "SELECT document_id,document_json FROM stt_document_revisions WHERE project_id=$1 AND revision=$2",
+    const saved = await db.query<StoredVersion & { document_id: string }>(
+      "SELECT r.document_id," + STORED_VERSION_COLUMNS +
+        " FROM stt_document_revisions r WHERE r.project_id=$1 AND r.revision=$2",
       [projectId, requireRevision(documentRevision)],
     );
-    const row = saved.rows[0];
-    if (!row) throw unavailable();
+    if (!saved.rows[0]) throw unavailable();
+    const row = await new SavedVersions(db, projectId).open(saved.rows[0]);
+    // The merge removes whatever is missing from this text, so it must be the exact saved text.
+    if (sha256(row.document_json) !== row.content_digest) throw damagedVersion();
     let ideas = emptyIdeasV1(row.document_id);
     if (requireRevision(ideasRevision) > 0) {
       const older = await db.query<{ ideas_json: string }>(
@@ -2571,8 +2606,11 @@ export class ProjectDocumentService {
         if (prior.rows[0].request_digest !== requestDigest) throw reused();
         const revision = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
         if (revision.digest !== prior.rows[0].content_digest) throw unavailable();
+        // The first answer may have been lost, so a repeated copy says again what it left out.
+        const copied = !history && command.kind === "duplicate_stash_rows" ? applyExtrasStorageOperation(
+          (await this.selectRevision(db, projectId, revision.revision - 1)).document, command, randomUUID) : null;
         return { projectId, clientMutationId: mutationId, revision: revision.revision,
-          digest: revision.digest, duplicateDelivery: true };
+          digest: revision.digest, duplicateDelivery: true, ...savedWarnings(copied?.diagnostics) };
       }
       // Comments acquire this same head lock: the edit and comment rebase
       // either commit together or roll back together.
@@ -2596,6 +2634,7 @@ export class ProjectDocumentService {
         throw conflict({ currentRevision: int(current.revision), currentDigest: current.content_digest });
       }
       let next: ReturnType<typeof checkedDocument>;
+      let warnings: ReturnType<typeof savedWarnings> = {};
       if (history) {
         const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
         const original = await db.query<MutationRow>(
@@ -2632,12 +2671,13 @@ export class ProjectDocumentService {
             { operationCode });
         }
         next = checkedDocument(result.document, projectId, current.document_id);
+        warnings = savedWarnings(command.kind === "duplicate_stash_rows" ? result.diagnostics : []);
       }
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });
       }
-      return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, next);
+      return { ...await this.appendDocumentHead(db, projectId, current, previousDocument,
+        expected, actor, mutationId, requestDigest, next), ...warnings };
     }, sessionId);
   }
 

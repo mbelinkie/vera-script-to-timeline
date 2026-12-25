@@ -151,6 +151,39 @@ async function assertTabs(page, url, frame) {
   }
 }
 
+// #1982: opening another view never loads the page, and the script stays where the writer left it.
+async function assertInPlace(page, url, frame) {
+  await page.goto(url);
+  await page.locator(frame + '[data-state="ready"]').waitFor();
+  const navigations = [];
+  const onRequest = request => { if (request.isNavigationRequest()) navigations.push(request.url()); };
+  const scroller = page.locator("#next-page-scroller");
+  const top = () => scroller.evaluate(node => node.scrollTop);
+  await scroller.evaluate(node => { node.scrollTop = 3000; });
+  const at = await top();
+  assert.equal(at, 3000, "the seeded script is long enough to scroll");
+  page.on("request", onRequest);
+  try {
+    for (const key of [null, "Enter"]) {
+      const press = async (marker, arrived) => {
+        const button = page.locator(row2Selector + " [" + marker + "]");
+        await (key === null ? button.click() : button.press(key));
+        await page.locator(row2Selector + " " + arrived).waitFor();
+        await page.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+        assert.deepEqual(navigations, [], marker + " made no navigation request");
+      };
+      for (const marker of ["data-stash-btn", "data-cmt-view-btn", "data-foot-btn"]) {
+        await press(marker, "[" + marker + '][aria-pressed="true"]');
+        assert.equal(await top(), at, marker + " keeps the place in the script");
+      }
+      await press("data-otosort", "[data-oback]");
+      await press("data-oback", "[data-otosort]");
+      assert.equal(await top(), at, "Back to script returns to the same place");
+      assert.equal(page.url(), url);
+    }
+  } finally { page.off("request", onRequest); }
+}
+
 async function assertViewerReceipt(page, { projectId, saved }) {
   const receipt = await assertReceipt(page, projectId, saved);
   assert.equal(receipt.headerContext?.role, "viewer");
@@ -359,6 +392,7 @@ export default {
     }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await assertTabs(next, url, frame);
+    await assertInPlace(next, url, frame);
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await checkViewer({ browser, viewer, origin, projectId, saved, readSaved, inputs, server, staged, evidence });
   },

@@ -37,6 +37,7 @@ jobs:
       service_host: ${{ steps.areas.outputs.service_host }}
       design: ${{ steps.areas.outputs.design }}
       lift: ${{ steps.areas.outputs.lift }}
+      fidelity: ${{ steps.areas.outputs.fidelity }}
     steps:
       # The classifier always comes from the base branch, so a PR cannot
       # change the rule that decides how it is tested.
@@ -96,7 +97,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -f trusted/scripts/ci-areas.mjs ]; then
             cd candidate && node ../trusted/scripts/ci-areas.mjs
           else
-            printf 'python=true\nservice_host=true\ndesign=true\nlift=true\n' | tee -a "$GITHUB_OUTPUT"
+            printf 'python=true\nservice_host=true\ndesign=true\nlift=true\nfidelity=true\n' | tee -a "$GITHUB_OUTPUT"
           fi
 
   docs-only:
@@ -159,12 +160,21 @@ jobs:
 
   checks:
     # Every workspace's tests except the service host's, which run in the sharded
-    # jobs below. Workspaces are chosen by exclusion (scripts/ci-workspace-tests.mjs).
-    name: Other TypeScript tests
+    # jobs below. Page capture is about 12 of the 30 minutes, so it runs on its own.
+    # The rest are chosen by exclusion (scripts/ci-workspace-tests.mjs).
+    name: Other TypeScript tests (${{ matrix.share }})
     needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - share: page capture
+            run: npm run test -w @vera/public-page-capture
+          - share: everything else
+            run: npm run test:typescript:others -- --except @vera/public-page-capture
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,8 +184,8 @@ jobs:
           chromium: "true"
       - name: Install Poppler for synthetic PDF qualification tests
         run: sudo apt-get install --yes -q --no-install-recommends -o Acquire::Retries=3 poppler-utils
-      - name: Run every other workspace's tests
-        run: VITEST_MAX_WORKERS=1 npm run test:typescript:others
+      - name: Run this share of the other workspaces' tests
+        run: VITEST_MAX_WORKERS=1 ${{ matrix.run }}
       - name: Lockfiles unchanged
         run: git diff --exit-code -- package-lock.json uv.lock
 
@@ -250,9 +260,11 @@ jobs:
     # fails on a drifted design file, a design state that does not render the
     # same twice, missing Inter, or a locked region that no longer matches.
     # Six shards: each viewport split three ways by render group.
+    # Pull requests skip it when no changed path can reach the pictures
+    # (scripts/ci-areas.mjs); main always runs it.
     name: Design fidelity (${{ matrix.viewport }}, ${{ matrix.shard }}/3)
     needs: [classify, gate]
-    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
+    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' && needs.classify.outputs.fidelity != 'false' }}
     runs-on: ubuntu-24.04
     # The seeded tests run in the separate "Design seed" jobs below (GitHub Pro, 2026-12-15).
     timeout-minutes: 60
@@ -564,6 +576,7 @@ jobs:
           RUN_SERVICE_HOST: ${{ needs.classify.outputs.service_host }}
           RUN_DESIGN: ${{ needs.classify.outputs.design }}
           RUN_LIFT: ${{ needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}
+          RUN_FIDELITY: ${{ needs.classify.outputs.design == 'true' && needs.classify.outputs.fidelity != 'false' }}
           CLASSIFY: ${{ needs.classify.result }}
           GATE: ${{ needs.gate.result }}
           DOCS: ${{ needs.docs-only.result }}
@@ -578,7 +591,7 @@ jobs:
           LIFT: ${{ needs.df-lift-drift.result }}
           SEED: ${{ needs.seed.result }}
         run: |
-          echo "route=$ROUTE areas: python=$RUN_PYTHON service_host=$RUN_SERVICE_HOST design=$RUN_DESIGN"
+          echo "route=$ROUTE areas: python=$RUN_PYTHON service_host=$RUN_SERVICE_HOST design=$RUN_DESIGN lift=$RUN_LIFT fidelity=$RUN_FIDELITY"
           echo "classify=$CLASSIFY gate=$GATE docs=$DOCS checks=$CHECKS media_qualification=$MEDIA_QUALIFICATION service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT seed=$SEED"
           [ "$CLASSIFY" = success ] || exit 1
           # The gate always runs. If it fails, the jobs behind it are skipped,
@@ -608,7 +621,7 @@ jobs:
                   [ "$MEDIA_QUALIFICATION" = success ] &&
                   expect "$RUN_SERVICE_HOST" "$SERVICE_HOST" &&
                   expect "$RUN_PYTHON" "$PYTHON" &&
-                  expect "$RUN_DESIGN" "$FIDELITY" &&
+                  expect "$RUN_FIDELITY" "$FIDELITY" &&
                   report "$REVISIONS" &&
                   report "$C0" &&
                   expect "$RUN_LIFT" "$LIFT" &&
