@@ -26,6 +26,7 @@ import {
   renderPrompterText,
   type PrompterCamera,
   type PrompterItem,
+  type PrompterSpokenItem,
 } from "./prompter-text.js";
 import { isSentenceEnd, textStart } from "./sentence-end.js";
 import {
@@ -344,6 +345,10 @@ function unresolvedPassages(states: readonly PrompterCamera[]): ResolvedRange[] 
 
 function prompterItem(row: BlockPlan | DirectionPlan, includeAnnotations: boolean): PrompterItem {
   if ("direction" in row) return { kind: "direction", sections: row.labelSections, text: row.direction };
+  return prompterSpokenItem(row, includeAnnotations);
+}
+
+function prompterSpokenItem(row: BlockPlan, includeAnnotations: boolean): PrompterSpokenItem {
   const { text, words, directions } = includeAnnotations
     ? row.reading
     : { text: row.block.text, words: row.block.tokens, directions: [] };
@@ -358,6 +363,22 @@ function prompterItem(row: BlockPlan | DirectionPlan, includeAnnotations: boolea
     notes: row.annotations
       .filter(({ annotation }) => includeAnnotations && annotation.includeInPrompter)
       .map(({ annotation, start }) => ({ word: start, cue: annotationCue(annotation) })),
+  };
+}
+
+/** The same saved words, camera choices, directions and validated notes as the full prompter.
+ * Pickup scripts choose sentences from these rows, without creating a full-script sidecar. */
+export function pickupPrompterRowsV2(document: ScriptDocumentV2) {
+  const { diagnostics } = validateScriptDocumentV2(document);
+  const { rows, warnings } = planScript(document, camerasV2(document), diagnostics, {
+    includeSectionNavigation: false, includeBeatNumbers: false,
+  });
+  return {
+    rows: rows.map((row) => "direction" in row
+      ? { kind: "direction" as const, text: row.direction }
+      : { kind: "spoken" as const, rowId: row.block.id, tokenIds: row.block.tokens.map(({ id }) => id),
+        annotated: prompterSpokenItem(row, true), plain: prompterSpokenItem(row, false) }),
+    warnings,
   };
 }
 
