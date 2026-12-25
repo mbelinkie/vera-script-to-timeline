@@ -336,7 +336,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       side = key;
       if (!player) {
         player = el("div", { "data-z36-player": "", role: "group", "aria-label": "Range preview" },
-          el("div", {}, label, time), video, el("div", {}, toggle, el("span", { "aria-hidden": "true" }, bar)));
+          el("div", {}, label, el("span", { "data-z36-player-spacer": "", "aria-hidden": "true" }), time),
+          video, el("div", {}, toggle, el("span", { "aria-hidden": "true" }, bar)));
         body.append(player);
       }
       video.setAttribute("aria-label", "Preview video, " + names[key] + ", " + text[key]);

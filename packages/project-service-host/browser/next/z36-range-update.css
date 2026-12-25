@@ -273,8 +273,11 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  justify-content: space-between;
   gap: 4px 10px;
+}
+/* F19 r3 preview header has a flexible spacer between the live label and clock. */
+[data-z36-player-spacer] {
+  flex: 1 1 auto;
 }
 [data-z36-label] {
   font: 600 12.5px/1.4 Inter, sans-serif;

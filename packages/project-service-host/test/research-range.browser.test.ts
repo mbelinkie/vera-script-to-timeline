@@ -45,12 +45,22 @@ describe.each(sizes)("changed Research range at $width×$height", size => {
       await compare(page, f);
       const box = (await page.locator(dialog).boundingBox())!;
       expect(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height).toBe(true);
+      // F19 r3 is a centered light modal, not the S17 right-hand dark floating panel.
+      expect(await page.locator(dialog).evaluate(element => {
+        const style = getComputedStyle(element);
+        return [style.width, style.backgroundColor, style.borderRadius];
+      })).toEqual(["560px", "rgb(251, 251, 250)", "10px"]);
       expect(await page.locator('[data-z36-panel="saved"]').innerText()).toMatch(/Saved in this script[\s\S]*00:26–00:30/iu);
       expect(await page.locator('[data-z36-panel="changed"]').innerText()).toMatch(/Changed in Research[\s\S]*02:14–02:22/iu);
       for (const [side, text] of [["saved", "Saved in this script · 00:26–00:30"], ["changed", "Changed in Research · 02:14–02:22"]]) {
         await page.locator(`[data-z36-preview="${side}"]`).click();
         await page.locator("[data-z36-label]", { hasText: "Playing: " + text }).waitFor();
         expect(await page.locator("[data-z36-player] video").count()).toBe(1);
+        expect(await page.locator("[data-z36-player-spacer]").evaluate(element => [
+          getComputedStyle(element).flexGrow, element.getAttribute("aria-hidden"),
+          element.previousElementSibling?.hasAttribute("data-z36-label"),
+          element.nextElementSibling?.hasAttribute("data-z36-clock"),
+        ])).toEqual(["1", "true", true, true]);
       }
       const full = (await page.locator(dialog).boundingBox())!;
       expect(full.y >= 0 && full.y + full.height <= size.height).toBe(true);
