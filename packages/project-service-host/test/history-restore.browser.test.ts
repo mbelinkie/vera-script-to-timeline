@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { deriveResearchClipOverlapUsageV2 } from "@vera/contracts/authoring-v2";
 import type { MutationReceipt } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
+import { failRestoreDraftReadsOnReload, restoreDraftReadAttempts, storedRestoreDrafts } from "./restore-draft-read-fixture.js";
 import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
@@ -227,9 +228,35 @@ it.each([1024, 1280])("#792 keeps a returning peer's pre-restore offline draft o
     if (process.env.VERA_NOTICE_SHOTS) {
       await editor.screenshot({ path: `${process.env.VERA_NOTICE_SHOTS}/notice-${width}.png` });
     }
-    // The saved draft loads again after a reload, but it is no longer news.
+    // #1193: the same real retained draft cannot be read on reload. This
+    // must not affect the acknowledged live head or start a write retry.
+    const records = await storedRestoreDrafts(editor);
+    expect(records).toHaveLength(1);
+    await failRestoreDraftReadsOnReload(editor);
+    let tickets = 0;
+    editor.on("request", request => { if (request.url().endsWith("/collaboration-ticket")) tickets++; });
     await editor.reload();
     await ready(editor);
+    const warning = editor.locator(".collaboration-panel__draft-read-notice");
+    const tryAgain = editor.locator(".collaboration-panel__retry");
+    await expect.poll(() => warning.innerText(), wait).toBe("Saved Restore drafts could not be loaded.");
+    expect(await warning.isVisible()).toBe(true);
+    expect(await editor.locator(".collaboration-panel__sync").innerText()).toBe("Synced");
+    expect(await head(editor)).toMatchObject({ revision: receipt.revision, digest: source.digest });
+    expect(await drafts()).toEqual([]);
+    expect(await restoreDraftReadAttempts(editor)).toBe(1);
+    const connectedTickets = tickets;
+    await tryAgain.click();
+    await expect.poll(() => restoreDraftReadAttempts(editor), wait).toBe(2);
+    await expect.poll(() => tryAgain.isEnabled(), wait).toBe(true);
+    expect(await warning.isVisible()).toBe(true);
+    await tryAgain.click();
+    await expect.poll(() => warning.isVisible(), wait).toBe(false);
+    expect(await restoreDraftReadAttempts(editor)).toBe(3);
+    expect(tickets).toBe(connectedTickets);
+    expect(await storedRestoreDrafts(editor)).toEqual(records);
+    expect(await head(editor)).toMatchObject({ revision: receipt.revision, digest: source.digest });
+    // The saved draft is loaded, but it is no longer news.
     await expect.poll(async () => (await drafts()).length, wait).toBe(1);
     expect((await drafts())[0]).toContain("Retain my offline draft.");
     expect(await first(editor).innerText()).toBe(original);

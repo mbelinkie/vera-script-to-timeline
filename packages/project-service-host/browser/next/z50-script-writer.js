@@ -240,11 +240,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // the shared script moves on to the restored one before its receipt is checked.
   let restoring = null;
   const readLive = () => {
-    if (restoreLock) return { ...restoring, writable: false, restoreLocked: true, restoreVerified };
+    if (restoreLock) return { ...restoring, writable: false, draftReadRetry: false, restoreLocked: true, restoreVerified };
     const state = live.state();
     return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
       save: queued && state.save === "saved" ? "saving" : state.save,
+      restoreDraftReadState: state.restoreDraftReadState, draftReadWarning: state.draftReadWarning,
+      draftReadRetry: !disposed && !sortingOwner && state.draftReadRetry === true,
       message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, lock: state.lock, refused: !!state.refused, kept: state.kept, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
   };
   const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
@@ -1663,6 +1665,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
+    retryRestoreDraftLoad() {
+      if (live && readLive().draftReadRetry) live.retryRestoreDraftLoad();
+    },
     retry() {
       if (live) { live.retry(); return Promise.resolve(); }
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();

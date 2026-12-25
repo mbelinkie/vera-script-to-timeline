@@ -149,8 +149,12 @@ export function createEdits({ document, status, remount }) {
     // Preserve pending input and the writer's explanation; invalidate an obsolete trim receipt.
     // One sentence for words a lock refused, so that the words themselves come into view.
     const instead = retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
-    if (state) status.textContent = instead ? instead + retainedInput
-      : [state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    if (state) {
+      const message = [instead ? instead + retainedInput : state.message,
+        !instead && retainedInput && "Input not applied; copy your pending text here: " + retainedInput,
+        state.draftReadWarning].filter(Boolean).join(" ");
+      if (status.textContent !== message) status.textContent = message;
+    }
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
@@ -405,9 +409,13 @@ export function createEdits({ document, status, remount }) {
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
-    retrySave() {
+    retrySave(kind = "write") {
       const owner = writer;
       const state = owner?.read();
+      if (kind === "draft-read") {
+        if (!state?.draftReadRetry || state.refused || !["saved", "saving"].includes(state.save)) return Promise.resolve();
+        return owner.retryRestoreDraftLoad();
+      }
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
       return owner.retry();
     },
