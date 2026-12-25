@@ -361,6 +361,27 @@ test("refused ordinary input remains copyable and does not restore focus to a st
   assert.match(status.textContent, /attempted/u);
 });
 
+for (const kept of [false, true]) {
+  test(`draft read warning precedes the copyable words (${kept ? "lock refusal" : "ordinary refusal"})`, async () => {
+    globalThis.CSS ??= { escape: value => value };
+    const field = {}, prose = { textContent: "hello", focus() { assert.fail("must not steal focus"); } };
+    const document = { activeElement: field, querySelector: () => prose };
+    const status = {};
+    const edits = createEdits({ document, status, remount: async (_model, restore) => { await restore(); } });
+    const message = "Refused.", draftReadWarning = "Saved Restore drafts could not be loaded.";
+    edits.attach({
+      read: () => ({ writable: true, message, document: {}, draftReadWarning,
+        ...(kept && { kept: { instead: message, label: "Copy your words: " } }) }),
+      edit: async () => ({ ok: false, message }),
+      settled: async () => {},
+    });
+    assert.equal((await edits.type("source", "old", "hello")).ok, false);
+    assert.equal(status.textContent, kept
+      ? `${draftReadWarning} Copy your words: hello`
+      : `${message} ${draftReadWarning} Input not applied; copy your pending text here: hello`);
+  });
+}
+
 // Simulate a route being intercepted before Playwright publishes the request,
 // and unroute taking ownership of a handler that has not yet completed.
 function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = true, duplicateRoute = false } = {}) {

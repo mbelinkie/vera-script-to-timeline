@@ -154,9 +154,9 @@ export function createEdits({ document, status, remount }) {
     const closed = notice();
     const instead = !closed && retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
     // Re-announce failed write replays even when the status wording is unchanged.
-    if (state) status.textContent = [instead ? instead + retainedInput : closed || state.message,
-      !instead && retainedInput && "Input not applied; copy your pending text here: " + retainedInput,
-      !closed && state.draftReadWarning].filter(Boolean).join(" ");
+    if (state) status.textContent = [!instead && (closed || state.message),
+      !closed && state.draftReadWarning,
+      instead ? instead + retainedInput : retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
