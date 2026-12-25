@@ -1,5 +1,6 @@
 import { spokenBoundary } from "./narration-data.js";
 import { isFootage } from "./z20-card-order.js";
+import { TYPE_ORDER } from "./comment-types.js";
 
 const isId = value => typeof value === "string" && value.trim().length > 0;
 const entityId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
@@ -66,7 +67,10 @@ export function matchingCommentView(view, head) {
     ids.add(thread.id);
     if (attachment.anchor.kind !== "text") continue;
     const { blockId, startTokenId, endTokenId } = attachment.anchor;
-    threads.push({ id: thread.id, resolved: thread.resolved, attachment: {
+    threads.push({ id: thread.id, resolved: thread.resolved,
+      ...(TYPE_ORDER.includes(thread.type) && { type: thread.type }),
+      // How many messages, never their words.
+      ...(Array.isArray(thread.messages) && { count: thread.messages.filter(message => !message?.deleted).length }), attachment: {
       status: attachment.status, anchor: { kind: "text", blockId, startTokenId, endTokenId },
       tokens: attachment.tokens.map(({ id, value }) => ({ id, value })),
     } });

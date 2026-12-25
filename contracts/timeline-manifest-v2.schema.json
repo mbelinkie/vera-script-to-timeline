@@ -1188,6 +1188,7 @@
           }
         },
         "fill": { "const": "#000000" },
+        "beyondPage": { "description": "Present when the framing reaches past the page: what shows there.", "const": "#FFFFFF" },
         "framing": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCropV2" }
       }
     },
@@ -1339,7 +1340,7 @@
           "description": "Resolved frozen image-motion intent; absent only for historical compiler input without a motion default or override."
         },
         "background": {
-          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SolidStillBackgroundV1"
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/StillBackgroundV1"
         }
       },
       "if": {

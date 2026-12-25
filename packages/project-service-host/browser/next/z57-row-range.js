@@ -85,6 +85,8 @@ export function rowDeleteNeedsConfirmation(row) {
   const text = String(row.text ?? "").replace(/\[pause\]/giu, "").trim();
   return !!(text || row.notes?.length || row.annotations?.length || row.performanceBeats?.length ||
     row.overlayEvents?.length || row.unattachedVisuals?.length || row.attachedFootage ||
+    row.presenterReadings?.length || row.presenterPickups?.length || row.presenterCuts?.length ||
+    row.presenterShortlist?.length || row.presenterRemoved?.length ||
     row.stashOrigin || row.plainDirection || row.resolveCut || row.state === "excluded" ||
     row.primaryVisualSequence?.slots?.some(slot => slot.payload &&
       (slot.payload.kind !== "on_camera" && slot.payload.kind !== "undefined" ||

@@ -98,6 +98,9 @@ macOS Keychain:
 export VERA_INTAKE_GITHUB_TOKEN="$(security find-generic-password -s vera-intake-github-token -w)"
 ```
 
+Shared mode (Research #287) reads the same token from a private file instead; see
+Research's shared catalog runbook.
+
 Reports are accepted from the project's Authoring members (Viewer and up). A
 person who is only a Research member gets 403 for now; that is cut to #1411.
 
@@ -142,6 +145,8 @@ prints a `WARNING` line in its own window when history reaches 10 GB, when less 
 disk is free, or when the last week's pace would fill the disk within 60 days. A finished
 backup prints the size too. Free space is read on the disk with your home folder; if the
 database is elsewhere, set `VERA_STT_DATABASE_DISK` to a folder on that disk.
+The shared service makes the same check. For its database, set `VERA_STT_SHARED_DATABASE_URL`
+to the address it uses, instead of `VERA_STT_QA_DATABASE_URL`, and run the same command.
 [How the limits were chosen](docs/verification/issue-540-history-size.md).
 
 For scripts with Research quote boxes, set `VERA_RESEARCH_BEARER` for the local
@@ -396,6 +401,22 @@ For a build made with `--existing-project`, an absent map also requires
 is an error, not a reason to fall back to mapless mode. The readback is not an
 edit-diff report, render check, or substitute for the original delivery check.
 
+### List the script rows an edit changed
+
+After editing the original VERA timeline in Resolve, leave it open and run:
+
+```sh
+uv run --frozen python -m vera_timeline_agent.changed_rows_cli \
+  --output "/absolute/path/to/previous-result-directory"
+```
+
+It prints one line per script row: `unchanged`, `changed` with the proposed
+script change, or `edit not understood`. It recognizes a moved boundary between
+two pictures, a trimmed clip and words cut from the narration, one per row.
+Any other edit is `edit not understood` on its own row, and a clip lying outside
+or across rows gets its own line. The command changes neither the script nor the
+timeline. It does not check volume, effects, grades, transitions or markers.
+
 ### See what changed after editing
 
 Save and reopen the project in Resolve and select the original VERA timeline.
@@ -609,7 +630,8 @@ representative sample/default values only while D-P004 remains pending.
 D-0004's 24000/1001 rate, 1920x1080 dimensions, and 48 kHz sample rate are
 schema defaults, not constants; explicit positive alternatives are valid.
 
-Create the narration-only prompter text and canonical beat sidecar with:
+Create the prompter text (spoken words, with stage directions in square brackets)
+and canonical beat sidecar with:
 
 ```sh
 npm run export:prompter -- script.json \
@@ -619,10 +641,11 @@ npm run export:prompter -- script.json \
   --include-beat-numbers
 ```
 
-The two inclusion flags are optional and default off. Validation failures write
-neither artifact; success reports the SHA-256 of the exact text and sidecar
-bytes. Output paths must be new, distinct files in existing directories; the
-CLI refuses to overwrite an existing output. See the
+The two inclusion flags are optional and default off. An unreadable script writes
+neither artifact; an unfinished one is exported with warnings. Success reports
+the SHA-256 of the exact text and sidecar bytes. Output paths must be new,
+distinct files in existing directories; the CLI refuses to overwrite an existing
+output. See the
 [bounded prompter plan](docs/plans/issue-37-prompter-export.md) for compatibility,
 default beat segmentation, mixed-state recording semantics, and verification.
 

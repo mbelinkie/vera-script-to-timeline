@@ -4,12 +4,14 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
+import type { FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { FRONT_DOOR_HEADER } from "./front-door.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
@@ -114,6 +116,7 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   };
   const upgrade: BrowserCollaborationUpgrade = {
     origin,
+    sessionHeader: FRONT_DOOR_HEADER,
     async redeem(request, projectId, proof) {
       const ticket = tickets.get(proof);
       if (!ticket || ticket.projectId !== projectId || ticket.expiresAt <= Date.now()) {
@@ -165,6 +168,8 @@ export interface AccountAuthoring {
   research?: AuthoringResearchAccess;
   researchMedia?: ResearchMediaConfig;
   youtubePresentation?: YouTubePresentationHostPort;
+  /** #84: put back the script from before this person's own changed-range choice. */
+  saveRangeUndo?: (projectId: string, input: FootageReplacementSave) => ReturnType<ProjectDocumentService["saveFootageReplacement"]>;
 }
 
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
@@ -290,7 +295,10 @@ export function createAccountAuthoringHandler(
       const settingsPatch = request.method === "PATCH" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/settings)?$/u.test(url.pathname);
       const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !countdownRoute && url.pathname !== "/authoring/projects" &&
+      // The dictionary service checks the current role in its own transaction;
+      // it does not acquire or require a script write session.
+      const dictionaryRoute = isDictionaryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !countdownRoute && !dictionaryRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
@@ -319,7 +327,7 @@ export function createAccountAuthoringHandler(
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
-            own?.authorizeTimelineProject, own?.researchMedia, undefined, transitionEvidence, undefined, own?.youtubePresentation) };
+            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation) };
         handlers.set(session.sessionId, cached);
       }
       return await cached.handler.handle(authorizedRequest);
@@ -336,5 +344,7 @@ export function createAccountAuthoringHandler(
     }
     return response;
   };
-  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody };
+  /** The front door ended this session: forget its editor state, tickets and connections now. */
+  const endSession = (sessionId: string) => { handlers.delete(sessionId); collaboration?.endSession(sessionId); };
+  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody, endSession };
 }

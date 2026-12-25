@@ -88,6 +88,10 @@ export function savedPlacementCommand(model, intent) {
     ...(intent.includeDescendants === undefined ? {} : { includeDescendants: intent.includeDescendants }) };
 }
 
+/** What the host says a successful Stash save left out, each thing once; "" when nothing. */
+export const savedNotice = (receipt) =>
+  [...new Set((receipt?.warnings ?? []).map(({ message }) => message))].join(" ");
+
 /** Read the saved Stash without reshaping its entries or changing their identities. */
 export function projectStash(documentModel) {
   const sections = [

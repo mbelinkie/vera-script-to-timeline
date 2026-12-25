@@ -247,6 +247,24 @@ export function layoutLane(items, use) {
     });
 }
 
+// Paint only: preserve the authored item, status, gap and word eligibility.
+// The camera holds the outermost blocks inside the trim through to its edges,
+// as evaluateYouTubeCamera does, even when a trim leaves out the outer frames.
+// An edge painted away from its saved word has no handle.
+export function cameraDisplayLane(holds, use) {
+  const ordered = [...holds].sort((a,b) => a.startSeconds-b.startSeconds);
+  const first = ordered[0]?.id, last = ordered.at(-1)?.id;
+  const lane = layoutLane(holds, use);
+  const visible = lane.filter(span => span.status !== "inactive");
+  return lane.map(span => {
+    const startSeconds = span === visible[0] ? use.startSeconds : span.startSeconds;
+    const endSeconds = span === visible.at(-1) ? use.endSeconds : span.endSeconds;
+    return { ...span, startSeconds, endSeconds,
+      startEditable: span.item.id !== first && startSeconds === span.startSeconds,
+      endEditable: span.item.id !== last && endSeconds === span.endSeconds };
+  });
+}
+
 // An observed playing session emits at most one stop. Invalid snapshots do not
 // reset the latch; only a confirmed paused state permits a new session.
 export function endStopTransition(latched, state) {
@@ -267,4 +285,33 @@ export function nearestWordEdge(words, geometry, x, edge) {
     if (d < distance) { best = i; distance = d; }
   }
   return best;
+}
+
+// Hit the painted block, not the authored anchor. Reserve the center even
+// on narrow/point blocks; selected wins at a shared boundary, then nearest.
+export function blockEdgeHit(entries, x, y, selectedId) {
+  return entries.filter(e => {
+    if (y < e.top || y >= e.top + 22) return false;
+    const inward = Math.min(8, (e.right - e.left) / 3);
+    return e.edge === "start" ? x >= e.left - 4 && x < e.left + inward
+      : x > e.right - inward && x <= e.right + 4;
+  }).sort((a,b) => Number(b.id === selectedId) - Number(a.id === selectedId) ||
+    Math.abs(x-a.x) - Math.abs(x-b.x))[0] ?? null;
+}
+
+// The painted right edge is the end of fade support. Convert every candidate
+// through the time map, not a constant pixel offset across nonuniform words.
+export function highlightSupportTarget(model, geometry, edge, x, fadeOut) {
+  if (edge !== "end") return edgeTarget(model, geometry, edge, x);
+  if (!model?.words.length || !geometry || !finite(x) || !finite(fadeOut) ||
+      fadeOut < 0 || model.words.some(w => !finite(w.onsetSeconds))) return null;
+  if (x > geometry.width) return { wordId: null };
+  let best = null, distance = Infinity;
+  for (const word of model.words) {
+    const at = timeToX(geometry, Math.min(model.footage.endSeconds, word.onsetSeconds + fadeOut));
+    if (at === null) return null;
+    const d = Math.abs(x-at);
+    if (d <= distance) { best = word.id; distance = d; }
+  }
+  return best === null ? null : { wordId: best };
 }

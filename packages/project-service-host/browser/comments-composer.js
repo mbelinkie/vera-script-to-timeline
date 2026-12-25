@@ -7,8 +7,9 @@ export function commentSelectionActions({ canComment, canEdit }, editorActions =
   return [...(canComment ? ["Add comment"] : []), ...(canEdit ? editorActions : [])];
 }
 
+// Ordinary discussions only; citations and production notes are separate (#1278).
 export function activeDiscussionFor(view, anchor) {
-  return view?.threads.find(thread => !thread.resolved && thread.attachment.status === "attached" &&
+  return view?.threads.find(thread => (thread.type ?? "ordinary") === "ordinary" && !thread.resolved && thread.attachment.status === "attached" &&
     sameCommentAnchor(thread.attachment.anchor, anchor)) ?? null;
 }
 

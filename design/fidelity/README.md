@@ -212,7 +212,14 @@ pixel only one side has counts as changed by 255.
 For a single measured glyph width (#1463), `structure.exactWidth` requires a
 viewport, a `path` common to both elements and exact numeric `design` and `app`
 widths. Only that ordered pair of `box.width` values may differ. Text, other
-properties and pixels are checked separately.
+properties and pixels are checked separately. `appPath` names the app's element
+when its tag differs. With `whenSizeMatches`, the whole exception applies only
+to the exact `size` pair it records.
+
+For a single approved style value (#1675), `structure.exactStyle` requires a
+viewport, the element's `path` in the design and `appPath` in the app, one
+computed-style `property`, and the exact `design` and `app` values. Any other
+value, element or property still fails, and it masks no pixels.
 
 An `ignoreProperties` entry is region-wide (`"text"`) or names one element by
 its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);
@@ -311,8 +318,9 @@ Whoever locks a region ticks its polish items in the same PR.
 CI's **Validate** workflow produces different downloads depending on the event:
 
 - **Pull request:** when the PR takes the full route and selects the design
-  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run: each
-  viewport (1280x800 and 1024x768) is split three ways by render group.
+  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run,
+  unless every changed path is listed there as unable to reach the pictures.
+  Each viewport (1280x800 and 1024x768) is split three ways by render group.
   Open the PR's Validate run and its Artifacts list for
   `design-fidelity-<viewport>-<shard>` (shards 1–3, retained for 30 days).
   Each contains the contact sheets, images and `report.json` for that shard,

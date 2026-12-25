@@ -263,13 +263,19 @@ test("Z58 recognizes a committed reply by message ID after a 409 without sending
 });
 
 test("Z58 leaves a failed reply in place when the readback cannot safely refresh its discussion", async () => {
-  for (const view of [raw, null, {...raw, commentRevision: 10, documentRevision: 5},
+  for (const view of [raw, null, {...raw, commentRevision: 10, documentRevision: 3},
     {...raw, commentRevision: 10, threads: [done]}]) {
     const {posts, result} = await conflictingReply(view);
     assert.equal(posts.length, 1);
     assert.equal(result.posted, false);
     assert.equal(result.view, undefined, "keep the original composer available");
   }
+});
+
+test("Z58 sends a reply once more after a newer script save, which a reply does not depend on (#1075)", async () => {
+  const {posts} = await conflictingReply({...raw, commentRevision: 10, documentRevision: 5});
+  assert.deepEqual(posts.map(post => post.expectedCommentRevision), [9, 10]);
+  assert.equal(new Set(posts.map(post => post.clientMutationId)).size, 1);
 });
 
 for (const [reason, readback] of [
