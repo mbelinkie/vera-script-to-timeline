@@ -113,6 +113,8 @@ function beginView(project) {
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
   projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
+    onDictionaryChanged: projectId => document.dispatchEvent(
+      new CustomEvent("vera-project-dictionary-changed", { detail: { projectId } })),
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
