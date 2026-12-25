@@ -1889,11 +1889,11 @@ def test_a_same_length_narration_retake_is_never_swept_in_by_choosing_another_ro
         new_voices={**voices, "row-2": "retake"},
     )
     spoken = case.clip("row-2", "voice")
-    report = case.run("safe")
+    report = case.run(["1"])
     assert report["status"] == "updated"
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-1"]
-    refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
-    assert "narration" in refused["row-2"]
+    assert "narration" in case.said[0]  # Why row 2 cannot be chosen alone.
+    assert [row["rowId"] for row in report["rowsOutOfSync"]] == ["row-2"]
     # Row 2 only moved; its own recording and clip were not replaced.
     assert case.clip("row-2", "voice") is spoken
     assert spoken.media.name == "voice-row-2"  # type: ignore[union-attr]

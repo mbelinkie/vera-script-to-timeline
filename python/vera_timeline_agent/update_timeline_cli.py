@@ -195,7 +195,9 @@ def update_once(
             )
         can_retime = version == retime.RETIME_VERSION
 
-        def read() -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
+        def read(
+            *, first: bool = False
+        ) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
             manager, timeline, _, _ = _current_readback_target(
                 resolve,
                 project_name=saved["projectName"],
@@ -203,22 +205,29 @@ def update_once(
                 project_uid=saved["resolveProjectId"],
                 timeline_uid=saved["timelineId"],
             )
+            seen = native.snapshot(timeline)
+            if first:
+                # Before the clips are matched to the baseline: a half-finished
+                # update can leave markers that cannot be matched at all.
+                refuse_half_updated(seen)
             return (
                 manager,
                 timeline,
                 # A clip he cut in two is his work, not a reason to stop.
                 observe_current(resolve, saved, baseline.view, allow_copies=True),
-                native.snapshot(timeline),
+                seen,
             )
 
-        manager, timeline, observation, before = read()
-        stopped = unfinished_update(baseline, native.fingerprint(before))
-        if stopped is not None:
-            raise NeedsAction(
-                "an earlier update from this folder stopped partway and this "
-                f"timeline is not as it was before it; its report is in {stopped}. "
-                f"{planning.AFTER_A_STOP}"
-            )
+        def refuse_half_updated(seen: Mapping[str, Any]) -> None:
+            stopped = unfinished_update(baseline, native.fingerprint(seen))
+            if stopped is not None:
+                raise NeedsAction(
+                    "an earlier update from this folder stopped partway and this "
+                    "timeline is not as it was before it; its report is in "
+                    f"{stopped}. {planning.AFTER_A_STOP}"
+                )
+
+        manager, timeline, observation, before = read(first=True)
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
         def make_plan(
@@ -847,8 +856,8 @@ def update_once(
                 with contextlib.suppress(Exception):
                     finish(attempt, archive_name, "uncertain")
                 raise UncertainResult(
-                    f"a change to Resolve could not be confirmed ({error}). The archive "
-                    f"copy is {archive_name!r}. {planning.AFTER_A_STOP}"
+                    f"a change to Resolve could not be confirmed ({error}). The "
+                    f"archive copy is {archive_name!r}. {planning.AFTER_A_STOP}"
                 ) from error
             record_baseline()
             return finish(attempt, archive_name, "updated")

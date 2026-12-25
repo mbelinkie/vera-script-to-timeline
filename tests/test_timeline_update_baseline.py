@@ -24,6 +24,7 @@ from vera_timeline_agent import (
     timeline_baseline,
     timeline_update,
     timeline_update_baseline,
+    timeline_update_native,
     update_timeline_cli,
 )
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
@@ -34,6 +35,7 @@ from vera_timeline_agent.timeline_update_baseline import (
     discard_baseline,
     write_baseline,
 )
+from vera_timeline_agent.timeline_update_native import NativeUpdateError
 from vera_timeline_agent.update_timeline_cli import UpdateOptions
 from vera_timeline_agent.workflow_v2 import _stamp
 
@@ -160,14 +162,20 @@ def test_after_a_half_finished_update_its_moves_are_not_taken_for_his(
     assert not (case.baseline / STARTED_NAME).exists()
 
 
-@pytest.mark.parametrize("change", ["length", "swap"])
+@pytest.mark.parametrize("change", ["length", "swap", "late"])
 def test_a_stopped_update_gives_the_same_way_back_everywhere(
     change: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The report called the archive the way back, which VERA cannot update."""
-    changed = LONGER if change == "length" else SWAP
+    changed = SWAP if change == "swap" else LONGER
     case = Case(tmp_path, monkeypatch, changed, version=V212)
-    if change == "length":
+    if change == "late":  # Every edit is made, new clip markers included.
+
+        def fail(*_: Any) -> None:
+            raise NativeUpdateError("Resolve went away")
+
+        monkeypatch.setattr(timeline_update_native, "save_close_reopen", fail)
+    elif change == "length":
         case.clip("row-2").resize_ok = False
     else:
         case.clip("row-2").finalize_ok = False

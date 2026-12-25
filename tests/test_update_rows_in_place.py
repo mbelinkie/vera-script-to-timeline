@@ -843,7 +843,7 @@ def test_a_clip_he_laid_under_a_bed_belongs_to_its_own_row(
 
 
 @pytest.mark.parametrize("new", [[A, C, D], [A, ("b", "b", 14), C, D]])
-def test_ambience_across_a_cut_refuses_the_change_and_leaves_no_hole(
+def test_ambience_across_a_cut_is_never_left_with_a_hole(
     new: list[tuple[str, str, int]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def ambience(script: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
@@ -859,10 +859,17 @@ def test_ambience_across_a_cut_refuses_the_change_and_leaves_no_hole(
         ambience(_script("build-1", [A, B, C, D])),
         ambience(_script("build-2", changed)),
     )
-    report = case.run("safe")
-    assert [row["rowId"] for row in report["rowsUpdated"]] == ["d"]
-    assert "ambience" in {r["rowId"]: r["reason"] for r in report["rowsRefused"]}["b"]
+    # Alone, the change under the ambience is refused. With every other changed
+    # row the timeline is the script's own, which says how long it plays.
+    with pytest.raises(NeedsAction, match="ambience"):
+        case.run(["b"])
     assert _names(case) == [("a", 0), ("b", 10), ("c", 20), ("d", 30)]
+    assert (case.item("bed").start, case.item("bed").duration) == (0, 30)
+    case.output = tmp_path / "both"
+    report = case.run("safe")
+    assert {row["rowId"] for row in report["rowsUpdated"]} == {"b", "d"}
+    after = next(e for e in case.view["events"] if e["id"] == "bed")["recordRange"]
+    assert case.item("bed").duration == after["durationFrames"] != 30
 
 
 # Found by the December 24 review: random scripts with random hand work.

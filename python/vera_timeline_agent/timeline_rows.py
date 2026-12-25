@@ -464,6 +464,18 @@ def slides(old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
                 **music,
                 "requestedEndFrame": music["requestedEndFrame"] - start,
             }
+        if value.get("quoteBackgroundParts"):
+            # A picture shared by several quotes names each one's frames.
+            value["quoteBackgroundParts"] = [
+                {
+                    **part,
+                    "recordRange": {
+                        edge: frame - start
+                        for edge, frame in part["recordRange"].items()
+                    },
+                }
+                for part in value["quoteBackgroundParts"]
+            ]
         return value
 
     return old["id"] == new["id"] and local(old) == local(new)
