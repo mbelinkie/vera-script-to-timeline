@@ -10,6 +10,7 @@ import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityP
 import { PROJECT_COMMENTS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
 import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
+import type { ScriptSpeech } from "./preview-authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { FRONT_DOOR_HEADER } from "./front-door.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
@@ -180,6 +181,7 @@ export function createAccountAuthoringHandler(
   authoringFor?: (principal: PrincipalRef) => AccountAuthoring,
   /** Only for the page's own headers: verified footage plays from the browser's memory. */
   playsMedia?: ResearchMediaConfig,
+  speech?: ScriptSpeech,
 ) {
   const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined, playsMedia);
@@ -335,7 +337,8 @@ export function createAccountAuthoringHandler(
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
-            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation) };
+            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation,
+            undefined, undefined, speech) };
         handlers.set(session.sessionId, cached);
       }
       return await cached.handler.handle(authorizedRequest);

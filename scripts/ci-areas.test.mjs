@@ -63,7 +63,7 @@ test("design tooling alone runs only the design jobs", () => {
 });
 
 test("Python code, Python tests and the word-timing workspace run the Python tests", () => {
-  for (const file of ["tests/test_inbound_review.py", "fixtures/fixture-kit.json", "integrations/resolve/x.py", "packages/word-timing/src/vera_word_timing/cli.py", "scripts/check_timeline_speed.py", "tools/mac-bridge/x.py"]) {
+  for (const file of ["tests/test_inbound_review.py", "fixtures/fixture-kit.json", "integrations/resolve/x.py", "packages/word-timing/src/vera_word_timing/cli.py", "packages/public-page-capture/src/ordinary-pdf-build.ts", "packages/public-page-capture/test/support/ordinary-pdf-build-host.ts", "packages/spotlight-matte/src/spotlight-matte.ts", "scripts/check_timeline_speed.py", "tools/mac-bridge/x.py"]) {
     assert.deepEqual(areasForPaths([file]), only("python"), file);
   }
 });
@@ -124,7 +124,7 @@ test("unknown paths run everything", () => {
 });
 
 test("TypeScript-only workspaces, repository scripts and prose run no gated jobs", () => {
-  for (const file of ["packages/spotlight-matte/src/a.ts", "packages/public-page-capture/test/a.test.ts", "scripts/roadmap.mjs", "docs/notes.md", "AGENTS.md"]) {
+  for (const file of ["packages/spotlight-evidence/src/a.ts", "packages/spotlight-matte/test/a.test.ts", "packages/public-page-capture/test/a.test.ts", "scripts/roadmap.mjs", "docs/notes.md", "AGENTS.md"]) {
     assert.deepEqual(areasForPaths([file]), only(), file);
   }
 });

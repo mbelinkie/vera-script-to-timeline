@@ -12,9 +12,12 @@ import { PNG } from "pngjs";
 /* eslint-disable @typescript-eslint/require-await -- Async fakes match the service's asynchronous authorization ports. */
 
 import { inspectPublicUrl } from "../src/policy.js";
-import { bindVerifiedPageOccurrence, preparePublicWebpageVisuals, ProjectWebpageStillStore, type WebpagePrepMediaOptions } from "../src/prep-media.js";
+import { bindVerifiedOrdinaryPdfOccurrence, bindVerifiedPageOccurrence, preparePublicWebpageVisuals, ProjectWebpageStillStore, type WebpagePrepMediaOptions } from "../src/prep-media.js";
 import { intakeSuppliedPicture, ProjectSuppliedPictureStore } from "../src/supplied-picture.js";
 import { CAPTURE_PROFILE_V2 } from "../src/profile.js";
+import { PdfSequenceBuildBudget } from "../src/pdf-spotlight-sequence.js";
+import type { PdfCropSandbox } from "../src/pdf-crop-sandbox.js";
+import type { OrdinaryPdfSpotlightPlan } from "../src/ordinary-pdf-spotlight.js";
 
 const PROJECT = "00000000-0000-4000-8000-000000000002";
 const CAPTURE = "22222222-2222-4222-8222-222222222222";
@@ -456,6 +459,86 @@ async function researchPdfPreparation() {
 }
 
 describe("exact Research PDF attachment through Prep Media", () => {
+  it("keeps raster-only placements unchanged, gates new PDF selection and replays the exact Research PDF delivery offline", async () => {
+    const h = await researchPdfPreparation();
+    const { researchPdf, ...rasterOnly } = h.opts;
+    const original = await preparePublicWebpageVisuals(h.document, rasterOnly);
+    expect(original.document).toEqual(h.document);
+    expect(original.captures[0]?.ordinaryPdfDelivery).toBeUndefined();
+    expect(await readFile(original.captures[0]!.rasterPath!)).toEqual(raster);
+    const clock = { in: { numerator: 0, denominator: 1 }, out: { numerator: 1, denominator: 25 },
+      fps: { numerator: 25, denominator: 1 } };
+    const source = { x: 0, y: 0, width: 2, height: 2 };
+    const output = { width: 32, height: 32 };
+    const compositor = { x: 0, y: 0, ...output };
+    const geometry = { source, compositor, footprint: compositor };
+    const plan: OrdinaryPdfSpotlightPlan = { plannerInput: { clock, output, authorizedSource: source,
+      sampling: "nearest", boundaryFill: "black", intervals: [{ kind: "native", proof: "monotone-axis-aligned",
+        start: clock.in, end: clock.out, knots: [{ at: clock.in, geometry }, { at: clock.out, geometry }] }] },
+      evaluateFrame: () => geometry, mattes: [{ firstFrame: 0, endFrame: 1, pdfDigest: h.pin.pdfDigest,
+        pageIndex: 2, words: [{ id: "page-two-word", x: 0.375, y: 0.375, width: 0.375, height: 0.375 }] }] };
+    const renderedPages: string[][] = [];
+    const sandbox: PdfCropSandbox = { runtimeDigest: hash("synthetic renderer fixture"), async run(operation) {
+      const result = await operation({ async execute(command) {
+        if (command.args[0] === "-v") return { stdout: Buffer.alloc(0), stderr: Buffer.from(`${command.tool} version 26.05.0\n`) };
+        expect(command.input).toEqual(h.pdf);
+        expect(command.args.slice(0, 4)).toEqual(["-f", "2", "-l", "2"]);
+        if (command.tool === "pdfinfo") return { stdout: Buffer.from("Pages: 2\nEncrypted: no\nPage 2 rot: 0\nPage 2 MediaBox: 0 0 1.5 1.5\nPage 2 CropBox: 0 0 1.5 1.5\n"), stderr: Buffer.alloc(0) };
+        renderedPages.push([...command.args]);
+        const png = new PNG({ width: Number(command.args[command.args.indexOf("-W") + 1]),
+          height: Number(command.args[command.args.indexOf("-H") + 1]) });
+        png.data.fill(255);
+        return { stdout: PNG.sync.write(png), stderr: Buffer.alloc(0) };
+      } });
+      return { result, usage: { wallMs: 1, cpuMs: 1, peakBytes: 1 } };
+    } };
+    const ordinaryPdf = (enabled: boolean, selection: "new" | "retained") => ({ enabled, sandbox,
+      budget: new PdfSequenceBuildBudget(), requests: new Map([[h.block.payload.payloadId, { selection, plan }]]) });
+    await expect(preparePublicWebpageVisuals(h.document, { ...h.opts, ordinaryPdf: ordinaryPdf(false, "new") })).rejects.toThrow("disabled");
+    expect(renderedPages).toHaveLength(0);
+    const result = await preparePublicWebpageVisuals(h.document, { ...h.opts, ordinaryPdf: ordinaryPdf(true, "new") });
+    const delivery = result.captures[0]!.ordinaryPdfDelivery!;
+    expect(result.document).toEqual(h.document);
+    expect(delivery.pin).toEqual({ projectId: h.opts.projectId, researchPin: h.pin });
+    const segment = delivery.segments[0]!;
+    if (segment.kind !== "still") throw new Error("expected static Research PDF delivery");
+    expect(segment.picture.verified).toMatchObject(output);
+    const matte = segment.mattes[0]!;
+    expect(matte.receipt).toMatchObject({ pageIndex: 2, pdfDigest: h.pin.pdfDigest,
+      picture: { hash: segment.picture.verified.digest, ...output } });
+    const mask = PNG.sync.read(await readFile(matte.path));
+    expect(mask.data[(12 * mask.width + 12) * 4 + 3]).toBe(0);
+    expect(mask.data[3]).toBe(191);
+    expect(renderedPages).toHaveLength(1);
+    const fixture = JSON.parse(await readFile(new URL("../../../tests/data/authoring_v2/issue_173/compiler/visual-only-capture-still-25fps-default.input.golden.json", import.meta.url), "utf8")) as { dependencies: CompilerDependenciesV2 };
+    const descriptor = fixture.dependencies.occurrenceResolutions[0]!;
+    descriptor.sourceSnapshot.contentHash = hash(raster);
+    const frozen = await bindVerifiedOrdinaryPdfOccurrence(result.captures[0]!, descriptor);
+    expect(frozen.descriptor.selectedPage).toEqual(h.source);
+    expect(frozen.delivery.pin).toMatchObject({ selectedPage: h.source, pageIndex: 2,
+      manifestDigest: h.pin.manifestDigest, pdfDigest: h.pin.pdfDigest });
+    expect(frozen.delivery.segments[0]).toMatchObject({ kind: "still",
+      picture: { digest: segment.picture.verified.digest, ...output },
+      frames: [{ frame: 0, geometry }], mattes: [{ pictureDigest: segment.picture.verified.digest,
+        artifact: { digest: matte.digest, ...output } }] });
+    expect(Object.values(frozen.mediaPaths).sort()).toEqual([segment.picture.path, matte.path].sort());
+    await expect(bindVerifiedOrdinaryPdfOccurrence(result.captures[0]!, {
+      ...descriptor, selectedPage: { ...h.source, revision: 2 },
+    })).rejects.toThrow("identity mismatch");
+    const networkCalls = h.request.mock.calls.length;
+    const { researchPages, ...offline } = h.opts;
+    void researchPages;
+    const replay = await preparePublicWebpageVisuals(h.document, { ...offline, researchPdf: { ...researchPdf!, mode: "offline" },
+      ordinaryPdf: ordinaryPdf(false, "retained") });
+    expect(replay.captures[0]?.ordinaryPdfDelivery?.segments[0]).toMatchObject({ kind: "still",
+      picture: { path: segment.picture.path, reused: true }, mattes: [{ path: matte.path, digest: matte.digest }] });
+    expect(await bindVerifiedOrdinaryPdfOccurrence(replay.captures[0]!, descriptor)).toEqual(frozen);
+    expect(renderedPages).toHaveLength(1);
+    expect(h.request).toHaveBeenCalledTimes(networkCalls);
+    expect(h.service.create).not.toHaveBeenCalled();
+    expect(h.service.job).not.toHaveBeenCalled();
+  });
+
   it("reads the scoped page and original, atomically retains all three files, and replays only with explicit offline authority", async () => {
     const h = await researchPdfPreparation();
     const first = await preparePublicWebpageVisuals(h.document, h.opts);

@@ -18,17 +18,17 @@ function fieldBindings(fields) {
     "0.1.1.1:data-f": "year", "0.1.1.1:aria-describedby": prefix + "-lookup",
     "0.1.1.1:value": fields.year == null ? "" : String(fields.year),
     "0.2:id": prefix + "-lookup",
-    "0.2.0.0:text": fields.lookupStatus === "available" ? "Automatic text available" : "Automatic text unavailable",
+    "0.2.0.0:text": fields.omitYear ? "Year is not applicable to this country." : "Year is used for the automatic lookup.",
     "0.3.0.0.0.0:text": "Top line", "0.3.0.0.2.0.0:text": fields.topLineOverride != null ? "Override" : "Automatic",
     "0.3.0.1.0:data-f": "top-override", "0.3.0.1.1:text": "Override",
     "0.3.1:data-f": "top", "0.3.1:aria-label": "Top line", "0.3.1:value": fields.topText ?? "",
     "0.4.0.0.0.0:text": "Bottom line", "0.4.0.0.2.0.0:text": fields.bottomLineOverride != null ? "Override" : "Automatic",
     "0.4.0.1.0:data-f": "bottom-override", "0.4.0.1.1:text": "Override",
     "0.4.1:data-f": "bottom", "0.4.1:aria-label": "Bottom line", "0.4.1:value": fields.bottomText ?? "",
-    "0.5:data-f": "badge", "0.5.0.0:text": fields.badgeOverrideAssetId != null ? "Saved custom badge · availability unknown" : "Built-in badge",
-    "0.6.0.0:text": "Saved graphic fields · read-only",
-    "0.6.1.0.0:text": "Template installation not verified",
-    "0.6.2.0:text": "No changes can be made in this draft",
+    "0.5:data-f": "lookupnote", "0.5.0.0:text": fields.lookupStatus === "available" ? "Automatic text available from the pinned lookup." : "Automatic text unavailable from the pinned lookup.",
+    "0.6.0.0:text": "Badge",
+    "0.6.1.0.0:text": fields.badgeOverrideAssetId != null ? "Saved custom badge · availability unknown" : "Built-in badge",
+    "0.6.2.0:text": "Custom badges are unavailable in this read-only preview. Template installation not verified.",
   };
   for (let index = 0; index < 6; index++) {
     const option = fields.options[index];
