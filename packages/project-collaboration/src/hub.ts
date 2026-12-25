@@ -490,8 +490,9 @@ export class CollaborationHub {
    */
   async setScriptLock(projectIdInput: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> {
     const projectId = projectIdInput.toLowerCase();
-    if (!locked) return await this.service.setScriptLock(projectId, principal, false);
+    // Asked first, because only a Producer may make everyone's saves wait, even for a moment.
     await this.service.assertMayLock(projectId, principal);
+    if (!locked) return await this.service.setScriptLock(projectId, principal, false);
     const connections = [...this.projects.get(projectId)?.connections ?? []];
     try {
       await Promise.all(connections.map((connection) => connection.finishEditing(LOCK_WAIT_MS)));

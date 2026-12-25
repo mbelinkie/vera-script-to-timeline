@@ -793,7 +793,7 @@ export class ProjectCollaborationService {
         if (!this.listeners.has(projectId)) this.rooms.delete(projectId);
       }
       return result.lock;
-      // It touches everything an edit does, and an Editor's stream of saves must not be able to refuse it.
+      // An Editor's saves queue behind it. Anything else that writes beside it can still collide.
     }, 20, 25));
   }
 

@@ -482,6 +482,10 @@ export class ProjectAuthorizationService {
     mentionIds: readonly string[] = [],
   ): Promise<T> {
     return await this.transaction(async (db) => {
+      // #2046: this must be the transaction's first statement. Every Editor's save holds this table
+      // (the check below), so the ones under way finish, later ones queue, and only then does this
+      // transaction see the script. Any later, and a steady stream of saves makes it stale every time.
+      if (action === "lock_script") await this.guard(() => db.query("LOCK TABLE vera_script_locks IN EXCLUSIVE MODE"));
       const decision = await this.guard(() =>
         this.check(db, projectId, principal, action, sessionId, true, mentionIds));
       return await operation(db, userId(principal), decision);

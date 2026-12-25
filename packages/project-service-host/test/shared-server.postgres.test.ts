@@ -494,8 +494,9 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
             ({ revision } = await documents.putDocument(projectId, editor, { expectedRevision: revision, clientMutationId: randomUUID(),
               document: { ...start.document, title: `Round ${round} save ${i} after ${revision}` }, writeSessionId: id }));
             stored = revision;
-            // The last one goes on saving until it is refused, so the lock always lands among saves.
-            if (i < 11 || finished) return { stored, locked: false };
+            // The last four go on saving until they are refused, so the lock always lands among saves
+            // and never finds a pause in them.
+            if (i < 8 || finished) return { stored, locked: false };
           } catch (error) {
             const { code, metadata } = error as { code?: string; metadata?: { currentRevision?: number } };
             if (code === "script_locked") return { stored, locked: true };
@@ -506,14 +507,20 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
         }
       });
       await new Promise(resolve => setTimeout(resolve, 20));
-      const locked = await lock(true).finally(() => { setTimeout(() => { finished = true; }, 2_000); });
+      const locked = await lock(true).catch(async (error: unknown) => {
+        // Stop them first: a save still going would overwrite what the next test types.
+        finished = true;
+        await Promise.all(attempts);
+        throw error;
+      });
+      setTimeout(() => { finished = true; }, 2_000);
       expect(locked).toMatchObject({ lockedBy: ids.owner });
       const atLock = await saved();
       const results = await Promise.all(attempts);
       const after = await saved();
       expect(after.revision, "nothing is stored after the lock was confirmed").toBe(atLock.revision);
       for (const { stored } of results) expect(stored).toBeLessThanOrEqual(atLock.revision);
-      expect(results.at(-1)!.locked).toBe(true);
+      for (const { locked } of results.slice(8)) expect(locked).toBe(true);
       expect(await lock(false)).toBeNull();
     }
   });
