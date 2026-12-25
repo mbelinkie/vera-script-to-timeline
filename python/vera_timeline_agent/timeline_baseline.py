@@ -79,7 +79,14 @@ def compose(
         if rows & {plan.get("fromRowId"), plan["toRowId"]}:
             if plan["id"] not in replacements:
                 raise ValueError("an updated row lost its transition plan")
-            plan = replacements[plan["id"]]
+            earlier, plan = plan, dict(replacements[plan["id"]])
+            # A row left out still has its earlier clip on its side of the cut.
+            for row, clip in (
+                ("fromRowId", "outgoingEventId"),
+                ("toRowId", "incomingEventId"),
+            ):
+                if clip in earlier and earlier.get(row) not in rows:
+                    plan[clip] = earlier[clip]
         transitions.append(plan)
     tracks = {track["id"] for track in view["tracks"]}
     if any(event["trackId"] not in tracks for event in view_events):
@@ -97,6 +104,30 @@ def compose(
         "sources": [sources[key] for key in sorted(used)],
     }
     return composed_manifest, composed_view
+
+
+def swapped_document(
+    before: Mapping[str, Any], after: Mapping[str, Any], updated_rows: Sequence[str]
+) -> dict[str, Any]:
+    """The earlier script with the swapped rows' text; every row stays in place."""
+    blocks = {block["id"]: block for block in after["activeDraft"]["blocks"]}
+    draft = {
+        **before["activeDraft"],
+        "blocks": [
+            blocks.get(block["id"], block) if block["id"] in updated_rows else block
+            for block in before["activeDraft"]["blocks"]
+        ],
+    }
+    return {**before, "activeDraft": draft}
+
+
+def check_chain(baseline: Baseline) -> None:
+    """Refuse an update whose own folder would be one too many to load."""
+    links, earlier = 1, baseline.earlier
+    while earlier is not None:
+        links, earlier = links + 1, earlier.earlier
+    if links > _MAX_CHAIN:
+        raise ValueError("the chain of timeline updates is too long or loops")
 
 
 def read_record(root: Path) -> dict[str, Any] | None:
@@ -228,7 +259,6 @@ def load_baseline(
         raise ValueError(
             f"the earlier baseline this update builds on is unusable ({error})"
         ) from error
-    document = earlier.document
     if record.get("mode") == MIXED_MODE:
         try:
             current = _script_document(package)
@@ -254,6 +284,9 @@ def load_baseline(
             package.manifest,
             package.view,
             record["updatedRows"],
+        )
+        document = swapped_document(
+            earlier.document, _script_document(package), record["updatedRows"]
         )
     validate_saved_row_map(manifest, view, saved)
     if any(

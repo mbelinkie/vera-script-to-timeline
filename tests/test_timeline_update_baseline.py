@@ -4,12 +4,27 @@ from __future__ import annotations
 
 import copy
 import json
+import subprocess
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from test_update_timeline_cli import LONGER, V212, Case, _hand_clip
-from vera_timeline_agent import timeline_baseline, update_timeline_cli
+import test_update_timeline_cli
+from test_update_timeline_cli import (
+    LONGER,
+    V212,
+    Case,
+    _build,
+    _hand_clip,
+    _transition,
+)
+from vera_timeline_agent import (
+    timeline_baseline,
+    timeline_update_baseline,
+    update_timeline_cli,
+)
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
 from vera_timeline_agent.observe_timeline_cli import observe_current
 from vera_timeline_agent.timeline_mixed import project_mixed
@@ -157,3 +172,198 @@ def test_nothing_is_edited_when_the_start_cannot_be_recorded(
     with pytest.raises(UncertainResult, match="VERA did not edit any clip"):
         case.run("safe")
     assert _where(case) == before
+
+
+def _built_with(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[str, Any], None]
+) -> None:
+    """Let ``change`` finish each clip of both builds before they are used."""
+
+    def build(name: str, *args: Any, **options: Any) -> Any:
+        built = _build(name, *args, **options)
+        for event in built[2]["events"]:
+            change(name, event)
+        return built
+
+    monkeypatch.setattr(test_update_timeline_cli, "_build", build)
+
+
+def _assert_swapped_and_recorded(case: Case, tmp_path: Path) -> None:
+    """Row 2 is swapped, and its folder starts a further update."""
+    report = case.run(["2"])
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-2"]
+    assert not any("baseline" in gap for gap in report["notUpdated"])
+    assert case.clip("row-2").media.name == "new-picture"  # type: ignore[union-attr]
+    after = timeline_baseline.load_baseline(case.output)
+    seen = observe_current(case.resolve, after.saved, after.view)
+    assert seen["differenceCount"] == 0
+    assert not (case.baseline / STARTED_NAME).exists()
+    case.baseline, case.output = case.output, tmp_path / "next"
+    case.manifest = {**case.manifest, "buildId": "build-3"}
+    assert not case.run("safe")["rowsUpdated"]  # Nothing is swapped twice.
+
+
+SWAP = {"row-2": ("new-picture", 10)}
+
+
+@pytest.mark.parametrize("version", [(21, 1, 1, 10), V212])
+def test_a_swap_beside_a_quote_from_the_same_research_is_recorded(
+    version: tuple[int, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolve was edited, and then the new baseline was refused."""
+
+    def quote(_: str, event: Any) -> None:
+        if event["v2Event"]["provenance"]["blockId"] != "row-1":
+            event["v2Event"]["quoteBox"] = {"researchSourceId": "study"}
+
+    _built_with(monkeypatch, quote)
+    case = Case(tmp_path, monkeypatch, SWAP, version=version)
+    _assert_swapped_and_recorded(case, tmp_path)
+
+
+def test_a_swap_under_music_whose_end_moves_with_a_row_left_out_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bed starts on row 1, which is left out, and ends inside row 3."""
+
+    def end_inside_row_three(build: str, event: Any) -> None:
+        if event["kind"] != "music":
+            return
+        end = 25 if build == "build-1" else 27
+        event["recordRange"]["durationFrames"] = end
+        event["sourceRange"]["durationFrames"] = end
+        event["v2Event"]["recordRange"]["endFrame"] = end
+        event["v2Event"]["sourceRange"]["endFrame"] = end
+        event["v2Event"]["music"]["requestedEndFrame"] = end
+
+    _built_with(monkeypatch, end_inside_row_three)
+    case = Case(tmp_path, monkeypatch, SWAP, bed="theme")
+    _assert_swapped_and_recorded(case, tmp_path)
+    assert case.timeline.tracks["audio", 5][0].duration == 25
+
+
+def test_a_swap_is_recorded_when_the_script_reorders_rows_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order = ("row-1", "row-3", "row-2")
+    case = Case(tmp_path, monkeypatch, {"row-1": ("new-picture", 10)}, order=order)
+    report = case.run(["1"])
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["row-1"]
+    assert len(report["rowsRefused"]) == 2 and not report["notUpdated"]
+    after = timeline_baseline.load_baseline(case.output)
+    seen = observe_current(case.resolve, after.saved, after.view)
+    assert seen["differenceCount"] == 0
+    # The timeline still has the earlier order, so the baseline says so too.
+    assert [b["id"] for b in after.document["activeDraft"]["blocks"]] == ROWS
+
+
+def test_a_row_that_could_not_be_recorded_is_refused_before_any_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    before = _where(case)
+    monkeypatch.setattr(timeline_baseline, "_MAX_CHAIN", 0)
+    report = case.run("safe")
+    assert report["status"] == "unchanged"
+    refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
+    assert refused.keys() == {"row-2", "row-3"}
+    assert all("chain of timeline updates" in why for why in refused.values())
+    assert "chain of timeline updates" in case.said[0]  # Shown in the plan.
+    with pytest.raises(NeedsAction, match="cannot be updated"):
+        case.output = tmp_path / "named"
+        case.run(["2"])
+    assert _where(case) == before and len(case.project.timelines) == 1
+    assert case.clip("row-2").media.name == "clip-row-2"  # type: ignore[union-attr]
+
+
+def test_a_length_change_that_could_not_be_recorded_is_refused_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    before = _where(case)
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise ValueError("no such record")
+
+    monkeypatch.setattr(timeline_update_baseline, "make_row_timeline_map", refuse)
+    report = case.run("safe")
+    assert report["status"] == "unchanged"
+    assert "row-2" in {row["rowId"] for row in report["rowsRefused"]}
+    assert all("no such record" in row["reason"] for row in report["rowsRefused"])
+    assert _where(case) == before and len(case.project.timelines) == 1
+
+
+def test_a_swap_keeps_a_transitions_clip_on_the_side_left_out() -> None:
+    """Rows 2 and 3 both change; only row 2 is swapped."""
+
+    def build(name: str, pictures: dict[str, tuple[str, int]]) -> Any:
+        _, manifest, view = _build(name, pictures, transitions=[_transition()])
+        for event in manifest["events"]:
+            event["eventId"] += f"-{name}"
+        for event in view["events"]:
+            event["id"] += f"-{name}"
+        for plan in manifest["transitions"]:
+            for clip in ("outgoingEventId", "incomingEventId"):
+                plan[clip] += f"-{name}"
+        return manifest, view
+
+    old, old_view = build("one", {row: (row, 10) for row in ROWS})
+    new, new_view = build("two", {row: (f"new-{row}", 10) for row in ROWS})
+    manifest, _ = timeline_baseline.compose(old, old_view, new, new_view, ["row-2"])
+    there = {event["eventId"] for event in manifest["events"]}
+    (plan,) = manifest["transitions"]
+    assert {plan["outgoingEventId"], plan["incomingEventId"]} <= there
+
+
+def test_the_recovery_a_refused_rerun_names_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing without saving goes back to the save made before the first edit."""
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    saved: list[Any] = []
+
+    def save() -> bool:
+        saved.append(copy.deepcopy(case.timeline.tracks))
+        return True
+
+    monkeypatch.setattr(case.resolve, "SaveProject", save)
+    case.clip("row-2").resize_ok = False
+    with pytest.raises(UncertainResult):
+        case.run("safe")
+    case.output = tmp_path / "again"
+    with pytest.raises(NeedsAction, match="close it in Resolve without saving"):
+        case.run("safe")
+    assert len(saved) == 1  # VERA did not save after its edits.
+    case.timeline.tracks, case.timeline.length = saved[0], 30
+    case.clip("row-2").resize_ok = True
+    case.output = tmp_path / "recovered"
+    assert case.run("safe")["status"] == "updated"
+
+
+def test_modules_an_update_shares_with_a_review_import_on_their_own() -> None:
+    """They once imported each other in a circle, so nothing could start."""
+    names = [
+        "observe_timeline_cli",
+        "review_narration",
+        "review_target_rules",
+        "row_order",
+        "timeline_baseline",
+        "timeline_mixed",
+        "timeline_rows",
+        "timeline_update_baseline",
+        "update_timeline_cli",
+    ]
+    running = [
+        subprocess.Popen(
+            [sys.executable, "-c", f"import vera_timeline_agent.{name}"],
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for name in names
+    ]
+    failed = {
+        name: errors
+        for name, process in zip(names, running, strict=True)
+        if (errors := process.communicate()[1]) or process.returncode
+    }
+    assert not failed

@@ -1,5 +1,5 @@
 import { createPageScroller } from "./page-scroller.js";
-import { createBodyRow } from "./body-row.js";
+import { createBodyRow, showSidebar } from "./body-row.js";
 import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
 import { sidebarClosed } from "./sidebar-navigation.js";
 
@@ -74,7 +74,7 @@ export default {
       } else {
         ctx.frame.append(row, footer);
       }
-      mounted = { row, root, rowMount, panel, footer };
+      mounted = { row, root, rowMount, splitter, panel, footer };
       ctx.slots.set("rowMount", rowMount);
       ctx.slots.set("sidePanel", panel);
     };
@@ -85,6 +85,9 @@ export default {
       const viewport = ctx.viewport();
       const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
       const footer = newFooter(viewport);
+      // The column stays, but a view opened in place can close or open it (#1982).
+      const closed = sidebarClosed(saved.headerContext?.role, ctx.params);
+      if (closed !== mounted.panel.hasAttribute("hidden")) showSidebar([mounted.splitter, mounted.panel], !closed);
       mounted.root.replaceWith(root);
       mounted.footer.replaceWith(footer);
       mounted = { ...mounted, root, rowMount, footer };

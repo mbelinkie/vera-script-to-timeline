@@ -31,17 +31,18 @@ from .build_timeline_once import (
 from .observe_timeline_cli import observe_current
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
-from .three_way_compare import _document_rows, compare_three_way_rows
+from .three_way_compare import compare_three_way_rows
 from .timeline_baseline import (
+    compose,
     finished_row_audio_treatment,
     load_baseline,
 )
-from .timeline_mixed import project_mixed
 from .timeline_update_baseline import (
     clear_started,
     discard_baseline,
     mark_started,
     publish,
+    rehearse_baseline,
     unfinished_update,
     write_baseline,
 )
@@ -181,8 +182,11 @@ def update_once(
             raise NeedsAction(
                 "an earlier update from this folder stopped partway and this "
                 f"timeline is not as it was before it; its report is in {stopped}. "
-                "Bring the project back to how it was before that update, or build "
-                "the timeline afresh"
+                "VERA saved the project just before that update changed anything. "
+                "If it has not been saved since, close it in Resolve without "
+                "saving, open it again and run the update again. If this message "
+                "comes back, build the timeline afresh. The archive timeline still "
+                "has your work, but VERA cannot update that copy"
             )
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
@@ -257,6 +261,57 @@ def update_once(
                         ),
                         retime_editor_moves=editor_moves,
                     )
+        uid_before = {
+            item["eventId"]: item["resolveItemId"]
+            for row in saved["rows"]
+            for item in row["items"]
+        }
+
+        def outcome(
+            rows: Sequence[str] | None, row_edits: Sequence[Mapping[str, Any]]
+        ) -> tuple[dict[str, Any], dict[str, Any], dict[str, str]]:
+            """The timeline these edits leave, or why it could not be recorded.
+
+            ``rows`` is None when all of it is brought to the script. Otherwise
+            only pictures are swapped, and every other clip stays as it was.
+            """
+            manifest, view = (
+                (current.manifest, current.view)
+                if rows is None
+                else compose(
+                    baseline.manifest,
+                    baseline.view,
+                    current.manifest,
+                    current.view,
+                    rows,
+                )
+            )
+            uids = dict(uid_before)
+            renamed = [edit for edit in row_edits if "previousEventId" in edit]
+            for edit in renamed:
+                uids.pop(edit["previousEventId"], None)
+            for edit in renamed:
+                uids[edit["eventId"]] = edit["resolveItemId"]
+            rehearse_baseline(baseline, manifest, view, uids, whole=rows is None)
+            return manifest, view, uids
+
+        # Whatever could refuse the new baseline has to refuse here, not after
+        # Resolve has been edited.
+        open_plans = [plan for plan in plans if plan["refusal"] is None]
+        for members in [open_plans] if grouped else [[plan] for plan in open_plans]:
+            try:
+                outcome(
+                    None if grouped else [plan["rowId"] for plan in members],
+                    [edit for plan in members for edit in plan["edits"]],
+                )
+            except Exception as error:
+                for plan in members:
+                    plan["refusal"] = (
+                        "VERA could not record the timeline this change would "
+                        f"leave, so it is not made ({error})."
+                    )
+                    plan["edits"] = []
+        grouped = grouped and any(plan["refusal"] is None for plan in plans)
         # A length change brings the whole timeline to the script, markers too.
         gaps = (
             []
@@ -351,6 +406,14 @@ def update_once(
             for plan in plans
             if plan["rowId"] in selected
         )
+        updated_rows = None if retiming else selected
+        try:  # Each row can be recorded alone; so must these together.
+            new_manifest, new_view, uid_by_event = outcome(updated_rows, edits)
+        except Exception as error:
+            raise NeedsAction(
+                "VERA could not record the timeline these rows would leave "
+                f"({error}); nothing was changed"
+            ) from error
         ops: list[dict[str, Any]] = []
         transition_edits: list[dict[str, Any]] = []
         editor: dict[str, int] = {}
@@ -401,40 +464,17 @@ def update_once(
                 "before working on or running the update again"
             ) from error
 
-        uid_by_event = {
-            item["eventId"]: item["resolveItemId"]
-            for row in saved["rows"]
-            for item in row["items"]
-        }
-        renamed = [edit for edit in edits if "previousEventId" in edit]
-        for edit in renamed:
-            uid_by_event.pop(edit["previousEventId"], None)
-        for edit in renamed:
-            uid_by_event[edit["eventId"]] = edit["resolveItemId"]
-
-        def record_baseline(updated_rows: Sequence[str] | None) -> None:
-            """Keep the updated timeline as the next baseline. None means all of it."""
+        def record_baseline() -> None:
+            """Keep the updated timeline as the next baseline."""
             try:
-                manifest, view = (
-                    (current.manifest, current.view)
-                    if updated_rows is None
-                    else project_mixed(
-                        baseline.manifest,
-                        baseline.view,
-                        current.manifest,
-                        current.view,
-                        updated_rows,
-                        _document_rows(baseline_document),
-                        current_order=_document_rows(current_document),
-                    )
-                )
                 write_baseline(
                     output,
                     baseline,
                     current.manifest["buildId"],
-                    manifest,
-                    view,
+                    new_manifest,
+                    new_view,
                     updated_rows=updated_rows,
+                    swapped=not retiming,
                     uid_by_event=uid_by_event,
                     changed_events={e["eventId"] for e in edits if "eventId" in e},
                     items=native.live_items(timeline),
@@ -538,7 +578,7 @@ def update_once(
                     "a change to Resolve could not be confirmed; do not run the "
                     f"update again; the archive copy is {archive_name!r} ({error})"
                 ) from error
-            record_baseline(None)
+            record_baseline()
             return finish(attempt, archive_name, "updated")
 
         replaced: dict[str, bool] = {}
@@ -618,7 +658,7 @@ def update_once(
                 f"update again; the archive copy is {archive_name!r} ({error})"
             ) from error
 
-        record_baseline(selected)
+        record_baseline()
         return finish(attempt, archive_name, "updated")
 
 

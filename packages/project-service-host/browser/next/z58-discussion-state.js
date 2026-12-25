@@ -5,7 +5,7 @@ import { createCommentsClient } from "../comments-client.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
 import { typeOf } from "./comment-types.js";
-import { editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
+import { deleteRequest, editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
   const targets = commentTargets(view, head);
@@ -30,12 +30,12 @@ export function viewForHead(fresh, {head, showsRevision}, known) {
 const kept = new WeakMap();
 /**
  * What one signed-in reader has written on this page: drafts, replies that failed, an edit in
- * progress and its save. A redraw replaces the discussion, and must not take any of it.
+ * progress, a deletion being confirmed. A redraw replaces the discussion, and must not take any of it.
  */
 export function discussionWork(account) {
   let work = account ? kept.get(account) : undefined;
   if (!work) {
-    work = {drafts: new Map(), failedReplies: new Map(), versions: new Set(), unsaved: new Map(), editing: null, sending: false};
+    work = {drafts: new Map(), failedReplies: new Map(), versions: new Set(), unsaved: new Map(), editing: null, deleting: null, sending: false};
     if (account) kept.set(account, work);
   }
   return work;
@@ -260,4 +260,9 @@ export async function postOwn(saved, build, {retry} = {}) {
 export const saveEdit = (saved, {threadId, messageId, text, retry}) => {
   const id = crypto.randomUUID();
   return postOwn(saved, view => editRequest(view, threadId, messageId, text, () => id), {retry});
+};
+
+export const deleteOwn = (saved, {threadId, messageId, retry}) => {
+  const id = crypto.randomUUID();
+  return postOwn(saved, view => deleteRequest(view, threadId, messageId, () => id), {retry});
 };
