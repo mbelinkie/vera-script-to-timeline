@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel, headerLabels } from "../../packages/project-service-host/browser/next/z10-header-model.js";
 import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips, refreshHeader, releaseHeader, headerSaveStatus } from "../../packages/project-service-host/browser/next/z10-header.js";
+import { mountSection } from "../../packages/project-service-host/browser/next/project-settings-sections.js";
+import { builder } from "../../packages/project-service-host/browser/next/settings-dom.js";
 
 const title = "Saved title <not markup>";
 const receipt = (headerContext) => ({ project: { title }, headerContext });
@@ -67,6 +69,21 @@ function descendants(node) {
 }
 const find = (root, attr) => descendants(root).find((node) => node.attrs?.[attr] !== undefined);
 const textOf = (node) => descendants(node).map((item) => item.text ?? "").join("");
+
+test("Members describes Editors using the shared Research wording", async () => {
+  const body = fakeDocument.createElement("div");
+  const release = mountSection("members", {
+    h: builder(fakeDocument), add: node => body.append(node),
+    settings: { members: async () => [{ role: "editor", actorId: "editor", displayName: "Edda" }] },
+    readOnly: false, actorId: "owner",
+  });
+  try {
+    await Promise.resolve();
+    const group = descendants(body).find(node => node.className === "ps-group-head" && textOf(node.children[0]) === "Editors · 1");
+    assert.ok(group);
+    assert.equal(textOf(group.children[1]), "Research and write the script. Can’t change shared settings or manage members.");
+  } finally { release(); }
+});
 
 test("Z10 saved receipt never infers roles, presence or roster permission", () => {
   assert.equal(producer.title, title);
