@@ -4977,8 +4977,8 @@ describe("browser authoring over the local project service", () => {
       await page.addInitScript(() => {
         const counter = window as unknown as { roleChooserCalls: number };
         counter.roleChooserCalls = 0;
-        const showModal = HTMLDialogElement.prototype.showModal;
-        HTMLDialogElement.prototype.showModal = function () {
+        const showModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal")!.value as (this: HTMLDialogElement) => void;
+        HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
           if (/audio role/i.test(this.getAttribute("aria-label") ?? "")) counter.roleChooserCalls++;
           return showModal.call(this);
         };
