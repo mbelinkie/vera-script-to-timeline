@@ -217,11 +217,7 @@ def update_once(
             raise NeedsAction(
                 "an earlier update from this folder stopped partway and this "
                 f"timeline is not as it was before it; its report is in {stopped}. "
-                "VERA saved the project just before that update changed anything. "
-                "If it has not been saved since, close it in Resolve without "
-                "saving, open it again and run the update again. If this message "
-                "comes back, build the timeline afresh. The archive timeline still "
-                "has your work, but VERA cannot update that copy"
+                f"{planning.AFTER_A_STOP}"
             )
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
@@ -851,8 +847,8 @@ def update_once(
                 with contextlib.suppress(Exception):
                     finish(attempt, archive_name, "uncertain")
                 raise UncertainResult(
-                    "a change to Resolve could not be confirmed; do not run the "
-                    f"update again; the archive copy is {archive_name!r} ({error})"
+                    f"a change to Resolve could not be confirmed ({error}). The archive "
+                    f"copy is {archive_name!r}. {planning.AFTER_A_STOP}"
                 ) from error
             record_baseline()
             return finish(attempt, archive_name, "updated")
@@ -938,8 +934,8 @@ def update_once(
             with contextlib.suppress(Exception):
                 finish(attempt, archive_name, "uncertain")
             raise UncertainResult(
-                "a change to Resolve could not be confirmed; do not run the "
-                f"update again; the archive copy is {archive_name!r} ({error})"
+                f"a change to Resolve could not be confirmed ({error}). The archive "
+                f"copy is {archive_name!r}. {planning.AFTER_A_STOP}"
             ) from error
 
         record_baseline()
