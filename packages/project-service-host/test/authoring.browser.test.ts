@@ -2418,10 +2418,10 @@ describe("browser authoring over the local project service", () => {
       input.parentElement!.append(probe);
       const width = probe.getBoundingClientRect().width;
       probe.remove();
-      const range = [...CSS.highlights.get("vera-spelling")!].find(range => String(range) === "quiett") as Range;
+      const range = [...CSS.highlights.get("vera-spelling")!].find(range => (range as Range).toString() === "quiett") as Range;
       return [range.getBoundingClientRect().width, width];
     });
-    expect(Math.abs(drawn! - letters!)).toBeLessThan(1);
+    expect(Math.abs(drawn - letters)).toBeLessThan(1);
     await page.close();
   }, 45_000);
 

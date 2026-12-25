@@ -1,8 +1,6 @@
-import { mountSpellcheckMenu } from "../spellcheck-menu.js";
-import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
-import { createSpellcheckController } from "../spellcheck-controller.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
+import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
@@ -66,15 +64,7 @@ const views = createViewSwitch({ view: window, frame, params, runtime, edits, pa
     return !!sortTrial;
   },
 } });
-const spelling = createSpellcheckController({ document, async request(projectId, method, body) {
-  const response = await fetch(`/authoring/projects/${encodeURIComponent(projectId)}/dictionary${method === "POST" ? "/words" : ""}`, {
-    method, credentials: "same-origin", cache: "no-store",
-    headers: { ...requestHeaders, ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body && JSON.stringify(body),
-  });
-  if (!response.ok) throw Error("Dictionary unavailable");
-  return response.json();
-} });
+const spelling = mountSpelling(document, () => requestHeaders);
 function syncSpelling(project = savedProject) {
   spelling.setAccess(project && { projectId: project.project.projectId,
     accessId: JSON.stringify([actorId, membershipVersion, admissionGeneration, project.headerContext?.role,
@@ -82,9 +72,6 @@ function syncSpelling(project = savedProject) {
     writable: ["editor", "producer"].includes(project.headerContext?.role) && edits.writable && !edits.state()?.restoreLocked });
 }
 edits.subscribe(() => syncSpelling());
-const unmountSpellingMenu = mountSpellcheckMenu(document, spelling, {
-  claim: close => claimOverlay(document, close), release: close => releaseOverlay(document, close) });
-addEventListener("pagehide", event => { if (!event.persisted) { unmountSpellingMenu(); spelling.dispose(); } });
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
