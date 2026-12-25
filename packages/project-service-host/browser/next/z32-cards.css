@@ -74,3 +74,11 @@
 #z20-script [data-df-lift="z32-still-standalone"] [data-df-node="0.2.0.0"] {
   transform: translateY(-50%);
 }
+
+/* S15 capture details stay within their own card, independent of the S16 editor. */
+.z32-page-capture { background: #f1eff8; border: 1px solid #cfc8e6; border-radius: 6px; padding: 6px; color: #332d50; font-size: 12px; min-width: 0; }
+.z32-page-capture button { background: #fff; border: 1px solid #cfc8e6; border-radius: 4px; color: #332d50; padding: 5px 8px; font: inherit; margin: 2px; max-width: 100%; white-space: normal; }
+.z32-page-capture button:disabled { opacity: .55; }
+.z32-page-capture input[type="url"] { display: block; box-sizing: border-box; width: 100%; min-width: 0; }
+.z32-page-capture img { display: block; width: 100%; max-height: 190px; object-fit: contain; }
+.z32-page-capture p { margin: 4px 0; overflow-wrap: anywhere; }

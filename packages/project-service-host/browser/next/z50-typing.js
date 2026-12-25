@@ -462,6 +462,16 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
+    pageCapture(occurrenceId, command, expectedPayload) {
+      return writer?.read().writable ? writer.pageCapture(occurrenceId, command, expectedPayload) : Promise.resolve({ ok: false });
+    },
+    async pagePlace(occurrenceId, command, focus, expectedPayload) {
+      const owner = writer;
+      if (!owner?.read().writable) return { ok: false };
+      const result = await owner.pagePlace(occurrenceId, command, focus, expectedPayload);
+      if (result.ok && owner === writer) await redraw();
+      return result;
+    },
     /** #84: Keep or Use one changed Research range; only an accepted Use redraws. */
     async rangeChoice(choice, view, focus) {
       const owner = writer;

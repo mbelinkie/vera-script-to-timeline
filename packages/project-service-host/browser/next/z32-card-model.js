@@ -33,7 +33,8 @@ export function z32CardData(payload, pin) {
     (source?.kind === "url" && text(source.url) !== null) ||
     (kind === "still" && source?.kind === "media_reference" && validId(source.mediaReferenceId)) ||
     (kind === "web-capture" && source?.kind === "capture_revision" &&
-      validId(source.captureId) && validId(source.revisionId))
+      validId(source.captureId) && validId(source.revisionId)) ||
+    (kind === "web-capture" && source?.kind === "research_page_revision" && validId(source.captureId) && validId(source.pageId))
   );
   return {
     kind, pending, selected, detail, payloadId: payload.payloadId,

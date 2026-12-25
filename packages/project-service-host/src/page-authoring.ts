@@ -97,6 +97,12 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
         throw new ProjectDocumentError("version_conflict", 409);
       return (await readPinnedResearchPage(client, pageSource(key.researchProjectId, latest))).revision;
     }),
+    readLocal: (principal, reference, identity) => checked(async () => {
+      if (!infra.capture) throw new Error("No capture authority.");
+      const bytes = await readPinnedLocalCapture(infra.capture, identity, reference, principal);
+      const { capture } = await infra.capture.getCapture(reference.projectId, identity.captureId, principal);
+      return { identity, rasterBase64: bytes.toString("base64"), captureRowVersion: capture.rowVersion };
+    }),
     verifyLocal: (principal, reference, identity) => checked(async () => {
       if (!infra.capture) throw new Error("No capture authority.");
       await readPinnedLocalCapture(infra.capture, identity, reference, principal);

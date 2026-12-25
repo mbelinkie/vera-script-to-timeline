@@ -1,18 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { PNG } from "pngjs";
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
-import type { LeaseAssignment, LeaseProof, PublicPageCaptureProvenanceV1, StagedObjectDescriptor } from "@vera/contracts";
 import type { DocumentView, PageForwardCommand } from "@vera/project-documents";
 import { applyPublicCaptureMigration, CAPTURE_PROFILE_V2, CapabilitySigner, CaptureService,
-  CaptureServiceError, captureConfigurationVersionId, canonicalJson, type JsonValue, MemoryImmutableObjectStore,
+  CaptureServiceError, MemoryImmutableObjectStore,
   OUTPUT_HEIGHT, OUTPUT_WIDTH, PooledCaptureDatabase, readPinnedLocalCapture, RestrictedRequestCipher, sha256 } from "@vera/public-page-capture";
 import { createPageAuthoringReferencePort, type PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import type { LocalPageCaptureIdentityV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { accountFixture } from "./account-fixture.js";
+import { raster, stageForCommit } from "./page-capture-worker-fixture.js";
 
 function responseBarrier() {
   let enter!: () => void, release!: () => void;
@@ -92,162 +90,6 @@ it("routes strict Page commands through authenticated account host and verifies 
     expect((await post("editor", input)).status).toBe(403);
   } finally { await h.stop(); }
 }, 90_000);
-
-// Synthetic external observation, real lease/staging/commit and immutable raster verification.
-const FIXTURE = JSON.parse(readFileSync(new URL(
-  "../../../tests/data/issue_39_public_page_capture/provenance-revision-observation.json", import.meta.url), "utf8")) as PublicPageCaptureProvenanceV1;
-function raster(red = 255): Buffer {
-  const png = new PNG({ width: OUTPUT_WIDTH, height: OUTPUT_HEIGHT, colorType: 6 });
-  png.data.fill(255);
-  png.data[0] = red;
-  return PNG.sync.write(png, { colorType: 6 });
-}
-
-function proof(assignment: LeaseAssignment, attemptId: string | null, workerId: string): LeaseProof {
-  return {
-    workerInstallationId: workerId,
-    jobId: assignment.jobId,
-    leaseId: assignment.leaseId,
-    leaseEpoch: assignment.leaseEpoch,
-    attemptId,
-    leaseCapability: assignment.leaseCapability,
-  };
-}
-
-function provenanceBytes(
-  assignment: LeaseAssignment,
-  attemptId: string,
-  revisionId: string,
-  rasterBytes: Buffer,
-  workerId: string,
-): Buffer {
-  const value = structuredClone(FIXTURE);
-  value.identity = {
-    projectId: assignment.projectId,
-    captureId: assignment.captureId,
-    configurationVersionId: captureConfigurationVersionId(
-      assignment.projectId,
-      assignment.captureId,
-      assignment.configurationVersion,
-    ),
-    jobId: assignment.jobId,
-    leaseEpoch: assignment.leaseEpoch,
-    attemptId,
-    revisionId,
-  };
-  value.request.captureProfileId = "vera-public-page-capture-v2";
-  value.request.settingsDigest = assignment.settingsDigest;
-  value.request.captureProfileDigest = assignment.profile.profileDigest;
-  value.runtime.installationId = workerId;
-  value.output!.raster = {
-    artifactId: randomUUID(),
-    digest: sha256(rasterBytes),
-    byteLength: rasterBytes.byteLength,
-    mediaType: "image/png",
-  };
-  value.output!.width = OUTPUT_WIDTH as 3840;
-  value.output!.height = OUTPUT_HEIGHT as 2160;
-  value.output!.capturedRegion = {
-    x: 0,
-    y: 0,
-    width: OUTPUT_WIDTH,
-    height: OUTPUT_HEIGHT,
-  };
-  value.honesty.warnings = [];
-  value.honesty.classification = "complete";
-  value.honesty.partialReason = null;
-  if (value.change) value.change.reviewRequired = false;
-  return Buffer.from(canonicalJson(value as unknown as JsonValue), "utf8");
-}
-
-async function stageForCommit(
-  service: CaptureService,
-  rasterBytes: Buffer,
-  workerId: string,
-  jobId: string,
-): Promise<{
-  readonly assignment: LeaseAssignment;
-  readonly proof: LeaseProof;
-  readonly request: Parameters<CaptureService["commitAttempt"]>[0];
-}> {
-  const claimed = await service.claimLease({
-    schemaVersion: "public-page-capture-worker/v1",
-    messageType: "claim_lease",
-    clientRequestId: randomUUID(),
-    workerInstallationId: workerId,
-    supportedProfileDigests: [CAPTURE_PROFILE_V2.profileDigest],
-  });
-  expect(claimed.assignment.jobId).toBe(jobId);
-  const started = await service.startAttempt({
-    schemaVersion: "public-page-capture-worker/v1",
-    messageType: "start_attempt",
-    clientRequestId: randomUUID(),
-    lease: proof(claimed.assignment, null, workerId),
-    cleanProfileId: randomUUID(),
-    browserBuild: "chromium-test-1",
-    adapterVersion: CAPTURE_PROFILE_V2.adapterVersion,
-    securityPolicyVersion: CAPTURE_PROFILE_V2.securityPolicyVersion,
-  });
-  const lease = proof(claimed.assignment, started.attemptId, workerId);
-  const grants = await service.requestStagingGrants({
-    schemaVersion: "public-page-capture-worker/v1",
-    messageType: "request_staging_grants",
-    clientRequestId: randomUUID(),
-    lease,
-    purposes: ["raster", "provenance"],
-  });
-  const stagedRaster = await service.stageObject(
-    grants.grants[0].rawGrant,
-    workerId,
-    rasterBytes,
-  );
-  const revisionId = randomUUID();
-  const stagedProvenance = await service.stageObject(
-    grants.grants[1].rawGrant,
-    workerId,
-    provenanceBytes(
-      claimed.assignment,
-      started.attemptId,
-      revisionId,
-      rasterBytes,
-      workerId,
-    ),
-  );
-  const rasterDescriptor: StagedObjectDescriptor = {
-    stagingObjectId: stagedRaster.stagingObjectId,
-    grantId: stagedRaster.grantId,
-    purpose: "raster",
-    digest: stagedRaster.digest,
-    byteLength: stagedRaster.byteLength,
-    mimeType: "image/png",
-    width: OUTPUT_WIDTH,
-    height: OUTPUT_HEIGHT,
-    encoding: "png",
-    color: "srgb",
-    alpha: "opaque",
-  };
-  const provenanceDescriptor: StagedObjectDescriptor = {
-    stagingObjectId: stagedProvenance.stagingObjectId,
-    grantId: stagedProvenance.grantId,
-    purpose: "provenance",
-    digest: stagedProvenance.digest,
-    byteLength: stagedProvenance.byteLength,
-    mimeType: "application/json",
-    encoding: "json",
-  };
-  const request: Parameters<CaptureService["commitAttempt"]>[0] = {
-    schemaVersion: "public-page-capture-worker/v1",
-    messageType: "commit_attempt",
-    clientRequestId: randomUUID(),
-    lease,
-    commitNonce: claimed.assignment.commitNonce,
-    raster: rasterDescriptor,
-    provenanceObject: provenanceDescriptor,
-    warningCodes: [],
-    reviewClassification: "ready",
-  };
-  return { assignment: claimed.assignment, proof: lease, request };
-}
 
 it("acquires, previews and places a local URL, then explicitly switches recapture and undoes across reload", async () => {
   const infrastructure: PageAuthoringInfrastructure = {};
@@ -462,6 +304,15 @@ it("acquires, previews and places a local URL, then explicitly switches recaptur
       expect(await response.json()).toMatchObject({ revision: expected.revision, document: expected.document });
     };
     await reload(afterFirst);
+    const selectedPicture = await post("current", afterFirst, { kind: "current" });
+    expect(selectedPicture.status).toBe(200);
+    const selectedView = await selectedPicture.json() as { identity: LocalPageCaptureIdentityV2; rasterBase64: string; captureRowVersion: number };
+    expect(selectedView.identity).toEqual(identity(afterFirst));
+    expect(Buffer.from(selectedView.rasterBase64, "base64").equals(first.bytes)).toBe(true);
+    expect(selectedView.captureRowVersion).toBe(one.captureRowVersion);
+    expect((await post("current", afterFirst, { kind: "current" }, "viewer")).status).toBe(403);
+    expect((await post("current", afterFirst, { kind: "current" }, "outsider")).status).toBe(403);
+    expect(await saved()).toEqual(afterFirst);
     const refresh = await post("acquire", afterFirst, { kind: "refresh", commandId: randomUUID(),
       captureId: job.captureId, expectedCaptureRowVersion: one.captureRowVersion });
     expect(refresh.status).toBe(200);
