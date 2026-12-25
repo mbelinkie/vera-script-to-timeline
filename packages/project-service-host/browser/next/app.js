@@ -102,7 +102,8 @@ function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
   projectSettings = createProjectSettings({ ...options,
     script: () => edits.state()?.document ?? project()?.head.document,
-    onTitle: title => { const saved = project(); if (saved) saved.project.title = title; },
+    onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
+      if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
     onPace: pace => {
       const saved = project(), detail = paceInUse(pace);
       if (saved) saved.runtimePace = detail;
@@ -308,6 +309,7 @@ async function start() {
     await runtime.loadStateStyles(project);
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
+    if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
     // The writer is already attached and mounted. Only the full-data signal
@@ -353,5 +355,11 @@ function failProject() {
   delete frame.dataset.revision;
   frame.dataset.state = "error";
   status.textContent = "Could not load the project. Open it in an authorized browser.";
+  if (location.pathname === "/") {
+    const home = document.createElement("a");
+    home.href = "/?open=" + encodeURIComponent(params.get("project") ?? "");
+    home.textContent = "Back to Authoring home";
+    status.append(" ", home);
+  }
 }
 void start();

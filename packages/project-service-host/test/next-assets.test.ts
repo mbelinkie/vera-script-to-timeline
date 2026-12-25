@@ -13,7 +13,7 @@ const upstream = vi.fn(() => Promise.resolve(new Response(null, { status: 500 })
 const host = createAuthoringHandler(origin, "synthetic", upstream);
 const get = (path: string, method = "GET") => host.handle(new Request(origin + path, { method }));
 
-it("serves the independent shell, module, CSS and the bundled Inter faces without changing the old root", async () => {
+it("serves the chooser, rebuilt project entry, explicit classic shell and bundled Inter faces", async () => {
   const root = await get("/");
   expect(await root?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
   expect(root?.headers.get("x-content-type-options")).toBeNull();
@@ -27,6 +27,18 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");
   const html = await shell?.text();
+  for (const path of ["/?project=synthetic", "/?project=synthetic&panel=comments", "/?project=synthetic&float=history"]) {
+    const entry = await get(path);
+    expect(entry?.status, path).toBe(200);
+    expect(await entry?.text(), path).toBe(html);
+    expect(Object.fromEntries(entry!.headers), path).toEqual(Object.fromEntries(shell!.headers));
+  }
+  const classic = await get("/classic?project=synthetic");
+  expect(classic?.status).toBe(200);
+  expect(await classic?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
+  expect((await get("/classic"))?.status).toBe(200);
+  expect((await get("/classic", "POST"))?.status ?? 404).toBe(404);
+  expect((await get("/?project=synthetic", "POST"))?.status ?? 404).toBe(404);
   expect(html).toContain('src="/next/app.js"');
   expect(html).toContain('id="next-frame"');
   expect(html).toContain('href="/next/foundation-frame.generated.css"');
@@ -88,7 +100,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
     "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
     "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
-    "/ev24-lower-third-schema.js", "/collaboration-client.js", "/sorting-rebase.js",
+    "/ev24-lower-third-schema.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
   ]);
   const pending = new Set(["/next/app.js"]);
   const visited = new Set<string>();

@@ -60,6 +60,7 @@ let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 // Do not retire these with the classic view. Generated schema/collaboration
 // modules are handled by their existing dedicated routes.
 const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+  ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
   ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
   ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
@@ -82,6 +83,7 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
 // have a verified replacement or an explicit retirement decision.
 const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/classic", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
   ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
   ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
@@ -110,14 +112,13 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.css", ["rows-editor.css", "text/css; charset=utf-8"]],
   ["/narration-editor.js", ["narration-editor.js", "text/javascript; charset=utf-8"]],
-  ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/narration-editor.css", ["narration-editor.css", "text/css; charset=utf-8"]],
 ]);
 /** Page files read from the checkout. They use no account, API or database, so
  * shared mode serves them without a maintenance lease. Anything not listed
  * here, or not a GET, takes one. */
 export function isPublicAssetRequest(method: string | undefined, path: string): boolean {
-  return method === "GET" && (ASSETS.has(path) || path === "/next" || path.startsWith("/next/") ||
+  return method === "GET" && (SHARED_AUTHORING_ASSETS.has(path) || LEGACY_AUTHORING_ASSETS.has(path) || path === "/next" || path.startsWith("/next/") ||
     path === "/ev24-lower-third-schema.js" || path === "/ev24-table-schema.js" || path === "/collaboration-client.js");
 }
 // History exposes saved list/detail/comparison reads and checkpoint operations.
@@ -1010,6 +1011,11 @@ export function createAuthoringHandler(
       return new Response(`export default ${JSON.stringify(schema)};\n`, {
         headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
       });
+    }
+    // Keep the chooser at bare root; a project-bearing root address uses the
+    // rebuilt shell and its existing asset headers. API authorization is unchanged.
+    if (request.method === "GET" && url.pathname === "/" && url.searchParams.has("project")) {
+      return await serveNextAsset(request);
     }
     const asset = request.method === "GET" ? (SHARED_AUTHORING_ASSETS.get(url.pathname) ?? LEGACY_AUTHORING_ASSETS.get(url.pathname)) : undefined;
     if (asset) {

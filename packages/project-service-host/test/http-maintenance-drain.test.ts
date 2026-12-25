@@ -200,7 +200,7 @@ it("exempts only page files from the lease; every account, API and write request
   const index = await readFile(new URL("../browser/next/index.html", import.meta.url), "utf8");
   const linked = [...index.matchAll(/(?:src|href)="(\/next\/[^"]+|\.\/[^"]+)"/gu)].map(match => match[1]!.replace(/^\.\//u, "/next/"));
   expect(linked.length).toBeGreaterThan(0);
-  const files = ["/", "/next/", "/next/regions-index.js", "/app.js", "/account-panel.js", "/ev24-table-schema.js", ...linked];
+  const files = ["/", "/classic", "/next/", "/next/regions-index.js", "/app.js", "/account-panel.js", "/ev24-table-schema.js", ...linked];
   const origin = "http://127.0.0.1:4100";
   // Each exempt file is served without the project API ever being called.
   const handler = createAuthoringHandler(origin, "unused", () => Promise.reject(new Error("a page file reached the API")));

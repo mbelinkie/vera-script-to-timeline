@@ -1054,7 +1054,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false, editor
       researchCounts = { clips: clipItems.length, videos: sourceVideos(clipItems),
         quotes: (await count("quote")).length, stills: (await count("still")).length };
     }
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("[data-row-id]").first().waitFor({ timeout: 30_000 });
     await page.waitForTimeout(2_000);
     let comments = null;

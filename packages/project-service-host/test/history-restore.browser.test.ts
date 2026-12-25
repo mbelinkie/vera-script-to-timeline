@@ -32,7 +32,7 @@ async function actor(browser: Browser, h: Fixture, who: string, width = 1280,
     };
   });
   const page = await context.newPage();
-  await page.goto(h.origin + "/?project=" + h.projectId);
+  await page.goto(h.origin + "/classic?project=" + h.projectId);
   await ready(page);
   return page;
 }

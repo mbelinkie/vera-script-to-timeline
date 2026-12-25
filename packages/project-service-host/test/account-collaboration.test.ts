@@ -274,7 +274,7 @@ it("#828 reconnects and saves buffered edits after the service cannot complete a
         }
       };
     });
-    await editor.goto(h.origin + `/?project=${h.projectId}`);
+    await editor.goto(h.origin + `/classic?project=${h.projectId}`);
     const status = () => editor.locator("#save-status").innerText();
     const row = editor.locator("[data-narration-editor]").first();
     const leaseCount = async () => {
@@ -389,7 +389,7 @@ it("#1095 reloads a retained offline draft in the browser while showing the rest
       if (returningAfterRestore && ++reconnectTickets === 2) await restoredHeadTicket.promise;
       await route.continue();
     });
-    await editor.goto(`/?project=${h.projectId}`);
+    await editor.goto(`/classic?project=${h.projectId}`);
     const sync = () => editor.locator(".collaboration-panel__sync").innerText();
     const row = editor.locator("[data-narration-editor]").first();
     const drafts = () => editor.evaluate("import('/app.js').then(app => app.currentLiveAuthoring().read().retainedRestoreDrafts)");

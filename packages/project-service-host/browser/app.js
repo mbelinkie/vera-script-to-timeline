@@ -856,16 +856,23 @@ function viewPreference(id, property, defaultValue) {
 viewPreference("authoring-size", "--authoring-zoom", 100);
 viewPreference("thumbnail-size", "--thumbnail-scale", 22);
 
+const classicEntry = location.pathname === "/classic";
+const editorEntry = classicEntry ? "/classic" : "/";
 function projectLink(projectId) {
-  return `/?project=${projectId}`;
+  return `${editorEntry}?project=${projectId}`;
 }
+
+const otherEditor = element("other-editor");
+otherEditor.href = classicEntry ? "/" : "/classic";
+otherEditor.textContent = classicEntry ? "Use rebuilt Authoring" : "Use classic Authoring for Prompter, Clip Breaker and audio beds";
+element("project-home").href = editorEntry;
 
 function readProjectId(text) {
   let candidate = text.trim();
   if (!uuid.test(candidate)) {
     try {
       const url = new URL(candidate, location.origin);
-      candidate = url.origin === location.origin && url.pathname === "/" ?
+      candidate = url.origin === location.origin && ["/", "/classic", "/next", "/next/"].includes(url.pathname) ?
         url.searchParams.get("project") ?? "" : "";
     } catch { return null; }
   }
@@ -4709,7 +4716,15 @@ async function openScript(projectId) {
   const request = openRequest = { projectId };
   occurrenceFootage?.update();
   homeStatus.textContent = "Opening script…";
-  try { await showScript(projectId); }
+  try {
+    if (classicEntry) await showScript(projectId);
+    else {
+      // Retain the chooser's existing authorization/error feedback. The new
+      // page independently reads the requested project's saved receipt.
+      await api(`/${projectId}`);
+      if (openRequest === request) location.assign(projectLink(projectId));
+    }
+  }
   catch (error) { if (openRequest === request && !accountEnded) showOpenError(error); }
   finally {
     if (openRequest === request) {
@@ -4750,8 +4765,10 @@ newForm.addEventListener("submit", async (event) => {
   try {
     await api("", "POST", pendingCreate);
     created = true;
-    await showScript(pendingCreate.projectId);
+    const projectId = pendingCreate.projectId;
+    if (classicEntry) await showScript(projectId);
     pendingCreate = undefined;
+    if (!classicEntry) location.assign(projectLink(projectId));
   } catch (error) {
     homeStatus.textContent = error instanceof ApiError && error.status === 401 ? browserRequired : created ?
       "Script saved. Couldn’t open it. Try Start script again." :
@@ -5283,7 +5300,13 @@ element("history-sidebar").addEventListener("keydown", event => {
   if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeHistory(); }
 });
 
-const initialProject = new URLSearchParams(location.search).get("project");
+const entryParams = new URLSearchParams(location.search);
+const selectedProject = readProjectId(entryParams.get("open") ?? "");
+if (selectedProject) {
+  openLink.value = selectedProject;
+  otherEditor.href = classicEntry ? `/?open=${selectedProject}` : `/classic?project=${selectedProject}`;
+}
+const initialProject = entryParams.get("project");
 if (initialProject !== null) {
   openLink.value = initialProject;
   if (uuid.test(initialProject)) void openScript(initialProject.toLowerCase());

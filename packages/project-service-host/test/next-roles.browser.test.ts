@@ -56,11 +56,12 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             if (readOnly) expect(await page.locator("[data-r32ro-note]").evaluate(el => getComputedStyle(el).backgroundColor))
               .toBe("rgb(247, 248, 249)");
           };
-          const address = h.origin + "/next/?project=" + h.projectId;
           for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+            const address = h.origin + "/?project=" + h.projectId;
             await page.setViewportSize(size);
             await page.goto(address + (readOnly ? "&panel=stash&role=producer" : ""));
             await page.locator('#next-frame[data-state="ready"]').waitFor();
+            expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(h.projectId);
             expect(await page.locator("[data-chip]").innerText()).toBe(label);
             // #1979: a signed-in Producer or Editor types here; the read-only roles still cannot.
             expect(await page.locator("[data-prose][contenteditable]").count()).toBe(readOnly ? 0 : 1);
