@@ -5,18 +5,18 @@
       "family": "z10-header",
       "args": ["--design","tl1104-shell-r3-research-848","--selector","[data-topline1]"],
       "states": [
-        {"name": "authoring-editor", "args": ["--state","tl1104.authoring-editor"]},
-        {"name": "authoring-producer", "args": ["--state","tl1104.authoring-producer"]},
-        {"name": "authoring-viewer", "args": ["--state","tl1104.authoring-viewer"]},
-        {"name": "authoring-researcher", "args": ["--state","tl1104.authoring-researcher"]},
-        {"name": "signin-unavailable-in-app", "args": ["--state","tl1104.signin-unavailable-in-app"]},
-        {"name": "signin-reconnect-checking", "args": ["--state","tl1104.signin-reconnect-checking"]},
-        {"name": "authoring-long-name", "args": ["--state","tl1104.authoring-long-name"]},
-        {"name": "other-demoted", "args": ["--state","tl1104.other-demoted"]}
+        {"name": "authoring-editor", "args": ["--state","tl1104-848.authoring-editor"]},
+        {"name": "authoring-producer", "args": ["--state","tl1104-848.authoring-producer"]},
+        {"name": "authoring-viewer", "args": ["--state","tl1104-848.authoring-viewer"]},
+        {"name": "authoring-researcher", "args": ["--state","tl1104-848.authoring-researcher"]},
+        {"name": "signin-unavailable-in-app", "args": ["--state","tl1104-848.signin-unavailable-in-app"]},
+        {"name": "signin-reconnect-checking", "args": ["--state","tl1104-848.signin-reconnect-checking"]},
+        {"name": "authoring-long-name", "args": ["--state","tl1104-848.authoring-long-name"]},
+        {"name": "other-demoted", "args": ["--state","tl1104-848.other-demoted"]}
       ]
     },
-    ["--design","tl1104-shell-r3-research-848","--state","tl1104.authoring-not-available","--selector","[data-topline1]","--name","z10-header-authoring-not-available"],
-    ["--design","tl1104-shell-r3-research-848","--state","tl1104.authoring-sync-failed","--selector","[data-sync-retry]","--name","z10-sync-retry"],
+    ["--design","tl1104-shell-r3-research-848","--state","tl1104-848.authoring-not-available","--selector","[data-topline1]","--name","z10-header-authoring-not-available"],
+    ["--design","tl1104-shell-r3","--state","tl1104.authoring-sync-failed","--selector","[data-sync-retry]","--name","z10-sync-retry"],
     ["--design","tl1104-shell-r3","--state","tl1104.report-tooltip","--selector","[data-report-tip]","--name","z10-report-tip"],
     {
       "family": "z10-report",

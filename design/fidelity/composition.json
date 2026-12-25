@@ -8,17 +8,17 @@
       "regions": [
         {
           "id": "s03.dfz-z10.header-row1.default",
-          "authority": "tl1104-shell-r3-research-848",
+          "authority": "tl1104-shell-r3",
           "status": "pending"
         },
         {
           "id": "s03.dfz-z10.header-row1.role-producer",
-          "authority": "tl1104-shell-r3-research-848",
+          "authority": "tl1104-shell-r3",
           "status": "pending"
         },
         {
           "id": "s03.dfz-z10.header-row1.role-viewer",
-          "authority": "tl1104-shell-r3-research-848",
+          "authority": "tl1104-shell-r3",
           "status": "pending"
         }
       ],
@@ -267,12 +267,12 @@
       "regions": [
         {
           "id": "s03.dfz-z10.header-row1.long-title",
-          "authority": "tl1104-shell-r3-research-848",
+          "authority": "tl1104-shell-r3",
           "status": "pending"
         },
         {
           "id": "s03.dfz-z10.header-row1.role-viewer",
-          "authority": "tl1104-shell-r3-research-848",
+          "authority": "tl1104-shell-r3",
           "status": "pending"
         },
         {

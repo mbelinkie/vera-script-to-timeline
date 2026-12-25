@@ -38,10 +38,10 @@ test("Z10 gate diagnostic distinguishes demotion refusal from capture failures",
 test("DF-61 exact scoped fixtures never alias account revalidation or neighboring regions", async () => {
   const { regions } = await loadFidelityInputs();
   const expected = [
-    ["saved", "tl1104.authoring-producer", "tl1104-shell-r3-research-848", "Saved"],
+    ["saved", "tl1104.authoring-producer", "tl1104-shell-r3", "Saved"],
     ["held", "s03.sync-hold", "s03-r36", "Saving…"],
-    ["failed", "tl1104.authoring-sync-failed", "tl1104-shell-r3-research-848", "Sync failed"],
-    ["retry", "tl1104.authoring-sync-failed", "tl1104-shell-r3-research-848", "Sync failed"],
+    ["failed", "tl1104.authoring-sync-failed", "tl1104-shell-r3", "Sync failed"],
+    ["retry", "tl1104.authoring-sync-failed", "tl1104-shell-r3", "Sync failed"],
   ];
   assert.deepEqual(syncFixtureIds, expected.map(([key]) => "s03.dfz-z10.save-status." + key));
   for (const [key, state, design, label] of expected) {

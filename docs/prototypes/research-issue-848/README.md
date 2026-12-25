@@ -19,7 +19,8 @@ Loading a project, with the two sides taking turns:
 - **Rule:** [rule 30](../../design-rules.md#logo), an exception to rules 1, 2 and 12.
 - **Design entry:** `tl1104-shell-r3-research-848`. It owns header row 1. r3 keeps the
   account menu, Report a problem, and the tooltips.
-- **Regions:** the header row 1 and save status regions moved to it and are still
-  pending, as before.
+- **Regions:** `s03.header-row1.logo-848` measures it (pending). The older header row 1
+  regions keep r3 as their authority, because the whole-window inventory holds it. They are
+  pending, and now differ from the app at the badge and the switch.
 
 The login page is only in Research, so it isn't changed here.
