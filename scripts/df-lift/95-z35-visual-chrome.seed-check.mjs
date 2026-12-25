@@ -328,6 +328,65 @@ async function assertNotes(next) {
     getComputedStyle(node).opacity), "0.24", "+ Visual rests at 24%");
 }
 
+// The actual pointer-opened menu leaves its trigger focused, not necessarily
+// focus-visible. Both input modalities must draw the r36 gold ring.
+async function assertAddVisualStates(next) {
+  const rows = "#z20-script [data-rowband]";
+  const standalone = ':has(> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"])';
+  const button = "[data-z35-addzone] [data-addvisual]";
+  const portal = next.locator('#next-frame > [data-menu-pop][aria-label="Add a visual"]');
+  const tint = row => row.evaluate(node => getComputedStyle(node).backgroundColor);
+  const appearance = add => add.evaluate(node => {
+    const style = getComputedStyle(node);
+    return { opacity: style.opacity, color: style.outlineColor, style: style.outlineStyle,
+      width: style.outlineWidth, offset: style.outlineOffset, focused: node === document.activeElement };
+  });
+  const gold = { opacity: "1", color: "rgb(196, 155, 80)", style: "solid",
+    width: "2px", offset: "2px", focused: true };
+  const assertRest = async add => {
+    const rest = await appearance(add);
+    assert.equal(rest.opacity, "0.24", "+ Visual rests at 24%");
+    assert.equal(rest.style, "none", "+ Visual has no resting outline");
+    assert.equal(rest.focused, false);
+  };
+  // Exercise real row hover both with and without a standalone footage card.
+  await next.evaluate(() => document.activeElement?.blur());
+  await next.mouse.move(0, 0);
+  for (const suffix of [":not(" + standalone + ")", standalone]) {
+    const row = next.locator(rows + suffix).filter({ has: next.locator(button) }).first();
+    const add = row.locator(button);
+    await add.scrollIntoViewIfNeeded();
+    await next.mouse.move(0, 0);
+    assert.equal(await tint(row), "rgba(0, 0, 0, 0)", "row is transparent at rest: " + suffix);
+    await add.hover();
+    assert.equal(await tint(row), "rgb(253, 253, 252)", "hovered row tint: " + suffix);
+    assert.equal((await appearance(add)).opacity, "1");
+    await next.mouse.move(0, 0);
+    assert.equal(await tint(row), "rgba(0, 0, 0, 0)", "row clears on pointer leave: " + suffix);
+    await assertRest(add);
+  }
+  const add = next.locator(rows + ":not(" + standalone + ")").filter({ has: next.locator(button) }).first().locator(button);
+  await add.scrollIntoViewIfNeeded();
+  await add.click();
+  await portal.waitFor({ state: "visible" });
+  assert.deepEqual(await appearance(add), gold, "real mouse click draws the focused gold ring");
+  await next.mouse.move(0, 0);
+  assert.deepEqual(await appearance(add), gold, "focus retains the ring and opacity without hover");
+  await next.keyboard.press("Escape");
+  await portal.waitFor({ state: "detached" });
+  await next.evaluate(() => document.activeElement?.blur());
+  await assertRest(add);
+
+  // Navigate away and back with the real keyboard; no synthetic focus event.
+  await add.focus();
+  await next.keyboard.press("Shift+Tab");
+  await next.keyboard.press("Tab");
+  assert.equal(await add.evaluate(node => node.matches(":focus-visible")), true, "keyboard focus");
+  assert.deepEqual(await appearance(add), gold, "keyboard focus matches mouse focus");
+  await add.blur();
+  await assertRest(add);
+}
+
 async function assertInertClicks(next, requests) {
   const before = requests.length;
   const url = next.url();
@@ -384,6 +443,7 @@ export default {
     await assertRightOrder(next, cardOrder, viewport);
     await assertInertClicks(next, requests);
     await assertNotes(next);
+    await assertAddVisualStates(next);
     await assertChrome(next, saved, expected, viewport);
   },
   async beforeResize({ next }) {
