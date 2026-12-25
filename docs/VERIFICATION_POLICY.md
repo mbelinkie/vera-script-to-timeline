@@ -4,8 +4,8 @@ Working rules: [AGENTS.md](../AGENTS.md), [D-0018](../DECISIONS.md).
 
 - **Locally:** focused tests, then `npm run validate:fast`. Never the full
   suite on the Mac.
-- **CI:** every PR runs `Validate` in GitHub Actions. `main` runs it every three
-  hours if moved, sooner while red (`main-validate.yml`). The
+- **CI:** every PR runs `Validate` in GitHub Actions. `main` runs it three-hourly
+  if moved, sooner while red or overdue (`main-validate.yml`). The
   [timezone checkpoint](TIMEZONE_CHECKPOINT.md) is advisory. PRs with only
   allowlisted Markdown take `Docs only`. PRs touching only listed tests,
   backend modules and prose (`scripts/ci-areas.mjs`) skip design fidelity, not
