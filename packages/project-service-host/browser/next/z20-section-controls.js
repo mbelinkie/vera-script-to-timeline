@@ -2,7 +2,7 @@
 // Add row has a small ▾ holding Add section; a heading's ⋯ holds Rename and Delete
 // break; both name the section in one inline title field. Every change is one of the
 // model's own section commands through the script writer: one save and one Undo.
-import { rowGaps } from "../rows-editor.js";
+import { rowGaps } from "../row-model.js";
 import { captureGap, resolveGap } from "./z20-gap-model.js";
 import { createZ20Block } from "./z20-row-frame.js";
 import { instantiate as plainHeading } from "./z20-section-viewer.generated.js";

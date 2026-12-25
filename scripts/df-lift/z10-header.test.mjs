@@ -691,3 +691,90 @@ test("Z10 retry rechecks authority at click time and coalesces an unresolved act
     releaseHeader(host);
   }
 });
+
+test("DF-65 C9 overview regions use the production project entry and rebuilt selectors", async () => {
+  const fidelity = await import("../visual-fidelity.mjs");
+  const { discoverStateHooks, resolveState } = await import("./measure-region.mjs");
+  const { headerRoleAccount } = await import("./z10-header.measure-state.mjs");
+  const { requiredRoleAccount, requestedRoleAccounts } = await import("./measure-seed.mjs");
+  const { regions } = await fidelity.loadFidelityInputs();
+  const hooks = await discoverStateHooks();
+  const find = id => regions.regions.find(region => region.id === id);
+  const pairs = [
+    ["s03.app-window", "s03.dfz-next-frame.default"],
+    ["s03.header-row1.default", "s03.dfz-z10.header-row1.default"],
+    ["s03.header-row2.default", "s03.dfz-z11-header-row2.default"],
+    ["s03.script-page.default", "s03.dfz-page-scroller.default"],
+  ];
+  const app = { origin: "http://127.0.0.1:41234", projectId: "seed-project" };
+  for (const [id, counterpart] of pairs) {
+    const region = find(id);
+    assert.equal(region.status, "pending", id);
+    assert.equal(region.app.state, "next-project", id);
+    assert.equal(region.app.entryPath, "/", id);
+    assert.equal(region.app.selector, find(counterpart).app.selector, id);
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"], id);
+    const role = "editor";
+    assert.equal(requiredRoleAccount(region), role, id);
+    assert.equal(headerRoleAccount(region), role, id);
+    assert.deepEqual(requestedRoleAccounts([region]), { viewer: false, editor: true, researcher: false });
+    for (const wrong of [undefined, "producer", "viewer", "researcher"])
+      assert.equal(resolveState(region, hooks, { role: wrong }), null, id);
+    for (const invalid of [{ ...region, state: "s03.invalid" },
+      { ...region, app: { ...region.app, selector: "#foreign" } }]) {
+      assert.equal(requiredRoleAccount(invalid), null, id);
+      assert.equal(resolveState(invalid, hooks, { role }), null, id);
+    }
+    const plan = resolveState(region, hooks, { role });
+    assert.ok(plan, id);
+    assert.equal(plan.setup, undefined, id);
+    assert.equal(typeof plan.verify, "function", id);
+    assert.equal(fidelity.nextProjectUrl(app, plan.query, region.app.entryPath),
+      "http://127.0.0.1:41234/?project=seed-project", id);
+    if (id !== "s03.header-row1.default") {
+      for (const invalid of [
+        { ...region, authority: "other" },
+        { ...region, app: { ...region.app, entryPath: "/next/" } },
+        { ...region, design: { selector: "#foreign" } },
+      ]) {
+        assert.equal(requiredRoleAccount(invalid), null, id);
+        assert.equal(resolveState(invalid, hooks, { role }), null, id);
+      }
+      for (const viewport of region.viewports) {
+        const size = fidelity.VIEWPORTS[viewport];
+        const fakePage = ({ mode = "account", actualRole = "editor", pathname = "/",
+          panel = "library", tab = "library", rowState = "default" } = {}) => ({
+          evaluate: async () => ({ mode, role: actualRole }),
+          url: () => app.origin + pathname + "?project=seed-project",
+          viewportSize: () => size,
+          locator: selector => {
+            if (selector === "#next-side-panel > [data-fpanel]")
+              return { count: async () => Number(panel === "library") };
+            const header = selector === "#next-z10-header [data-topline1]";
+            assert.ok(header || selector === "#next-z11-row2 > [data-topline2]");
+            return {
+              count: async () => 1,
+              getAttribute: async name => name === "data-df-lift"
+                ? (header ? "z10-header-authoring-editor" : "z11-row2-" + rowState) : viewport,
+              locator: marker => ({
+                count: async () => 1,
+                getAttribute: async () => String(marker === {
+                  library: "[data-foot-btn]", stash: "[data-stash-btn]", comments: "[data-cmt-view-btn]",
+                }[tab]),
+              }),
+            };
+          },
+        });
+        await plan.verify({ page: fakePage(), viewport });
+        for (const wrong of [{ mode: "local" }, { actualRole: "producer" },
+          { pathname: "/next/" }, { panel: "stash" }, { tab: "comments" },
+          { rowState: "role-producer" }]) {
+          await assert.rejects(plan.verify({ page: fakePage(wrong), viewport }), /wrong seeded state/);
+        }
+      }
+    }
+  }
+  assert.equal(find("s03.app-window").routes[0].steps[0].app.selector, "button[data-r32hist-btn]");
+  assert.equal(fidelity.nextProjectUrl(app), "http://127.0.0.1:41234/next/?project=seed-project");
+  assert.throws(() => fidelity.nextProjectUrl(app, {}, "/classic"), /entry path/);
+});

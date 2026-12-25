@@ -19,9 +19,10 @@
         "selector": "[data-frame]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": null
+        "selector": "#next-frame"
       },
       "routes": [
         {
@@ -34,7 +35,7 @@
                 "name": "History"
               },
               "app": {
-                "selector": "#open-history"
+                "selector": "button[data-r32hist-btn]"
               }
             }
           ]
@@ -60,9 +61,10 @@
         "selector": "[data-topline1]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": "header.app-bar"
+        "selector": "#next-z10-header [data-topline1]"
       }
     },
     {
@@ -83,9 +85,10 @@
         "selector": "[data-topline2]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": ".toolbar-controls"
+        "selector": "#next-z11-row2 > [data-topline2]"
       }
     },
     {
@@ -106,9 +109,10 @@
         "selector": "[data-scroller]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": ".script-stage"
+        "selector": "#next-page-scroller"
       }
     },
     {

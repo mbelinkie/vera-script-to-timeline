@@ -231,6 +231,15 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151p
     entry.view?.detach();
     const row = renderHeader(host.ownerDocument, viewport, headerModel(receipt));
     host.replaceChildren(row);
+    // The standalone production entry owns the existing local chooser. The
+    // shared VERA home remains with the front-door rollout.
+    if (host.ownerDocument.defaultView?.location.pathname === "/") {
+      const home = row.querySelector("[data-vera-home]");
+      if (home) {
+        home.setAttribute("href", `/?open=${encodeURIComponent(receipt.project.projectId)}`);
+        home.removeAttribute("aria-disabled");
+      }
+    }
     // A signed-in person's role can change while the header stays.
     if (!edits?.live || writes(headerModel(receipt).role)) saveStatus?.attach(row, viewport);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);

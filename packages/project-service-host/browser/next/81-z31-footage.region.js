@@ -2,7 +2,7 @@ import { scriptPageRole } from "./authoring-role.js";
 import { footageCommentAnchorId, footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
 import { footageTemplate, jumpToFootage, mountFootage } from "./z31-footage.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
-import { cardCommentCount } from "../comments-panel.js";
+import { cardCommentCount } from "../comment-model.js";
 
 // The shared read validates the entire receipt, but its Z22 projection retains
 // text anchors only. Keep just counts for exact supported saved card anchors.

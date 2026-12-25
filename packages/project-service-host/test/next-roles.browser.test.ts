@@ -36,8 +36,16 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
           await page.context().addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
             url: h.origin, httpOnly: true, sameSite: "Strict" }]);
           const unexpected: string[] = [];
+          const scripts = new Set<string>();
+          const classicViews = new Set(["/app.js", "/authoring.css", "/view.js", "/rows-editor.js",
+            "/rows-editor.css", "/comments-composer.js", "/comments-panel.js", "/comments-panel.css",
+            "/history-compare.js", "/history-compare.css", "/history-panel.js"]);
           let noteStyles = 0;
           page.on("request", request => {
+            const url = new URL(request.url());
+            if (url.origin === h.origin && (request.resourceType() === "script" || request.resourceType() === "stylesheet")) {
+              scripts.add(url.pathname);
+            }
             if (request.method() !== "GET" && !isPresenceTicket(request, h, who)) unexpected.push(request.url());
             if (new URL(request.url()).pathname === "/next/z60-read-only-note.generated.css") noteStyles += 1;
           });
@@ -48,11 +56,12 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             if (readOnly) expect(await page.locator("[data-r32ro-note]").evaluate(el => getComputedStyle(el).backgroundColor))
               .toBe("rgb(247, 248, 249)");
           };
-          const address = h.origin + "/next/?project=" + h.projectId;
           for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+            const address = h.origin + "/?project=" + h.projectId;
             await page.setViewportSize(size);
             await page.goto(address + (readOnly ? "&panel=stash&role=producer" : ""));
             await page.locator('#next-frame[data-state="ready"]').waitFor();
+            expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(h.projectId);
             expect(await page.locator("[data-chip]").innerText()).toBe(label);
             // #1979: a signed-in Producer or Editor types here; the read-only roles still cannot.
             expect(await page.locator("[data-prose][contenteditable]").count()).toBe(readOnly ? 0 : 1);
@@ -104,6 +113,12 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             .toBe(readOnly ? 1 : 0);
           expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
           expect(unexpected).toEqual([]);
+          // Real account navigation, saved History comparisons and discussions
+          // must not load a classic view. Shared modules are ordinary assets.
+          expect([...scripts].filter(path => classicViews.has(path))).toEqual([]);
+          for (const path of ["/row-model.js", "/comment-model.js", "/history-comparison-model.js"]) {
+            expect(scripts.has(path), path).toBe(true);
+          }
         } finally { await page.context().close(); }
       }
       expect(await service.getComments(h.projectId, h.actors.owner!)).toEqual(comments);

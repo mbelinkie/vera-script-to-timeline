@@ -1,4 +1,4 @@
-import { sameCommentAnchor } from "../comments-composer.js";
+import { sameCommentAnchor } from "../comment-model.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";

@@ -1,4 +1,4 @@
-import { sameCommentAnchor } from "../comments-composer.js";
+import { sameCommentAnchor } from "../comment-model.js";
 // DF-58 (#1165): the saved comments behind Z58, and a reply through the
 // existing comment operations (comments-client.js, authoring-v2-comments).
 import { createCommentsClient } from "../comments-client.js";
