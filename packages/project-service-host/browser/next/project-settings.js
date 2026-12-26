@@ -1,3 +1,4 @@
+import { createSpellcheckSettings } from "./spellcheck-settings-model.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
@@ -92,10 +93,11 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, onClosed, onDictionaryChanged, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
+    dictionary: createSpellcheckSettings(access, onDictionaryChanged),
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),
     background: createImageBackgroundSettings(access),
@@ -144,6 +146,7 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     setAccess({ role, headers, archived = false }) {
       const moved = archived !== !!access.archived;
       Object.assign(access, { role, headers, archived });
+      void settings.dictionary.setAccess({ role, headers });
       if (moved) emit({});
     },
     script,
