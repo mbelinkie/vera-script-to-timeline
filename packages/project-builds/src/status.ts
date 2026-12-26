@@ -477,12 +477,10 @@ export class ProjectBuildStatusService {
           safeNumber(dispatch.lease_epoch), now, "stale_snapshot", agentId);
         return { refused: "stale_snapshot" } as const;
       }
+      // An item absent from a partial inventory has unknown availability.
       const missing = await db.query<{ item_id: string }>(
-        "SELECT known.item_id FROM stt_resolve_computers c " +
-          "CROSS JOIN (VALUES ($3::text),($4::text)) AS known(item_id) " +
-          "LEFT JOIN stt_resolve_items i ON i.project_id=c.project_id AND i.agent_id=c.agent_id AND i.item_id=known.item_id " +
-          "WHERE c.project_id=$1 AND c.agent_id=$2 AND (i.missing_since IS NOT NULL " +
-          "OR (i.item_id IS NULL AND c.lists #>> '{builtin_transition,status}' = 'complete')) ORDER BY known.item_id",
+        "SELECT item_id FROM stt_resolve_items WHERE project_id=$1 AND agent_id=$2 " +
+          "AND item_id IN ($3,$4) AND missing_since IS NOT NULL ORDER BY item_id",
         [projectId, agentId, CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID],
       );
       const missingResolveTransitions = missing.rows.flatMap(({ item_id }) => {

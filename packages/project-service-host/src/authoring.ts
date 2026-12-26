@@ -779,8 +779,7 @@ async function resolveResearchQuote(
 
 export interface AuthoringResearchAccess {
   catalog: AuthoringResearchCatalog;
-  /** A Research read needs view permission; a script insertion needs edit permission. */
-  authorizeTimelineProject(projectId: string, action?: "view_document" | "work_beside_script" | "edit_document"): Promise<void>;
+  authorizeTimelineProject(projectId: string, action?: "view_document" | "work_beside_script" | "edit_document" | "manage_settings"): Promise<void>;
 }
 
 const RESEARCH_HEADERS = {
@@ -2588,7 +2587,8 @@ export function createAuthoringHandler(
           if ((menuCommand || legacyGeometry && transitionEvidence?.projectId === document.projectId &&
               transitionEvidence.preparedInputs) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
             try {
-              await authorizeTimelineProject?.(document.projectId, "edit_document");
+              await authorizeTimelineProject?.(document.projectId,
+                rowCommand.kind === "set_transition_menu" ? "manage_settings" : "edit_document");
               const readProject = (path: string) => projects(new Request(
                 `${origin}/v1/projects/${document.projectId}/${path}`, { headers: { authorization } }));
               const saved = await readProject("document");
