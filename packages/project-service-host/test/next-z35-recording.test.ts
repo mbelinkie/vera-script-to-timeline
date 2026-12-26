@@ -1,9 +1,11 @@
-import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import type { PresenterRecordingEntryV2 } from "@vera/contracts/presenter-recording-status";
+import { applyVisualSequenceEditV2 } from "@vera/contracts/authoring-v2";
+import type { CatalogueRecording, NarrationBlockV2, PresenterReadingRecordV1, TimedWord } from "@vera/contracts/v2";
+import { presenterRecordingStatusV2, type PresenterRecordingEntryV2 } from "@vera/contracts/presenter-recording-status";
+import { presenterScript } from "@vera/contracts/presenter-sentences";
 import { expect, it } from "vitest";
 import { keepRecordingRead, startRecordingRead } from "../browser/next/recording-read.js";
 import { compactReturns, compactReturnsWithRecording } from "../browser/next/z35-data.js";
-import { base, camera, clip, cutaway, id, narration } from "./review-pilot/harbor.js";
+import { base, camera, clip, cutaway, id, narration, script } from "./review-pilot/harbor.js";
 
 function fixture() {
   const makeRow = (back: string) => narration(6, "Again [hold] over then Again here end.",
@@ -87,4 +89,66 @@ it("ignores status from before an edit even when the gap still has matching word
   expect(f.returns({ ...f.saved, head })).toEqual(compactReturns(f.row));
   expect(compactReturnsWithRecording(f.saved, f.row.id, { ...f.saved.head, save: "saving" }))
     .toEqual(compactReturns(f.row));
+});
+
+it("maps computed recording status after shortening a saved cutaway and clears it when picture is covered", async () => {
+  const original = script([narration(6, "Start. Cover these words. Finish.",
+    at => [base(61, camera("wide")), ...cutaway(62, 61, at("Cover"), at("Finish"), clip(62, "Cutaway"))])]);
+  const row = original.activeDraft.blocks[0] as NarrationBlockV2;
+  const [, , these, words, finish] = row.tokens;
+  const analysisId = id(70), cameraId = id(71), soundId = id(72);
+  const recording = (recordingId: string, hasPicture: boolean): CatalogueRecording => ({
+    recordingId, hasPicture, importOrder: recordingId === cameraId ? 1 : 2, latestAnalysisId: analysisId,
+    file: { name: hasPicture ? "camera.mov" : "sound.wav", sha256: `sha256:${"a".repeat(64)}`, byteSize: 1 },
+    pictureSize: hasPicture ? { width: 1920, height: 1080 } : null, frameRate: "25/1",
+    separateSound: null, durationMs: 60_000, shotOn: null, shotAt: null, sync: { state: "not_needed", offsetMs: null },
+  });
+  const readings = presenterScript([row]).sentences.map(({ words: [first, ...rest] }, sentenceIndex): PresenterReadingRecordV1 => {
+    if (!first) throw new Error("Fixture sentence must have a spoken word");
+    const camera = sentenceIndex === 1 ? "off" : "on";
+    const savedWord = ({ wordId, text }: typeof first) => ({ id: wordId, text: text.replace(/\W/gu, "") });
+    const timedWord = ({ wordId }: typeof first, index: number): TimedWord => ({
+      scriptWordId: wordId, camera, timing: "measured", heard: { first: index, last: index },
+      startMs: sentenceIndex * 1000 + index * 200, endMs: sentenceIndex * 1000 + index * 200 + 150,
+    });
+    return { analysisId, recordingId: camera === "on" ? cameraId : soundId, takeId: id(80 + sentenceIndex),
+      sentence: { rowId: row.id, words: [savedWord(first), ...rest.map(savedWord)] },
+      reading: { readingId: id(90 + sentenceIndex), sentenceIndex, cut: null, noCutReason: "not_worked_out",
+        said: { firstHeard: 0, words: [savedWord(first).text, ...rest.map(word => savedWord(word).text)] },
+        words: [timedWord(first, 0), ...rest.map((word, index) => timedWord(word, index + 1))],
+        reachesStart: true, reachesEnd: true, quietGaps: [], differences: [] } };
+  });
+  const moveReturn = (document: typeof original, tokenId: string) => {
+    const current = document.activeDraft.blocks[0] as NarrationBlockV2;
+    const edit = applyVisualSequenceEditV2(document, current.primaryVisualSequence!.version,
+      { kind: "move_word_boundary", blockId: row.id, boundaryOwnerId: id(67), tokenId });
+    expect(edit.ok, JSON.stringify(edit.diagnostics)).toBe(true);
+    return edit.document;
+  };
+  const project = { projectId: original.projectId };
+  const recordedScripts = new Map([[analysisId, { document: original, revision: 1 }]]);
+  const returns = async (document: typeof original, revision: number, restored = false) => {
+    const head = { document, revision, digest: `revision-${revision}` };
+    const status = presenterRecordingStatusV2({ document, readings, recordedScripts,
+      recordings: [recording(cameraId, true), recording(soundId, restored)] });
+    const read = startRecordingRead(() => Promise.resolve(Response.json({
+      ...status, projectId: project.projectId, script: { documentId: document.id, revision, digest: head.digest },
+    })), project.projectId);
+    const saved = { project, head };
+    keepRecordingRead(saved, read);
+    await read.refresh();
+    expect(read.status).toMatchObject({ script: { revision, digest: head.digest } });
+    return compactReturnsWithRecording(saved, row.id);
+  };
+  const shortened = moveReturn(original, these!.id);
+  expect(await returns(shortened, 2)).toMatchObject([{
+    rowId: row.id, slotId: id(61), start: 2, end: 5,
+    missingPicture: [{ startTokenId: these!.id, endTokenId: words!.id, hasTakes: true,
+      cutaway: { slotId: id(62), payloadId: id(620), side: "before" } }],
+  }]);
+  expect(await returns(shortened, 2, true)).toEqual(compactReturns(shortened.activeDraft.blocks[0]!));
+  const lengthened = moveReturn(shortened, finish!.id);
+  const coveredReturns = compactReturns(lengthened.activeDraft.blocks[0]!);
+  expect(coveredReturns).toMatchObject([{ slotId: id(61), start: 4, end: 5 }]);
+  expect(await returns(lengthened, 3)).toEqual(coveredReturns);
 });
