@@ -149,7 +149,39 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
   }
 };
 
+// F19's saved and changed ranges come from the real-host browser fixture. This
+// opt-in host has its own disposable project and synthetic Research read port;
+// it never enables Research readers on the ordinary Harbor Lights seed.
+async function runF19Host(): Promise<void> {
+  const { researchRangeFixture } = await import("./research-range-fixture.js");
+  const fixture = await researchRangeFixture({ singleUse: true });
+  fixture.change();
+  const launchCode = fixture.host.host.authoringLaunchCode;
+  if (!launchCode) {
+    await fixture.stop();
+    throw new Error("F19 fixture did not issue a launch code");
+  }
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    await fixture.stop();
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => { void stop(); });
+  process.on("SIGINT", () => { void stop(); });
+  process.stdin.on("end", () => { void stop(); });
+  process.stdin.resume();
+  process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
+    origin: fixture.host.origin, launchCode, projectId: fixture.host.projectId,
+  })}\n`);
+}
+
 async function main(): Promise<void> {
+  if (process.env.VERA_FIDELITY_F19_COMPARE === "1") {
+    await runF19Host();
+    return;
+  }
   const directory = await mkdtemp(join(tmpdir(), "vera-fidelity-app-"));
   const authoringToken = randomBytes(32).toString("hex");
   const identityFile = join(directory, "identity.json");
