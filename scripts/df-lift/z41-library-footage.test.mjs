@@ -93,7 +93,11 @@ test("optional logger name leaves existing Library cards and availability unchan
   const named = {...baseline,createdByName:"Dana Pell"};
   const result = await read(named);
   assert.equal(result.status,"available");
-  assert.deepEqual(result,await read(baseline));
+  assert.deepEqual(result.cards,(await read(baseline)).cards);
+  assert.deepEqual(result.pickerLoggerNames,{[named.id.toLowerCase()]:"Dana Pell"});
+  for (const name of [d,"bad\nname","x".repeat(81)," "]) {
+    assert.deepEqual(await read({...baseline,createdByName:name}),await read(baseline));
+  }
   assert.deepEqual(footageCatalogCards(a,[named],savedLibraryUses(doc)),
     footageCatalogCards(a,[baseline],savedLibraryUses(doc)));
 });

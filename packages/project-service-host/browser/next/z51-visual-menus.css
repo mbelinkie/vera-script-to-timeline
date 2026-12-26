@@ -166,10 +166,11 @@ body:has([data-r20ren], [data-z51-library-picker], [data-menu-pop][data-df-lift=
 [data-menu-pop][data-df-lift="z51-menu"][data-df-node][data-df-node][data-df-node]:focus-visible {
   outline: none;
 }
-#z20-script [data-z51-comment-open] {
+#z20-script [data-z51-comment-open][data-df-node][data-df-lift] {
   outline: 2px solid #c49b50;
   outline-offset: 1px;
 }
+#z20-script [data-z51-new-comment] { cursor: default; }
 #z20-script [data-z51-source-name] {
   display: block;
   font: 400 11px/1.4 Inter, sans-serif;

@@ -147,7 +147,9 @@ export function mountVisualPicker(ctx, interior, footageList) {
       if (catalog?.status !== "available") { message("The authorized footage catalog is unavailable."); return; }
       const items = catalog.cards.filter(item => (used.checked || !item.scriptCount) && matchesQuery([item.title, item.transcript], q));
       for (const item of items) {
-        const meta = [item.loggedAt && "Logged " + loggedDate(item.loggedAt), item.scriptCount ? "Used " + item.scriptCount + (item.scriptCount === 1 ? " time" : " times") : null].filter(Boolean).join(" · ");
+        const logger = catalog.pickerLoggerNames?.[item.clipId];
+        const date = item.loggedAt && loggedDate(item.loggedAt);
+        const meta = [logger ? "Logged by " + logger : date ? "Logged" : null, date, item.scriptCount ? "Used " + item.scriptCount + (item.scriptCount === 1 ? " time" : " times") : null].filter(Boolean).join(" · ");
         row(item, item.title, meta, item.transcript, () => {
           const source = captureLibraryCard(edits.state()?.document, ctx.savedProject.libraryFootage, item);
           void choose(source);

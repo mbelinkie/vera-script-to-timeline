@@ -221,10 +221,10 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
     const seed = await createPresentationSeed(root);
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
     const still = { itemId: randomUUID(), itemVersion: 1, researchProjectId: researchCandidate().projectId, title: "Harbor reference still", credit: "Synthetic fixture", topics: [] };
-    const catalog = { ...researchCatalog!, stills: async (projectId: string) => ({ stills: projectId === still.researchProjectId ? [still] : [], nextOffset: null }),
+    const catalog = { ...researchCatalog!, members: async (projectId: string) => projectId === researchCandidate().projectId ? [{ userId: researchCandidate().createdBy!, displayName: "Synthetic Researcher" }] : [], stills: async (projectId: string) => ({ stills: projectId === still.researchProjectId ? [still] : [], nextOffset: null }),
       stillThumbnail: async (projectId: string, itemId: string, itemVersion: number) => {
         if (projectId !== still.researchProjectId || itemId !== still.itemId || itemVersion !== still.itemVersion) throw Error("Still unavailable");
-        return { mimeType: "image/webp", bytes: new Uint8Array(Buffer.from("UklGRhwAAABXRUJQVlA4TBAAAAAvAAAAAAcQBSxg/wMR0f8A", "base64")) };
+        return { mimeType: "image/webp" as const, bytes: new Uint8Array(Buffer.from("UklGRhwAAABXRUJQVlA4TBAAAAAvAAAAAAcQBSxg/wMR0f8A", "base64")) };
       } };
     seed.document.activeDraft.blocks.push(narration("Choose a new picture for these words"));
     const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
@@ -260,6 +260,7 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       await expect.poll(() => choose.count(), poll).toBe(0);
       await picker.getByRole("searchbox").fill("");
       await choose.waitFor();
+      await expect.poll(() => choose.innerText(), poll).toContain("Logged by Synthetic Researcher");
       await capture(page, "10-library-picker");
       await picker.getByRole("button", { name: "Cancel" }).click();
       await picker.waitFor({ state: "detached" });
@@ -305,11 +306,11 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     const original = seed.document.activeDraft.blocks[1];
     if (original?.type !== "visual_only" || !original.researchClip || !original.frameBinding ||
         !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
-    const row = narration("Here is the verified footage");
+    const row = { ...narration("Here is the verified footage"), id: original.id };
     const slot = row.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw Error("Missing base slot");
     const range = original.visualOnlyTiming.selectedSourceRange;
-    slot.payload = { ...original.payload, researchClip: original.researchClip, frameBinding: original.frameBinding,
+    slot.payload = { ...original.payload, audioPolicy: "mute", researchClip: original.researchClip, frameBinding: original.frameBinding,
       selectedSourceRange: range, sourceUsage: { sourceInFrame: range.startFrame } };
     seed.document.activeDraft.blocks = [row, narration("A separate destination")];
     const validation = validateScriptDocumentV2(seed.document);
@@ -325,6 +326,8 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await menu.getByRole("menuitem", { name: /Trim/ }).waitFor();
       await capture(page, "01-verified-narrated-footage-menu");
       await menu.locator('[data-z51-action="rename"]').click();
+      await page.locator("[data-r20renin]").fill("Not saved");
+      await capture(page, "02-verified-rename-focused");
       await page.locator("[data-r20renin]").fill("Harbor placement");
       await page.locator("[data-r20rensave]").click();
       await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Harbor placement");
@@ -340,6 +343,14 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await undo(page);
       await expect.poll(parked, poll).toBeUndefined();
       await expect.poll(() => card.count(), poll).toBe(1);
+      await action(page, rowId, "comment");
+      await page.locator("[data-cmt-composer]").fill("Check this exact picture");
+      await expect.poll(() => card.getAttribute("data-z51-comment-open"), poll).toBe("");
+      await expect.poll(() => card.locator("[data-z51-new-comment]:not([data-z51-comment-hidden])").innerText(), poll).toBe("New");
+      await capture(page, "05-verified-comment-composer");
+      await page.locator("[data-cmt-post]").click();
+      await expect.poll(() => page.locator("[data-cmt-msgs]").innerText(), poll).toContain("Check this exact picture");
+      await capture(page, "06-verified-comment-discussion");
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 120_000);
