@@ -644,7 +644,7 @@ describe("#797 trusted Effects point occurrences", () => {
       expect(result.document).toBe(doc);
     }
   });
-  it("uses actual half-open ranges, accepts adjacency, and blocks overlaps", () => {
+  it("uses actual half-open ranges, accepts adjacency, and moves an overlap to a free track", () => {
     const { doc, deps, command, add } = fixture();
     const first = add(doc, command(103, 1, 0, 24));
     const adjacent = add(first, command(104, 2, 2, 4, 1));
@@ -658,8 +658,9 @@ describe("#797 trusted Effects point occurrences", () => {
     adjacent.rowAudioSpans![0]!.timing!.sourceOutFrame = 25;
     const overlap = compileTimelineV2(adjacent, deps);
     if (!overlap.ok) throw new Error(JSON.stringify(overlap.diagnostics));
-    expect(overlap.report.status).toBe("blocked");
-    expect(overlap.report.diagnostics.some((item) => item.message.includes("overlaps"))).toBe(true);
+    expect(overlap.report.status).toBe("ready");
+    const tracks = overlap.manifest.events.filter((item) => item.kind === "row_audio").map((item) => item.trackId);
+    expect(new Set(tracks).size).toBe(2);
   });
   it("refuses to stash the row containing an Effects word pin", () => {
     const { doc, command, add } = fixture();

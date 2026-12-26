@@ -130,6 +130,8 @@ at its own size. Either changes only the composition, not the compiled record.
 
 ## Still to do
 
+The packaging step above is #2292. Everything here stays on #165.
+
 - After that check: import the packaged composition onto its clip in the real Resolve delivery, then remove the refusal.
 - The host ports that select and read a production watch-page capture. The capture service accepts profile 4, but only a
   synthetic worker takes it. That worker saves the measured player with a printed PDF only, not with a page kept as PNG.

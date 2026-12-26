@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, cast
+from uuid import uuid4
 
 from .studio_spike import (
     PublicResolveAdapter as AcceptedResolveAdapter,
@@ -29,6 +30,11 @@ class PublicResolveAdapter(AcceptedResolveAdapter):
         self.expected_timeline_id: str | None = None
         self.existing_project_mode = False
         self.previous_timelines: tuple[tuple[str, str], ...] = ()
+        self._created_bin_ids: list[str] = []
+        self._assembly_recovery: Mapping[str, Any] | None = None
+        self._assembly_name: str | None = None
+        self._assembly_root_id: str | None = None
+        self._failed_import_paths: set[Path] | None = None
 
     @staticmethod
     def _timeline_inventory(project: Any) -> tuple[tuple[str, str], ...]:
@@ -57,7 +63,12 @@ class PublicResolveAdapter(AcceptedResolveAdapter):
         return tuple(rows)
 
     def preflight_existing_project(
-        self, project_name: str, settings: Mapping[str, str], timeline_name: str
+        self,
+        project_name: str,
+        settings: Mapping[str, str],
+        timeline_name: str,
+        *,
+        assembly_recovery: Mapping[str, Any] | None = None,
     ) -> None:
         """Require the *already open* named project; no LoadProject or SetSetting."""
         names = self.manager.GetProjectListInCurrentFolder()
@@ -96,9 +107,9 @@ class PublicResolveAdapter(AcceptedResolveAdapter):
         if pool is None or pool.GetRootFolder() is None:
             raise ValueError("existing project has no available media pool")
         root = pool.GetRootFolder()
-        if any(
-            folder.GetName() == f"VERA {timeline_name}"
-            for folder in root.GetSubFolderList()
+        assembly_name = f"VERA {timeline_name}"
+        if assembly_recovery is None and any(
+            folder.GetName() == assembly_name for folder in root.GetSubFolderList()
         ):
             raise ValueError("new VERA media bin name already exists")
         self.project = current
@@ -108,14 +119,203 @@ class PublicResolveAdapter(AcceptedResolveAdapter):
         self.expected_settings = dict(settings)
         self.previous_timelines = previous
         self.existing_project_mode = True
+        self._assembly_name = assembly_name
+        self._assembly_root_id = self._folder_id(root)
         self.assert_current_target()
+        if assembly_recovery is not None:
+            self._checked_failed_assembly(assembly_recovery)
+            self._assembly_recovery = assembly_recovery
+
+    @staticmethod
+    def _folder_id(folder: Any) -> str:
+        uid = folder.GetUniqueId()
+        if not isinstance(uid, str) or not uid:
+            raise ValueError("media bin identity is unavailable")
+        return uid
+
+    @staticmethod
+    def _folder_children(folder: Any) -> list[Any]:
+        children = folder.GetSubFolderList()
+        if not isinstance(children, (list, tuple)):
+            raise ValueError("media bin inventory is unavailable")
+        return list(children)
+
+    @staticmethod
+    def _clip_ids(folder: Any) -> list[str]:
+        clips = folder.GetClipList()
+        if not isinstance(clips, (list, tuple)):
+            raise ValueError("media bin inventory is unavailable")
+        ids = [clip.GetMediaId() for clip in clips]
+        if any(not isinstance(uid, str) or not uid for uid in ids) or (
+            len(set(ids)) != len(ids)
+        ):
+            raise ValueError("media bin clip identities are unavailable")
+        return sorted(ids)
+
+    def _assembly_snapshot(self, assembly: Any) -> dict[str, Any]:
+        children = self._folder_children(assembly)
+        if (
+            len(children) != 1
+            or children[0].GetName() != "Package Media"
+            or self._folder_children(children[0])
+            or self._clip_ids(assembly)
+        ):
+            raise ValueError("failed assembly recovery is not safely verified")
+        return {
+            "assemblyBinId": self._folder_id(assembly),
+            "packageBinId": self._folder_id(children[0]),
+            "packageMediaIds": self._clip_ids(children[0]),
+        }
+
+    def _checked_failed_assembly(self, receipt: Mapping[str, Any]) -> Any:
+        self.assert_current_target()
+        root = self.pool.GetRootFolder()
+        matches = [
+            child
+            for child in self._folder_children(root)
+            if child.GetName() == self._assembly_name
+        ]
+        if len(matches) != 1:
+            raise ValueError("failed assembly recovery is not safely verified")
+        expected = {
+            "projectId": self.expected_project_id,
+            "rootBinId": self._folder_id(root),
+            "assemblyName": self._assembly_name,
+            "priorTimelines": [list(pair) for pair in self.previous_timelines],
+            **self._assembly_snapshot(matches[0]),
+        }
+        if receipt != expected:
+            raise ValueError("failed assembly recovery is not safely verified")
+        return matches[0]
+
+    def failed_assembly_receipt(self) -> dict[str, Any] | None:
+        """Only record a positively identified assembly before timeline creation."""
+        if (
+            not self.existing_project_mode
+            or len(self._created_bin_ids) != 2
+            or self._failed_import_paths is None
+        ):
+            return None
+        self.assert_current_target()
+        root = self.pool.GetRootFolder()
+        matches = [
+            child
+            for child in self._folder_children(root)
+            if child.GetName() == self._assembly_name
+        ]
+        if len(matches) != 1:
+            return None
+        snapshot = self._assembly_snapshot(matches[0])
+        package_folder = self._folder_children(matches[0])[0]
+        for item in package_folder.GetClipList():
+            path = item.GetClipProperty("File Path")
+            if (
+                not isinstance(path, str)
+                or not path
+                or Path(path).resolve() not in self._failed_import_paths
+            ):
+                return None
+        if (
+            self._folder_id(root) != self._assembly_root_id
+            or [
+                snapshot["assemblyBinId"],
+                snapshot["packageBinId"],
+            ]
+            != self._created_bin_ids
+        ):
+            return None
+        return {
+            "projectId": self.expected_project_id,
+            "rootBinId": self._folder_id(root),
+            "assemblyName": self._assembly_name,
+            "priorTimelines": [list(pair) for pair in self.previous_timelines],
+            **snapshot,
+        }
+
+    def recover_failed_assembly(self) -> None:
+        """Free the root name without deleting any imported media or other bin."""
+        receipt = self._assembly_recovery
+        if receipt is None:
+            raise ValueError("failed assembly recovery was not authorized")
+        assembly = self._checked_failed_assembly(receipt)
+        root = self.pool.GetRootFolder()
+        name = f"VERA Failed Build {uuid4().hex}"
+        before_ids = {self._folder_id(child) for child in self._folder_children(root)}
+        self.assert_current_target()
+        recovery = self.pool.AddSubFolder(root, name)
+        if recovery is None:
+            raise ValueError("could not create failed build recovery bin")
+        recovery_id = self._folder_id(recovery)
+        if (
+            recovery_id in before_ids
+            or recovery.GetName() != name
+            or (self._folder_children(recovery) or self._clip_ids(recovery))
+        ):
+            raise ValueError("failed build recovery bin identity is uncertain")
+        # Read back the exact new destination, then repeat the source check
+        # immediately before moving anything.
+        destinations = [
+            child
+            for child in self._folder_children(root)
+            if self._folder_id(child) == recovery_id and child.GetName() == name
+        ]
+        if len(destinations) != 1 or (
+            self._folder_children(destinations[0]) or self._clip_ids(destinations[0])
+        ):
+            raise ValueError("failed build recovery destination is unavailable")
+        assembly = self._checked_failed_assembly(receipt)
+        if not self.pool.MoveFolders([assembly], destinations[0]):
+            raise ValueError("could not move failed build assembly bin")
+        self.assert_current_target()
+        children = self._folder_children(root)
+        if any(child.GetName() == self._assembly_name for child in children):
+            raise ValueError("failed build assembly still occupies its original name")
+        destinations = [
+            child for child in children if self._folder_id(child) == recovery_id
+        ]
+        if len(destinations) != 1:
+            raise ValueError("failed build recovery destination is unavailable")
+        moved = self._folder_children(destinations[0])
+        if len(moved) != 1 or self._assembly_snapshot(moved[0]) != {
+            key: receipt[key]
+            for key in ("assemblyBinId", "packageBinId", "packageMediaIds")
+        }:
+            raise ValueError("failed build assembly move could not be verified")
 
     def create_bin(self, name: str) -> None:
-        if self.existing_project_mode and not self.created_bins:
-            self.assert_current_target()
-            if not self.pool.SetCurrentFolder(self.pool.GetRootFolder()):
-                raise ValueError("cannot select existing project root media bin")
-        super().create_bin(name)
+        if not self.existing_project_mode:
+            super().create_bin(name)
+            return
+        self.assert_current_target()
+        if not self.created_bins and not self.pool.SetCurrentFolder(
+            self.pool.GetRootFolder()
+        ):
+            raise ValueError("cannot select existing project root media bin")
+        parent = self.pool.GetCurrentFolder()
+        expected_parent = (
+            self._created_bin_ids[-1]
+            if self._created_bin_ids
+            else self._assembly_root_id
+        )
+        if self._folder_id(parent) != expected_parent:
+            raise ValueError("current media bin changed before creation")
+        children = self._folder_children(parent)
+        if any(child.GetName() == name for child in children):
+            raise ValueError("media bin name appeared before creation")
+        before_ids = {self._folder_id(child) for child in children}
+        folder = self.pool.AddSubFolder(parent, name)
+        if folder is None:
+            raise ValueError("could not create media bin")
+        uid = self._folder_id(folder)
+        matches = [
+            child for child in self._folder_children(parent) if child.GetName() == name
+        ]
+        if uid in before_ids or len(matches) != 1 or self._folder_id(matches[0]) != uid:
+            raise ValueError("created media bin identity is uncertain")
+        self._created_bin_ids.append(uid)
+        if not self.pool.SetCurrentFolder(folder):
+            raise ValueError("could not select created media bin")
+        self.created_bins.append(name)
 
     def create_project(self, name: str) -> None:
         super().create_project(name)
@@ -208,7 +408,22 @@ class PublicResolveAdapter(AcceptedResolveAdapter):
         return 0
 
     def import_media(self, sources: Sequence[tuple[str, Path]]) -> None:
-        super().import_media(sources)
+        if self.existing_project_mode:
+            self.assert_current_target()
+            folder = self.pool.GetCurrentFolder()
+            if (
+                len(self._created_bin_ids) != 2
+                or self._folder_id(folder) != self._created_bin_ids[-1]
+                or self._folder_children(folder)
+                or self._clip_ids(folder)
+            ):
+                raise ValueError("current package media bin changed before import")
+        try:
+            super().import_media(sources)
+        except Exception:
+            if self.existing_project_mode:
+                self._failed_import_paths = {path.resolve() for _, path in sources}
+            raise
         self.expected_paths = {source_id: path.resolve() for source_id, path in sources}
 
     def verify(self, manifest: Mapping[str, Any]) -> tuple[str, ...]:

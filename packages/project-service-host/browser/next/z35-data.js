@@ -1,6 +1,7 @@
 // Read-only, browser-safe subset of contracts' primary-sequence projection.
 // Saved word coverage, not the presence of a structural return, proves a chip.
 import { spokenBoundary } from "./narration-data.js";
+import { recordingRead } from "./recording-read.js";
 import { cameraPassage } from "./z30-on-camera-data.js";
 
 function slotStart(row, slot) {
@@ -156,6 +157,43 @@ export function compactReturns(row, projectedRow = projectReturnCards(row)) {
       humanOrdinal: card.humanOrdinal, payload: slot.payload });
   }
   return result;
+}
+
+// Read on demand so the same saved head can pick up a refreshed recording
+// status. A live editor can also supply its current edit state.
+export function compactReturnsWithRecording(saved, rowId, editState) {
+  const { head } = saved;
+  const blocks = head.document.activeDraft.blocks;
+  const row = blocks.find(block => block.id === rowId);
+  if (!row) return [];
+  const returns = compactReturns(row, projectReturnCards(row, blocks));
+  if (!returns.length) return returns;
+  const status = recordingRead(saved)?.status;
+  if (!status || status.projectId !== saved.project.projectId ||
+      status.script.documentId !== head.document.id || status.script.revision !== head.revision ||
+      status.script.digest !== head.digest ||
+      (editState && (editState.save !== "saved" || editState.revision !== head.revision ||
+        editState.digest !== head.digest))) return returns;
+
+  const spoken = row.tokens.filter(token => token.spoken !== false);
+  const positions = new Map(spoken.map((token, index) => [token.id, index]));
+  const gaps = status.entries.flatMap(entry => {
+    if (entry.kind !== "video_missing" || entry.rowId !== row.id) return [];
+    const start = positions.get(entry.startTokenId), last = positions.get(entry.endTokenId);
+    return start === undefined || last === undefined || last < start ? [] : [{ start, end: last + 1, entry }];
+  });
+  return returns.map(item => {
+    if (item.kind !== "on_camera") return item;
+    const missingPicture = gaps.flatMap(gap => {
+      const start = Math.max(item.start, gap.start), end = Math.min(item.end, gap.end);
+      if (start >= end) return [];
+      return [{
+        startTokenId: spoken[start].id, endTokenId: spoken[end - 1].id,
+        hasTakes: gap.entry.hasTakes, cutaway: gap.entry.cutaway,
+      }];
+    });
+    return missingPicture.length ? { ...item, missingPicture } : item;
+  });
 }
 
 export function eligibleVisualRow(row) {
