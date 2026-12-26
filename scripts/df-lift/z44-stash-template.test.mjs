@@ -101,7 +101,16 @@ test("shell binds actual count or true empty state, not prototype data; controls
   }
   assert.equal(z44Template(receipt(rows), "default"), null);
   assert.equal(z44Template(receipt(rows), "comments"), null);
-  for (const role of ["viewer", "researcher", null, "unknown", "owner", "administrator"]) {
+  for (const role of ["viewer", "researcher"]) {
+    const saved = receipt(rows, role);
+    assert.equal(z44Template(saved, "stash"), populated);
+    const root = renderZ44Shell(dom, sizes[0], saved, populated, true);
+    assert.equal(root.querySelectorAll("[data-sitem]").length, 2);
+    assert.match(root.textContent, /First saved text/);
+    for (const marker of ["data-more", "data-open", "data-addsplit", "data-addsec", "data-done"])
+      assert.equal(root.querySelectorAll("[" + marker + "]").length, 0);
+  }
+  for (const role of [null, "unknown", "owner", "administrator"]) {
     assert.equal(z44Template(receipt(rows, role), "stash"), null);
   }
   assert.equal(z44Template(null, "stash"), null);
@@ -246,6 +255,31 @@ test("group folding is personal, retains focus and survives viewport redraw with
   fold().fire("click");
   assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
   assert.equal(dom.activeElement, fold());
+  assert.equal(JSON.stringify(saved), before);
+  cleanup();
+});
+
+test("named section folds independently, keeps focus through resize, and never writes the saved model", async () => {
+  const saved = receipt(rows);
+  saved.head.document.stashSections = [{ id: "ending", title: "Ending ideas", rowIds: [] }];
+  saved.head.document.stashOutline = rows.map((row, index) => ({ rowId: row.id, kind: "row",
+    parentRowId: null, sectionId: index ? null : "ending" }));
+  const before = JSON.stringify(saved), slot = new Element("aside");
+  let viewport = sizes[0], resize, cleanup;
+  const ctx = { document: dom, savedProject: saved, edits: { writable: true }, params: new URLSearchParams("panel=stash"),
+    viewport: () => viewport, requireSlot: () => slot, onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
+  await region.mount(ctx);
+  const fold = () => slot.querySelectorAll("[data-z44-section-fold]")[0];
+  assert.equal(fold().getAttribute("aria-expanded"), "true");
+  assert.equal(fold().hasAttribute("data-z44-unwired"), false);
+  fold().fire("click");
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 1);
+  assert.equal(dom.activeElement, fold());
+  viewport = sizes[1]; resize();
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  fold().fire("click");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
   assert.equal(JSON.stringify(saved), before);
   cleanup();
 });

@@ -1,5 +1,7 @@
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
+import { openAddress } from "./sidebar-navigation.js";
+import { viewAddress } from "./z68-extras.js";
 import { sidebarPanel } from "./z11-row2-data.js";
 import { projectZ44, stashPictureRequest } from "./z44-stash-model.js";
 import { paintZ44Picture, renderZ44Shell, z44Template } from "./z44-stash.js";
@@ -32,16 +34,19 @@ export default {
     const key = saved.head.document.projectId + ":" + saved.head.document.id;
     let foldState = foldsByOwner.get(owner);
     if (foldState?.key !== key) {
-      foldState = { key, folded: new Set() };
+      foldState = { key, folded: new Set(), foldedSections: new Set() };
       foldsByOwner.set(owner, foldState);
     }
-    const folding = { folded: foldState.folded, toggle(id) {
-      if (foldState.folded.has(id)) foldState.folded.delete(id);
-      else foldState.folded.add(id);
+    const toggle = (set, marker, id) => {
+      if (set.has(id)) set.delete(id);
+      else set.add(id);
       render();
-      [...root.querySelectorAll("[data-z44-group-fold]")]
-        .find(node => node.getAttribute("data-z44-group-fold") === id)?.focus();
-    } };
+      [...root.querySelectorAll("[" + marker + "]")]
+        .find(node => node.getAttribute(marker) === id)?.focus();
+    };
+    const folding = { folded: foldState.folded, foldedSections: foldState.foldedSections,
+      toggle: id => toggle(foldState.folded, "data-z44-group-fold", id),
+      toggleSection: id => toggle(foldState.foldedSections, "data-z44-section-fold", id) };
     let title, root, viewport, disposed = false;
     ctx.defer(() => {
       disposed = true;
@@ -52,6 +57,15 @@ export default {
       if (disposed) return;
       viewport = ctx.viewport();
       const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures, folding);
+      if (["viewer", "researcher"].includes(saved.headerContext?.role)) {
+        const picker = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
+        picker.setAttribute("type", "button");
+        picker.setAttribute("data-z44-readonly-extras", "");
+        picker.append(ctx.document.createTextNode("From the script"));
+        picker.addEventListener("click", () => openAddress(saved, ctx.document.defaultView,
+          viewAddress(ctx.document.defaultView.location.href, "script")));
+        next.querySelectorAll("[data-stashctl]")[0].append(picker);
+      }
       const nextTitle = renderSidePanelHeader(ctx.document, viewport, header, "Stash");
       nextTitle.querySelectorAll("button")[0].setAttribute("data-z40-unwired", "");
       ctx.requireSlot("sidePanel").append(nextTitle, next);

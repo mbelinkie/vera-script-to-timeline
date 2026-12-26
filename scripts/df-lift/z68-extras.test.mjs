@@ -8,7 +8,7 @@ import { fourOrdinaryItems, polishedFewFixture, provisionZ68EmptyFixture } from 
 import * as few from "../../packages/project-service-host/browser/next/z68-extras-few.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";
 import { projectZ68, extrasBreakdown, extrasCountLine, OPEN } from "../../packages/project-service-host/browser/next/z68-extras-model.js";
-import { renderZ68, viewAddress, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
+import { renderZ68, viewAddress, z68Template, z68View, renderExtraMenu } from "../../packages/project-service-host/browser/next/z68-extras.js";
 import region from "../../packages/project-service-host/browser/next/98-z68-extras.region.js";
 
 class Element {
@@ -133,9 +133,12 @@ test("Extras owns one shared Stash header, native close, arrival focus and resiz
     assert.equal(slot.nodes.length, 0);
     params.set("panel", "stash");
     ctx.savedProject = { ...savedProject, headerContext: { role: "viewer" } };
-    assert.equal(region.shouldLoadStyles(ctx), false);
+    assert.equal(region.shouldLoadStyles(ctx), true);
     region.mount(ctx);
-    assert.equal(slot.nodes.length, 0);
+    assert.equal(slot.nodes.length, 2);
+    assert.equal(slot.querySelectorAll("[data-xrestore]").length, 0);
+    assert.equal(slot.querySelectorAll("[data-more]").length, 0);
+    dispose();
   }
 });
 
@@ -240,13 +243,13 @@ test("nothing from the script: TL1107's empty view", () => {
   }
 });
 
-test("only Producers and Editors on the Stash tab with the From the script view get it", () => {
+test("verified roles on Stash with the From the script view get it", () => {
   const params = query => new URLSearchParams(query);
   assert.equal(z68View(params("panel=stash&stash-view=script")), "script");
   assert.equal(z68View(params("panel=stash")), null);
   assert.equal(z68Template(sample(), params("panel=stash&stash-view=script")), few);
   assert.equal(z68Template(blank("producer"), params("panel=stash&stash-view=script")), empty);
-  assert.equal(z68Template(blank("viewer"), params("panel=stash&stash-view=script")), null);
+  assert.equal(z68Template(blank("viewer"), params("panel=stash&stash-view=script")), empty);
   assert.equal(z68Template(sample(), params("stash-view=script")), null);
   assert.equal(z68Template(sample(), params("panel=stash")), null);
 });
@@ -267,7 +270,7 @@ test("Extras uses the real Stash address and preserves project, sorting and frag
   assert.equal(z68View(scriptParams), "script");
   assert.equal(z68Template(sample(), scriptParams), few);
   scriptParams.set("role", "producer");
-  assert.equal(z68Template(blank("viewer"), scriptParams), null, "address cannot grant editing authority");
+  assert.equal(z68Template(blank("viewer"), scriptParams), empty, "read-only view is based on the receipt, not the address");
 });
 
 test("Without a writable owner Restore, ⋯ and text size are inert; picker and filter work", () => {
@@ -343,7 +346,7 @@ test("isolated TL1107 few fixture projects real saved rows, group and nested not
   const params = new URLSearchParams("panel=stash&stash-view=script");
   for (const role of ["producer", "editor", "viewer", "researcher", undefined]) {
     const saved = { headerContext: { role }, head: { document } };
-    assert.equal(z68Template(saved, params), ["producer", "editor"].includes(role) ? few : null);
+    assert.equal(z68Template(saved, params), ["producer", "editor", "viewer", "researcher"].includes(role) ? few : null);
   }
   const saved = { headerContext: { role: "producer" }, head: { document } };
   for (const viewport of sizes) {
@@ -569,7 +572,17 @@ test("Extras menu separates idle, held and placed commands; group identity is ex
   const doc = sample().head.document;
   const group = captureExtraSource(doc, "m1");
   assert.deepEqual(group.ids, ["m1", "m2"]);
-  assert.deepEqual(extraMenuItems(doc, "m1", null, true).map(item => item.key),
+  const menuActions = extraMenuItems(doc, "m1", null, true);
+  assert.match(menuActions[0].sub, /^(Back|Its place)/);
+  assert.equal(menuActions[1].sub, "Choose a different row");
+  const trigger = dom.createElementNS("", "button");
+  trigger.setAttribute("data-more", "m1");
+  trigger.setAttribute("aria-label", "Actions");
+  const menu = renderExtraMenu(dom, trigger, menuActions);
+  assert.equal(menu.getAttribute("role"), "menu");
+  assert.equal(menu.querySelectorAll("[data-sact]").length, 4);
+  assert.deepEqual(menu.querySelectorAll("[data-z68-action-sub]").map(node => node.textContent), menuActions.slice(0, 2).map(item => item.sub));
+  assert.deepEqual(menuActions.map(item => item.key),
     ["restore-extra", "elsewhere", "duplicate-extra", "delete"]);
   assert.deepEqual(extraMenuItems(doc, "m1", {}, true).map(item => item.key), ["add-extra"]);
   assert.deepEqual(extraMenuItems(doc, "m1", { held: [group] }, true).map(item => item.key), ["choose", "cancel-extra"]);

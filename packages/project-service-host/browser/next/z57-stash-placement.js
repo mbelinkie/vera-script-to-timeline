@@ -418,6 +418,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       applyCommand: (...args) => edits.stageStash(...args), fetchProjection: model => edits.stashProjection(model),
       onSave: (members, meta) => actions.saveMembers(members, meta) });
     const dialog = frame.querySelector("dialog.stash-row-editor");
+    dialog?.setAttribute("data-next-stash-editor", "");
     auxiliary = { id, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
     dialog?.addEventListener("close", () => { if (auxiliary?.id === id) closeAuxiliary(); });
     const opened = editor.open({ row: basis.entry.row, members: basis.members, groupId: basis.groupId,

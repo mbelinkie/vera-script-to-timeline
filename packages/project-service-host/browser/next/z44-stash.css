@@ -141,3 +141,6 @@
   bottom: 0;
   left: calc(100% + 13px);
 }
+
+[data-z44-readonly-content][disabled] { opacity: 1; cursor: default; }
+[data-z44-readonly-extras] { border: 1px solid #c9cdd3; border-radius: 5px; padding: 4px 8px; background: #fff; color: #252a30; font: 500 12px/1.25 var(--font-ui, sans-serif); cursor: pointer; }

@@ -237,13 +237,17 @@ export function extraMenuItems(document, id, trial, writable) {
   if (!item || !writable) return [];
   const placed = trial?.placed?.includes(id);
   const held = trial?.held?.some(source => source.id === id);
-  const action = (key, label) => ({ key, label, wired: true });
+  const action = (key, label, sub) => ({ key, label, wired: true, ...(sub ? { sub } : {}) });
   if (placed || held) return [
     ...(held ? [action("choose", item.kind === "clip" ? "Attach to row…" : "Choose a place…")] : []),
     action("cancel-extra", "Cancel placement"),
   ];
   if (trial) return [action("add-extra", "Add to Sorting")];
-  return [action("restore-extra", item.restore), action("elsewhere", "Place elsewhere in Sorting…"),
+  const back = item.restorePlan
+    ? item.sectionEmpty ? "Back in " + item.sectionTitle : "Back " + item.where.charAt(0).toLowerCase() + item.where.slice(1)
+    : item.kind === "clip" && !item.deleted ? "Choose a row and its words in Sorting" : "Its place is gone; choose one in Sorting";
+  return [action("restore-extra", item.restore, back),
+    action("elsewhere", "Place elsewhere in Sorting…", item.kind === "clip" ? "Choose a different row and words" : "Choose a different row"),
     action("duplicate-extra", "Duplicate"), action("delete", "Delete")];
 }
 

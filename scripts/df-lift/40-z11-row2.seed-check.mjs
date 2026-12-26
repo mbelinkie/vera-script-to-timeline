@@ -62,11 +62,11 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     counts.comments === null ? "—" : String(counts.comments));
   const commentsLabel = counts.comments === null ? "Comments, count unavailable." : "Comments, " + counts.comments + " active.";
   assert.ok((await row.locator("[data-cmt-view-btn]").getAttribute("aria-label")).startsWith(commentsLabel + " "));
-  // The enrolled Viewer can open Comments; its other tabs stay inert.
+  // The enrolled Viewer can open Comments and read-only Stash.
   for (const [marker, tab] of Object.entries(tabs)) {
     const button = row.locator("[" + marker + "]");
     assert.equal(await button.getAttribute("aria-pressed"), String(tab === openTab(state)));
-    const wired = state === "role-viewer" ? tab === "comments" : tab !== openTab(state);
+    const wired = state === "role-viewer" ? ["comments", "stash"].includes(tab) : tab !== openTab(state);
     assert.equal(await button.getAttribute("data-z11-tab"), wired ? tab : null);
   }
   assert.equal(await row.locator("[data-undo]").count(), state === "role-viewer" ? 0 : 1);
@@ -282,22 +282,28 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
           assert.equal(await comments.getAttribute("aria-pressed"), "true");
           assert.equal(await library.getAttribute("aria-pressed"), "false");
           assert.equal(await library.getAttribute("data-z11-tab"), "library");
-          assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), null);
+          assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), "stash");
           assert.equal(await row.locator("[data-undo], [data-undomenu], [data-otosort], [data-z56-sort]").count(), 0);
           assert.ok(await page.locator("#next-side-panel[data-z45-comments-panel]").isVisible());
           await Promise.all([page.waitForURL(address.href), key === null ? library.click() : library.press(key)]);
           await verify(viewport, counts);
           assert.deepEqual(await readSaved(), saved);
         }
-        // Forged editing-role/panel addresses cannot mount a different Viewer sidebar.
-        // (panel=comments is the Viewer's real Comments address on main, so it is not forged.)
-        for (const query of ["panel=stash", "role=producer&panel=stash"]) {
+        // Stash is readable; a forged editing role must never restore write controls.
+        for (const query of ["panel=stash", "role=producer&panel=stash", "panel=stash&stash-view=script"]) {
           await page.goto(address.href + "&" + query);
-          await assertViewerReceipt(page, { projectId, saved });
+          const receipt = await assertReceipt(page, projectId, saved);
+          assert.equal(receipt.headerContext?.role, "viewer");
+          assert.equal(receipt.headerContext?.mode, "account");
+          assert.equal(await page.locator("#next-side-panel > [data-fpanel]").count(), 0);
+          assert.equal(await page.locator("#next-side-panel [data-more], #next-side-panel [data-xrestore], #next-side-panel [data-addsec], [data-undo], [data-otosort]").count(), 0);
+          assert.equal(await row.getAttribute("data-z11-viewer-stash"), "");
+          assert.ok(await page.locator(query.includes("stash-view") ? '[data-df-family="z68-extras"]' : '[data-cmt-stash]').isVisible());
           await traffic.settled();
-          assert.deepEqual(await viewerCounts(page), counts);
-          await verify(viewport, counts);
+          assert.deepEqual(await readSaved(), saved);
         }
+        await page.goto(address.href);
+        await verify(viewport, counts);
       }
     } finally { await page.close(); }
   });

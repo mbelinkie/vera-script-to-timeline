@@ -13,6 +13,7 @@ import { REPOSITORY_ROOT, VIEWPORTS, loadFidelityInputs, designSideOf, stageDesi
 const out = process.env.VERA_2229_CAPTURE_DIR;
 assert.ok(out && path.isAbsolute(out), "provide an absolute synthetic evidence directory");
 const results = [];
+const latest = process.env.VERA_2229_CAPTURE_SCOPE === "menu-editor-section";
 async function attempt(size, name, run) {
   try {
     const file = path.join(out, size, name + ".png");
@@ -63,7 +64,7 @@ await withSeed(async seed => {
           await stash.locator('[data-cmt-stash] [data-more="' + id + '"]').click();
           await stash.locator('[data-smenu] [data-sact="' + key + '"]').click();
         };
-        for (const [state, id, key] of [
+        for (const [state, id, key] of latest ? [] : [
           ["move-to-section", parent.id, "move"], ["add-footage", grandchild.rowId, "footage"],
           ["replace-footage", parent.id, "replace"], ["detach", parent.id, "detach"], ["delete", parent.id, "delete"],
           ["clip-player", clip.rowId, "open"],
@@ -95,6 +96,22 @@ await withSeed(async seed => {
           }
         }
         assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), original, "opening/cancelling is read-only");
+        if (latest) await attempt(name, "folded-section", async file => {
+          const before = await stash.locator("[data-sitem]").count();
+          const fold = stash.locator("[data-z44-section-fold]").first();
+          const id = await fold.getAttribute("data-z44-section-fold");
+          assert.ok(id, "real named section");
+          assert.equal(await fold.getAttribute("aria-expanded"), "true");
+          await fold.click();
+          assert.equal(await fold.getAttribute("aria-expanded"), "false");
+          assert.ok(await stash.locator("[data-sitem]").count() < before, "section entries are hidden");
+          assert.equal(await fold.getAttribute("data-z44-unwired"), null);
+          await fold.scrollIntoViewIfNeeded();
+          await shot(stash, file);
+          await fold.click();
+          assert.equal(await stash.locator("[data-sitem]").count(), before);
+          assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), original, "folding does not write");
+        });
         await attempt(name, "edit-row", async file => {
           const id = original.document.activeDraft.blocks.find(row => row.type === "narration").id;
           await stash.locator('#z20-script [data-rowmenu="' + id + '"]').click();
@@ -103,6 +120,20 @@ await withSeed(async seed => {
           await menu(id, "edit");
           const dialog = stash.locator("dialog.stash-row-editor[open]");
           await dialog.locator("[data-narration-editor]").first().waitFor();
+          if (latest) {
+            await dialog.locator(".visual-card[data-kind='on-camera']").first().waitFor();
+            await dialog.locator(".visual-card__framing-choice").first().waitFor();
+            assert.equal(await dialog.locator(".visual-card[data-kind='on-camera']").first().evaluate(el => getComputedStyle(el).backgroundColor), "rgb(255, 248, 231)");
+            assert.ok(await dialog.locator(".visual-card").count() > 1, "real projected visual cards");
+            assert.ok(await dialog.locator(".visual-return").count(), "actual OC resumes");
+            const geometry = await dialog.evaluate(el => {
+              const head = el.querySelector(".stash-row-editor__header").getBoundingClientRect();
+              const body = el.querySelector(".stash-row-editor__rows").getBoundingClientRect();
+              const first = el.querySelector(".script-row").getBoundingClientRect();
+              return { headerBottom: head.bottom, bodyTop: body.top, rowTop: first.top };
+            });
+            assert.ok(geometry.bodyTop >= geometry.headerBottom - 1 && geometry.rowTop >= geometry.bodyTop - 1, JSON.stringify(geometry));
+          }
           await shot(stash, file);
           await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         });
@@ -116,6 +147,20 @@ await withSeed(async seed => {
             await extras.locator('[data-z68-menu][data-more="' + id + '"]').click();
             const menu = extras.locator('[data-smenu="' + id + '"]');
             await menu.waitFor();
+            if (latest) {
+              await menu.evaluate(el => el.scrollIntoView({ block: "center" }));
+              assert.equal(await menu.locator("[data-sact]").count(), 4);
+              assert.equal(await menu.locator("[data-z68-action-sub]").count(), 2);
+              const css = await menu.locator("[data-sact]").first().evaluate(el => {
+                const style = getComputedStyle(el);
+                const rect = el.parentElement.getBoundingClientRect();
+                return { color: style.color, size: style.fontSize, border: style.borderTopWidth, top: rect.top, bottom: rect.bottom, height: innerHeight };
+              });
+              assert.equal(css.color, "rgb(22, 24, 28)");
+              assert.equal(css.size, "12.5px");
+              assert.equal(css.border, "0px");
+              assert.ok(css.top >= 0 && css.bottom <= css.height, JSON.stringify(css));
+            }
             await shot(extras, file);
             await extras.keyboard.press("Escape");
             await menu.waitFor({ state: "detached" });
@@ -123,6 +168,7 @@ await withSeed(async seed => {
         }
       } finally { await extras.close(); }
 
+      if (!latest) {
       const missing = await openPage(context, origin, groupFixture.projectId, size, "&stash-view=script");
       try {
         await attempt(name, "missing-place-reason", async file => {
@@ -148,6 +194,7 @@ await withSeed(async seed => {
           await shot(grouped, file);
         });
       } finally { await grouped.close(); }
+      }
       await withViewerSession(browser, seed, async session => {
         for (const [state, query] of [["viewer-stash", ""], ["viewer-from-script", "&stash-view=script"]]) {
           await attempt(name, state, async file => {
@@ -155,6 +202,14 @@ await withSeed(async seed => {
             try {
               const current = await viewer.evaluate(async () => (await import("/next/app.js")).currentProject());
               assert.equal(current.headerContext.role, "viewer");
+              if (latest) {
+                assert.equal(current.headerContext.mode, "account");
+                assert.equal(await viewer.locator("#next-side-panel > [data-fpanel]").count(), 0);
+                const panel = viewer.locator(query ? '[data-df-family="z68-extras"]' : '[data-cmt-stash]');
+                await panel.waitFor();
+                assert.equal(await viewer.locator("[data-stash-btn]").getAttribute("aria-pressed"), "true");
+                assert.equal(await viewer.locator("#next-side-panel [data-more], #next-side-panel [data-addsec], #next-side-panel [data-done]").count(), 0);
+              }
               assert.equal(await viewer.locator("[data-z68-menu], [data-xrestore], [data-smenu]").count(), 0);
               await shot(viewer, file);
             } finally { await viewer.close(); }
@@ -174,7 +229,9 @@ await withSeed(async seed => {
           const opened = await openDesign(browser, server, inputs.references, staged, designSideOf(region, inputs.states), size, "[data-frame]");
           try {
             await opened.page.locator('[data-more="' + id + '"]').click();
-            await opened.page.locator('[data-smenu="' + id + '"]').waitFor();
+            const menu = opened.page.locator('[data-smenu="' + id + '"]');
+            await menu.waitFor();
+            if (latest) await menu.evaluate(el => el.scrollIntoView({ block: "center" }));
             const image = await captureState(opened.page, "[data-frame]", []);
             await writeFile(file, image.screen.bytes);
           } finally { await opened.context.close(); }

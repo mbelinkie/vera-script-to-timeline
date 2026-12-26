@@ -1,5 +1,5 @@
-import { restoreExtra, duplicateExtra, deleteExtra, renderStashMenu } from "./z57-stash-placement.js";
-import { renderZ68, viewAddress, z68Template } from "./z68-extras.js";
+import { restoreExtra, duplicateExtra, deleteExtra } from "./z57-stash-placement.js";
+import { renderZ68, viewAddress, z68Template, renderExtraMenu } from "./z68-extras.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { closeExtrasAddress, openAddress, rememberArrival } from "./sidebar-navigation.js";
@@ -121,7 +121,7 @@ export default {
       if (control === trigger) { dismiss(true); return; }
       dismiss();
       trigger = control;
-      openedMenu = renderStashMenu(ctx.document, ctx.viewport(), control, actions);
+      openedMenu = renderExtraMenu(ctx.document, control, actions);
       control.closest("[data-sitem]").after(openedMenu);
       control.closest("[data-sitem]").setAttribute("data-z57-menu-open", "");
       control.setAttribute("aria-expanded", "true");

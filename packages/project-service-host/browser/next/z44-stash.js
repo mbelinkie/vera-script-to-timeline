@@ -1,14 +1,13 @@
 import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
-import { row2Selected } from "./z11-row2-data.js";
+import { row2Selected, row2Tab } from "./z11-row2-data.js";
 import { approximateTimesMark, rowHasApproximateTimes } from "./approximate-times.js";
 import { projectZ44, stashBreakdown, stashName, clipPresentation } from "./z44-stash-model.js";
 
 export function z44Template(savedProject, requested) {
   if (!savedProject?.head?.document ||
-      !["producer", "editor"].includes(savedProject.headerContext?.role) ||
-      row2Selected(savedProject.headerContext?.role, requested) !== "stash") return null;
+      row2Tab(row2Selected(savedProject.headerContext?.role, requested)) !== "stash") return null;
   const projection = projectZ44(savedProject.head.document);
   if (!projection) return null;
   return projection.count === 0 ? empty : populated;
@@ -94,8 +93,9 @@ const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
 const stop = event => event.preventDefault();
 export function z44Inert(root, writable = false) {
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
+    if (control.hasAttribute("data-z44-readonly-content")) continue;
     control.removeAttribute("disabled");
-    if (control.hasAttribute("data-z44-group-fold")) {
+    if (control.hasAttribute("data-z44-group-fold") || control.hasAttribute("data-z44-section-fold")) {
       control.setAttribute("type", "button");
       continue;
     }
@@ -174,18 +174,18 @@ function part(document, viewport, path, bind, { shallow = false, skip = () => fa
 }
 
 const quoted = text => "“" + text + "”";
-function sectionPart(document, viewport, path, section, options) {
+function sectionPart(document, viewport, path, section, options, collapsed = false) {
   const id = section.id ?? "_top";
   return part(document, viewport, path, (key, marker, nodePath) => {
     if (key.startsWith("data-")) return id;
     if (key === "aria-haspopup") return "menu";
     if (key === "aria-label") {
       if (marker === "data-secmorest") return "Section actions for " + quoted(section.title) + ": Rename, Delete section";
-      if (marker === "data-sechead") return "Collapse section " + section.title + ", " + section.count + " items";
+      if (marker === "data-sechead") return (collapsed ? "Expand section " : "Collapse section ") + section.title + ", " + section.count + " items";
       return section.id === null ? "Top of Stash" : "Section " + section.title;
     }
     if (key === "text") {
-      if (marker === "data-sechead") return nodePath.endsWith(".0.0.0.0") ? "▾" : nodePath.endsWith(".0.2.0.0") ? section.count : section.title;
+      if (marker === "data-sechead") return nodePath.endsWith(".0.0.0.0") ? (collapsed ? "▸" : "▾") : nodePath.endsWith(".0.2.0.0") ? section.count : section.title;
       if (marker === "data-secmorest") return "⋯";
       if (marker === "data-secnote") return "+ Note";
       if (marker === "data-secclip") return "+ Clip";
@@ -356,7 +356,18 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     const group = sectionPart(document, viewport, section.id === null ? paths.top :
       noItems ? paths.emptySection : paths.section, section, { shallow: true });
     group.setAttribute("data-z44-section-index", String(index));
-    if (section.id !== null) group.append(sectionPart(document, viewport, paths.header, section));
+    if (section.id !== null) {
+      const collapsed = Boolean(folding?.foldedSections?.has(section.id));
+      const header = sectionPart(document, viewport, paths.header, section, undefined, collapsed);
+      if (folding?.toggleSection) {
+        const toggle = header.querySelectorAll("[data-sechead]")[0];
+        toggle.setAttribute("data-z44-section-fold", section.id);
+        toggle.setAttribute("aria-expanded", String(!collapsed));
+        toggle.addEventListener("click", () => folding.toggleSection(section.id));
+      }
+      group.append(header);
+      if (collapsed) { tree.append(group); continue; }
+    }
     if (noItems && section.id !== null) group.append(sectionPart(document, viewport, paths.emptyMessage, section));
     let groupNode, previousGroup;
     for (const entry of section.entries) {
@@ -383,5 +394,21 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     tree.append(group);
   }
   for (const [rowId, picture] of pictures) paintZ44Picture(document, viewport, root, rowId, picture);
+  if (["viewer", "researcher"].includes(savedProject.headerContext?.role)) {
+    writable = false;
+    for (const marker of ["data-addsplit", "data-addsec", "data-secmorest", "data-secnote", "data-secclip", "data-more", "data-done"]) {
+      for (const control of root.querySelectorAll("[" + marker + "]")) control.remove();
+    }
+    // Preserve the content and the design's typography, but make the edit label static.
+    for (const marker of ["data-open", "data-clipopen", "data-footopen"]) {
+      for (const control of root.querySelectorAll("[" + marker + "]")) {
+        control.removeAttribute(marker);
+        control.removeAttribute("aria-label");
+        control.setAttribute("data-z44-readonly-content", "");
+        control.setAttribute("disabled", "");
+        control.setAttribute("tabindex", "-1");
+      }
+    }
+  }
   return z44Inert(root, writable);
 }

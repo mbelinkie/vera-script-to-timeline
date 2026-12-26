@@ -2,7 +2,7 @@
 // Lifted shapes from the locked design, bound only to the saved project.
 import * as few from "./z68-extras-few.generated.js";
 import * as empty from "./z68-extras-empty.generated.js";
-import { row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
+import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./z11-row2-data.js";
 import { approximateTimesMark } from "./approximate-times.js";
 import { captureExtraRestore, captureExtraSource, extraMenuItems, projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
 
@@ -11,8 +11,8 @@ export const z68View = params => sidebarPanel(params) === "stash" && params.get(
 
 export function z68Template(savedProject, params) {
   const role = savedProject?.headerContext?.role;
-  if (!savedProject?.head?.document || !["producer", "editor"].includes(role) ||
-      row2Selected(role, sidebarPanel(params)) !== "stash" || z68View(params) !== "script") return null;
+  if (!savedProject?.head?.document ||
+      row2Tab(row2Selected(role, sidebarPanel(params))) !== "stash" || z68View(params) !== "script") return null;
   const model = projectZ68(savedProject.head.document);
   if (!model) return null;
   return model.extras.length ? few : empty;
@@ -290,4 +290,24 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
   });
   root.setAttribute("data-z68-extras", "");
   return root;
+}
+
+/** TL1107 r4 has its own compact two-line menu, not the Stash card menu. */
+export function renderExtraMenu(document, trigger, actions) {
+  const make = (tag, attrs, text) => {
+    const node = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (text) node.append(document.createTextNode(text));
+    return node;
+  };
+  const menu = make("div", { role: "menu", "data-smenu": trigger.getAttribute("data-more"),
+    "data-z68-action-menu": "", "aria-label": trigger.getAttribute("aria-label") || "Saved item actions" });
+  for (const action of actions) {
+    const button = make("button", { type: "button", role: "menuitem", "data-sact": action.key,
+      "aria-disabled": String(!action.wired) });
+    button.append(make("span", {}, action.label));
+    if (action.sub) button.append(make("span", { "data-z68-action-sub": "" }, action.sub));
+    menu.append(button);
+  }
+  return menu;
 }
