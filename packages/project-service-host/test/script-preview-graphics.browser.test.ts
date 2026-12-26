@@ -126,6 +126,12 @@ it("names an empty graphic in its place, and shrinks or shortens long text witho
     row.overlayEvents.push(over(id, row, 0, 1, lowerThird({ year: 1901 })), over(id, row, 3, 4, quote(id, row, "")), over(id, row, 6, 7, quote(id, row, long)),
       over(id, row, 9, 10, lowerThird({ topLineOverride: long.repeat(4), bottomLineOverride: "Harbor master" })),
       over(id, row, 12, 14, table(row, [["Boat", "Berth"], ...Array.from({ length: 13 }, (_, i) => [`Boat number ${i + 1}`, `Berth ${i + 1}`])], 12)));
+    // Far too much for any size: a paragraph in every cell, a title and a speaker as long as a quote.
+    const crowded = over(id, row, 15, 15, table(row, [["Boat", "Berth"], ...Array.from({ length: 13 }, (_, i) => [`${i + 1} ${long}`, long])], 15));
+    Object.assign(crowded.table!.values, { title: long, highlightRows: [13] });
+    const wordy = over(id, row, 16, 17, quote(id, row, "The bell rang."));
+    Object.assign(wordy.quoteBox!, { speakerName: long.repeat(12), citationText: "The Harbor Log, page 4" });
+    row.overlayEvents.push(crowded, wordy);
     return [row, wall(id, "r1", essay), wall(id, "r2", essay.repeat(12))];
   });
   const { page, plan } = opened;
@@ -147,6 +153,14 @@ it("names an empty graphic in its place, and shrinks or shortens long text witho
     await at(page, only(plan(), "table").startFrame);
     expect(await graphic(page, "table").locator("tr:visible").count(), "a full single table still fits").toBe(14);
     await expectReadable(page, "table", 5);
+    await at(page, plan().graphics.filter(item => item.kind === "table")[1]!.startFrame);
+    await expectReadable(page, "table", 5);
+    expect(await graphic(page, "table").locator("tr.preview-highlight").isVisible(), "the highlighted row is the last to go").toBe(true);
+    expect(await graphic(page, "table").innerText()).toContain("…");
+    await at(page, quotes[2]!.startFrame);
+    await expectReadable(page, "quote_box", 4.5);
+    expect(await graphic(page, "quote_box").locator(".preview-speaker").innerText()).toMatch(/…$/u);
+    expect(await graphic(page, "quote_box").locator("i").innerText(), "a citation that fits keeps its italics").toBe("The Harbor Log");
     const walls = plan().pictures.filter(item => item.kind === "wall_of_text");
     await at(page, walls[0]!.startFrame);
     expect(await graphic(page, "wall").innerText()).toBe(essay);

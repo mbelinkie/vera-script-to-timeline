@@ -7,6 +7,8 @@ import { tableGroups } from "./z73-table-model.js";
 
 /** Text shrinks to this share of its size, then ends with an ellipsis. */
 const SMALLEST = 0.5, SMALLEST_WALL = 0.3, STEP = 0.05;
+/** The most of one table cell that is kept once shrinking was not enough. */
+const LONG_CELL = 24;
 /** Countdown pictures are drawn at the preview's own size, a second ahead of time. */
 const COUNTDOWN_WIDTH = 960, COUNTDOWN_AHEAD = 24, COUNTDOWN_READS = 4;
 /** Bottom to top. */
@@ -58,9 +60,9 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
       const panel = make("div", "preview-panel preview-quote");
       panel.append(make("p", "preview-strong preview-long", item.quote));
       const speaker = [item.speaker, item.speakerTitle].map(text => text.trim()).filter(Boolean).join(", ");
-      if (speaker) panel.append(make("p", "preview-speaker", speaker));
+      if (speaker) panel.append(make("p", "preview-speaker preview-long", speaker));
       if (item.citation.trim()) {
-        const { before, italic, after } = citationParts(item.citation, item.italicSpan), line = make("p", "preview-citation");
+        const { before, italic, after } = citationParts(item.citation, item.italicSpan), line = make("p", "preview-citation preview-long");
         line.append(before, make("i", "", italic), after);
         panel.append(line);
       }
@@ -68,7 +70,7 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
     },
     table(item) {
       const panel = make("div", "preview-panel preview-table"), values = item.table;
-      if (values.title.trim()) panel.append(make("p", "preview-strong", values.title));
+      if (values.title.trim()) panel.append(make("p", "preview-strong preview-long", values.title));
       const check = columnsOf ? checkTable(values.tableData, values.layout, columnsOf.limits) : null;
       const groups = make("div", "preview-tables");
       for (const { header, body } of tableGroups(values, check?.ok ? check.layout : values.layout)) {
@@ -105,9 +107,11 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
   // ---- fitting
 
   const spills = panel => panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1;
-  function fit({ element, item }) {
+  function fit(drawn) {
+    const { element, item } = drawn;
     if (item.kind === "countdown" || !root.clientHeight) return;
-    for (const node of element.querySelectorAll("[data-full]")) { node.textContent = node.dataset.full; delete node.dataset.full; }
+    for (const [node, content] of drawn.shortened ?? []) node.replaceChildren(...content);
+    drawn.shortened = new Map();
     for (const row of element.querySelectorAll("tr[hidden]")) row.hidden = false;
     element.querySelector(".preview-more")?.remove();
     const least = item.kind === "wall" ? SMALLEST_WALL : SMALLEST;
@@ -115,9 +119,24 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
     element.style.setProperty("--fit", size);
     while (spills(element) && size > least) { size = Math.max(least, size - STEP); element.style.setProperty("--fit", size); }
     if (!spills(element)) return;
-    // As small as it is allowed to be: shorten the longest text first.
+    // As small as it is allowed to be: shorten the longest text first, a table's cells before its title.
+    const keep = node => { if (!drawn.shortened.has(node)) drawn.shortened.set(node, [...node.childNodes]); };
+    for (const cell of element.querySelectorAll("th, td")) {
+      const points = Array.from(cell.textContent);
+      if (points.length > LONG_CELL) { keep(cell); cell.textContent = points.slice(0, LONG_CELL).join("").trimEnd() + "…"; }
+    }
+    const tables = element.querySelector(".preview-tables");
+    if (tables && spills(element)) {
+      tables.after(make("p", "preview-more", "…"));
+      const rows = [...tables.querySelectorAll("table")].flatMap(table => [...table.rows].slice(1));
+      // From the bottom, but a highlighted row goes last: it is the one the words are about.
+      const order = rows.sort((a, b) => a.classList.contains("preview-highlight") - b.classList.contains("preview-highlight") || b.rowIndex - a.rowIndex);
+      for (const row of order.slice(0, -1)) { if (!spills(element)) break; row.hidden = true; }
+    }
     for (const node of [...element.querySelectorAll(".preview-long")].sort((a, b) => b.textContent.length - a.textContent.length)) {
-      const full = node.dataset.full = node.textContent, points = Array.from(full);
+      if (!spills(element)) return;
+      const points = Array.from(node.textContent);
+      keep(node);
       let low = 0, high = points.length;
       while (low < high) {
         const middle = Math.ceil((low + high) / 2);
@@ -125,13 +144,7 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
         if (spills(element)) high = middle - 1; else low = middle;
       }
       node.textContent = points.slice(0, low).join("").trimEnd() + "…";
-      if (!spills(element)) return;
     }
-    const tables = element.querySelector(".preview-tables");
-    if (!tables) return;
-    tables.after(make("p", "preview-more", "…"));
-    const rows = [...tables.querySelectorAll("table")].map(table => [...table.rows].slice(1));
-    for (let at = Math.max(...rows.map(list => list.length)) - 1; at >= 0 && spills(element); at -= 1) for (const list of rows) if (list[at]) list[at].hidden = true;
   }
   const sizes = new view.ResizeObserver(() => { for (const drawn of shown.values()) fit(drawn); });
   sizes.observe(root);
@@ -162,7 +175,8 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
     if (moving && every > 1) later(220);
     for (let ordinal = from; ordinal <= to && reads.size < COUNTDOWN_READS; ordinal += 1) {
       if (pictures.has(ordinal) || reads.has(ordinal) || (failed.get(ordinal)?.at ?? 0) > now) continue;
-      if (every > 1 && moving && ordinal % every) continue;
+      // The last one always: the count ends on the cut.
+      if (every > 1 && moving && ordinal % every && ordinal !== item.assetRange.endFrame) continue;
       void read(ordinal);
     }
   }
