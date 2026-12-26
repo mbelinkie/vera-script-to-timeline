@@ -73,7 +73,7 @@ async function fixture() {
     status, pair, inspect, preview, checkpoint, approve, edit };
 }
 
-it("discloses the original Preview source after a saved edit, including a stale retry reason", async () => {
+it("preserves the original Preview disclosure when a saved edit causes a retry refusal", async () => {
   const h = await fixture();
   const input = h.preview([h.pin]);
   const built = await h.submissions.submit(h.projectId, h.editor, input);
@@ -82,20 +82,20 @@ it("discloses the original Preview source after a saved edit, including a stale 
   const identity = { jobId: built.jobId, targetId: built.targetId, buildClass: "preview", source,
     revision: input.expectedRevision, documentDigest: input.expectedDigest, snapshotDigest: built.snapshotDigest,
     selectedSources: [h.pin] };
-  expect(await h.status().get(h.projectId, h.viewer, built.jobId)).toMatchObject({ ...identity,
-    status: "blocked", reasonCode: "source_unverified" });
+  const blocked = await h.status().get(h.projectId, h.viewer, built.jobId);
+  expect(blocked).toMatchObject({ ...identity, status: "blocked", reasonCode: "source_unverified", leaseEpoch: 0,
+    events: [{ status: "blocked", reasonCode: "source_unverified" }], evidence: [] });
   const changed = await h.edit();
   expect(changed.revision).not.toBe(input.expectedRevision);
   h.accepted.push(h.pin);
-  expect(await h.submissions.resume(h.projectId, h.editor, built.jobId)).toBe("stale_snapshot");
-  const result = await h.status().get(h.projectId, h.viewer, built.jobId);
-  expect(result).toMatchObject({ ...identity, status: "stale_snapshot", reasonCode: "stale_snapshot", leaseEpoch: 0,
-    events: [{ status: "blocked", reasonCode: "source_unverified" }, { status: "stale_snapshot", reasonCode: "stale_snapshot" }], evidence: [] });
+  await expect(h.submissions.resume(h.projectId, h.editor, built.jobId))
+    .rejects.toMatchObject({ code: "stale_snapshot", status: 409 });
+  expect(await h.status().get(h.projectId, h.viewer, built.jobId)).toEqual(blocked);
   expect(await h.submissions.submit(h.projectId, h.editor, input)).toMatchObject({ jobId: built.jobId,
-    snapshotDigest: built.snapshotDigest, duplicateDelivery: true, status: "stale_snapshot" });
-  expect(await h.status().get(h.projectId, h.viewer, built.jobId)).toEqual(result);
+    snapshotDigest: built.snapshotDigest, duplicateDelivery: true, status: "blocked", reasonCode: "source_unverified" });
+  expect(await h.status().get(h.projectId, h.viewer, built.jobId)).toEqual(blocked);
   expect(await h.status().latestDisplay(h.projectId, h.viewer)).toMatchObject({ jobId: built.jobId,
-    revision: input.expectedRevision, documentDigest: input.expectedDigest, status: "stale_snapshot", targetId: null });
+    revision: input.expectedRevision, documentDigest: input.expectedDigest, status: "blocked", targetId: null });
 });
 
 it("retains the approved Release identity across later edits, a later approval and a successful retry", async () => {
