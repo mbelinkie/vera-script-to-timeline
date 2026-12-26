@@ -41,3 +41,49 @@ export function checkedPrompterPair(pair, head) {
 export function missingCameraWarnings(pair) {
   return pair.warnings.filter(w => w.code === "PROMPTER_HOST_VISIBILITY_UNRESOLVED");
 }
+
+/** The passage's first words, as r3 names it above the script. */
+export function passageName(text, words = 5) {
+  const all = text.trim().split(/\s+/u);
+  return all.length > words ? all.slice(0, words).join(" ") + " …" : all.join(" ");
+}
+
+const cuePattern = /\[(?:\\.|[^[\]\\])*\]/gu;
+const cueKind = cue => cue === "[OC]" || cue === "[VO]" ? "camera" : cue.startsWith("[SECTION: ") ? "section" : "direction";
+const bare = text => text.replace(/\s+/gu, " ").trim();
+
+/**
+ * The exported text as the page draws it: rows, each a list of spoken words and
+ * bracketed cues. Joining every part gives the row back unchanged, so the page
+ * never shows words the presenter's file doesn't have. A camera cue is
+ * "unresolved" when a passage with no OC or VO starts there.
+ */
+export function prompterRows(text, missing = []) {
+  const waiting = missing.map(item => bare(item.passage?.text ?? "")).filter(Boolean);
+  return text.replace(/\n$/u, "").split("\n\n").filter(Boolean).map(row => {
+    const parts = [];
+    let at = 0;
+    for (const match of row.matchAll(cuePattern)) {
+      if (match.index > at) parts.push({ kind: "spoken", text: row.slice(at, match.index) });
+      parts.push({ kind: cueKind(match[0]), text: match[0] });
+      at = match.index + match[0].length;
+    }
+    if (at < row.length) parts.push({ kind: "spoken", text: row.slice(at) });
+    for (const [index, part] of parts.entries()) {
+      if (part.text !== "[OC]" || !waiting.length) continue;
+      const after = bare(parts.slice(index + 1).filter(item => item.kind === "spoken").map(item => item.text).join(" "));
+      // Compare only the opening words: a direction may sit inside the passage.
+      if (!after.startsWith(waiting[0].split(" ").slice(0, 3).join(" "))) continue;
+      part.unresolved = true;
+      waiting.shift();
+    }
+    return parts;
+  });
+}
+
+/** "13 Dec, 9:40 am", as r3 writes when a script was made. */
+export function createdAt(date) {
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][date.getMonth()];
+  const hours = date.getHours();
+  return date.getDate() + " " + month + ", " + (hours % 12 || 12) + ":" + String(date.getMinutes()).padStart(2, "0") + (hours < 12 ? " am" : " pm");
+}

@@ -47,7 +47,14 @@ export default {
         // Use the state attribute itself; never consider a loading/error shell accepted.
         const state = next.locator('[data-z77-prompter="' + (missing ? "missing-camera" : "base") + '"]');
         await state.waitFor({ state: "visible" });
-        assert.equal(await state.locator(".z77-text").textContent(), pair.text);
+        // Drawn with badges, but the same words and cues, in the same order, as the file.
+        const drawn = await state.locator(".z77-row").evaluateAll(rows => rows.map(row => [...row.childNodes].map(node =>
+          node.nodeType === 3 ? node.textContent : "[" + node.textContent + "]").join("")));
+        assert.equal(drawn.join("\n\n") + "\n", pair.text);
+        assert.equal(await state.locator('[data-z77-cue="unresolved"]').count(), Number(missing));
+        const simplify = state.getByRole("checkbox", { name: "Simplify brief camera changes" });
+        assert.equal(await simplify.getAttribute("aria-checked"), "false");
+        assert.equal(await simplify.getAttribute("aria-disabled"), "true");
         const create = state.getByRole("button", { name: "Create prompter script" });
         assert.equal(await create.isEnabled(), true);
         assert.equal(await state.getByText("1 passage has no OC or VO yet", { exact: true }).count(), Number(missing));
@@ -66,7 +73,7 @@ export default {
         await downloadText.click();
         const download = await downloading;
         assert.equal(await readFile(await download.path(), "utf8"), pair.text);
-        await state.getByText("Technical details", { exact: true }).click();
+        await state.getByRole("button", { name: "Technical details" }).click();
         const downloadingSidecar = next.waitForEvent("download");
         await state.getByRole("button", { name: "Download companion data" }).click();
         assert.equal(await readFile(await (await downloadingSidecar).path(), "utf8"), pair.sidecarJson);
@@ -76,7 +83,7 @@ export default {
         assert.equal(changedResponse.status(), 200);
         assert.equal(changedResponse.request().postDataJSON().settings.includeSectionNavigation, true);
         await state.getByText("Use this text in your teleprompter.", { exact: false }).waitFor();
-        assert.equal(await downloadText.isVisible(), false, "changing options invalidates prepared files");
+        assert.equal(await downloadText.count(), 0, "changing options invalidates prepared files");
         assert.deepEqual(await fixture.readSaved(), fixture.saved, "export does not edit saved script");
         await state.getByRole("button", { name: missing ? "Go to this passage in the script" : "← Back to script" }).click();
         await next.waitForURL(target => !target.searchParams.has("float"));

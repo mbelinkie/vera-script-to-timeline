@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "regions": [
     {
-      "id": "s04.dfz-z77-column.base",
+      "id": "s04.dfz-z77.base.column",
       "kind": "region",
       "status": "pending",
       "authority": "s04-s05-prompter",
@@ -11,22 +11,48 @@
         "entry": "default"
       },
       "state": "s04.base",
+      "note": "The whole page body. Approved difference: r3 puts OC and VO in line with the text (S04 gives them their own line), and the text is the saved test script's, not the design's sample. Simplify brief camera changes isn't built, so it is off.",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-dc-tpl=\"32\"] div:has(> div[aria-label=\"Prompter options\"])"
+        "selector": "[data-dc-tpl=\"32\"] div:has(> [aria-label=\"Prompter options\"])"
       },
       "app": {
         "state": "next-project",
-        "title": "Synthetic Prompter base",
+        "title": "Harbor Lights Explainer",
         "selector": "[data-z77-prompter=\"base\"] .z77-column"
       },
-      "note": "Pending actual comparison. Approved r3 warning and export behavior supersede S04 where they differ; no lock or pixel claim."
+      "alignPageY": true
     },
     {
-      "id": "s04.dfz-z77-actions.base",
+      "id": "s04.dfz-z77.base.intro",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "note": "The page's name and its explanation.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] div:has(> [aria-label=\"Prompter options\"]) > :first-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"base\"] .z77-intro"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s04.dfz-z77.base.annotations",
       "kind": "region",
       "status": "pending",
       "authority": "s04-s05-prompter",
@@ -35,6 +61,185 @@
         "entry": "default"
       },
       "state": "s04.base",
+      "note": "Non-spoken annotations and its i. Pending: structure is exact; the rounded corners round one or two colour levels differently, and the i is drawn in the computer's own monospace font, which the gate doesn't fix.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] [aria-label=\"Prompter options\"] > :nth-child(1)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"base\"] .z77-options > :nth-child(1)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s04.dfz-z77.base.annotations-name",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "note": "The option's name.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] [aria-label=\"Prompter options\"] > :nth-child(1) > [role=\"checkbox\"] > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"base\"] .z77-options > :nth-child(1) > [role=\"checkbox\"] > :last-child"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s04.dfz-z77.base.sections",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "note": "Section labels and its i. Pending: structure is exact; the rounded corners round one colour level differently, and the i is drawn in the computer's own monospace font, which the gate doesn't fix.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] [aria-label=\"Prompter options\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"base\"] .z77-options > :nth-child(2)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s04.dfz-z77.base.sections-name",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "note": "The option's name.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] [aria-label=\"Prompter options\"] > :nth-child(2) > [role=\"checkbox\"] > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"base\"] .z77-options > :nth-child(2) > [role=\"checkbox\"] > :last-child"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s04.dfz-z77.base.simplify",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "note": "Simplify brief camera changes, compared with the design's own off look. Pending: it isn't built yet, so it says \"Not available yet\" and doesn't take the clicked button's ring.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] [aria-label=\"Prompter options\"] > :nth-child(3)",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Internal viewport 1280 by 800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Internal viewport 1024 by 768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "checkbox",
+              "name": "Simplify brief camera changes"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"base\"] .z77-options > :nth-child(3)"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s04.dfz-z77.base.paper-heading",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "note": "The script's name and \"Based on the current script\".",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] div:has(> [aria-label=\"Prompter options\"]) > :last-child > :first-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"base\"] .z77-paper-head"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s04.dfz-z77.base.actions",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.base",
+      "note": "The bar at the bottom. Pending: the design's button is named \"simulated\" for screen readers and this one is real; the rounded corners differ by a few pixels.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -44,37 +249,38 @@
       },
       "app": {
         "state": "next-project",
-        "title": "Synthetic Prompter base",
+        "title": "Harbor Lights Explainer",
         "selector": "[data-z77-prompter=\"base\"] .z77-actions"
       },
-      "note": "Pending actual comparison. Approved r3 warning and export behavior supersede S04 where they differ; no lock or pixel claim."
+      "alignPageY": true
     },
     {
-      "id": "s04.dfz-z77-column.missing-camera",
+      "id": "s04.dfz-z77.base.note",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s04-s05-prompter",
       "reference": {
         "design": "s04-s05-prompter",
         "entry": "default"
       },
-      "state": "s04.missing-camera",
+      "state": "s04.base",
+      "note": "The note beside Create.",
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[data-dc-tpl=\"32\"] div:has(> div[aria-label=\"Prompter options\"])"
+        "selector": "[data-dc-tpl=\"32\"] #s04-create-note"
       },
       "app": {
         "state": "next-project",
-        "title": "Synthetic Prompter missing camera",
-        "selector": "[data-z77-prompter=\"missing-camera\"] .z77-column"
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"base\"] #s04-create-note"
       },
-      "note": "Pending actual comparison. Approved r3 warning and export behavior supersede S04 where they differ; no lock or pixel claim."
+      "alignPageY": true
     },
     {
-      "id": "s04.dfz-z77-actions.missing-camera",
+      "id": "s04.dfz-z77.missing-camera.column",
       "kind": "region",
       "status": "pending",
       "authority": "s04-s05-prompter",
@@ -83,6 +289,32 @@
         "entry": "default"
       },
       "state": "s04.missing-camera",
+      "note": "The whole page body with a missing camera choice. Approved difference: r3's warning replaces S04's red block, names the passage and offers a way to it; OC and VO are in line with the text.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-dc-tpl=\"32\"] div:has(> [aria-label=\"Prompter options\"])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z77-prompter=\"missing-camera\"] .z77-column"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "s04.dfz-z77.missing-camera.actions",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s04-s05-prompter",
+      "reference": {
+        "design": "s04-s05-prompter",
+        "entry": "default"
+      },
+      "state": "s04.missing-camera",
+      "note": "The bar with a missing camera choice. Approved difference: r3 keeps Create on; S04 turned it off.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -92,10 +324,10 @@
       },
       "app": {
         "state": "next-project",
-        "title": "Synthetic Prompter missing camera",
+        "title": "Harbor Lights Explainer",
         "selector": "[data-z77-prompter=\"missing-camera\"] .z77-actions"
       },
-      "note": "Pending actual comparison. Approved r3 warning and export behavior supersede S04 where they differ; no lock or pixel claim."
+      "alignPageY": true
     }
   ]
 }

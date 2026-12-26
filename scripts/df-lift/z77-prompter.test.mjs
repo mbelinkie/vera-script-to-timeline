@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkedPrompterPair, defaultPrompterOptions, missingCameraWarnings,
-  prompterRequest, samePrompterHead, savedPrompterHead } from "../../packages/project-service-host/browser/next/z77-prompter-model.js";
+import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName,
+  prompterRequest, prompterRows, samePrompterHead, savedPrompterHead } from "../../packages/project-service-host/browser/next/z77-prompter-model.js";
 const digest = "sha256:" + "a".repeat(64);
 const head = { projectId: "synthetic", revision: 7, digest };
 const saved = { project: { projectId: head.projectId }, head };
@@ -45,16 +45,81 @@ test("isolated state fixtures contain real narration, direction and exactly one 
   }
 });
 
-test("both states have pending body and action regions at both viewports", async () => {
-  const { readFile } = await import("node:fs/promises");
+test("the page draws the exported text's own words and cues, in order", () => {
+  const text = "[SECTION: The harbor]\n[OC] We start [turns (slowly)] here.\n\n[PAUSE]\n\n[VO] The tide, [OC] then [SAY: a\\]b = c] this.\n";
+  const rows = prompterRows(text);
+  assert.equal(rows.map(parts => parts.map(part => part.text).join("")).join("\n\n") + "\n", text);
+  assert.deepEqual(rows.map(parts => parts.filter(part => part.kind !== "spoken").map(part => [part.kind, part.text])), [
+    [["section", "[SECTION: The harbor]"], ["camera", "[OC]"], ["direction", "[turns (slowly)]"]], [["direction", "[PAUSE]"]],
+    [["camera", "[VO]"], ["camera", "[OC]"], ["direction", "[SAY: a\\]b = c]"]]]);
+  assert.deepEqual(prompterRows(""), []);
+});
+
+test("only the passages with no OC or VO are marked, each once and in order", () => {
+  const missing = ["The final report arrived late", "Then"].map(text => ({ passage: { text } }));
+  const rows = prompterRows("[OC] The final tide. [VO] Off.\n\n[OC] The final [quietly] report arrived late\n\n[OC] Then [VO] more.\n\n[OC] Then done.\n", missing);
+  assert.deepEqual(rows.map(parts => parts.filter(part => part.unresolved).length), [0, 1, 1, 0]);
+  assert.equal(prompterRows("[OC] The final report arrived late\n").flat().some(part => part.unresolved), false);
+});
+
+test("names and times read as the approved pictures write them", () => {
+  assert.equal(passageName("The final maintenance report arrived two weeks after"), "The final maintenance report arrived …");
+  assert.equal(passageName("The next tide turned."), "The next tide turned.");
+  assert.equal(createdAt(new Date(2026, 11, 13, 9, 40)), "13 Dec, 9:40 am");
+  assert.equal(createdAt(new Date(2026, 0, 2, 0, 5)), "2 Jan, 12:05 am");
+  assert.equal(createdAt(new Date(2026, 0, 2, 12, 5)), "2 Jan, 12:05 pm");
+});
+
+const load = async name => JSON.parse(await (await import("node:fs/promises")).readFile(new URL("../../design/fidelity/" + name, import.meta.url)));
+
+test("both states and every measured part are compared at both viewports", async () => {
   const { stateHook } = await import("./z77-prompter.measure-state.mjs");
-  const { regions } = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z77.json", import.meta.url)));
-  assert.equal(regions.length, 4);
+  const { regions } = await load("regions/z77.json");
   for (const region of regions) {
-    assert.equal(region.status, "pending");
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     assert.equal(stateHook.matches(region), true);
     assert.deepEqual(stateHook.plan(region).query, { float: "prompter" });
+    if (region.status === "pending") assert.match(region.note, /(?:Pending|Approved difference): /u, region.id);
   }
-  assert.notEqual(stateHook.plan(regions[0]).provisionFixture, stateHook.plan(regions[2]).provisionFixture);
+  assert.deepEqual(regions.filter(region => region.status === "locked").map(region => region.id),
+    ["intro", "annotations-name", "sections-name", "paper-heading", "note"].map(name => "s04.dfz-z77.base." + name));
+  for (const state of ["base", "missing-camera"]) for (const part of ["column", "actions"])
+    assert.ok(regions.some(region => region.id === "s04.dfz-z77." + state + "." + part && region.state === "s04." + state));
+  const plan = id => stateHook.plan(regions.find(region => region.id === id));
+  assert.notEqual(plan("s04.dfz-z77.base.column").provisionFixture, plan("s04.dfz-z77.missing-camera.column").provisionFixture);
+});
+
+test("the capture may POST only the prompter read, and only for this page", async () => {
+  const { stateHook } = await import("./z77-prompter.measure-state.mjs");
+  const { unexpectedCaptureRequests } = await import("./measure-seed.mjs");
+  const [region] = (await load("regions/z77.json")).regions, plan = stateHook.plan(region);
+  const origin = "http://127.0.0.1:1", at = path => origin + "/authoring/projects/00000000-0000-4000-8000-000000000001" + path;
+  const read = { method: "POST", url: at("/prompter-export") };
+  assert.deepEqual(unexpectedCaptureRequests([{ method: "GET", url: at("/document") }, read], origin, plan), []);
+  assert.deepEqual(unexpectedCaptureRequests([read], origin, {}), [read]);
+  for (const refused of [{ method: "PUT", url: at("/document") }, { method: "POST", url: at("/document") }, { method: "POST", url: at("/prompter-export/x") },
+    { method: "POST", url: at("/prompter-export?x=1") }, { method: "POST", url: read.url.replace(":1/", ":2/") }])
+    assert.deepEqual(unexpectedCaptureRequests([refused], origin, plan), [refused]);
+});
+
+test("S04 is drawn with the shared stylesheet it links, byte for byte", async () => {
+  const { designs } = await load("references.json");
+  const css = "issue32-shared-system-v1.0.0.css", supplied = designs.find(design => design.id === "s04-s05-prompter").supplements;
+  const original = designs.find(design => design.id === "s01-s03-v3").source;
+  assert.equal(supplied.root, original.root);
+  assert.deepEqual(supplied.files, { [css]: { ...original.files[css], stageAs: css } });
+  // The staged copy holds S04's own files unchanged, with the stylesheet beside them.
+  const { mkdtemp, readFile, readdir, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { stageDesign, REPOSITORY_ROOT } = await import("../visual-fidelity.mjs");
+  const s04 = designs.find(design => design.id === "s04-s05-prompter"), stagingRoot = await mkdtemp(join(tmpdir(), "vera-s04-"));
+  try {
+    const staged = await stageDesign(s04, { stagingRoot });
+    assert.deepEqual((await readdir(staged)).sort(), [...Object.keys(s04.source.files), css].sort());
+    for (const name of await readdir(staged)) {
+      const root = name === css ? supplied.root : s04.source.root;
+      assert.deepEqual(await readFile(join(staged, name)), await readFile(join(REPOSITORY_ROOT, root, name)), name);
+    }
+  } finally { await rm(stagingRoot, { recursive: true, force: true }); }
 });

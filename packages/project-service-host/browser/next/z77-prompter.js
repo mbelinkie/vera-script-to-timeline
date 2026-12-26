@@ -1,5 +1,5 @@
-import { checkedPrompterPair, defaultPrompterOptions, missingCameraWarnings, prompterRequest,
-  samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
+import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName, prompterRequest,
+  prompterRows, samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
 import { entryRange } from "./z75-recording.js";
 
 // #2010 owns the toolbar opener. Its destination is the normal rebuilt project
@@ -27,72 +27,149 @@ export function mountPrompter(ctx) {
   root.dataset.dfFamily = "z77-prompter";
   root.dataset.z77Prompter = "loading";
   root.setAttribute("aria-label", "Prompter script");
+  const span = (cls, ...content) => { const node = el("span", cls); node.append(...content); return node; };
+  const hidden = node => { node.setAttribute("aria-hidden", "true"); return node; };
+  const bar = el("div", "z77-bar");
+  bar.append(button("← Back to script", () => void close(), "z77-back"));
   const scroller = el("div", "z77-scroll"), column = el("div", "z77-column");
-  const back = button("← Back to script", () => void close());
-  const heading = el("h1", "", "Prompter script");
+  const intro = el("div", "z77-intro"), heading = el("h1", "", "Prompter script");
   heading.tabIndex = -1;
-  const intro = el("p", "z77-muted", "Spoken wording in document order; anything not meant to be spoken appears in square brackets on export.");
+  intro.append(heading, el("p", "", "Spoken wording in document order; anything not meant to be spoken appears in square brackets on export."));
   const group = el("div", "z77-options");
   group.setAttribute("role", "group");
   group.setAttribute("aria-label", "Prompter options");
   const warnings = el("div", "z77-warnings");
-  const paper = el("article", "z77-paper");
-  const title = el("h2", "", saved.project.title);
-  const text = el("pre", "z77-text");
-  paper.append(title, text);
-  const footer = el("div", "z77-actions");
-  const create = button("Create prompter script", () => void prepare(true), "z77-primary");
-  const status = el("span", "z77-muted");
-  status.setAttribute("role", "status");
-  const ready = el("div", "z77-ready");
-  const download = button("Download prompter text", () => saveFile("text"));
-  const copy = button("Copy prompter text", () => void copyText());
-  const details = el("details", "z77-details");
-  const summary = el("summary", "", "Technical details");
-  const facts = el("pre", "z77-facts");
-  const sidecar = button("Download companion data", () => saveFile("sidecar"));
-  details.append(summary, facts, sidecar);
-  ready.append(download, copy, details);
-  footer.append(create, status, ready);
-  column.append(back, heading, intro, group, warnings, paper);
+  warnings.hidden = true;
+  const paper = el("div", "z77-paper"), paperHead = el("div", "z77-paper-head"), text = el("div", "z77-text");
+  paperHead.append(span("z77-title", span("", saved.project.title)), span("z77-date", span("", "Based on the current script")));
+  paper.append(paperHead, text);
+
+  const footer = el("div", "z77-actions"), facts = el("div", "z77-facts"), row = el("div", "z77-action-row");
+  facts.id = "z77-facts";
+  const create = button("Create prompter script", () => {
+    if (create.getAttribute("aria-disabled") !== "true") void prepare(true);
+  }, "z77-create");
+  create.setAttribute("aria-describedby", "s04-create-note");
+  const noteText = span("", "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
+  const note = span("z77-note-line", noteText);
+  note.id = "s04-create-note";
+  const createdText = span(""), created = span("z77-created", span("z77-created-when", hidden(span("", "✓")), " ", createdText),
+    span("z77-created-scope", "Current script"));
+  const spacer = span("z77-spacer");
+  const download = button("Download prompter text", () => saveFile("text"), "z77-quiet");
+  const copy = button("Copy prompter text", () => void copyText(), "z77-quiet");
+  const caret = hidden(span("", "▸")), details = el("button", "z77-details");
+  details.type = "button";
+  details.setAttribute("aria-controls", facts.id);
+  details.append(caret, "Technical details");
+  details.addEventListener("click", () => showFacts(!facts.isConnected));
+  const status = span("z77-status"), live = span("z77-sr");
+  live.setAttribute("role", "status");
+  row.append(create, note);
+  footer.append(row);
+  column.append(intro, group, warnings, paper);
   scroller.append(column);
-  root.append(scroller, footer);
+  root.append(bar, scroller, footer, live);
   frame.append(root);
+  const ready = [created, spacer, download, copy, details];
+  const setCreate = on => create.setAttribute("aria-disabled", String(!on));
+  // As in S04, what only a created script has isn't on the page before then.
+  function showFacts(open) {
+    if (open) footer.prepend(facts); else facts.remove();
+    details.setAttribute("aria-expanded", String(open));
+    caret.textContent = open ? "▾" : "▸";
+  }
 
   let pending, generation = 0, disposed = false, prepared = null, basis = null;
   const head = () => savedPrompterHead(saved, ctx.edits);
   const currentPair = () => samePrompterHead(prepared, head()) ? prepared : null;
-  const clearReady = () => { prepared = null; ready.hidden = true; details.open = false; facts.textContent = ""; };
-  const setStatus = message => { status.textContent = message; };
+  const setStatus = (message, failed = false) => {
+    live.textContent = status.textContent = message;
+    status.toggleAttribute("data-failed", failed);
+    if (message) row.append(status); else status.remove();
+  };
+  const clearReady = () => {
+    prepared = null;
+    for (const node of ready) node.remove();
+    create.after(note);
+    facts.replaceChildren();
+    showFacts(false);
+    setStatus("");
+  };
+  const clearText = () => {
+    text.replaceChildren();
+    warnings.replaceChildren();
+    warnings.hidden = true;
+  };
 
-  function option(key, label, explanation) {
-    const holder = el("span", "z77-option");
-    const choice = button(label, () => {
+  // Only one explanation is open at a time, as in S04.
+  let explained = null;
+  function option(key, name, label, explanation, isOn, toggle) {
+    const holder = el("div", "z77-option"), id = "s04-desc-" + name;
+    const mark = el("span"), choice = button("", toggle, "z77-pill");
+    choice.setAttribute("role", "checkbox");
+    choice.setAttribute("aria-describedby", id);
+    choice.append(hidden(span("", mark)), " ", span("", label));
+    const draw = () => {
+      choice.setAttribute("aria-checked", String(isOn()));
+      mark.textContent = isOn() ? "✓" : "";
+    };
+    const info = button("", () => explain(explained === hide ? null : show), "z77-info");
+    info.append(hidden(span("", "i")));
+    const description = span("z77-sr", span("", explanation));
+    description.id = id;
+    const popup = el("div", "z77-popup", explanation);
+    popup.setAttribute("role", "note");
+    const named = open => {
+      info.setAttribute("aria-expanded", String(open));
+      info.setAttribute("aria-label", (open ? "Hide" : "Show") + " what “" + label + "” does");
+    };
+    const hide = () => { popup.remove(); named(false); };
+    const show = () => { holder.append(popup); named(true); return hide; };
+    named(false);
+    draw();
+    holder.append(choice, info, description);
+    group.append(holder);
+    return { choice, draw };
+  }
+  function explain(show) {
+    explained?.();
+    explained = show?.() ?? null;
+  }
+  root.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !explained) return;
+    event.stopPropagation();
+    explain(null);
+  });
+  function setting(key, name, label, explanation) {
+    const { draw } = option(key, name, label, explanation, () => options[key], () => {
       options[key] = !options[key];
       draw();
       void prepare(false);
     });
-    choice.setAttribute("role", "checkbox");
-    const draw = () => {
-      choice.setAttribute("aria-checked", String(options[key]));
-      choice.textContent = (options[key] ? "✓ " : "□ ") + label;
-    };
-    const info = el("details", "z77-info");
-    const disclosure = el("summary", "", "i");
-    disclosure.setAttribute("aria-label", "About " + label);
-    info.append(disclosure, el("span", "z77-note", explanation));
-    draw();
-    holder.append(choice, info);
-    group.append(holder);
   }
-  option("includeNonSpokenAnnotations", "Non-spoken annotations", "Controls bracketed directions and notes. Spoken wording is identical either way.");
-  option("includeSectionNavigation", "Section labels", "Controls optional bracketed section labels. Spoken wording is identical either way.");
-  const simplify = button("□ Simplify brief camera changes");
-  simplify.setAttribute("role", "checkbox");
-  simplify.setAttribute("aria-checked", "false");
-  simplify.setAttribute("aria-disabled", "true");
-  simplify.title = "Not available yet";
-  group.append(simplify);
+  setting("includeNonSpokenAnnotations", "ann", "Non-spoken annotations",
+    "Controls bracketed non-spoken items such as [PAUSE] and [SAY: …]. Spoken wording is identical either way.");
+  setting("includeSectionNavigation", "sec", "Section labels",
+    "Controls optional bracketed section labels such as [SECTION: Why the Signal Changes]. Spoken wording is identical either way.");
+  // Nothing simplifies camera changes yet, so this is S04's own "off" and says so.
+  option("", "simp", "Simplify brief camera changes",
+    "Changes only the displayed and exported [OC] and [VO] markers. Narration is never rewritten or deleted and camera assignments in the script do not change. A brief change is an island of five spoken words or fewer that begins and ends inside one sentence and is surrounded by the same camera state; both markers are then omitted and the sentence reads under the surrounding state. Sentence and paragraph boundaries, one-way changes, longer islands, and unassigned states are never simplified.",
+    () => false, undefined).choice.setAttribute("aria-disabled", "true");
+
+  function showText(pair) {
+    text.replaceChildren(...prompterRows(pair.text, missingCameraWarnings(pair)).map(parts => {
+      const line = el("p", "z77-row");
+      line.append(...parts.map(part => {
+        if (part.kind === "spoken") return part.text;
+        const cue = part.text.slice(1, -1), node = el("span", "z77-cue", cue);
+        node.dataset.z77Cue = part.unresolved ? "unresolved" : part.kind;
+        if (part.kind === "camera") node.setAttribute("aria-label", cue === "OC" ? "On camera" : "Voiceover");
+        return node;
+      }));
+      return line;
+    }));
+  }
 
   function showWarnings(pair) {
     warnings.replaceChildren();
@@ -103,9 +180,9 @@ export function mountPrompter(ctx) {
       warning.setAttribute("role", "alert");
       warning.append(el("strong", "", missing.length === 1 ? "1 passage has no OC or VO yet" : missing.length + " passages have no OC or VO yet"));
       for (const item of missing) {
-        warning.append(el("p", "", (item.passage?.text ? "“" + item.passage.text + "” " : "This passage ") +
+        warning.append(el("p", "", (item.passage?.text ? "“" + passageName(item.passage.text) + "” " : "This passage ") +
           "will be labeled OC (on camera) for safety."));
-        warning.append(button("Go to this passage in the script", () => void close(item)));
+        warning.append(button("Go to this passage in the script", () => void close(item), "z77-goto"));
       }
       warnings.append(warning);
     }
@@ -117,26 +194,25 @@ export function mountPrompter(ctx) {
     warnings.hidden = !warnings.childElementCount;
   }
 
+  // The page keeps the last text while it reads again, so nothing jumps, but a
+  // prepared file is never offered for an older script or older options.
   function invalidate() {
     generation++;
     pending?.abort();
     pending = null;
     clearReady();
-    text.textContent = "";
-    warnings.replaceChildren();
-    warnings.hidden = true;
     root.dataset.z77Prompter = "loading";
-    create.disabled = true;
+    setCreate(false);
   }
 
   async function prepare(make) {
     invalidate();
     const at = head();
     basis = at;
-    if (!at || disposed) { setStatus("Save your script before exporting."); return; }
+    if (!at || disposed) { clearText(); setStatus("Save your script before exporting."); return; }
     const own = ++generation, controller = new AbortController();
     pending = controller;
-    setStatus(make ? "Creating prompter script…" : "Reading saved script…");
+    if (make) live.textContent = "Creating prompter script…";
     const isCurrent = () => !disposed && own === generation && samePrompterHead(at, head());
     try {
       const response = await view.fetch("/authoring/projects/" + encodeURIComponent(projectId) + "/prompter-export", {
@@ -149,22 +225,31 @@ export function mountPrompter(ctx) {
       if (!response.ok) throw Object.assign(Error("Prompter unavailable"), { status: response.status });
       const pair = checkedPrompterPair(await response.json(), at);
       if (!isCurrent()) return;
-      text.textContent = pair.text;
+      showText(pair);
       showWarnings(pair);
-      create.disabled = false;
+      setCreate(true);
+      setStatus("");
       if (make) {
         prepared = pair;
-        ready.hidden = false;
-        facts.textContent = "Saved revision " + at.revision + "\n" + at.digest +
-          "\nText: " + pair.textSha256 + "\nCompanion data: " + pair.sidecarSha256;
+        note.replaceWith(...ready);
+        createdText.textContent = "Created " + createdAt(new Date());
+        const fact = (name, value) => span("z77-fact", span("", name), span("", value));
+        facts.replaceChildren(fact("Source", "Current script · saved revision " + at.revision), fact("Script identity", at.digest),
+          fact("Options", "annotations " + (options.includeNonSpokenAnnotations ? "on" : "off") +
+            " · sections " + (options.includeSectionNavigation ? "on" : "off")),
+          fact("Text identity", pair.textSha256), fact("Sidecar identity", pair.sidecarSha256),
+          button("Download companion data", () => saveFile("sidecar"), "z77-quiet"));
+        // The bar already shows it was created; this is for screen readers.
+        live.textContent = "Prompter script ready.";
       }
-      setStatus(make ? "Prompter script ready." : "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
     } catch (error) {
       if (!isCurrent()) return;
       root.dataset.z77Prompter = "unavailable";
-      create.disabled = false; // Retry the real saved read, not a cached or partial response.
+      clearText();
+      setCreate(true); // Retry the real saved read, not a cached or partial response.
+      note.remove();
       setStatus(error.status === 409 ? "The saved script changed. Finish saving and try again." :
-        "Could not read the saved script. Check your access and try again.");
+        "Could not read the saved script. Check your access and try again.", true);
     } finally {
       if (own === generation) pending = null;
     }
@@ -215,7 +300,7 @@ export function mountPrompter(ctx) {
   }
 
   clearReady();
-  ctx.defer(() => { disposed = true; invalidate(); root.remove(); });
+  ctx.defer(() => { disposed = true; invalidate(); clearText(); root.remove(); });
   if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(refresh));
   const initial = prepare(false);
   ctx.readyAfter?.(initial);

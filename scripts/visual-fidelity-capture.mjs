@@ -16,7 +16,7 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
-import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
+import { assertReceipt, createFixtureSelector, recordNextRequests, unexpectedCaptureRequests } from "./df-lift/measure-seed.mjs";
 import assert from "node:assert/strict";
 import { selectText } from "./df-lift/select-text.mjs";
 import { assertApprovedRevisionFrame, clipBreakerMeasurementFailures, isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
@@ -1394,7 +1394,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           await opened.clipBreaker?.verify();
           if (opened.selected) {
             await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
-            assert.ok(opened.selectedTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === regionApp.origin),
+            assert.deepEqual(unexpectedCaptureRequests(opened.selectedTraffic.requests, regionApp.origin, plan), [],
               "selected capture loads only same-origin GETs");
             await opened.selected.verifySaved();
           }

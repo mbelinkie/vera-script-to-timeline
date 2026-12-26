@@ -21,7 +21,7 @@ export function z77FixtureDocument({ missing = false, projectId = randomUUID(), 
   if (missing) second.primaryVisualSequence.slots = [];
   return {
     schemaVersion: "script-document/v2", id: documentId, projectId,
-    title: missing ? "Synthetic Prompter missing camera" : "Synthetic Prompter base",
+    title: "Harbor Lights Explainer",
     activeDraft: { blocks: [heading(10, "The harbor"), first,
       { type: "direction", id: entity(20), orderKey: "direction-20", text: "PAUSE", buildBehavior: "none", version: 1 },
       second], supportingItems: [] },
