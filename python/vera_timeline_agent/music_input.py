@@ -11,18 +11,62 @@ import hashlib
 import os
 import stat
 import wave
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .build_jobs import BuildJobError
 
+# Each saved role's first-choice track. An overlapping sound takes another (#1194).
+SOUND_LANES = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}
+
 # The Producer's December 21 sound rules (#646). Levels and ducking are separate.
 DEFAULT_ROW_AUDIO_TREATMENT: dict[str, Any] = {
     "defaultFadeMs": {"music": 1000, "ambience": 500, "effects": 0, "dialogue": 0},
     "speechOverNarration": "warn",
 }
+
+
+def spare_sound_track(index: int) -> dict[str, Any]:
+    """The track the compiler adds when no saved role already uses this one."""
+    return {
+        "id": f"sound-a{index}",
+        "kind": "audio",
+        "index": index,
+        "name": f"A{index} Sound",
+    }
+
+
+def assign_sound_lanes(
+    sounds: Sequence[tuple[int, int, int]], lanes: Sequence[int]
+) -> list[int | None]:
+    """Recompute the compiler's track for each (first choice, start, end) sound.
+
+    This mirrors ``assignSoundLanes`` in row-audio-music.ts: start order, saved
+    order on a tie, the first choice when it is free, then the lowest free track.
+    """
+    busy_until = dict.fromkeys(lanes, 0)
+    picked: list[int | None] = [None] * len(sounds)
+    for position in sorted(range(len(sounds)), key=lambda item: sounds[item][1]):
+        home, start, end = sounds[position]
+        free = [lane for lane in lanes if busy_until[lane] <= start]
+        if not free:
+            continue
+        lane = home if home in free else free[0]
+        busy_until[lane] = end
+        picked[position] = lane
+    return picked
+
+
+def highest_sound_lane(view: Mapping[str, Any]) -> int:
+    """The last audio track a delivery view puts a sound on, or 0."""
+    used = {
+        event["trackId"]
+        for event in view["events"]
+        if event.get("kind") in {"music", "row_audio"}
+    }
+    return max((t["index"] for t in view["tracks"] if t["id"] in used), default=0)
 
 
 def freeze_row_audio_treatment(
@@ -288,7 +332,7 @@ def resolve_music_bindings(
         raise BuildJobError("unreferenced frozen music binding")
     if spans:
         effective["musicBindings"] = bindings
-    lanes = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}
+    lanes = SOUND_LANES
     for role in sorted(ready_roles, key=lambda value: lanes.get(value, 99)):
         if role not in {"music", "effects", "dialogue", "ambience"}:
             raise BuildJobError("row audio role is reserved but not implemented")

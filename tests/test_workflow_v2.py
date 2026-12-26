@@ -15,9 +15,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from issue177_package_fixture import make_package_case
+from issue177_package_fixture import _refresh_document_closure, make_package_case
 from test_prep_media_research import _generated_audio_cut, _snapshot
-from test_v2_package import _music_package_case
+from test_v2_package import _music_package_case, _overlapping_music_case
 from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
@@ -26,6 +26,7 @@ from vera_timeline_agent import (
 )
 from vera_timeline_agent.build_jobs import NeedsAction
 from vera_timeline_agent.media_preparation import MediaTools, _prepare_media
+from vera_timeline_agent.narration.models import canonical_json_bytes
 from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.research_cut_binding import bind_research_cut
 from vera_timeline_agent.studio_spike import (
@@ -723,22 +724,35 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             return 0
 
     class Folder:
-        def __init__(self) -> None:
-            self.names: list[str] = []
+        def __init__(self, name: str = "Root", uid: str = "root-bin") -> None:
+            self.name, self.uid = name, uid
+            self.children: list[Any] = []
+            self.clips: list[Any] = []
+
+        @property
+        def names(self) -> list[str]:
+            return [child.GetName() for child in self.children]
+
+        def GetName(self) -> str:
+            return self.name
 
         def GetUniqueId(self) -> str:
-            return "root-bin"
+            return self.uid
 
         def GetSubFolderList(self) -> list[Any]:
-            return [
-                SimpleNamespace(GetName=lambda name=name: name) for name in self.names
-            ]
+            return list(self.children)
+
+        def GetClipList(self) -> list[Any]:
+            return list(self.clips)
 
     class Pool:
         def __init__(self) -> None:
             self.creates = 0
+            self.bin_creates = 0
+            self.moves = 0
             self.root = Folder()
             self.current_folder: Any = self.root
+            self.fail_import = True
 
         def GetRootFolder(self) -> Folder:
             return self.root
@@ -751,9 +765,30 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             return True
 
         def AddSubFolder(self, parent: Any, name: str) -> Any:
-            if parent is self.root:
-                self.root.names.append(name)
-            return SimpleNamespace(GetName=lambda: name, GetUniqueId=lambda: name)
+            self.bin_creates += 1
+            folder = Folder(name, f"bin-{self.bin_creates}")
+            parent.children.append(folder)
+            return folder
+
+        def MoveFolders(self, folders: list[Any], destination: Any) -> bool:
+            self.moves += 1
+            for folder in folders:
+                self.root.children.remove(folder)
+                destination.children.append(folder)
+            return True
+
+        def ImportMedia(self, paths: list[str]) -> list[Any]:
+            items = [
+                SimpleNamespace(
+                    GetClipProperty=lambda _key, path=path: path,
+                    GetMediaId=lambda i=i, n=self.bin_creates: f"media-{n}-{i}",
+                )
+                for i, path in enumerate(paths)
+            ]
+            self.current_folder.clips.extend(items[:1] if self.fail_import else items)
+            if self.fail_import:
+                raise RuntimeError("fake media import failed after a partial import")
+            return items
 
         def CreateEmptyTimeline(self, name: str) -> Timeline:
             self.creates += 1
@@ -904,7 +939,7 @@ def test_existing_preflight_refuses_without_native_writes(failure: str) -> None:
     if failure == "name":
         target_name = "Prior A"
     if failure == "bin":
-        project.pool.root.names.append("VERA VERA New")
+        project.pool.AddSubFolder(project.pool.root, "VERA VERA New")
     if failure == "switched":
         project.GetName = lambda: "Another Project"
     with pytest.raises(ValueError):
@@ -1008,6 +1043,211 @@ def test_existing_workflow_never_creates_project_or_changes_its_settings(
     assert "existing_preflight" in adapter.calls
     assert adapter.calls.index("existing_preflight") < adapter.calls.index("create_bin")
     assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+
+
+def test_failed_existing_build_can_explicitly_recover_its_assembly_bin(
+    tmp_path: Path,
+) -> None:
+    attestation, digest, details = _make_package(tmp_path)
+    adapter, project, manager = _existing_project_fixture()
+    unrelated = project.pool.AddSubFolder(project.pool.root, "Keep me")
+    old = adapter._timeline_inventory(project)
+
+    def build(**kwargs: Any) -> dict[str, Any]:
+        native = workflow_v2.PublicResolveAdapter(object())
+        native.manager = manager
+        fake = _FakeAdapter()
+        for name in (
+            "connected_facts",
+            "probe",
+            "configure_tracks",
+            "place_event",
+            "add_v2_marker",
+            "verify",
+            "reopened_row_observation",
+        ):
+            setattr(native, name, getattr(fake, name))
+        return workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            digest,
+            action="build",
+            authorize_new_nonproduction=True,
+            external_scripting="Local",
+            existing_project="Review Project",
+            adapter_factory=lambda _: native,
+            **kwargs,
+        )
+
+    failed = build()
+    assert failed["status"] == "mutation_failed"
+    assert failed["failureStage"] == "import package media"
+    assert adapter._timeline_inventory(project) == old
+    blocked = build()
+    assert blocked["refusal"] == "new VERA media bin name already exists"
+    assert project.pool.moves == 0
+    retained = project.pool.root.children[-1]
+    receipt = failed["failedAssemblyRecovery"]
+    assert receipt["assemblyBinId"] == retained.GetUniqueId()
+    assert retained.children[0].clips
+    # A forged/stale receipt must not grant permission to touch a same-name bin.
+    for key in ("projectId", "rootBinId", "assemblyBinId", "packageBinId"):
+        refused = build(assembly_recovery={**receipt, key: "wrong-id"})
+        assert refused["status"] == "stopped_safely"
+        assert refused["refusal"] == "failed assembly recovery is not safely verified"
+        assert project.pool.moves == 0
+    package = retained.children[0]
+    package.clips.append(SimpleNamespace(GetMediaId=lambda: "unrelated-media"))
+    refused = build(assembly_recovery=receipt)
+    assert refused["status"] == "stopped_safely"
+    assert project.pool.moves == 0
+    package.clips.pop()
+    assert unrelated in project.pool.root.children
+    assert retained in project.pool.root.children
+    project.pool.fail_import = False
+    repaired = build(assembly_recovery=receipt)
+    assert repaired["status"] == "verified", (
+        repaired.get("failureStage"),
+        repaired.get("failureType"),
+        repaired.get("refusal"),
+    )
+    assert project.pool.moves == 1
+    assert unrelated in project.pool.root.children
+    assert retained not in project.pool.root.children
+    assert retained.children[0].clips
+    assert adapter._timeline_inventory(project) == (
+        *old,
+        ("new-1", details["timelineName"]),
+    )
+
+
+def _failed_assembly_fixture(tmp_path: Path) -> tuple[Any, Any, Any, dict[str, Any]]:
+    adapter, project, manager = _existing_project_fixture()
+    adapter.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New"
+    )
+    adapter.create_bin("VERA VERA New")
+    adapter.create_bin("Package Media")
+    with pytest.raises(RuntimeError, match="fake media import failed"):
+        adapter.import_media([("source", tmp_path / "media.mov")])
+    receipt = adapter.failed_assembly_receipt()
+    assert receipt is not None
+    retry = workflow_v2.PublicResolveAdapter(object())
+    retry.manager = manager
+    return retry, project, adapter, receipt
+
+
+@pytest.mark.parametrize(
+    "changed", ["timeline", "extra-folder", "extra-media", "replaced-bin"]
+)
+def test_failed_assembly_recovery_refuses_changed_inventory(
+    tmp_path: Path, changed: str
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    assembly = project.pool.root.children[0]
+    if changed == "timeline":
+        project.timelines[0].name = "Renamed old timeline"
+    elif changed == "extra-folder":
+        project.pool.AddSubFolder(assembly, "Unrelated")
+    elif changed == "extra-media":
+        assembly.children[0].clips.append(SimpleNamespace(GetMediaId=lambda: "other"))
+    else:
+        assembly.uid = "replacement"
+    before = project.pool.bin_creates
+    with pytest.raises(ValueError, match="not safely verified"):
+        retry.preflight_existing_project(
+            "Review Project",
+            _existing_settings(),
+            "VERA New",
+            assembly_recovery=receipt,
+        )
+    assert project.pool.bin_creates == before
+    assert project.pool.moves == 0
+
+
+def test_failed_assembly_rechecks_source_after_creating_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    assembly = project.pool.root.children[0]
+    add = project.pool.AddSubFolder
+
+    def add_and_change(parent: Any, name: str) -> Any:
+        destination = add(parent, name)
+        assembly.children[0].clips.append(SimpleNamespace(GetMediaId=lambda: "other"))
+        return destination
+
+    monkeypatch.setattr(project.pool, "AddSubFolder", add_and_change)
+    with pytest.raises(ValueError, match="not safely verified"):
+        retry.recover_failed_assembly()
+    assert project.pool.moves == 0
+    assert assembly in project.pool.root.children
+
+
+@pytest.mark.parametrize("bad_move", ["no-op", "copied-not-moved", "lost-media"])
+def test_failed_assembly_requires_move_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_move: str
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    move = project.pool.MoveFolders
+
+    def incorrect_move(folders: list[Any], destination: Any) -> bool:
+        if bad_move == "no-op":
+            return True
+        if bad_move == "copied-not-moved":
+            destination.children.extend(folders)
+            return True
+        move(folders, destination)
+        folders[0].children[0].clips.clear()
+        return True
+
+    monkeypatch.setattr(project.pool, "MoveFolders", incorrect_move)
+    with pytest.raises(ValueError, match=r"still occupies|move could not be verified"):
+        retry.recover_failed_assembly()
+    assert project.pool.creates == 0
+
+
+def test_failed_assembly_receipt_refuses_unknown_import_content(tmp_path: Path) -> None:
+    _, project, adapter, _ = _failed_assembly_fixture(tmp_path)
+    project.pool.root.children[0].children[0].clips.append(
+        SimpleNamespace(
+            GetMediaId=lambda: "unexpected",
+            GetClipProperty=lambda _: str(tmp_path / "other.mov"),
+        )
+    )
+    assert adapter.failed_assembly_receipt() is None
+
+
+def test_failed_assembly_receipt_refuses_replaced_created_bin(tmp_path: Path) -> None:
+    _, project, adapter, _ = _failed_assembly_fixture(tmp_path)
+    project.pool.root.children[0].uid = "replacement"
+    assert adapter.failed_assembly_receipt() is None
+
+
+def test_failed_assembly_recovery_refuses_existing_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    existing = project.pool.AddSubFolder(project.pool.root, "Unrelated")
+
+    def reused_destination(parent: Any, name: str) -> Any:
+        existing.name = name
+        return existing
+
+    monkeypatch.setattr(project.pool, "AddSubFolder", reused_destination)
+    with pytest.raises(ValueError, match=r"destination|identity is uncertain"):
+        retry.recover_failed_assembly()
+    assert project.pool.moves == 0
+    assert existing.children == []
 
 
 def test_existing_native_whole_otio_refuses_before_adapter_or_write(
@@ -5896,3 +6136,246 @@ def test_fractional_narration_head_trim_requires_matching_source_start() -> None
     assert _fractional_source_range_matches(proof)
     observations["actual_start"] = 0
     assert not _fractional_source_range_matches(proof)
+
+
+_ROW_AUDIO_LANES = [("ambience", 6), ("effects", 7), ("dialogue", 8)]
+
+
+def _native_row_audio_fixture(role: str, lane: int) -> tuple[Any, Any, dict[str, Any]]:
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    event["kind"] = "row_audio"
+    event["v2Event"] = {**event.get("v2Event", {}), "trackRole": role}
+    fade = {"ambience": 5}.get(role, 0)
+    event["musicTreatment"].update({"fadeInFrames": fade, "fadeOutFrames": fade})
+    view["tracks"][0].update({"index": lane, "name": f"A{lane} {role.title()}"})
+    adapter._v2_tracks = tuple(view["tracks"])
+    adapter.timeline.track_counts["audio"] = lane
+    adapter.timeline.track_names = {
+        **{("audio", index): f"VERA Empty A{index}" for index in range(1, lane)},
+        ("audio", lane): f"A{lane} {role.title()}",
+    }
+    adapter.timeline.items_by_track = {("audio", lane): [item]}
+    return adapter, item, view
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+def test_row_audio_is_set_and_reread_on_its_own_track(role: str, lane: int) -> None:
+    adapter, item, view = _native_row_audio_fixture(role, lane)
+    event = view["events"][0]
+    adapter._configure_native_music(event)
+    fade = event["musicTreatment"]["fadeInFrames"]
+    assert item.properties == {"AudioVolumeEnabled": True, "AudioVolume": -12}
+    assert item.fades == {"FadeIn": fade, "FadeOut": fade}
+    adapter.expected_source_ranges[event["id"]] = (0, 9)
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    assert adapter.verify(view) == ()
+    for attribute, value, expected in (
+        ("properties", {"AudioVolumeEnabled": True, "AudioVolume": 0}, "properties"),
+        ("fades", {"FadeIn": fade + 1, "FadeOut": fade}, "music-fades"),
+        ("source_start", 1, "source-start"),
+        ("source_end", 8, "source-end"),
+        ("start", 0.25, "record-range"),
+    ):
+        original = getattr(item, attribute)
+        setattr(item, attribute, value)
+        assert f"event-{expected}" in adapter.verify(view)
+        setattr(item, attribute, original)
+    assert adapter.verify(view) == ()
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+@pytest.mark.parametrize("violation", ["track", "role", "music", "trim", "source"])
+def test_row_audio_refuses_a_wrong_binding_before_writing(
+    role: str, lane: int, violation: str
+) -> None:
+    adapter, item, view = _native_row_audio_fixture(role, lane)
+    event = view["events"][0]
+    if violation == "track":
+        adapter._v2_tracks = ({**view["tracks"][0], "index": 5},)
+    elif violation in {"role", "music"}:
+        other = "music" if violation == "music" else "source_audio"
+        event["v2Event"]["trackRole"] = other
+    elif violation == "trim":
+        item.source_end = 8
+    else:
+        item.media.GetMediaId = lambda: "other"
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="native music"):
+        adapter._configure_native_music(event)
+    assert item.properties == {} and item.fades == {}
+
+
+def _row_audio_package(
+    tmp_path: Path, role: str, lane: int
+) -> tuple[Path, workflow_v2.VerifiedPackageV2]:
+    """A verified package whose only placed sound is one non-music cue."""
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    values = [json.loads(path.read_text()) for path in paths]
+    document, dependencies, manifest, report = values
+    span = document["rowAudioSpans"][0]
+    span["role"] = role
+    if role == "dialogue":
+        span["settings"]["narrationOverlapAcknowledged"] = True
+    track_id = f"{role}-a{lane}"
+    for payload in (dependencies, manifest):
+        del payload["roles"]["musicTrackId"]
+        payload["roles"][f"{role}TrackId"] = track_id
+        payload["tracks"][-1] = {
+            "id": track_id,
+            "kind": "audio",
+            "index": lane,
+            "name": f"A{lane} {role.title()}",
+        }
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    event.update({"kind": "row_audio", "trackId": track_id, "trackRole": role})
+    fade = {"ambience": 6, "effects": 1, "dialogue": 2}[role]
+    event["music"].update({"fadeInFrames": fade, "fadeOutFrames": fade})
+    result = next(row for row in report["eventResults"] if row["eventId"] == event_id)
+    result.update({"kind": "row_audio", "trackId": track_id})
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(paths, values, strict=True):
+        path.write_bytes(canonical_json_bytes(value))
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "sound-att.json")
+    return attestation, workflow_v2.load_verified_package_v2(
+        attestation, sha256(attestation)
+    )
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+def test_row_audio_alone_reaches_only_a_new_project_on_the_qualified_build(
+    tmp_path: Path, role: str, lane: int
+) -> None:
+    attestation, package = _row_audio_package(tmp_path, role, lane)
+    assert not any(event["kind"] == "music" for event in package.view["events"])
+    assert workflow_v2._requires_native_otio(package.view)
+    assert workflow_v2._verify_native_otio_plan(package).is_file()
+
+    def run(identity: tuple[str, str], **extra: Any) -> tuple[dict[str, Any], Any]:
+        class Adapter(_FakeAdapter):
+            def connected_facts(self) -> Any:
+                self._call("connected_facts")
+                return _Connected(version=identity[0], build=identity[1])
+
+        adapter = Adapter()
+        result = workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            sha256(attestation),
+            authorize_new_nonproduction=True,
+            external_scripting="None",
+            adapter_factory=lambda _resolve: adapter,
+            **{"action": "build", **extra},
+        )
+        return result, adapter
+
+    built, adapter = run(("21.2.0", "6"))
+    assert built["status"] == "verified"
+    assert adapter.calls.count("import_verified_otio") == 1
+    assert "place_event" not in adapter.calls
+
+    old, adapter = run(("21.1.1", "10"))
+    assert old["status"] == "stopped_safely"
+    assert old["refusal"] == workflow_v2._ROW_AUDIO_BUILD_REFUSAL
+    assert adapter.calls == ["connected_facts"]
+
+    # A Build runs the preflight first, so it must give the same reasons.
+    for action in ("build", "preflight"):
+        existing, adapter = run(
+            ("21.2.0", "6"), existing_project="Existing", action=action
+        )
+        assert existing["refusal"] == workflow_v2._ROW_AUDIO_PROJECT_REFUSAL
+        assert adapter.calls == []
+    early, _ = run(("21.1.1", "10"), action="preflight")
+    assert early["refusal"] == workflow_v2._ROW_AUDIO_BUILD_REFUSAL
+    ready, _ = run(("21.2.0", "6"), action="preflight")
+    assert ready["status"] == "preflight_passed", ready
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_row_audio_at_any_other_rate_refuses_before_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rate: tuple[int, int]
+) -> None:
+    attestation, _ = _row_audio_package(tmp_path, "effects", 7)
+    monkeypatch.setattr(workflow_v2, "_frame_rate", lambda _timeline: rate)
+    adapter = _FakeAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        sha256(attestation),
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+        allow_fractional_native=True,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == workflow_v2._ROW_AUDIO_RATE_REFUSAL
+    assert adapter.calls == []
+
+
+def test_overlapping_music_needs_the_same_admission_as_other_sounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1194 puts the second bed on A6, which only #646's profile admits."""
+    case, _ = _overlapping_music_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "overlap-att.json")
+    package = workflow_v2.load_verified_package_v2(attestation, sha256(attestation))
+    assert workflow_v2._verify_native_otio_plan(package).is_file()
+    audio = {
+        track["index"]
+        for track in workflow_v2._native_otio_transport_tracks(package.view)
+        if track["kind"] == "audio"
+    }
+    assert audio == set(range(1, 7))
+
+    def run(**extra: Any) -> dict[str, Any]:
+        class Adapter(_FakeAdapter):
+            def connected_facts(self) -> Any:
+                return _Connected(version="21.2.0", build="6")
+
+        return workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            sha256(attestation),
+            action="build",
+            authorize_new_nonproduction=True,
+            external_scripting="None",
+            adapter_factory=lambda _resolve: Adapter(),
+            **extra,
+        )
+
+    built = run()
+    assert built["status"] == "verified", built["refusal"]
+    refused = run(existing_project="Existing")
+    assert refused["refusal"] == workflow_v2._ROW_AUDIO_PROJECT_REFUSAL
+    monkeypatch.setattr(workflow_v2, "_frame_rate", lambda _timeline: (25, 1))
+    assert run()["refusal"] == workflow_v2._ROW_AUDIO_RATE_REFUSAL
+
+
+def test_row_audio_cannot_carry_a_picture(tmp_path: Path) -> None:
+    _, package = _row_audio_package(tmp_path, "dialogue", 8)
+    view, manifest = deepcopy(package.view), deepcopy(package.manifest)
+    cue = next(event for event in view["events"] if event["kind"] == "row_audio")
+    assert cue["pictureTreatment"] is None
+    assert not any(
+        event["sourceId"] == cue["sourceId"] and event["trackKind"] == "video"
+        for event in view["events"]
+    )
+    picture = {"kind": "still_frame", "framingPolicy": "contain"}
+    cue["pictureTreatment"] = cue["v2Event"]["pictureTreatment"] = picture
+    signed = next(e for e in manifest["events"] if e["eventId"] == cue["id"])
+    signed["pictureTreatment"] = picture
+    inventory = {item["path"]: item for item in package.attestation["packageFiles"]}
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="signed audio A5-A8"):
+        workflow_v2._validate_view(view, manifest, package.root, inventory)
