@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { URL } from "node:url";
 import { z32Rows, z32Kind, z32CardData, sameOriginImageURL } from "../../packages/project-service-host/browser/next/z32-card-model.js";
 
 const visual = (id, pictureKind, source, extra = {}) =>
