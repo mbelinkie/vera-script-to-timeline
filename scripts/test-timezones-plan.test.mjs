@@ -95,7 +95,8 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   }
   put(listFile, JSON.stringify(inventory));
   // Everything is listed. Only a real browser test nobody has sorted yet may still be named here.
-  assert.deepEqual(buildTimezonePlan(scratch).warnings.filter(text => !text.includes("not excluded as browser tests")), []);
+  const before = buildTimezonePlan(scratch).warnings;
+  assert.deepEqual(before.filter(text => !text.includes("not excluded as browser tests")), []);
 
   const host = "packages/project-service-host/test/";
   const runs = ["scripts/new-unit.test.mjs", "scripts/df-lift/new-value.test.mjs", host + "new-unit.test.ts"];
@@ -125,9 +126,14 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
     assert.ok(listed.skipped.some(entry => entry.file === file && !entry.test), file);
   }
   assert.ok(listed.suites.find(suite => suite.id === "@vera/project-service-host").args.includes("test/new-screen.browser.test.ts"));
-  const said = listed.warnings.join("\n");
-  assert.match(said, /root test files in the inventory but not excluded as browser tests, so skipped: scripts\/df-lift\/new-screen\.browser\.test\.mjs/u);
-  assert.match(said, /project-service-host test files in the inventory but not excluded as browser tests, so skipped: test\/new-screen\.browser\.test\.ts/u);
+  // The warning names exactly the real files nobody has sorted yet, if any, and the new one.
+  const unsorted = (warnings, context) => {
+    const start = context + " test files in the inventory but not excluded as browser tests, so skipped: ";
+    return warnings.filter(text => text.startsWith(start)).flatMap(text => text.slice(start.length).split(", ")).sort();
+  };
+  for (const [context, file] of [["root", browser[0]], ["@vera/project-service-host", "test/new-screen.browser.test.ts"]]) {
+    assert.deepEqual(unsorted(listed.warnings, context), [...unsorted(before, context), file].sort());
+  }
 });
 
 test("the PDF selection browser test is skipped here as a browser test", () => {

@@ -4,12 +4,11 @@
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { isDeepStrictEqual } from "node:util";
-import { planPdfSpotlightRaster, rasterFrameSourceSeconds, type RasterPlannerInput, type EvaluatedRasterGeometry,
-  type StillRaster, type RasterRect } from "@vera/contracts/pdf-spotlight-raster-planner";
-import type { PageAffine } from "@vera/contracts/pdf-page-representation";
+import { PDF_RASTER_LIMITS, planPdfSpotlightRaster, rasterFrameSourceSeconds, type Rational, type RasterPlannerInput,
+  type EvaluatedRasterGeometry } from "@vera/contracts/pdf-spotlight-raster-planner";
 import { derivePdfSpotlightMatte, type PdfMatteInput, type PdfWordRect, type DerivationParameters } from "@vera/spotlight-matte";
-import { cropSourcePin, inspectPinnedPdfCropSource, materializePinnedPdfCrop, snapshotCropAuthority, wholePageGrid,
-  type AnyPdfCropAuthority, type CropSourcePin, type MaterializedPdfCrop, type QualifiedPdfCropManifest } from "./pdf-crop-worker.js";
+import { inspectSpotlightSource, snapshotSpotlightAuthority, spotlightPin,
+  type SpotlightAuthority, type SpotlightPin } from "./saved-page-spotlight.js";
 import { materializePinnedPdfSequence, type MaterializedPdfSequence, type PdfSequenceBuildBudget } from "./pdf-spotlight-sequence.js";
 import { PDF_CROP_LIMITS } from "./pdf-crop-sandbox.js";
 import { ProjectWebpageStillStore } from "./prep-media.js";
@@ -34,15 +33,21 @@ export type OrdinaryPdfMatte = FrameSpan & {
   readonly path: string; readonly digest: string; readonly width: number; readonly height: number;
   readonly receipt: ReturnType<typeof derivePdfSpotlightMatte>["receipt"];
 };
+/** One output-sized picture for every frame of a segment whose camera is still. */
+export interface OrdinaryPdfHeldPicture {
+  readonly path: string;
+  readonly verified: { readonly digest: string; readonly width: number; readonly height: number };
+  readonly reused: boolean;
+}
 export type OrdinaryPdfSegment = FrameSpan & (
   | { readonly kind: "fill"; readonly boundaryFill: RasterPlannerInput["boundaryFill"] }
-  | { readonly kind: "still"; readonly picture: MaterializedPdfCrop; readonly sourceToDerived: PageAffine;
-      readonly sourceCoverage: RasterRect; readonly mattes: readonly OrdinaryPdfMatte[] }
+  | { readonly kind: "still"; readonly picture: OrdinaryPdfHeldPicture; readonly cameraBaked: true;
+      readonly mattes: readonly OrdinaryPdfMatte[] }
   | { readonly kind: "sequence"; readonly picture: MaterializedPdfSequence; readonly cameraBaked: true;
       readonly mattes: readonly OrdinaryPdfMatte[] }
 );
 export interface OrdinaryPdfSpotlightDelivery {
-  readonly pin: CropSourcePin;
+  readonly pin: SpotlightPin;
   readonly clock: RasterPlannerInput["clock"];
   readonly output: RasterPlannerInput["output"];
   readonly boundaryFill: RasterPlannerInput["boundaryFill"];
@@ -50,32 +55,55 @@ export interface OrdinaryPdfSpotlightDelivery {
   readonly segments: readonly OrdinaryPdfSegment[];
 }
 
-/** Snap OUT on one integer logical-pixel grid; never request a less sharp crop.
- * The renderer may refuse a rounded request beyond its qualified caps. */
-function stillRequest(manifest: QualifiedPdfCropManifest, raster: StillRaster) {
-  const map = manifest.pdf.logicalToRaster;
-  const { density, width, height } = wholePageGrid(manifest.logicalRegion,
-    Math.ceil(raster.scale * Math.max(map.scaleX, map.scaleY)));
-  const clip = raster.sourceClip;
-  const x0 = Math.max(0, Math.floor((clip.x - map.translateX) / map.scaleX * density));
-  const y0 = Math.max(0, Math.floor((clip.y - map.translateY) / map.scaleY * density));
-  const x1 = Math.min(width, Math.ceil((clip.x + clip.width - map.translateX) / map.scaleX * density));
-  const y1 = Math.min(height, Math.ceil((clip.y + clip.height - map.translateY) / map.scaleY * density));
-  const x = x0 / density, y = y0 / density;
-  return { crop: { x, y, width: Math.min((x1 - x0) / density, manifest.logicalRegion.width - x),
-    height: Math.min((y1 - y0) / density, manifest.logicalRegion.height - y) },
-    raster: { width: x1 - x0, height: y1 - y0 } };
-}
+/** A shorter pause inside a move stays in the move, so it adds no extra clip. */
+const HELD_FRAMES = 24;
 
-export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuthority, input: OrdinaryPdfSpotlightPlan,
+/** Split drawn frames where the camera starts or stops, and at the cap for one
+ * image sequence. Nothing downstream needs a camera of its own. */
+function cameraRuns({ firstFrame, endFrame }: FrameSpan,
+  cameraFrames: OrdinaryPdfSpotlightDelivery["cameraFrames"]): (FrameSpan & { readonly held: boolean })[] {
+  const runs: { firstFrame: number; endFrame: number; held: boolean }[] = [];
+  for (let first = firstFrame, end; first < endFrame; first = end) {
+    const camera = cameraFrames[first]!.geometry;
+    for (end = first + 1; end < endFrame && isDeepStrictEqual(cameraFrames[end]!.geometry, camera);) end++;
+    const held = end - first >= HELD_FRAMES || (first === firstFrame && end === endFrame);
+    const last = runs.at(-1);
+    if (!held && last && !last.held) last.endFrame = end;
+    else runs.push({ firstFrame: first, endFrame: end, held });
+  }
+  return runs.flatMap(run => run.held ? [run] : chunks(run).map(chunk => ({ ...chunk, held: false })));
+}
+function chunks({ firstFrame, endFrame }: FrameSpan): FrameSpan[] {
+  const result: FrameSpan[] = [];
+  for (let first = firstFrame; first < endFrame; first += PDF_RASTER_LIMITS.sequenceFrames)
+    result.push({ firstFrame: first, endFrame: Math.min(endFrame, first + PDF_RASTER_LIMITS.sequenceFrames) });
+  return result;
+}
+/** Lowest terms, as every rational in a frozen Build must be. */
+function reduced(numerator: bigint, denominator: bigint): Rational {
+  let a = numerator, b = denominator;
+  while (b) [a, b] = [b, a % b];
+  return { numerator: Number(numerator / a), denominator: Number(denominator / a) };
+}
+/** The exact source time of one output frame. */
+const frameTime = ({ in: start, fps }: RasterPlannerInput["clock"], frame: number): Rational =>
+  reduced(BigInt(start.numerator) * BigInt(fps.numerator) + BigInt(frame) * BigInt(fps.denominator) * BigInt(start.denominator),
+    BigInt(start.denominator) * BigInt(fps.numerator));
+
+export async function prepareOrdinaryPdfSpotlight(authorityInput: SpotlightAuthority, input: OrdinaryPdfSpotlightPlan,
   budget: PdfSequenceBuildBudget): Promise<OrdinaryPdfSpotlightDelivery> {
-  const authority = snapshotCropAuthority(authorityInput);
-  const plannerInput = structuredClone(input.plannerInput), selections = structuredClone(input.mattes);
-  const plan = planPdfSpotlightRaster(plannerInput);
+  const authority = snapshotSpotlightAuthority(authorityInput);
+  const requested = structuredClone(input.plannerInput), selections = structuredClone(input.mattes);
+  // Long moves are split below, then every drawn part meets the normal frame cap.
+  const plan = planPdfSpotlightRaster(requested, Number.MAX_SAFE_INTEGER);
   if (!plan.ok) throw new Error(`Ordinary PDF Spotlight: ${plan.reason}`);
+  const lowest = (value: Rational) => reduced(BigInt(value.numerator), BigInt(value.denominator));
+  const { clock } = requested;
+  const plannerInput: RasterPlannerInput = { ...requested,
+    clock: { in: lowest(clock.in), out: lowest(clock.out), fps: lowest(clock.fps) } };
   // Bound the per-frame frozen compiler payload before allocating its sample list.
   if (plan.plan.frameCount > 6000) throw new Error("Ordinary PDF Spotlight exceeds the 6000-frame compiler delivery envelope; split the occurrence.");
-  const manifest = await inspectPinnedPdfCropSource(authority);
+  const manifest = await inspectSpotlightSource(authority);
   if (!isDeepStrictEqual(plannerInput.authorizedSource, { x: 0, y: 0, width: manifest.raster.width, height: manifest.raster.height }))
     throw new Error("Ordinary PDF Spotlight source extent differs from the registered page.");
   const pdf = manifest.pdf;
@@ -87,8 +115,8 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
       throw new Error("Ordinary PDF Spotlight selection does not match its frozen page or frame range.");
     previousEnd = selection.endFrame;
   }
-  const pin = cropSourcePin(authority);
-  const identity = "researchPin" in pin ? { captureId: pin.researchPin.source.captureId, revisionId: pin.researchPin.source.revisionHash } : { captureId: pin.captureId, revisionId: pin.revisionId };
+  const pin = spotlightPin(authority);
+  const identity = "savedPagePin" in pin ? { captureId: pin.savedPagePin.savedPageId, revisionId: pin.savedPagePin.digest } : "researchPin" in pin ? { captureId: pin.researchPin.source.captureId, revisionId: pin.researchPin.source.revisionHash } : { captureId: pin.captureId, revisionId: pin.revisionId };
   const store = new ProjectWebpageStillStore(join(authority.projectRoot, "Media"), "Pinned PDF Mattes");
   const matte = async (span: OrdinaryPdfMatteSpan, frames: FrameSpan, picture: PdfMatteInput["picture"],
     mapping: PdfMatteInput["mapping"]): Promise<OrdinaryPdfMatte> => {
@@ -110,7 +138,7 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
     const retained = await store.readBounded(pin.projectId, key, PDF_CROP_LIMITS.outputBytes);
     if (!retained) budget.reserve(bytes.length);
     try {
-      await inspectPinnedPdfCropSource(authority);
+      await inspectSpotlightSource(authority);
       const path = await store.publish(record, bytes, { maxBytes: PDF_CROP_LIMITS.outputBytes,
         ...(authority.signal ? { signal: authority.signal } : {}) });
       return { ...frames, path, digest, width: picture.width, height: picture.height, receipt: derived.receipt };
@@ -126,41 +154,48 @@ export async function prepareOrdinaryPdfSpotlight(authorityInput: AnyPdfCropAuth
   const cameraFrames = Array.from({ length: plan.plan.frameCount }, (_, frame) => ({
     frame, geometry: structuredClone(explicit.get(frame) ?? input.evaluateFrame(rasterFrameSourceSeconds(plannerInput.clock, frame), frame)),
   }));
+  const spans = plan.plan.intervals.flatMap(({ kind, firstFrame, endFrame }): (FrameSpan & { kind: OrdinaryPdfSegment["kind"] })[] =>
+    kind === "fill" ? [{ firstFrame, endFrame, kind }] :
+      cameraRuns({ firstFrame, endFrame }, cameraFrames).map(({ held, ...span }) => ({ ...span, kind: held ? "still" : "sequence" })));
+  // Draw every picture at output size from the evaluated camera. A held span
+  // draws its first frame only; the rest of the partition is never rendered.
+  const drawn = spans.flatMap(({ kind, firstFrame, endFrame }) => kind === "still"
+    ? [{ firstFrame, endFrame: firstFrame + 1 }, ...chunks({ firstFrame: firstFrame + 1, endFrame })]
+    : chunks({ firstFrame, endFrame }));
+  const at = (frame: number) => frame === 0 ? plannerInput.clock.in :
+    frame === plan.plan.frameCount ? plannerInput.clock.out : frameTime(plannerInput.clock, frame);
+  const drawInput: RasterPlannerInput = { ...plannerInput, intervals: drawn.map(({ firstFrame, endFrame }) => ({
+    kind: "frames", start: at(firstFrame), end: at(endFrame), frames: cameraFrames.slice(firstFrame, endFrame) })) };
   const segments: OrdinaryPdfSegment[] = [];
-  for (const segment of plan.plan.intervals) {
+  for (const { kind, ...frames } of spans) {
     authority.signal?.throwIfAborted();
-    const frames = { firstFrame: segment.firstFrame, endFrame: segment.endFrame };
-    if (segment.kind === "fill") {
-      segments.push({ ...frames, kind: "fill", boundaryFill: plannerInput.boundaryFill });
-    } else if (segment.kind === "still") {
-      const picture = await materializePinnedPdfCrop({ ...authority, ...stillRequest(manifest, segment.raster), budget });
-      const { effectiveCrop: crop } = picture.geometry, map = pdf.logicalToRaster;
-      const dx = picture.verified.width / crop.width, dy = picture.verified.height / crop.height;
-      const sourceToDerived = { scaleX: dx / map.scaleX, scaleY: dy / map.scaleY,
-        translateX: -dx * (crop.x + map.translateX / map.scaleX), translateY: -dy * (crop.y + map.translateY / map.scaleY) };
-      const sourceCoverage = { x: crop.x * map.scaleX + map.translateX, y: crop.y * map.scaleY + map.translateY,
-        width: crop.width * map.scaleX, height: crop.height * map.scaleY };
-      const mattes: OrdinaryPdfMatte[] = [];
+    if (kind === "fill") {
+      segments.push({ ...frames, kind, boundaryFill: plannerInput.boundaryFill });
+      continue;
+    }
+    const picture = await materializePinnedPdfSequence({ ...authority, plannerInput: drawInput, firstFrame: frames.firstFrame,
+      evaluateFrame: (_seconds, frame) => cameraFrames[frame]!.geometry, budget });
+    const mattes: OrdinaryPdfMatte[] = [];
+    if (kind === "still") {
+      const frame = picture.manifest.frames[0]!;
       for (const s of selections) {
         const firstFrame = Math.max(s.firstFrame, frames.firstFrame), endFrame = Math.min(s.endFrame, frames.endFrame);
         if (firstFrame < endFrame) mattes.push(await matte(s, { firstFrame, endFrame },
-          { hash: picture.verified.digest, width: picture.verified.width, height: picture.verified.height },
-          { kind: "still", effectiveCrop: crop }));
-      }
-      segments.push({ ...frames, kind: "still", picture, sourceToDerived, sourceCoverage, mattes });
-    } else {
-      const picture = await materializePinnedPdfSequence({ ...authority, plannerInput, firstFrame: segment.firstFrame,
-        evaluateFrame: (_seconds, frame) => cameraFrames[frame]!.geometry, budget });
-      const mattes: OrdinaryPdfMatte[] = [];
-      for (const frame of picture.manifest.frames) {
-        const selected = selections.find(s => s.firstFrame <= frame.frame && frame.frame < s.endFrame);
-        if (selected) mattes.push(await matte(selected, { firstFrame: frame.frame, endFrame: frame.frame + 1 },
           { hash: frame.digest, width: frame.width, height: frame.height },
           { kind: "sequence", ...frame.geometry, authorizedSource: plannerInput.authorizedSource }));
       }
-      segments.push({ ...frames, kind: "sequence", picture, cameraBaked: true, mattes });
+      segments.push({ ...frames, kind, cameraBaked: true, mattes, picture: { path: join(picture.path, frame.name),
+        verified: { digest: frame.digest, width: frame.width, height: frame.height }, reused: picture.reused } });
+      continue;
     }
+    for (const frame of picture.manifest.frames) {
+      const selected = selections.find(s => s.firstFrame <= frame.frame && frame.frame < s.endFrame);
+      if (selected) mattes.push(await matte(selected, { firstFrame: frame.frame, endFrame: frame.frame + 1 },
+        { hash: frame.digest, width: frame.width, height: frame.height },
+        { kind: "sequence", ...frame.geometry, authorizedSource: plannerInput.authorizedSource }));
+    }
+    segments.push({ ...frames, kind, picture, cameraBaked: true, mattes });
   }
-  await inspectPinnedPdfCropSource(authority);
+  await inspectSpotlightSource(authority);
   return { pin, clock: plannerInput.clock, output: plannerInput.output, boundaryFill: plannerInput.boundaryFill, cameraFrames, segments };
 }

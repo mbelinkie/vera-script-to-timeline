@@ -1,3 +1,4 @@
+import { textRanges } from "../spellcheck-controller.js";
 // DF-50 (#1157): typing and Undo on the rebuilt script, as S03 r29 (carried in r36) does it.
 // The browser edits the focused narration natively; each input becomes one
 // `edit_narration_text` through the writer's queue. The other regions are not
@@ -131,6 +132,8 @@ export function createEdits({ document, status, remount }) {
   let writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
   const listeners = new Set(), receiptListeners = new Set();
   let retainedInput = "";
+  // Why the page is closing (Research #286), in front of any words still here to copy.
+  let notice = () => "";
   let receiptSequence = 0;
   const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
   async function actionReceipt(owner, sequence, result, message) {
@@ -147,9 +150,11 @@ export function createEdits({ document, status, remount }) {
     const state = writer?.read();
     // Preserve pending input and the writer's explanation; invalidate an obsolete trim receipt.
     // One sentence for words a lock refused, so that the words themselves come into view.
-    const instead = retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
+    // Why the project closed comes before either (Research #286).
+    const closed = notice();
+    const instead = !closed && retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
     if (state) status.textContent = instead ? instead + retainedInput
-      : [state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+      : [closed || state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
@@ -372,6 +377,7 @@ export function createEdits({ document, status, remount }) {
       return true;
     },
     attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; writer = next; notify(); },
+    setNotice(text) { notice = text; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -512,11 +518,11 @@ export function createEdits({ document, status, remount }) {
       return edits.undoAction(receipt.undoToken);
     },
     /** Run one typed change of a row's text through the queue. */
-    async type(rowId, before, after, caret) {
+    async type(rowId, before, after, caret, { typing = true } = {}) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const owner = writer;
-      const result = await owner.edit(rowId, before, after, { typing: true, caret });
+      const result = await owner.edit(rowId, before, after, { typing, caret });
       if (writer !== owner) {
         if (!result.ok) preserve([{ kind: "text", text: after }]);
         return result;
@@ -725,7 +731,7 @@ function leaveForVisual(prose, edits) {
 }
 
 /** Native typing in the script's narration rows. */
-export function mountTyping(root, edits, footer) {
+export function mountTyping(root, edits, footer, { spelling = false } = {}) {
   const document = root.ownerDocument;
   const typed = new Map();
   // Native edits leave every other region showing the mounted snapshot.
@@ -757,16 +763,16 @@ export function mountTyping(root, edits, footer) {
   note.append(document.createElement("span"));
   note.firstChild.textContent = focusHint;
 
-  const flush = (prose) => {
+  const flush = (prose, typing = true) => {
     const rowId = prose.getAttribute("data-prose");
     const before = typed.get(rowId) ?? prose.getAttribute("data-z50-basis");
     const after = prose.textContent;
     if (before === after) return;
     typed.set(rowId, after);
-    void edits.type(rowId, before, after, edits.live ? caretOffset(prose, document.getSelection()) ?? undefined : undefined);
+    void edits.type(rowId, before, after, edits.live ? caretOffset(prose, document.getSelection()) ?? undefined : undefined, { typing });
   };
   // Insert plain text at the selection ourselves: Chromium ignores execCommand inside beforeinput.
-  const insertPlain = (prose, text, range) => {
+  const insertPlain = (prose, text, range, typing = true) => {
     const selection = document.getSelection();
     if (!range) return;
     range.deleteContents();
@@ -779,7 +785,7 @@ export function mountTyping(root, edits, footer) {
     range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
-    flush(prose);
+    flush(prose, typing);
   };
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
@@ -871,7 +877,34 @@ export function mountTyping(root, edits, footer) {
     note.remove();
     if (!selectionControl(event.relatedTarget)) void edits.leave(null);
   };
-  const listeners = { beforeinput, input, compositionstart, compositionend, keydown, pointerdown, focusin, focusout };
+  const prepareSpelling = (event) => {
+    const prose = editableProse(event.target), hit = event.detail?.hit;
+    if (!prose || hit?.field !== prose || event.detail.adapter) return;
+    const rowId = prose.getAttribute("data-prose");
+    const valid = () => root.contains(prose) && prose.isConnected && prose.isContentEditable &&
+      edits.writable && !edits.state()?.restoreLocked && !edits.pendingWriting() && !edits.redrawing &&
+      !composing && prose.textContent === hit.text &&
+      (!edits.live || edits.state()?.document?.activeDraft.blocks.some(row =>
+        row.id === rowId && row.type === "narration" && row.state === "active" &&
+        row.plainDirection !== true && row.text === hit.text)) &&
+      (typed.get(rowId) ?? prose.getAttribute("data-z50-basis") ?? prose.textContent) === hit.text;
+    if (!valid()) return;
+    const release = edits.holdBlurRefresh();
+    event.detail.adapter = { valid, release, replace(edit) {
+      if (!valid()) return false;
+      const range = textRanges(prose).range({ start: edit.start, end: edit.end, value: hit.text.slice(edit.start, edit.end) });
+      if (!range) return false;
+      // Use the same DOM insertion and writer queue as beforeinput. A non-typing
+      // edit is a distinct history entry even if earlier typing is still queued.
+      if (!prose.hasAttribute("data-z50-basis")) prose.setAttribute("data-z50-basis", hit.text);
+      edits.boundary();
+      insertPlain(prose, edit.text, range, false);
+      edits.boundary();
+      return true;
+    } };
+  };
+  const listeners = { beforeinput, input, compositionstart, compositionend, keydown, pointerdown, focusin, focusout,
+    ...(spelling && { "vera-spelling-prepare": prepareSpelling }) };
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
   return () => {
     edits.onTypingUndo(undefined);

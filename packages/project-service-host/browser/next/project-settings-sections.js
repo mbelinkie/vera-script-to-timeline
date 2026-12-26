@@ -3,9 +3,10 @@
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
-import { barsLabel, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { catalogNameLimit, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
+import { mountClosureButton } from "./project-closure.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
 export const sections = [
@@ -15,7 +16,8 @@ export const sections = [
     subs: [["svc-asr", "Online transcription"], ["svc-mt", "Online translation"], ["svc-tts", "Narration voices"],
       ["limit", "Monthly limit"], ["transcripts", "Transcripts"]] },
   { id: "script", label: "Research & script", access: "Timing on each setting",
-    subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
+    subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["jumpcuts", "Allow jump cuts"],
+      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true]] },
   { id: "video", label: "Video & audio", access: "Applies from the next build",
     subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
       ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
@@ -32,20 +34,16 @@ const field = (h, label, control) => h("label", "ps-field", null, h("span", "ps-
 const when = (h, text) => h("div", "ps-when", null, h("span", "ps-when-label", null, "When it applies"), h("span", "ps-when-text", null, text));
 const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs });
 
-function general({ h, add, settings, readOnly, drafts }) {
+function general({ h, add, settings, readOnly, drafts, askClosure }) {
   add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
-  // Where the VERA catalog owns the name, it is shown here and changed nowhere in Authoring yet (Research #286).
-  const fixed = settings.sharedCatalog;
-  const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: "300" });
+  const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: String(settings.sharedCatalog ? catalogNameLimit : 300) });
   const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
   const cancel = button(h, "Cancel", "", { "data-ps-name-cancel": "1" });
   const actions = h("div", "ps-actions", null, save, cancel);
   const row = card(h, "name", h("label", "ps-field ps-field-title", null, cardTitle(h, "Project name"), input),
-    note(h, fixed ? "The project’s name in Authoring. It can’t be changed here yet, because Research and the home page keep their own copy of it." :
-      "One name, shown in Research, in Authoring and on the home page."));
-  if (fixed) unwired(input, readOnly);
+    note(h, "One name, shown in Research, in Authoring and on the home page."));
   add(row);
-  const canRename = settings.writable && !fixed;
+  const canRename = settings.writable;
   const dirty = () => canRename && drafts.name !== undefined && drafts.name !== settings.title.state().current?.value;
   const drawActions = () => {
     if (!dirty()) actions.remove(); else if (!actions.parentNode) row.insertBefore(actions, row.children[2] ?? null);
@@ -55,7 +53,7 @@ function general({ h, add, settings, readOnly, drafts }) {
       // Newer typing outlives a retry of the earlier name.
       const text = (canRename ? drafts.name : undefined) ?? value ?? "";
       if (input.value !== text) input.value = text;
-      if (!fixed) input.disabled = !enabled;
+      input.disabled = !enabled;
       drawActions();
     } });
   const commit = () => {
@@ -91,12 +89,16 @@ function general({ h, add, settings, readOnly, drafts }) {
       basis("Licensed or public domain", "The footage is licensed for this use, or is in the public domain."),
       basis("Permission on file", "The rights holder gave permission, and it’s kept on file."),
       h("div", "ps-actions", null, unwired(button(h, "Confirm for this project", " ps-btn-gold"))))));
-  add(card(h, "archive", cardTitle(h, "Archive"),
+  // Only the VERA catalog can archive or delete a project (Research #286).
+  const closure = settings.closure;
+  const archive = add(card(h, "archive", cardTitle(h, "Archive"),
     note(h, "Archiving makes the project read-only in Research and Authoring for everyone and takes it off the main list on the home page. Any Producer can bring it back."),
-    !readOnly && unwired(button(h, "Archive project…", " ps-start"))));
-  add(card(h, "delete", cardTitle(h, "Delete project"),
+    !closure && !readOnly && unwired(button(h, "Archive project…", " ps-start"))));
+  const remove = add(card(h, "delete", cardTitle(h, "Delete project"),
     note(h, "Deleting is permanent. It closes the project for everyone and can’t be undone."),
-    !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
+    !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
+  if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
+    mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
   return () => setting.release();
 }
 
@@ -174,6 +176,18 @@ function script({ h, add, settings, readOnly, drafts }) {
     crops, photo,
     !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
 
+  // Not in r7. Presenter takes (#90) will read it.
+  const jumpCuts = h("input", "", { type: "checkbox", "data-ps-jump-cuts": "1" });
+  const jumpCutsRow = card(h, "jumpcuts", h("div", "ps-head", null, h("label", "ps-choice ps-title", null, jumpCuts, "Allow jump cuts")),
+    note(h, "A jump cut joins two takes of the presenter on camera with the same framing. While this is off, VERA will flag jump cuts and suggest ways to avoid them. Turning it on stops only those flags and suggestions: every cut is still listed. Off by default."),
+    when(h, "When you choose presenter takes, once they arrive in VERA. It never changes the script or the built video."));
+  add(jumpCutsRow);
+  jumpCuts.addEventListener("change", () => { settings.jumpCuts.edit(jumpCuts.checked); void settings.jumpCuts.save(); });
+  const jumpCutsSetting = mountSetting(jumpCutsRow, settings.jumpCuts, { key: "jumpcuts", title: "Allow jump cuts", label: onOffLabel,
+    isDefault: value => value === false,
+    draw(_s, enabled, value) { jumpCuts.checked = value === true; jumpCuts.disabled = !enabled; } });
+  void settings.jumpCuts.open();
+
   const inUse = h("div", "ps-in-use", { role: "status", "data-r34pace-inuse": "1" });
   const manual = h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "manual" });
   const wpm = number(h, { "data-r34pace-wpm": "1", min: String(paceLimits.low), max: String(paceLimits.high), step: "1",
@@ -218,7 +232,7 @@ function script({ h, add, settings, readOnly, drafts }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return keep => { live = false; typed.release(keep); setting.release(); };
+  return keep => { live = false; typed.release(keep); setting.release(); jumpCutsSetting.release(); };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
@@ -315,7 +329,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     note(h, "When a clip or still already has black bars, VERA zooms and centers it to fill the frame without stretching. It skips clips where the bars are unclear or change, a framing set on a clip wins, and the source media is never changed. Build results list the clips it changed and the ones it skipped. Off by default."));
   add(barsRow);
   bars.addEventListener("change", () => { settings.bars.edit(bars.checked); void settings.bars.save(); });
-  const barsSetting = mountSetting(barsRow, settings.bars, { key: "bars", title: "Hide black bars", label: barsLabel,
+  const barsSetting = mountSetting(barsRow, settings.bars, { key: "bars", title: "Hide black bars", label: onOffLabel,
     isDefault: value => value === false,
     draw(_s, enabled, value) { bars.checked = value === true; bars.disabled = !enabled; } });
   for (const setting of [settings.still, settings.motion, settings.bars]) void setting.open();

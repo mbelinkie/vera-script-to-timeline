@@ -1238,7 +1238,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   editor.contentEditable = "true";
   editor.setAttribute("role", "textbox");
   editor.setAttribute("aria-multiline", "true");
-  editor.spellcheck = true;
+  editor.spellcheck = false;
+  editor.dataset.veraSpelling = "narration";
   renderEditor(editor, row);
 
   const hint = element(document, "p", "narration-focus-hint", FOCUS_HINT);
@@ -2139,12 +2140,13 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     hint.hidden = false;
   }
 
+  let spellingHold = 0;
   function onBlur() {
     pendingEdgeSpace = null;
     hint.hidden = true;
     const rowElement = root.closest("[data-row-id]");
     const requestIfExternal = () => {
-      if (!mounted || rowElement?.contains(document.activeElement)) return;
+      if (!mounted || spellingHold || rowElement?.contains(document.activeElement)) return;
       savedSelection = null;
       updateActions();
       if (typeof requestRender === "function") requestRender();
@@ -2183,6 +2185,27 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     typingBoundary += 1;
   }
 
+  function prepareSpelling(event) {
+    const hit = event.detail?.hit;
+    if (hit?.field !== editor || event.detail.adapter) return;
+    const valid = () => mounted && editor.isConnected && editor.isContentEditable &&
+      !editingBlocked && !refusedDraft && !reselect && !pendingSplit && !composing &&
+      editor.textContent === hit.text && localRow.text === hit.text && knownText === hit.text;
+    if (!valid()) return;
+    spellingHold++;
+    event.detail.adapter = { valid, release() {
+      spellingHold--;
+      if (!spellingHold && document.activeElement !== editor) onBlur();
+    }, replace(edit) {
+      if (!valid()) return false;
+      typingBoundary++;
+      // A spelling correction is deliberately not grouped with adjacent typing.
+      void replaceText(edit.start, edit.end, edit.text, "Correct spelling", { sourceText: hit.text, mayRebase: false });
+      typingBoundary++;
+      return true;
+    } };
+  }
+  editor.addEventListener("vera-spelling-prepare", prepareSpelling);
   editor.addEventListener("beforeinput", onBeforeInput);
   editor.addEventListener("input", fallbackInput);
   editor.addEventListener("compositionstart", onCompositionStart);
@@ -2256,6 +2279,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       reselectEditor.cleanup();
     }
     closeVisualMenu();
+    editor.removeEventListener("vera-spelling-prepare", prepareSpelling);
     editor.removeEventListener("beforeinput", onBeforeInput);
     editor.removeEventListener("input", fallbackInput);
     editor.removeEventListener("compositionstart", onCompositionStart);

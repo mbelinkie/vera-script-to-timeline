@@ -124,6 +124,7 @@ export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSetti
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
   "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
+  "allowJumpCuts",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -169,6 +170,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   imageBackground: Object.freeze({ mode: "black" } as const),
   highlightAppearance: DEFAULT_HIGHLIGHT_APPEARANCE,
   wallOfTextCountdown: null,
+  allowJumpCuts: false,
   framingProfile: Object.freeze({
     wide: Object.freeze({ zoomPercent: 100, centerX: 0.5, centerY: 0.5 }),
     tight: Object.freeze({ zoomPercent: 240, centerX: 0.48, centerY: 0.27 }),
@@ -176,7 +178,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
 });
 
 export type EffectiveProjectSettings = Required<Pick<V2,
-  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance">> & {
+  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance" | "allowJumpCuts">> & {
   wallOfTextCountdown: NonNullable<V2["wallOfTextCountdown"]> | null;
   framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
 };
@@ -203,6 +205,7 @@ export function effectiveSettings(doc: ProjectSettings | null): EffectiveProject
     imageBackground: v2?.imageBackground ?? PROJECT_SETTINGS_DEFAULTS.imageBackground,
     highlightAppearance: resolveHighlightAppearance(v2?.highlightAppearance),
     wallOfTextCountdown: v2?.wallOfTextCountdown ?? null,
+    allowJumpCuts: v2?.allowJumpCuts ?? PROJECT_SETTINGS_DEFAULTS.allowJumpCuts,
     framingProfile: v2?.framingProfile ?? {
       ...PROJECT_SETTINGS_DEFAULTS.framingProfile,
       ...(v2?.presenterStill ? { stillContentHash: v2.presenterStill.contentHash } : {}),
@@ -316,6 +319,13 @@ export function checkedSettings(input: unknown, projectId: string, expectedSetti
 /** Historic reads retain structural/relational validation but not today's write qualification. */
 export function checkedStoredSettings(input: unknown, projectId: string, expectedSettingsId?: string): CheckedSettings {
   return checkSettings(input, projectId, expectedSettingsId, false);
+}
+
+/** Settings with nothing chosen: every unset key already has a default on read, so
+ * storing today's defaults here would only freeze them. */
+export function defaultSettings(projectId: string, settingsId: string): CheckedSettings {
+  const settings = { schemaVersion: "authoring-project-settings/v2", id: settingsId, projectId, version: 1 };
+  return checkedSettings({ ...settings, settingsHash: fingerprint(settings) }, projectId, settingsId);
 }
 
 /** Merge one setting into the current head; never mutate the head or the caller's value. */

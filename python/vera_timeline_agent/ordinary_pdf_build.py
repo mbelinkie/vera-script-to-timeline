@@ -146,18 +146,15 @@ class NodeOrdinaryPdfAdapter:
         heartbeat_seconds: float = 15.0,
     ) -> None:
         if command is None:
-            if renderer is None:
-                raise OrdinaryPdfRefusal("renderer_unavailable")
-            command = (
-                "node",
-                "--import",
-                "tsx",
-                str(_CLI),
+            # Without a renderer the process still draws saved pages, which are
+            # pictures already. It refuses any PDF with ``renderer_unavailable``.
+            settings = renderer and (
                 str(renderer.runtime_root),
                 renderer.runtime_digest,
                 str(renderer.bubblewrap),
                 str(renderer.delegated_cgroup),
             )
+            command = ("node", "--import", "tsx", str(_CLI), *(settings or ()))
         self.command = tuple(command)
         self.timeout = timeout
         self.heartbeat_seconds = heartbeat_seconds

@@ -1,13 +1,13 @@
 /** Compiler-side rebasing of a trusted frozen ordinary PDF delivery. The
  * original camera is retained independently of the delivered background. */
 import type { OrdinaryPdfDeliveryV1, OrdinaryPdfCompositeV1, OrdinaryPdfGeometryV1,
-  OrdinaryPdfRectV1, LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2 } from "./generated/contracts-v2.js";
+  OrdinaryPdfRectV1 } from "./generated/contracts-v2.js";
+import { pagePictureSize, type SelectedPageIdentity } from "./authoring-v2-page.js";
 import { canonicalJson } from "./compiler-core.js";
 
 const same = (a: unknown, b: unknown) => canonicalJson(a) === canonicalJson(b);
 const rect = (r: OrdinaryPdfRectV1) => [r.x, r.y, r.width, r.height, r.x + r.width, r.y + r.height]
   .every(Number.isFinite) && r.width > 0 && r.height > 0;
-const near = (a: number, b: number) => Math.abs(a - b) <= 1e-6;
 const validGeometry = (g: OrdinaryPdfGeometryV1) => [g.source, g.compositor, g.footprint].every(rect);
 const frameCount = (c: OrdinaryPdfDeliveryV1["clock"]): bigint => {
   const n = (BigInt(c.out.numerator) * BigInt(c.in.denominator) - BigInt(c.in.numerator) * BigInt(c.out.denominator)) * BigInt(c.fps.numerator);
@@ -16,13 +16,14 @@ const frameCount = (c: OrdinaryPdfDeliveryV1["clock"]): bigint => {
 };
 
 export function ordinaryPdfComposite(delivery: OrdinaryPdfDeliveryV1,
-  selected: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2,
+  selected: SelectedPageIdentity,
   projectId: string, output: { width: number; height: number; frameRate: { numerator: number; denominator: number } },
   duration: number): OrdinaryPdfCompositeV1 {
   const bad = (message: string): never => { throw new Error("Ordinary PDF delivery: " + message); };
   const { pin, clock } = delivery;
   if (pin.projectId !== projectId || !same(pin.selectedPage, selected) ||
-      ("revisionId" in selected && (pin.rasterArtifactId !== selected.artifactId || pin.pageIndex !== 1)))
+      ("pdfDigest" in pin) === ("savedPageId" in selected) ||
+      ("revisionId" in selected && "pdfDigest" in pin && (pin.rasterArtifactId !== selected.artifactId || pin.pageIndex !== 1)))
     bad("the frozen pin does not identify the selected Page.");
   if (delivery.output.width !== output.width || delivery.output.height !== output.height ||
       clock.in.numerator < 0 ||
@@ -30,6 +31,7 @@ export function ordinaryPdfComposite(delivery: OrdinaryPdfDeliveryV1,
       frameCount(clock) !== BigInt(duration) || duration <= 0)
     bad("camera clock or output does not match the compiled occurrence.");
   const frames: OrdinaryPdfCompositeV1["backgroundFrames"] = [];
+  const page = pagePictureSize(selected);
   const full = { x: 0, y: 0, width: output.width, height: output.height };
   let next = 0;
   for (const segment of delivery.segments) {
@@ -37,14 +39,11 @@ export function ordinaryPdfComposite(delivery: OrdinaryPdfDeliveryV1,
         segment.frames.length !== segment.endFrame - next)
       bad("segment coverage is not contiguous and exact.");
     if (segment.kind === "still") {
-      const m = segment.sourceToDerived, c = segment.sourceCoverage, p = segment.picture;
-      if (!rect(c) || ![m.scaleX, m.scaleY, m.translateX, m.translateY].every(Number.isFinite) ||
-          m.scaleX <= 0 || m.scaleY <= 0 || c.x < 0 || c.y < 0 ||
-          c.x + c.width > selected.width + 1e-6 || c.y + c.height > selected.height + 1e-6 ||
-          !near(c.x * m.scaleX + m.translateX, 0) || !near(c.y * m.scaleY + m.translateY, 0) ||
-          !near(c.width * m.scaleX, p.width) || !near(c.height * m.scaleY, p.height) ||
-          p.width > 8192 || p.height > 8192 || p.width * p.height > 24_000_000)
-        bad("the still map does not bind its verified crop pixel grid.");
+      // One output-sized picture stands for the whole segment, so the camera
+      // may not move inside it.
+      if (segment.picture.width !== output.width || segment.picture.height !== output.height ||
+          segment.frames.some(sample => !same(sample.geometry, segment.frames[0]!.geometry)))
+        bad("a held picture needs the output size and one unmoving camera.");
     } else if (segment.kind === "sequence" && (segment.frames.length > 600 || output.width > 3840 || output.height > 2160))
       bad("the sequence exceeds the qualified envelope.");
     for (const sample of segment.frames) {
@@ -57,26 +56,16 @@ export function ordinaryPdfComposite(delivery: OrdinaryPdfDeliveryV1,
       };
       if (!rect(support) || !Number.isFinite(x) || !Number.isFinite(y)) bad("invalid camera support.");
       const left = Math.max(0, support.x), top = Math.max(0, support.y);
-      const right = Math.min(selected.width, support.x + support.width), bottom = Math.min(selected.height, support.y + support.height);
+      const right = Math.min(page.width, support.x + support.width), bottom = Math.min(page.height, support.y + support.height);
       if (segment.kind === "fill") {
         if (left < right && top < bottom) bad("fill cannot replace visible Page pixels.");
         frames.push({ frame: sample.frame, geometry: null });
-      } else if (segment.kind === "sequence") {
-        if (!("picture" in sample) || sample.picture.width !== output.width || sample.picture.height !== output.height)
-          bad("sequence frame is not output-sized.");
+      } else {
+        if (segment.kind === "sequence" && (!("picture" in sample) || sample.picture.width !== output.width ||
+            sample.picture.height !== output.height)) bad("sequence frame is not output-sized.");
         // Background is already composited into output pixels; overlays keep
         // sample.geometry in the independently retained delivery.
         frames.push({ frame: sample.frame, geometry: { source: full, compositor: full, footprint: full } });
-      } else {
-        const m = segment.sourceToDerived, c = segment.sourceCoverage;
-        if ((left < right && top < bottom) &&
-            (left < c.x - 1e-6 || top < c.y - 1e-6 || right > c.x + c.width + 1e-6 ||
-             bottom > c.y + c.height + 1e-6 || m.scaleX + 1e-6 < x || m.scaleY + 1e-6 < y))
-          bad("the still crop cannot cover the camera at output resolution.");
-        frames.push({ frame: sample.frame, geometry: { source: {
-          x: source.x * m.scaleX + m.translateX, y: source.y * m.scaleY + m.translateY,
-          width: source.width * m.scaleX, height: source.height * m.scaleY,
-        }, compositor, footprint } });
       }
     }
     if (segment.kind !== "fill") {
@@ -95,3 +84,15 @@ export function ordinaryPdfComposite(delivery: OrdinaryPdfDeliveryV1,
   if (next !== duration) bad("missing delivered frames.");
   return { delivery: structuredClone(delivery), backgroundFrames: frames };
 }
+
+/** How far the closest frame enlarges a saved page's own pixels: above 1 it must
+ * look soft. Undefined for a PDF, which has no pixels of its own. */
+export function savedPageEnlargement({ pin, segments }: OrdinaryPdfDeliveryV1): number | undefined {
+  if (!("savedPageId" in pin.selectedPage)) return undefined;
+  return segments.reduce((most, segment) => segment.kind === "fill" ? most : segment.frames.reduce((most, { geometry }) =>
+    Math.max(most, geometry.compositor.width / geometry.source.width, geometry.compositor.height / geometry.source.height), most), 0);
+}
+
+/** The package checks this wording again, so it uses whole numbers only. */
+export const savedPageSoftMessage = (enlargement: number): string =>
+  `This shot enlarges its saved page to ${Math.ceil(enlargement * 100 - 1e-6)}%, so it may look soft. For a tighter shot, add a PDF of this page.`;

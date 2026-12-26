@@ -135,13 +135,6 @@ class OrdinaryPdfRectV1(TypedDict):
     height: float
 
 
-class OrdinaryPdfAffineV1(TypedDict):
-    scaleX: float
-    scaleY: float
-    translateX: float
-    translateY: float
-
-
 class OrdinaryPdfGeometryV1(TypedDict):
     source: OrdinaryPdfRectV1
     compositor: OrdinaryPdfRectV1
@@ -428,6 +421,7 @@ class SourceFrameMapV1(TypedDict):
 type SelectedPageIdentityV2 = (
     script_document_v2_schema.LocalPageCaptureIdentityV2
     | script_document_v2_schema.ResearchPageRevisionSourceV2
+    | script_document_v2_schema.ResearchSavedPageSourceV2
 )
 
 
@@ -456,8 +450,7 @@ class OrdinaryPdfSegmentV11(TypedDict):
     endFrame: NonNegativeSafeInteger
     kind: Literal["still"]
     picture: OrdinaryPdfArtifactV1
-    sourceToDerived: OrdinaryPdfAffineV1
-    sourceCoverage: OrdinaryPdfRectV1
+    cameraBaked: Literal[True]
     frames: list[OrdinaryPdfCameraFrameV1]
     mattes: list[OrdinaryPdfMatteV1]
 
@@ -487,9 +480,14 @@ class OrdinaryPdfPinV1(TypedDict):
     pageIndex: int
 
 
+class OrdinarySavedPagePinV1(TypedDict):
+    projectId: EntityId
+    selectedPage: script_document_v2_schema.ResearchSavedPageSourceV2
+
+
 class OrdinaryPdfDeliveryV1(TypedDict):
     payloadId: EntityId
-    pin: OrdinaryPdfPinV1
+    pin: OrdinaryPdfPinV1 | OrdinarySavedPagePinV1
     clock: Clock
     output: PixelSizeV1
     boundaryFill: Literal["black", "transparent"]
