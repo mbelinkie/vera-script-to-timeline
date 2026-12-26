@@ -185,7 +185,7 @@ export class CountdownStore {
     return this.published(projectId, assetId).descriptor;
   }
 
-  private published(projectId: string, assetId: string) {
+  private published(projectId: string, assetId: string, checkFiles = true) {
     const { published, locator } = this.paths(projectId, assetId);
     try {
       const raw = readFileSync(join(published, "manifest.json"), "utf8");
@@ -196,12 +196,12 @@ export class CountdownStore {
       for (const [index, frame] of manifest.frames.entries()) {
         if (frame.file !== canonicalFile(index + 1) || !positive(frame.length) ||
             frame.length > MAX_COUNTDOWN_PNG_BYTES || !/^sha256:[a-f0-9]{64}$/u.test(frame.hash) ||
-            fileSize(join(published, frame.file)) !== frame.length) throw missing();
+            (checkFiles && fileSize(join(published, frame.file)) !== frame.length)) throw missing();
       }
       const descriptor: CountdownDescriptor = { assetId, folderName: manifest.folderName,
         projectRelativeLocator: locator, contentHash: digest(raw), frameCount: manifest.frameCount,
         width: manifest.width, height: manifest.height };
-      return { manifest, descriptor, published };
+      return { manifest, descriptor, published, raw };
     } catch { throw missing(); }
   }
 
@@ -214,6 +214,20 @@ export class CountdownStore {
           reference.thumbnailFrame <= descriptor.frameCount)) &&
         manifest.frames.every(frame => digest(readFileSync(join(published, frame.file))) === frame.hash);
     } catch { return false; }
+  }
+
+  buildBytes(projectId: string, reference: CountdownDescriptor, ordinal: number): Buffer | null {
+    try {
+      const { manifest, descriptor, published, raw } = this.published(projectId, reference.assetId, ordinal === 0);
+      if (Object.entries(descriptor).some(([key, value]) => reference[key as keyof CountdownDescriptor] !== value)) return null;
+      if (ordinal === 0) return Buffer.from(raw);
+      const frame = manifest.frames[ordinal - 1];
+      if (!frame) return null;
+      const path = join(published, frame.file);
+      if (fileSize(path) !== frame.length) return null;
+      const bytes = readFileSync(path);
+      return digest(bytes) === frame.hash ? bytes : null;
+    } catch { return null; }
   }
 
   preview(projectId: string, assetId: string, ordinal: number): Buffer {
