@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SectionBlock } from "@vera/contracts/v2";
-import type { Page } from "playwright";
+import type { Page, Route } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 import { failRestoreDraftReadsOnReload, restoreDraftReadAttempts, storedRestoreDrafts } from "./restore-draft-read-fixture.js";
@@ -59,6 +59,36 @@ it("returns and copies Stash material while the other person types, and undoes o
     await expect.poll(async () => (await texts(a)).filter(text => text === "gamma three").length).toBe(1);
     expect(await a.locator(`[data-more="${rows[2]!}"]`).count()).toBe(1);
     await expect.poll(() => texts(a)).toEqual(await texts(b));
+  });
+}, 90_000);
+
+// Research #890: the front door refuses a save over a person's allowance in its own words.
+it("says why a save over the usage limit was refused, keeps the words, and saves once it may", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const words = "You have made too many changes in a short time. This one was not saved. Try again in a minute.";
+    const refuse = (route: Route) => route.fulfill({ status: 429, contentType: "application/json",
+      headers: { "Retry-After": "60" }, body: JSON.stringify({ error: { code: "person_write_limit", message: words, retryable: false } }) });
+    const a = await open("owner", "&panel=stash");
+    await stashRow(a, rows[1]!);
+    await a.route("**/extras-operations", refuse);
+    await fromStash(a, rows[1]!, "place", /^After .alpha/u);
+    await expect.poll(() => status(a)).toBe(words);
+    // Not done, not lost: it is still in the Stash, and the script is as it was.
+    expect(await a.locator(`[data-more="${rows[1]!}"]`).count()).toBe(1);
+    expect(await texts(a)).toEqual(["alpha one"]);
+    await a.unroute("**/extras-operations");
+    await fromStash(a, rows[1]!, "place", /^After .alpha/u);
+    await shows(a, ["alpha one", "beta two"]);
+
+    // Typing itself is never refused. If joining again is, the words stay and are sent later.
+    await a.route("**/collaboration-ticket", refuse);
+    await a.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+    await caret(a, rows[0]!, 9);
+    await a.keyboard.type(" and more");
+    await expect.poll(() => status(a)).toBe("Couldn’t save the script. Your unsaved changes are still here.");
+    expect(await texts(a)).toEqual(["alpha one and more", "beta two"]);
+    await a.unroute("**/collaboration-ticket");
+    await expect.poll(() => savedTexts(h), { timeout: 45_000 }).toEqual(["alpha one and more", "beta two"]);
   });
 }, 90_000);
 

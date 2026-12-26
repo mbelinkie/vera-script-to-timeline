@@ -14,6 +14,10 @@ const validClipPicturePath = path => {
   return Boolean(match && match[0] === path && Number.isSafeInteger(Number(match[1])));
 };
 
+// One page asks for every footage card's picture. Over HTTP/2 the browser would send
+// them all together, ahead of the script's own reads and saves (Research #890).
+const picturesAtOnce = 6;
+
 // Decode before publishing: a declared MIME type is not proof of a raster.
 async function decodeRaster(blob) {
   const bitmap = await createImageBitmap(blob);
@@ -40,8 +44,13 @@ function decodeBeforeAbort(decode, blob, signal) {
 export function createCardPictures({ headers, request = fetch, timeoutMs = 45_000, decode = decodeRaster }) {
   const cache = new Map();
   const controller = new AbortController();
+  const queue = [];
+  let running = 0;
   async function fetchPicture(path, body, method = "POST") {
+    if (running < picturesAtOnce) running++;
+    else await new Promise(resolve => queue.push(resolve));
     try {
+      if (controller.signal.aborted) return null;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
       const response = await request(path, {
         method,
@@ -69,6 +78,11 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
       return `data:${type};base64,${btoa(binary)}`;
     } catch {
       return null;
+    } finally {
+      // The next in line takes this place over.
+      const next = queue.shift();
+      if (next) next();
+      else running--;
     }
   }
   return {
