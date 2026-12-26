@@ -78,7 +78,7 @@ export async function openScript(size: Size, options: OpenOptions = {}): Promise
   } catch (error) { await h.stop(); throw error; }
 }
 
-/** Answers the media service's documented requests (docs/script-preview-media.md) with one ready photo each. */
+/** Answers the media service's documented requests (#1919) with one ready photo each. */
 export async function standInMedia(page: Page, prepared: string[] = []): Promise<void> {
   const bytes = photoBytes();
   await page.route("**/authoring/script-preview-media", async route => {

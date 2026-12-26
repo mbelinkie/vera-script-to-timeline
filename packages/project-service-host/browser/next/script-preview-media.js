@@ -1,5 +1,5 @@
 // Finds the script preview's pictures and sounds on this host (#1921). Clips and photos come from the preview media
-// service (docs/script-preview-media.md), narration from the preview narration route. The player asks; nothing here plays.
+// service (#1919), narration from the preview narration route. The player asks; nothing here plays.
 
 const ROUTE = "/authoring/script-preview-media";
 const ASK_AGAIN_MS = 1500;
