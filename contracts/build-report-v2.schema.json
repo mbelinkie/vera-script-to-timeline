@@ -451,7 +451,8 @@
         "TABLE_BUILD_UNAVAILABLE",
         "YOUTUBE_PAGE_UNAVAILABLE",
         "YOUTUBE_PLAYER_REVIEW_REQUIRED",
-        "SAVED_PAGE_SHOT_SOFT"
+        "SAVED_PAGE_SHOT_SOFT",
+        "PRODUCTION_NOTE_OMITTED"
       ]
     },
     "EntityReferenceV2": {
