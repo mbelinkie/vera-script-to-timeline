@@ -1,3 +1,4 @@
+import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { mountZ70, requestedFloat } from "./z70-dark-panel.js";
 import { firstSavedMusicPanel } from "./z70-dark-panel-model.js";
 import { selectedLowerThird } from "./z72-lower-third-model.js";
@@ -11,6 +12,7 @@ export default {
     if (requested === "music") {
       return Boolean(firstSavedMusicPanel(ctx.savedProject?.head?.document));
     }
+    if (!requested && canEditAuthoring(scriptPageRole(ctx.savedProject))) return true;
     if (requested !== "lower-third") return false;
     const fields = selectedLowerThird(ctx.savedProject, pinnedLowerThirdSchema);
     return Boolean(fields && fields.schemaStatus !== "revision-mismatch");

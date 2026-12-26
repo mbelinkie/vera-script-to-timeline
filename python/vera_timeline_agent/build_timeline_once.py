@@ -37,6 +37,7 @@ from .music_input import (
 )
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
+from .production_notes import omitted_note_warnings
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
@@ -99,6 +100,7 @@ class DeliveryResult:
     named_transition_cuts: tuple[str, ...] = ()
     music_warnings: tuple[str, ...] = ()
     narration_trim_warnings: tuple[str, ...] = ()
+    omitted_notes: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
 
 
@@ -893,6 +895,7 @@ def deliver_compiled(
             }
         ),
         narration_trim_warnings=narration_trim_warnings(_read_json(compiled.report)),
+        omitted_notes=omitted_note_warnings(_read_json(compiled.report)),
         bar_removal_outcomes=tuple(
             (outcome["eventId"], outcome.get("reason", "applied"))
             for outcome in native.get("barRemovalOutcomes", ())

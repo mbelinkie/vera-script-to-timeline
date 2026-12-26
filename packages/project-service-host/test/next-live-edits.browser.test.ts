@@ -299,7 +299,7 @@ it("shows a divider's new row and a visual change without a reload", async () =>
     // The row already shows its on-camera card, so wait for one more than that.
     const before = await cards(a);
     await a.locator('[data-cmt-selbtn="visual"]').click();
-    await a.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
+    await a.locator('[data-z51-selection-menu] [data-z51-action="select:placeholder"]').click();
     await expect.poll(async () => (await cards(a)).length).toBeGreaterThan(before.length);
     const mine = await cards(a);
     await expect.poll(() => cards(b), { timeout: 5_000 }).toEqual(mine);
@@ -659,7 +659,7 @@ it("shows a dragged bracket and a dragged card while the other person types", as
     await caret(a, rows[0]!, 0, 3);
     await prose(a, rows[0]!).dispatchEvent("mouseup");
     await a.locator('[data-cmt-selbtn="visual"]').click();
-    await a.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
+    await a.locator('[data-z51-selection-menu] [data-z51-action="select:placeholder"]').click();
     const cap = prose(a, rows[0]!).locator('[data-z22-cap="end"]').first();
     const slot = (await cap.getAttribute("data-z22-slot"))!;
     await expect.poll(() => bracketed(b, rows[0]!, slot)).toBe("one");

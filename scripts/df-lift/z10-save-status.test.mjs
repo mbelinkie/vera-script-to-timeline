@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createSaveStatus, savePresentation } from "../../packages/project-service-host/browser/next/z10-save-status.js";
+import { collaborationRetryKind } from "../../packages/project-service-host/browser/collaboration-panel.js";
+import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 
 test("save projection separates persisted, pending, retriable and blocked", () => {
@@ -82,4 +84,86 @@ test("a changed save label edits its text node instead of replacing it", () => {
   notify();
   assert.equal(label.firstChild, text);
   assert.equal(text.nodeValue, "Saving…");
+});
+
+test("Restore draft read recovery keeps saved tone and routes only the local read", async () => {
+  let state = { save: "saved", writable: false, draftReadRetry: true,
+    draftReadWarning: "Saved Restore drafts could not be loaded." };
+  const calls = [], status = {};
+  const edits = createEdits({ document: {}, status, remount: () => assert.fail("Retry must not redraw") });
+  edits.attach({ read: () => state, retry: () => calls.push("write"),
+    retryRestoreDraftLoad: () => calls.push("read") });
+  assert.deepEqual(savePresentation(state), { label: "Saved", tone: "saved", retry: true });
+  assert.equal(status.textContent, state.draftReadWarning);
+  await edits.retrySave("draft-read");
+  assert.deepEqual(calls, ["read"]);
+  state = { ...state, draftReadRetry: false };
+  edits.changed();
+  assert.equal(savePresentation(state).retry, false);
+  await edits.retrySave("draft-read");
+  state = { ...state, draftReadRetry: true, save: "failed", writable: true, message: "Unsaved." };
+  edits.changed();
+  assert.equal(status.textContent, "Unsaved. Saved Restore drafts could not be loaded.");
+  await edits.retrySave("draft-read");
+  await edits.retrySave();
+  assert.deepEqual(calls, ["read", "write"]);
+  state = { save: "saved", writable: true, draftReadRetry: true, refused: true };
+  await edits.retrySave("draft-read");
+  assert.equal(savePresentation(state).retry, false);
+  assert.deepEqual(calls, ["read", "write"]);
+});
+
+test("classic recovery gives a current scoped read its own retry, never a write grant", () => {
+  const state = { state: "synced", role: "viewer", hold: false, hasUnsyncedChanges: false,
+    restoreDraftReadState: "failed", canRetryRestoreDraftLoad: true };
+  assert.equal(collaborationRetryKind(state), "draft-read");
+  for (const patch of [{ restoreDraftReadState: "loading" }, { canRetryRestoreDraftLoad: false },
+    { hold: true }, { connectionRefused: true }, { lockedOut: true },
+    { state: "offline", hasUnsyncedChanges: true }, { state: "sync failed" }]) {
+    assert.equal(collaborationRetryKind({ ...state, ...patch }), null);
+  }
+  assert.equal(collaborationRetryKind({ ...state, state: "offline" }), "draft-read");
+  const failed = { ...state, state: "sync failed", hasUnsyncedChanges: true, recoverableFailure: true };
+  assert.equal(collaborationRetryKind(failed), null);
+  assert.equal(collaborationRetryKind({ ...failed, role: "editor" }), "write");
+});
+
+test("live writer forwards the local recovery only while the current writer is active", () => {
+  const document = { id: "doc", projectId: "project", activeDraft: { blocks: [] } };
+  const head = { document, revision: 3, digest: "digest" };
+  let state = { ...head, save: "saved", writable: true, settled: true,
+    restoreDraftReadState: "failed", draftReadRetry: true, draftReadWarning: "Saved Restore drafts could not be loaded." };
+  const calls = [];
+  const live = { state: () => state, document: () => document, labels: () => [],
+    retry: () => calls.push("write"), retryRestoreDraftLoad: () => calls.push("read"), close: () => {} };
+  const writer = createScriptWriter({ projectId: "project", head, headers: {}, live });
+  assert.equal(writer.read().settled, true);
+  assert.equal(writer.read().draftReadWarning, state.draftReadWarning);
+  assert.equal(writer.read().draftReadRetry, true);
+  writer.retryRestoreDraftLoad();
+  state = { ...state, restoreDraftReadState: "loading", draftReadRetry: false, draftReadWarning: "" };
+  assert.equal(writer.read().draftReadRetry, false);
+  writer.retryRestoreDraftLoad();
+  state = { ...state, restoreDraftReadState: "failed", draftReadRetry: true };
+  const token = {};
+  assert.equal(writer.beginRestore({ projectId: "project", documentId: "doc", revision: 3, digest: "digest" }, token), true);
+  assert.equal(writer.read().draftReadRetry, false);
+  writer.retryRestoreDraftLoad();
+  assert.equal(writer.releaseRestore(token), true);
+  writer.retryRestoreDraftLoad();
+  writer.dispose();
+  writer.retryRestoreDraftLoad();
+  assert.deepEqual(calls, ["read", "read"]);
+});
+
+test("a read-only member is shown no save label and never a write retry (#1193)", () => {
+  const label = { textContent: "" }, tones = [];
+  const wrap = { getAttribute: () => null, setAttribute: (_name, tone) => tones.push(tone) };
+  const status = { parentNode: wrap, querySelector: () => label };
+  let state = { save: "saved", writable: false }, notify;
+  const view = createSaveStatus({ state: () => state, subscribe: listener => { notify = listener; return () => {}; } });
+  view.attach({ querySelector: selector => selector === "[data-sync]" ? status : null }, "1280x800", { draftReadsOnly: true });
+  for (state of [{ save: "saving", writable: false }, { save: "failed", writable: true, draftReadRetry: false }]) notify();
+  assert.equal(label.textContent, "");
+  assert.deepEqual(tones, []);
 });
