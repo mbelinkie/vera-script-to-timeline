@@ -242,6 +242,79 @@ def _music_package_case(
     return case, event_id, source_id
 
 
+def _overlapping_music_case(
+    tmp_path: Path, mutation: str | None = None
+) -> tuple[Any, list[str]]:
+    """The same bed placed twice at once: the second needs an added track (#1194)."""
+    case, first_id, source_id = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    values = [json.loads(path.read_text()) for path in paths]
+    document, dependencies, manifest, report = values
+    span = copy.deepcopy(document["rowAudioSpans"][0])
+    span["id"] = "00000000-0000-4000-8000-000000000204"
+    document["rowAudioSpans"].append(span)
+    artifact = span["source"]["artifactId"]
+    binding = {**dependencies["musicBindings"][0], "spanId": span["id"]}
+    dependencies["musicBindings"].append(binding)
+    second_source = _stable_id(f"music-source:{span['id']}:{artifact}")
+    manifest["sources"].append({"id": second_source, "musicAudio": binding})
+    track = {"id": "sound-a6", "kind": "audio", "index": 6, "name": "A6 Sound"}
+    manifest["tracks"].append(track)
+    event = copy.deepcopy(
+        next(item for item in manifest["events"] if item["eventId"] == first_id)
+    )
+    event["eventId"] = music_event_id(document["id"], span["id"], artifact)
+    event["trackId"] = track["id"]
+    event["music"]["spanId"] = span["id"]
+    event["provenance"]["sourceId"] = second_source
+    if mutation == "same-track":
+        event["trackId"] = "music-a5"
+        manifest["tracks"].pop()
+    elif mutation == "higher-track":
+        track.update({"id": "sound-a7", "index": 7, "name": "A7 Sound"})
+        event["trackId"] = track["id"]
+    elif mutation == "unused-track":
+        manifest["tracks"].append(
+            {"id": "sound-a7", "kind": "audio", "index": 7, "name": "A7 Sound"}
+        )
+    _append_report_event(manifest, report, event)
+    report["summary"]["sourceCount"] += 1
+    for kind in ("source", "original"):
+        case.media_paths[f"{kind}:{second_source}"] = case.media_paths[
+            f"{kind}:{source_id}"
+        ]
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(paths, values, strict=True):
+        path.write_bytes(canonical_json_bytes(value))
+    return case, [first_id, event["eventId"]]
+
+
+def test_overlapping_sounds_are_packaged_on_separate_tracks(tmp_path: Path) -> None:
+    case, event_ids = _overlapping_music_case(tmp_path)
+    built = case.build()
+    verify_v2_package(built.project_root)
+    root = built.project_root / BUILD_DIRECTORY / built.build_id
+    view = json.loads((root / "delivery-view.json").read_text())
+    tracks = {event["id"]: event["trackId"] for event in view["events"]}
+    assert [tracks[event_id] for event_id in event_ids] == ["music-a5", "sound-a6"]
+
+
+@pytest.mark.parametrize("mutation", ["same-track", "higher-track", "unused-track"])
+def test_package_recomputes_the_track_of_an_overlapping_sound(
+    tmp_path: Path, mutation: str
+) -> None:
+    case, _ = _overlapping_music_case(tmp_path, mutation)
+    with pytest.raises(V2PackageError, match=r"tracks differ|free track"):
+        case.build()
+
+
 @pytest.mark.parametrize(
     ("role", "mutation"),
     [
@@ -564,9 +637,10 @@ def test_effects_signed_word_point_and_native_refusal(
         authorize_new_nonproduction=True,
         external_scripting="None",
         adapter_factory=unexpected_adapter,
+        existing_project="Existing",
     )
     assert result["status"] == "stopped_safely"
-    assert "#646 qualification" in json.dumps(result)
+    assert "only into a new project" in result["refusal"]
 
 
 @pytest.mark.parametrize("variant", ["full", "short", "exact", "track", "trim", "gain"])
@@ -779,9 +853,10 @@ def test_dialogue_signed_word_range_and_native_refusal(
         authorize_new_nonproduction=True,
         external_scripting="None",
         adapter_factory=unexpected_adapter,
+        existing_project="Existing",
     )
     assert result["status"] == "stopped_safely"
-    assert "#646 qualification" in json.dumps(result)
+    assert "only into a new project" in result["refusal"]
 
 
 @pytest.mark.parametrize(

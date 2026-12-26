@@ -10,7 +10,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
-  applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
+  applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
   findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
@@ -433,10 +433,8 @@ async function researchAudioFrameRate(config: ResearchMediaConfig, projectId: st
 function placeResolvedResearchAudioV2(document: ScriptDocumentV2, expectedRevision: number, cueId: string,
   role: ResearchAudioRole, destination: ReturnType<typeof currentResearchAudioWords>,
   prepared: PreparedResearchMusic, rate: Awaited<ReturnType<typeof researchAudioFrameRate>>,
-  overlapPolicy?: "allow_overlap"): RowEditResultV2 {
+  acknowledged: boolean): RowEditResultV2 {
   const { row, tokens, first, last } = destination;
-  // #1100: a role-less file on a row that already has a Music bed is an Effects cue.
-  if (prepared.roleLess && role === "music") role = roleLessRowAudioRoleV2(document, row.id);
   const sourceOutFrame = availableMusicFrames(prepared.durationSamples, 48000, rate);
   const anchor = (index: number, affinity: "before" | "after") => ({
     kind: "word" as const, anchor: { blockId: row.id, tokenId: tokens[index]!.id,
@@ -444,15 +442,20 @@ function placeResolvedResearchAudioV2(document: ScriptDocumentV2, expectedRevisi
   });
   const base = { kind: "place_row_audio" as const, cueId,
     expectedRevision, point: anchor(first, "before"), sourceInFrame: 0 };
-  if (overlapPolicy === "allow_overlap") {
+  const whole = first === 0 && last === tokens.length - 1;
+  const edge = (side: "start" | "end") => ({ kind: "row_edge" as const, blockId: row.id, edge: side });
+  // Speech over narration is the writer's call: save the overlap, never an acknowledgment nobody gave (#1194).
+  if (role === "dialogue" && !acknowledged) {
     return applyRowEditV2(document, expectedRevision, {
-      ...base, kind: "place_direct_clip_audio", endPoint: anchor(last, "after"), overlap: { kind: overlapPolicy },
+      ...base, kind: "place_direct_clip_audio", endPoint: anchor(last, "after"), overlap: { kind: "allow_overlap" },
     }, undefined, prepared.source, undefined, sourceOutFrame);
   }
   return role === "music"
     ? applyRowEditV2(document, expectedRevision, {
       kind: "create_row_audio_span", cueId, rowId: row.id, expectedRowVersion: row.version,
-      source: prepared.source,
+      source: prepared.source, ...(whole ? {} : {
+        from: first === 0 ? edge("start") : anchor(first, "before"),
+        through: last === tokens.length - 1 ? edge("end") : anchor(last, "after") }),
     }, undefined, undefined, [prepared.source])
     : placePreparedRowAudioV2(document, expectedRevision, role === "effects"
       ? { ...base, role, sourceOutFrame }
@@ -480,9 +483,9 @@ function researchStashRequest(value: unknown) {
       if (!exact(value, [...keys, "itemId", "placement", "cueId", "acknowledgeNarrationOverlap",
         ...(clip ? ["authorizationConfirmed"] : [])]) || !uuid(value.cueId) ||
         !researchAudioWords(value.placement) || typeof value.acknowledgeNarrationOverlap !== "boolean" ||
-        item.role === "dialogue" && value.acknowledgeNarrationOverlap !== true ||
         clip && value.authorizationConfirmed !== true) return null;
-      return { ...common, preparedReceipt, action: "place_audio" as const, item, placement: value.placement, cueId: value.cueId };
+      return { ...common, preparedReceipt, action: "place_audio" as const, item, placement: value.placement, cueId: value.cueId,
+        acknowledged: value.acknowledgeNarrationOverlap };
     }
     if (!exact(value, [...keys, "itemId", "placement"])) return null;
     if (item.kind === "quote") {
@@ -1858,7 +1861,7 @@ export function createAuthoringHandler(
             const destination = currentResearchAudioWords(document, body.placement);
             const rate = await researchAudioFrameRate(researchMedia, body.timelineProjectId);
             result = consumePlacedResearchStashAudioV2(document, body.item.id, body.cueId,
-              placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, role, destination, receipt, rate));
+              placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, role, destination, receipt, rate, body.acknowledged));
           } else {
             const pinMatches = body.action === "capture_audio"
               ? receiptKept?.researchProjectId === body.researchProjectId && receiptKept.itemId === body.itemId &&
@@ -1897,7 +1900,7 @@ export function createAuthoringHandler(
             return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
           }
           result = consumePlacedResearchStashAudioV2(document, item.id, body.cueId,
-            placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, item.role, destination, prepared, rate));
+            placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, item.role, destination, prepared, rate, body.acknowledged));
         } else if (body.action === "capture_quote") {
           const snapshot = await resolveResearchQuote(catalog, researchProjectId, body.itemId, body.itemVersion, () => projectQuotePin(body.timelineProjectId));
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
@@ -2129,14 +2132,13 @@ export function createAuthoringHandler(
         (isResearchAudio ? !uuid(body.itemId) || !revision(body.itemVersion) || body.itemVersion === 0 ||
           !revision(body.sourceVersion) || body.sourceVersion === 0 ||
           !researchAudioRole(body.role) ||
-          typeof body.acknowledgeNarrationOverlap !== "boolean" ||
-          body.role === "dialogue" && body.acknowledgeNarrationOverlap !== true :
+          typeof body.acknowledgeNarrationOverlap !== "boolean" :
           !uuid(body.clipId) || !revision(body.clipVersion) || body.clipVersion === 0 ||
           body.authorizationConfirmed !== true ||
           (policyRequest ? body.overlapPolicy !== "allow_overlap" : body.acknowledgeNarrationOverlap !== true)) ||
         !revision(body.expectedDocumentRevision) || !validateScriptDocumentV2(body.document).valid ||
         !researchAudioWords(body.placement)) {
-        return researchResponse(400, { error: isResearchAudio ? "Choose saved audio, current spoken words and confirm Dialogue overlap." : "Choose a logged clip and confirm audio-only placement over narration." });
+        return researchResponse(400, { error: isResearchAudio ? "Choose saved audio and current spoken words." : "Choose a logged clip and confirm audio-only placement over narration." });
       }
       const staleSelection = (message: string, status = 409) =>
         researchResponse(status, { error: message, ...(isResearchAudio ? {} : { code: "stale-selection" }) });
@@ -2196,7 +2198,7 @@ export function createAuthoringHandler(
           prepared = receipt;
         }
         const result = placeResolvedResearchAudioV2(document, body.expectedDocumentRevision,
-          body.cueId, role, destination, prepared, rate, policyRequest ? "allow_overlap" : undefined);
+          body.cueId, role, destination, prepared, rate, body.acknowledgeNarrationOverlap === true);
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
       } catch (error) {
@@ -2441,13 +2443,14 @@ export function createAuthoringHandler(
         }
         if (record(command) && command.kind === "create_row_audio_span") {
           const selector: Record<string, unknown> = command;
-          // The browser sends the candidate DTO, never a prepared pin.
+          const { selection } = selector;
+          // The browser identifies the catalog item and version. The host prepares the pin.
           if (!record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
               !exact(selector, ["kind", "cueId", "rowId", "expectedRowVersion", "selection"]) ||
               !uuid(command.cueId) || !uuid(command.rowId) ||
               !Number.isSafeInteger(command.expectedRowVersion) || command.expectedRowVersion <= 0 ||
               !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0 ||
-              !record(selector.selection) || !uuid(selector.selection.researchProjectId) ||
+              !record(selection) || !uuid(selection.researchProjectId) ||
               !validateScriptDocumentV2(document).valid) {
             return researchResponse(400, { error: "invalid_command" });
           }
@@ -2455,16 +2458,32 @@ export function createAuthoringHandler(
           if (body.expectedRowEditRevision !== (document.rowEditRevision ?? 0) ||
               row?.version !== command.expectedRowVersion) {
             return researchResponse(409, { ok: false, diagnostics: [{
-              message: "The script row changed. Reopen the saved script and choose Music again.",
+              message: "The script row changed. Reopen the saved script and choose audio again.",
             }] });
           }
-          if (!research) return researchResponse(503, { ok: false, diagnostics: [{ message: "Research Music is unavailable." }] });
+          const unavailable = () => researchResponse(503, { ok: false, diagnostics: [{ message: "Research audio is unavailable." }] });
+          if (!research) return unavailable();
           try {
-            const { source } = await resolveResearchMusicSource(research, researchMedia, document.projectId,
-              selector.selection.researchProjectId, selector.selection);
+            const { researchProjectId } = selection;
+            let prepared: PreparedResearchMusic & { startingLevelRole?: ResearchAudioRole };
+            if (exact(selection, ["researchProjectId", "itemId", "itemVersion", "sourceVersion"])) {
+              if (!uuid(selection.itemId) || !revision(selection.itemVersion) || selection.itemVersion === 0 ||
+                  !revision(selection.sourceVersion) || selection.sourceVersion === 0) {
+                return researchResponse(400, { error: "invalid_command" });
+              }
+              if (!researchMedia) return unavailable();
+              prepared = await resolveResearchAudioSource(research, researchMedia, document.projectId,
+                researchProjectId.toLowerCase(), selection.itemId.toLowerCase(),
+                selection.itemVersion, undefined, selection.sourceVersion);
+            } else {
+              prepared = await resolveResearchMusicSource(research, researchMedia, document.projectId,
+                researchProjectId, selection);
+            }
+            const { source, startingLevelRole } = prepared;
             const result = applyRowEditV2(document, body.expectedRowEditRevision, {
               kind: "create_row_audio_span", cueId: command.cueId, rowId: command.rowId,
               expectedRowVersion: command.expectedRowVersion, source,
+              ...(startingLevelRole === undefined ? {} : { startingLevelRole }),
             }, undefined, undefined, [source]);
             if (result.ok) lastSplit = null;
             return researchResponse(200, result);
@@ -2472,7 +2491,7 @@ export function createAuthoringHandler(
             if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
             if (error instanceof ResearchReadError) return researchResponse(error.status, { ok: false,
               diagnostics: [{ message: error.message }] });
-            return researchResponse(503, { ok: false, diagnostics: [{ message: "Research Music is unavailable." }] });
+            return unavailable();
           }
         }
         if (record(command) && VISUAL_KINDS.has(String(command.kind))) {
