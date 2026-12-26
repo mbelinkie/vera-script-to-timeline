@@ -209,7 +209,7 @@ export function drawDividers({ el, root, side, wontFit: tooLong = {}, oldPlace, 
       if (mark && mark.change !== "cut") throw new Error("Review mark target missing or repeated: transition");
       continue; // Half of it is outside what this review shows.
     }
-    const at = above(target), flow = !!side.structure && !value;
+    const at = above(target), flow = !!side.structure && (!value || !!mark || at !== target); // Beside a header or an old place.
     if (mark?.change === "removed") add(chip("removed", place, mark.before), at, "before", flow);
     if (!value) add(chip("cut", place, null), at, "before", flow);
     else add(chip(mark?.change ?? "same", place, value, mark?.before, Object.hasOwn(tooLong, boundary) && value.known), at, "before", flow);

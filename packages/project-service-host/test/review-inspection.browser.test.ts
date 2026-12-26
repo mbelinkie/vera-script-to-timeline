@@ -103,7 +103,9 @@ describe("the words a visual covers", () => {
   it.concurrent("never come with the script page's \"Not available yet\"", async () => {
     for (const example of ["C10", "C12", "C15a", "C16", "C14", "I03", "C04"]) {
       const page = await open(example);
-      for (const mark of await page.locator("#review-stage :is([data-slot][tabindex], [data-z23-face] > *)").all()) {
+      // Rows folded away only hold music in place.
+      for (const mark of await page.locator("#review-stage [data-z20-block]:not([data-review-folded]) :is([data-slot][tabindex], [data-z23-face] > *)").all()) {
+        if (await mark.evaluate(node => node.getRootNode() !== document)) continue; // A removed card's sealed copy can't be pointed at.
         await mark.hover();
         expect(await mark.evaluate(node => ["::after", "::before"].map(part => getComputedStyle(node, part)).filter(style => /not available/iu.test(style.content) && style.display !== "none").length), example).toBe(0);
       }

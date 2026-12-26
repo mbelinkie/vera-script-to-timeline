@@ -207,6 +207,15 @@ describe("transitions beside other changes", () => {
     expect(await order(page)).toEqual(["7", "8", `same: ${D12}`, "9", "10"]);
     await page.close();
   }, 60_000);
+  it.concurrent("gives a new transition its own line above a moved row's header", async () => {
+    const order46 = ORDER.filter(n => n !== 4).flatMap(n => n === 6 ? [6, 4] : [n]);
+    const page = await mount("outbound", { id: "moved", name: "Row moved, transition added", older: dissolved(), newer: dissolved([pair(6, 4)], order46), moved: [id(4)] });
+    expect(await order(page)).toEqual(["3", "[4]", "5", "6", `new: ${D12}New`, "4", "7"]);
+    const gap = await page.evaluate(() => { const chip = document.querySelector("#review-stage .review-transition")!.getBoundingClientRect(), header = document.querySelector("#review-stage [data-review-new-place]")!.getBoundingClientRect();
+      return header.top - chip.bottom; });
+    expect(gap).toBeGreaterThanOrEqual(2);
+    await page.close();
+  }, 60_000);
   it.concurrent("labels an opening fade as S18 does, and doesn't offer to accept it", async () => {
     const page = await mount("inbound", { id: "opening", name: "Opening fade added", older: dissolved(), newer: dissolved([pair(null, 1, { frames: 24, alignment: "right" })]) });
     expect(await order(page)).toEqual(["new: ⧉ Fade in from black · 24 fNew", "1"]);

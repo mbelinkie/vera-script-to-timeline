@@ -3,13 +3,13 @@ import type { Server } from "node:http";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { examples } from "./review-pilot/examples.js";
-import { bank, base, camera, clip, cutaway, follow, id, narration, ORDER, rows, TEXT, type Row } from "./review-pilot/harbor.js";
+import { bank, base, camera, clip, cutaway, five, follow, id, narration, ORDER, rows, TEXT, type Row } from "./review-pilot/harbor.js";
 import { directionsOf, KEYS, startReviewPilot } from "./review-pilot/server.js";
 import { states } from "./review-pilot/r14.js";
 
 type Status = { kind: string; status: string };
 const module = async (name: string): Promise<unknown> => import(new URL(`../browser/next/${name}.js`, import.meta.url).href);
-const { reviewChange } = await module("review-marks") as { reviewChange: (older: ScriptDocumentV2, newer: ScriptDocumentV2, known?: { moved?: string[] }) => { marks: object[]; structure: object | null } };
+const { reviewChange, reviewSides } = await module("review-marks") as { reviewSides: (change: object, direction: string) => { sides: Record<string, { structure: { kind: string } | null; marks: { kind: string }[] }> }; reviewChange: (older: ScriptDocumentV2, newer: ScriptDocumentV2, known?: { moved?: string[] }) => { marks: object[]; structure: object | null } };
 const { reviewStatus, reviewTotals } = await module("review-wording") as {
   reviewStatus: (direction: string, answer: string | boolean | null, text: object) => Status;
   reviewTotals: (direction: string, states: Status[], text?: { version?: number }) => { ready: boolean; sub: string } };
@@ -407,6 +407,13 @@ describe("what the review refuses, and how it words an answer", () => {
     expect(() => reviewChange(older, newer)).toThrow("not built yet");
     expect(reviewChange(older, newer, known).structure).toEqual({ kind: "moved", rowIds: [id(11), id(12), id(13)] });
     expect(() => reviewChange(older, newer, { moved: [id(12)] })).toThrow("not built yet");
+  });
+  it("shows each side's own change when one moved a row and the other edited it", () => {
+    const edited = bank({ change: { 5: () => five("which changes") } }), moved = bank({ order: ORDER.filter(n => n !== 5).flatMap(n => n === 7 ? [7, 5] : [n]) });
+    const shown = (change: object, direction: string) => Object.fromEntries(Object.entries(reviewSides(change, direction).sides).map(([surface, side]) => [surface, [side.structure?.kind ?? null, side.marks.map(mark => mark.kind)]]));
+    expect(shown({ base: bank(), script: edited, resolve: moved }, "inbound")).toEqual({ SCRIPT: [null, ["boundary"]], RESOLVE: ["moved", []] });
+    expect(shown({ base: bank(), script: moved, resolve: edited }, "inbound")).toEqual({ SCRIPT: ["moved", []], RESOLVE: [null, ["boundary"]] });
+    expect(shown({ base: bank(), script: moved, resolve: edited }, "outbound")).toEqual({ SCRIPT: ["moved", []], RESOLVE: [null, []] });
   });
   it("refuses a difference it has no mark for", () => {
     type Loose = { activeDraft: { blocks: Record<string, unknown>[] } };
