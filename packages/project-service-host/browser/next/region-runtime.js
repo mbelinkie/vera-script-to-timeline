@@ -376,6 +376,12 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
         ctx.savedProject = undefined;
       }
     },
+    /** A dedicated saved command can refresh a region-owned read without a
+     * new page session or introducing a projection into the core reader. */
+    async refreshRead(id, context) {
+      if (closed || !context.current()) return;
+      await regions.find(region => region.id === id)?.refreshRead?.(context);
+    },
     /** Read and style another view while the present one stays mounted and in use. */
     async prepareView(savedProject, params, get) {
       const next = Object.create(ctx, { savedProject: { value: savedProject }, params: { value: params } });

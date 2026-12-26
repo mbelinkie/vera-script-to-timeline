@@ -324,8 +324,18 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
     sessionGet = badgeGet = get;
+    async function refreshLibraryCatalog(scriptDocument) {
+      const owner = scriptWriter, actor = actorId, admission = admissionGeneration;
+      const current = () => scriptWriter === owner && actorId === actor && admissionGeneration === admission &&
+        !leaving && savedProject?.project.projectId === projectId;
+      if (!current()) return;
+      await runtime.refreshRead("z41-library-footage", {
+        project: () => savedProject, receipt: () => mountedReceipt, get: sessionGet, params,
+        document: scriptDocument, current,
+      });
+    }
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
-      libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
+      libraryCatalog: () => (savedProject ?? project).libraryFootage, refreshLibraryCatalog, ...live,
       onChange: state => {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);

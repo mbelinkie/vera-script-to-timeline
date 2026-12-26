@@ -1,6 +1,8 @@
 // DF-53: exact saved identities, not DOM order or catalog clip IDs as placement IDs.
 // Both shared pure modules are already served at the root by authoring.ts's
 // explicit asset allowlist; these relative imports work in Node and /next/.
+import { scriptUsesFor } from "./saved-research-uses.js";
+import { rowGaps } from "../row-model.js";
 import { visualOnlyIds, planVisualOnlyReorder } from "../visual-only-actions.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
 
@@ -152,4 +154,49 @@ export function captureLibraryCard(doc, catalog, identity) {
 export function resolveLibraryCard(doc, catalog, snapshot) {
   return same(captureLibraryCard(doc, catalog, snapshot), snapshot)
     ? { researchProjectId: snapshot.projectId, clipId: snapshot.clipId, clipVersion: snapshot.clipVersion } : null;
+}
+
+// The picker captures the exact structural gap, including empty sections and
+// the terminal gap. A later insert/move cannot silently select a neighbor.
+export function captureLibraryGap(doc, destination) {
+  if (!id(doc?.projectId) || !id(doc?.id) || !destination ||
+      ![destination.sectionId, destination.afterRowId, destination.beforeRowId].every(value => value === null || uuid(value))) return null;
+  const gap = rowGaps(doc.activeDraft?.blocks).find(candidate => same(candidate, destination));
+  return gap ? Object.freeze({ projectId: doc.projectId, documentId: doc.id,
+    destination: Object.freeze({ ...gap }) }) : null;
+}
+
+export function resolveLibraryGap(doc, snapshot) {
+  if (!snapshot || doc?.projectId !== snapshot.projectId || doc?.id !== snapshot.documentId) return null;
+  const captured = captureLibraryGap(doc, snapshot.destination);
+  return captured ? { kind: "gap", destination: captured.destination } : null;
+}
+
+export function resolveLibraryPlacement(doc, intent) {
+  if (intent?.kind === "library-selected") return resolveWordDrop(doc, intent.target);
+  if (intent?.kind === "library-unattached") return resolveUnattachedDrop(doc, intent.target);
+  if (intent?.kind === "library-gap") return resolveLibraryGap(doc, intent.target);
+  return null;
+}
+
+// Preparation must return precisely one new saved use in the requested row or
+// gap, not an unrelated clip or another occurrence of the same source.
+export function preparedLibraryUse(before, next, identity, placement) {
+  if (next?.id !== before.id || next?.projectId !== before.projectId ||
+      next.rowEditRevision !== (before.rowEditRevision ?? 0) + 1 ||
+      !Array.isArray(next.activeDraft?.blocks)) return null;
+  const source = { projectId: identity.researchProjectId, clipId: identity.clipId };
+  const old = scriptUsesFor(before, source), uses = scriptUsesFor(next, source);
+  const equal = (a, b) => a.rowId === b.rowId && a.placementId === b.placementId && a.version === b.version;
+  const added = uses.filter(use => !old.some(prior => equal(use, prior)));
+  if (uses.length !== old.length + 1 || !old.every(prior => uses.some(use => equal(use, prior))) ||
+      added.length !== 1 || added[0].version !== identity.clipVersion) return null;
+  const use = added[0];
+  if (placement.kind !== "gap") return use.rowId === placement.rowId ? use : null;
+  const row = rowOf(next, use.rowId);
+  const { sectionId, afterRowId, beforeRowId } = placement.destination;
+  const gaps = rowGaps(next.activeDraft.blocks);
+  return row?.type === "visual_only" && !rowOf(before, row.id) && use.placementId === row.id &&
+    gaps.some(gap => same(gap, { sectionId, afterRowId, beforeRowId: row.id })) &&
+    gaps.some(gap => same(gap, { sectionId, afterRowId: row.id, beforeRowId })) ? use : null;
 }

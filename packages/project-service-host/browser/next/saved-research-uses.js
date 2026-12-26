@@ -105,3 +105,22 @@ export function activeResearchProjects(document) {
   }
   return [...ids];
 }
+
+/** One count/list inventory for the authorized clip, independent of pin version. */
+export function matchesLibraryUse(use, identity) {
+  return validId(use?.projectId) && validId(use?.clipId) && validId(identity?.projectId) && validId(identity?.clipId) &&
+    norm(use.projectId) === norm(identity.projectId) && norm(use.clipId) === norm(identity.clipId);
+}
+
+export function scriptUsesFor(document, identity) {
+  if (!Array.isArray(document?.activeDraft?.blocks) || !validId(identity?.projectId) || !validId(identity?.clipId)) return [];
+  return savedLibraryUses(document).filter(use => use.surface === "script" &&
+    matchesLibraryUse(use, identity));
+}
+
+export function resolveScriptUse(document, snapshot) {
+  if (!snapshot || snapshot.surface !== "script") return null;
+  const matches = scriptUsesFor(document, snapshot).filter(use => use.rowId === snapshot.rowId &&
+    use.placementId === snapshot.placementId && use.version === snapshot.version);
+  return matches.length === 1 ? matches[0] : null;
+}

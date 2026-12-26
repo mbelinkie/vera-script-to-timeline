@@ -1,7 +1,7 @@
 import { renderZ68, viewAddress, z68Template } from "./z68-extras.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
-import { closeExtrasAddress, openAddress, rememberArrival } from "./sidebar-navigation.js";
+import { closeSidebar, openAddress } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 
 // DF-68 (#1171): Stash's From the script view (TL1107 r4), on the Stash tab when
@@ -24,12 +24,7 @@ export default {
     section = ctx.carry?.(() => section) ?? section;
     ctx.defer(() => { title?.remove(); root?.remove(); });
     const close = () => {
-      const go = () => {
-        const destination = closeExtrasAddress(view.location.href);
-        // The approved close action returns focus to the Stash toolbar tab.
-        rememberArrival(view, "stash", destination);
-        openAddress(ctx.savedProject, view, destination);
-      };
+      const go = () => closeSidebar(ctx, "stash");
       if (sortingRequested(ctx.params)) requestSortExit(view, ctx.savedProject, go);
       else go();
     };

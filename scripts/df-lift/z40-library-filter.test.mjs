@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  clearMatchFilters, countLine, footageShown, initialFilters, matchesQuery, noMatch, noneText, planLibrary, quoteShown, radioKey, sortFootage, KINDS, USES,
+  clearMatchFilters, countLine, footageShown, initialFilters, matchesQuery, noMatch, noneText, planLibrary, quoteShown, radioKey, sortFootage, KINDS, USES, preferenceKey, displayPreferences, libraryFilterOptions, transcriptSnippet,
 } from "../../packages/project-service-host/browser/next/z40-library-filter.js";
 
 const clip = (id, title, transcript, loggedAt, scriptCount) => ({ id, title, transcript, loggedAt, scriptCount });
@@ -18,8 +18,8 @@ const quotes = [
 const filters = patch => ({ ...initialFilters(), ...patch });
 
 test("defaults: All, no query, All usage, newest first; a stored sort is kept", () => {
-  assert.deepEqual(initialFilters(), { kind: "all", query: "", use: "all", sort: "new" });
-  assert.deepEqual(initialFilters({ sort: "title" }), { kind: "all", query: "", use: "all", sort: "title" });
+  assert.deepEqual(initialFilters(), { kind: "all", query: "", use: "all", logger: "", label: "", sort: "new", short: false, thumb: 40 });
+  assert.deepEqual(initialFilters({ sort: "title" }), { kind: "all", query: "", use: "all", logger: "", label: "", sort: "title", short: false, thumb: 40 });
   assert.equal(initialFilters({ sort: "sideways" }).sort, "new");
   assert.deepEqual([KINDS, USES], [["all", "footage", "quotes"], ["all", "unused", "used"]]);
 });
@@ -165,4 +165,35 @@ test("clear resets the search and usage, preserves sort and viable Show, and rec
   assert.deepEqual({ ...f, ...clearMatchFilters(f, footage, []) }, filters({ sort: "old" }));
   const g = filters({ kind: "footage", sort: "title" });
   assert.deepEqual({ ...g, ...clearMatchFilters(g, [], quotes) }, filters({ sort: "title" }));
+});
+
+test("real metadata filters combine by ID and label across authorized cards, not display name", () => {
+  const clips = [{ ...footage[0], loggerId: "a", loggerName: "Same", labels: ["Harbor"] },
+    { ...footage[1], loggerId: "b", loggerName: "Same", labels: ["Fog"] }];
+  const q = [{ ...quotes[0], loggerId: "a", loggerName: "Same", labels: ["Harbor"] },
+    { ...quotes[1], loggerId: "unknown", loggerName: null, labels: [] }];
+  assert.deepEqual(libraryFilterOptions([...clips, ...q]), { logger: [["a", "Same"], ["b", "Same"]],
+    label: [["Fog", "Fog"], ["Harbor", "Harbor"]] });
+  const plan = planLibrary(filters({ logger: "a", label: "Harbor", use: "used" }), clips, q);
+  assert.deepEqual([...plan.footageShown], ["a"]);
+  assert.deepEqual([...plan.quotesShown], ["q1"]);
+  assert.equal(footageShown(clips[1], filters({ logger: "a" })), false);
+  assert.equal(quoteShown(q[1], filters({ label: "Harbor" })), false);
+  assert.deepEqual(clearMatchFilters(filters({ logger: "a", label: "Harbor" }), clips, q),
+    { query: "", use: "all", logger: "", label: "", kind: "all" });
+});
+
+test("presentation preferences are actor-scoped, validated and do not save filters", () => {
+  assert.notEqual(preferenceKey("actor-A"), preferenceKey("actor-B"));
+  assert.equal(preferenceKey(undefined), null);
+  assert.deepEqual(displayPreferences(filters({ short: true, thumb: 0, sort: "old", logger: "a", query: "secret" })),
+    { short: true, thumb: 0, sort: "old" });
+  assert.equal(initialFilters({ short: "true", thumb: 103 }).short, false);
+  assert.equal(initialFilters({ thumb: 103 }).thumb, 40);
+  assert.equal(initialFilters({ short: true, thumb: 0 }).thumb, 0);
+  const full = "first words ".repeat(20) + "unique needle " + "remaining words ".repeat(20);
+  const snippet = transcriptSnippet(full, "needle", 40);
+  assert.ok(snippet.includes("needle") && snippet.startsWith("…") && snippet.endsWith("…"));
+  assert.ok(transcriptSnippet(full, "", 80).length > transcriptSnippet(full, "", 40).length);
+  assert.equal(footageShown({ ...footage[0], transcript: full }, filters({ short: true, query: "needle" })), true);
 });

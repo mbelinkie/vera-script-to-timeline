@@ -151,9 +151,10 @@ test("Z11 explicit Extras closure is distinct from Library and Sorting defaults,
     for (const role of ["producer", "editor", "viewer", "researcher", "unknown", undefined]) {
       const editable = role === "producer" || role === "editor";
       const ctx = { savedProject: { headerContext: { role } }, params };
-      assert.equal(row2Selected(role, sidebarPanel(params)), editable ? "closed" : "role-viewer");
-      assert.equal(sidebarClosed(role, params), editable);
-      assert.equal(shouldMountLibrary(ctx), !editable);
+      const reader = role === "viewer" || role === "researcher";
+      assert.equal(row2Selected(role, sidebarPanel(params)), editable ? "closed" : reader ? "viewer-closed" : "role-viewer");
+      assert.equal(sidebarClosed(role, params), editable || reader);
+      assert.equal(shouldMountLibrary(ctx), !editable && !reader);
     }
     assert.equal(shouldMountLibrary({ params }), false);
   }
@@ -184,6 +185,18 @@ test("Z11 closed toolbar keeps all tabs inactive and actionable; Z12 keeps both 
       assert.equal(panel.attrs.id, "next-side-panel");
     }
     assert.equal(renderRow2(fakeDocument, viewport, "stash", known).hasAttribute("data-z11-sidebar-closed"), false);
+  }
+});
+
+test("closed read-only toolbar reopens Library without gaining script edit controls", () => {
+  for (const viewport of viewports) {
+    const root = renderRow2(fakeDocument, viewport, "viewer-closed", known);
+    assert.ok(root.hasAttribute("data-z11-viewer-closed"));
+    for (const key of Object.keys(tabOf)) assert.equal(marker(root, key).attrs["aria-pressed"], "false");
+    assert.equal(marker(root, "data-foot-btn").attrs["data-z11-tab"], "library");
+    assert.equal(marker(root, "data-stash-btn").attrs["data-z11-tab"], undefined);
+    assert.equal(marker(root, "data-otosort"), undefined);
+    assert.equal(marker(root, "data-undo"), undefined);
   }
 });
 
@@ -399,7 +412,7 @@ test("Z11 hidden Library starts only the count task; Viewer defaults to Library 
     headerContext: { role },
   });
   assert.equal(row2Region.read, undefined, "the count is no longer an ordered pre-read");
-  for (const [role, state] of [["producer", "stash"], ["producer", "comments"], ["producer", "closed"], ["editor", "closed"], ["viewer", "comments"], ["researcher", "comments"]]) {
+  for (const [role, state] of [["producer", "stash"], ["producer", "comments"], ["producer", "closed"], ["editor", "closed"], ["viewer", "comments"], ["researcher", "comments"], ["viewer", "closed"], ["researcher", "closed"]]) {
     const savedProject = makeSaved(role);
     const paths = [];
     let release;
@@ -421,7 +434,7 @@ test("Z11 hidden Library starts only the count task; Viewer defaults to Library 
   }
   assert.equal(startHiddenLibraryBadgeRead(makeSaved(), new URLSearchParams("panel=stash"), undefined), undefined,
     "an invalidated authorized GET cannot be reused for a fresh hidden load");
-  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null], ["viewer", "closed"], ["researcher", "stash"], ["researcher", null], ["researcher", "closed"], ["unknown", "stash"], ["unknown", "closed"]]) {
+  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null], ["researcher", "stash"], ["researcher", null], ["unknown", "stash"], ["unknown", "closed"]]) {
     const task = startHiddenLibraryBadgeRead(makeSaved(role), new URLSearchParams(state ? "panel=" + state : ""),
       () => assert.fail("visible Library must keep its catalog path"));
     assert.equal(task, undefined);

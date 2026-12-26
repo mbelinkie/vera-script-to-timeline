@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
-import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
+import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop, captureLibraryGap } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
 import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
@@ -356,6 +356,34 @@ test("DF-53 revalidates a drop after a queued edit advances its destination", as
   assert.equal(calls.length, 2); // typing only
   assert.equal(w.read().undo.length, 1);
 });
+test("Library gap picker prepares once, saves once, and refuses an obsolete confirmation", async () => {
+  const f = dragFixture(), destination = { sectionId: null, afterRowId: f.a.id, beforeRowId: f.b.id };
+  const intent = { kind: "library-gap", source: f.copy.source, target: captureLibraryGap(f.document, destination) };
+  let current = true;
+  const { w, calls } = dragWriter(f, (body, path) => {
+    assert.equal(path, "/authoring/research-insert");
+    assert.deepEqual(body.placement, { kind: "gap", destination });
+    const next = structuredClone(body.document);
+    next.activeDraft.blocks.splice(1, 0, { id: dragId(130), type: "visual_only", payload: dragPicture(131),
+      researchClip: { researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: f.item.clipVersion } });
+    next.rowEditRevision++;
+    return success(next);
+  });
+  current = false;
+  assert.equal((await w.drag(intent, null, { current: () => current })).ok, false);
+  assert.equal(calls.length, 0);
+  current = true;
+  const result = await w.drag(intent, null, { current: () => current });
+  assert.equal(result.ok, true);
+  assert.equal(result.use.placementId, dragId(130));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(w.read().undo, [{ label: "Add footage" }]);
+  assert.equal((await w.drag(intent)).ok, false); // the first insertion split the gap
+  assert.equal(calls.length, 2);
+  await w.undo(); await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+});
+
 test("DF-53 selected and waiting Library copies send only exact authorized identity, one save and independent history", async () => {
   for (const kind of ["copy", "unattached"]) {
     const f = dragFixture();

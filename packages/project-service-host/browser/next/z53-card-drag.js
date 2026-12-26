@@ -2,7 +2,7 @@ import { captureMoveRow, captureNarratedCard, captureWordlessCard, captureLibrar
   captureWordDrop, resolveUnattachedDrop, planCardMove } from "./z53-card-drag-model.js";
 
 const cardSelector = "[data-next-card-slot][data-next-card-payload]";
-const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag]";
+const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag],[data-flabpop],[data-flabs]";
 const within = (r, x, y, margin = 0) =>
   x >= r.left - margin && x <= r.right + margin && y >= r.top - margin && y <= r.bottom + margin;
 const rect = node => node.getBoundingClientRect();

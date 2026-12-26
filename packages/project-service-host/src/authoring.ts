@@ -22,7 +22,7 @@ import { editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTran
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
-  boundedResearchMemberName, publicResearchQuote, ResearchReadError, type createResearchClient, type ResearchQuoteRecord,
+  boundedResearchMemberName, publicResearchQuote, ResearchReadError, validResearchLabel, type createResearchClient, type ResearchQuoteRecord,
 } from "@vera/contracts/research-clip-client";
 import {
   insertResearchClipBrowserV2, type ResearchClipBrowserInsertV2,
@@ -737,7 +737,7 @@ interface QuoteDefaultUndo {
 /** Host-only Research authority. No request transport or bearer reaches the browser. */
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
-  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
+  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "setClipLabel" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
@@ -843,7 +843,7 @@ const plainLabel = (value: unknown, max: number) => typeof value === "string" &&
 function clipNotesAndTags(candidate: object) {
   const { notes, tags } = candidate as { notes?: unknown; tags?: unknown };
   const note = plainLabel(notes, 500);
-  const labels = Array.isArray(tags) && tags.length > 0 && tags.length <= 40 ? tags.map((tag) => plainLabel(tag, 80)) : [];
+  const labels = Array.isArray(tags) && tags.length > 0 && tags.length <= 50 ? tags.map((tag) => plainLabel(tag, 80)) : [];
   return { ...(note === undefined ? {} : { notes: note }),
     ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels } : {}) };
 }
@@ -1122,6 +1122,7 @@ export function createAuthoringHandler(
     const isResearchStashAudioPrepare = path === "/research-stash-audio-prepare" && request.method === "POST";
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
+    const isResearchLabel = path === "/research-clip-label" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const localFileRoute = !trustedAccountBrowser && isLocalFileRoute(path, request.method);
     const isProblemReport = reportsProblem && request.method === "POST";
@@ -1137,7 +1138,7 @@ export function createAuthoringHandler(
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isScriptPreview && !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
-        !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
+        !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
@@ -1173,7 +1174,7 @@ export function createAuthoringHandler(
       const mutates = request.method !== "GET" && !isProjection && !isPrompterExport && !isVisualPreview;
       if (startsSession) return Response.json({ error: "not_found" }, { status: 404 });
       if (mutates && (isCommand || isVisualCommand || isExtrasOperation || isSortingTrial ||
-          isYouTubePresentation || isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
+          isYouTubePresentation || isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault || isResearchLabel)) {
         const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
         const projectId = sortingRoute?.[1] ?? /\/projects\/([^/]+)/u.exec(path)?.[1] ??
           body?.document?.projectId ?? body?.timelineProjectId;
@@ -1736,7 +1737,8 @@ export function createAuthoringHandler(
         }
         await research.authorizeTimelineProject(timelineProjectId);
         request.signal.throwIfAborted();
-        return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)) });
+        return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)),
+          ...(research.catalog.setClipLabel ? { labelWrites: true } : {}) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
@@ -1749,6 +1751,50 @@ export function createAuthoringHandler(
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         return researchResponse(503, { error: "research_unavailable" });
+      }
+    }
+    if (isResearchLabel) {
+      if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+        return researchResponse(400, { error: "invalid_research_label" });
+      const body: unknown = await request.json().catch(() => null);
+      if (!record(body) || !exact(body, ["timelineProjectId", "researchProjectId", "clipId", "expectedVersion", "action", "label"]) ||
+          !uuid(body.timelineProjectId) || !uuid(body.researchProjectId) || !uuid(body.clipId) ||
+          typeof body.expectedVersion !== "number" || !Number.isSafeInteger(body.expectedVersion) ||
+          body.expectedVersion < 1 || body.expectedVersion >= Number.MAX_SAFE_INTEGER ||
+          (body.action !== "add" && body.action !== "remove") || !validResearchLabel(body.label)) {
+        return researchResponse(400, { error: "invalid_research_label" });
+      }
+      if (!research?.catalog.setClipLabel) return researchResponse(503, { error: "research_label_unavailable" });
+      const { timelineProjectId, researchProjectId, clipId, expectedVersion, action, label } = body;
+      const visible = async () => (await research.catalog.projects(request.signal))
+        .some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase());
+      try {
+        await research.authorizeTimelineProject(timelineProjectId, "edit_document");
+        if (!await visible()) return researchResponse(403, { error: "research_project_forbidden" });
+        request.signal.throwIfAborted();
+        await research.authorizeTimelineProject(timelineProjectId, "edit_document");
+        const receipt = await research.catalog.setClipLabel(researchProjectId, clipId, expectedVersion, action, label, async () => {
+          if (!await visible()) throw new ResearchReadError(403, "Research project forbidden.");
+          await research.authorizeTimelineProject(timelineProjectId, "edit_document");
+          request.signal.throwIfAborted();
+        });
+        // The client read back the exact version and full metadata using the
+        // same credential. Never disclose its receipt after access is lost.
+        await research.authorizeTimelineProject(timelineProjectId, "edit_document");
+        if (!await visible()) return researchResponse(403, { error: "research_project_forbidden" });
+        request.signal.throwIfAborted();
+        if (receipt.version !== expectedVersion + 1 || !validResearchLabel(receipt.label) ||
+            (action === "remove" ? receipt.label !== label :
+              receipt.label.normalize("NFKC").toLocaleLowerCase("en-US") !== label.normalize("NFKC").toLocaleLowerCase("en-US")))
+          return researchResponse(409, { error: "research_label_changed" });
+        return researchResponse(200, { researchProjectId, clipId, version: receipt.version, label: receipt.label });
+      } catch (error) {
+        if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+        if (error instanceof ResearchReadError) {
+          if ([401, 403].includes(error.status)) return researchResponse(403, { error: "research_project_forbidden" });
+          if ([404, 409].includes(error.status)) return researchResponse(409, { error: "research_label_changed" });
+        }
+        return researchResponse(503, { error: "research_label_unconfirmed" });
       }
     }
     if (isResearchStash) {

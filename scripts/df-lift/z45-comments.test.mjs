@@ -113,7 +113,7 @@ test("Z45 renders r36's groups from real data; only Active is open until a group
       assert.equal(button.attrs.type,"button");
       assert.equal(button.attrs.tabindex, undefined, "every control stays focusable");
       assert.equal(button.attrs["aria-disabled"], undefined, "r36's accessible names and states, unchanged");
-      assert.equal("data-z45-unwired" in button.attrs, !button.attrs["data-cmt-grp"]);
+      assert.equal("data-z45-unwired" in button.attrs, !button.attrs["data-cmt-grp"] && !button.attrs["data-cmt-side-close"]);
       assert.ok(Object.keys(button.attrs).every(k=>!/^on|^href$|^formaction$/u.test(k)));
     }
     const discussions = renderComments(doc,viewport,view,new Set(["orph","res"]),openableThreads(raw,head));

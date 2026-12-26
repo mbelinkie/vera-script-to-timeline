@@ -201,7 +201,31 @@ export class ResearchReadError extends Error {
   }
 }
 
-type LibraryUpdate = { expectedVersion: number } & ({ content: object } | { latestDisplayText: string });
+type LibraryUpdate = { expectedVersion: number } & ({ content: object } | { latestDisplayText: string } | { notes: string; tags: string[] });
+
+export type ResearchLabelAction = "add" | "remove";
+export interface ResearchLabelReceipt {
+  version: number;
+  label: string;
+}
+const labelKey = (value: string) => value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
+export function validResearchLabel(value: unknown): value is string {
+  return typeof value === "string" && value === value.trim() && value.length > 0 && value.length <= 80 &&
+    !/[\p{Cc}\p{Surrogate}]/u.test(value);
+}
+function canonicalClipMetadata(candidate: ResearchLoggedCandidateInputV2) {
+  const { notes, tags } = candidate as ResearchLoggedCandidateInputV2 & { notes?: unknown; tags?: unknown };
+  // Do not reconstruct metadata from the bounded Library projection. If a
+  // legacy response is incomplete or cannot round-trip, refuse the write.
+  if (typeof notes !== "string" || notes !== notes.trim() || notes.length > 20_000 ||
+      !Array.isArray(tags) || tags.length > 50 || !tags.every(tag =>
+        typeof tag === "string" && tag === tag.trim() && tag.length > 0 && tag.length <= 80 &&
+        !Array.from(tag).some(char => char.charCodeAt(0) <= 31 || char.charCodeAt(0) === 127)) ||
+      new Set(tags.map(labelKey)).size !== tags.length) {
+    throw new ResearchReadError(409, "Research clip metadata cannot be safely edited.");
+  }
+  return { notes, tags: tags as string[] };
+}
 
 export function isResearchId(value: string): boolean {
   return UUID.test(value);
@@ -279,6 +303,7 @@ export function createResearchClient(options: {
   const request = options.request ?? fetch;
 
   async function send(path: string, accept: string, update?: LibraryUpdate, timeoutMs = 10_000, signal?: AbortSignal): Promise<Response> {
+    const clipEdit = update && "tags" in update;
     let response: Response;
     try {
       signal?.throwIfAborted();
@@ -300,7 +325,8 @@ export function createResearchClient(options: {
       response = signal ? await abortable(pending, stop) : await pending;
     } catch {
       // Fetch errors may embed the full request URL or headers, including secrets.
-      throw new Error(update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
+      throw new Error(clipEdit ? "Research could not confirm the label edit. Reload the clip to check its current version."
+        : update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
         : "Research is unavailable on this Mac.");
     }
     if (response.status >= 300 && response.status < 400 || response.redirected) {
@@ -315,10 +341,12 @@ export function createResearchClient(options: {
         : "Research project or record was not found.");
     }
     if (update && response.status === 409) {
-      throw new ResearchReadError(409, "Research quote changed before the edit was saved. Reload the quote and retry.");
+      throw new ResearchReadError(409, clipEdit ? "Research clip changed before the label edit was saved." :
+        "Research quote changed before the edit was saved. Reload the quote and retry.");
     }
     if (!response.ok) {
-      throw new Error(update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
+      throw new Error(clipEdit ? "Research could not confirm the label edit. Reload the clip to check its current version."
+        : update ? "Research could not confirm the quote edit. Reload the quote to check its current version."
         : "Research could not complete this read-only request.");
     }
     return response;
@@ -866,6 +894,51 @@ export function createResearchClient(options: {
         throw new Error("Research returned a different clip identity.");
       }
       return clip;
+    },
+
+    /** A narrow edit under this client's credential; never retry a lost PATCH. */
+    async setClipLabel(projectId: string, clipId: string, expectedVersion: number,
+      action: ResearchLabelAction, label: string, beforeWrite?: () => Promise<void>): Promise<ResearchLabelReceipt> {
+      if (!UUID.test(projectId) || !UUID.test(clipId) || !Number.isSafeInteger(expectedVersion) ||
+          expectedVersion < 1 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
+          (action !== "add" && action !== "remove") || !validResearchLabel(label)) {
+        throw new ResearchReadError(400, "Invalid Research label edit.");
+      }
+      const path = `/api/projects/${projectId}/clips/${clipId}`;
+      const read = (value: unknown) => {
+        const candidate = validatedCandidate(value);
+        if (candidate.projectId.toLowerCase() !== projectId.toLowerCase() ||
+            candidate.id.toLowerCase() !== clipId.toLowerCase()) {
+          throw new ResearchReadError(409, "Research returned a different clip identity.");
+        }
+        return candidate;
+      };
+      const current = read(await get(path));
+      if (current.version !== expectedVersion) throw new ResearchReadError(409, "Research clip changed.");
+      const { notes, tags } = canonicalClipMetadata(current);
+      const normalized = labelKey(label);
+      const prior = tags.find(tag => labelKey(tag) === normalized);
+      if (action === "add" ? prior !== undefined || tags.length === 50 : prior !== label) {
+        throw new ResearchReadError(409, "Research label changed or limit reached.");
+      }
+      const retained = tags.filter(tag => labelKey(tag) !== normalized);
+      const desired = action === "add" ? [...tags, label] : retained;
+      const confirm = (saved: ResearchLoggedCandidateInputV2) => {
+        const metadata = canonicalClipMetadata(saved);
+        const added = metadata.tags.find(tag => labelKey(tag) === normalized);
+        if (saved.version !== expectedVersion + 1 || metadata.notes !== notes ||
+            metadata.tags.length !== desired.length ||
+            retained.some(tag => !metadata.tags.includes(tag)) ||
+            (action === "add" ? added === undefined || !validResearchLabel(added) : added !== undefined)) {
+          throw new ResearchReadError(409, "Research could not confirm the exact label edit.");
+        }
+        return { version: saved.version, label: action === "add" ? added! : label };
+      };
+      await beforeWrite?.();
+      const receipt = confirm(read(await requestJson(path, { expectedVersion, notes, tags: desired })));
+      const checked = confirm(read(await get(path)));
+      if (checked.label !== receipt.label) throw new ResearchReadError(409, "Research label changed.");
+      return checked;
     },
 
     async audioSelection(projectId: string, itemId: string, expectedVersion?: number,
