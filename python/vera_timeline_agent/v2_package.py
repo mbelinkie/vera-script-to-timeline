@@ -1305,7 +1305,7 @@ def _validate_manifest_semantics(
                 "sourceAudioTrackIds", []
             ):
                 raise _error(
-                    "music A5 must be distinct from narration and source audio"
+                    "Sound tracks must be distinct from narration and source audio"
                 )
             if event_track.get("index") != sound_lanes[event_id]:
                 raise _error(

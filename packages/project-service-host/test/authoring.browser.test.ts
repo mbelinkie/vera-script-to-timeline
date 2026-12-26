@@ -697,6 +697,18 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve(musicFixture.wav);
         },
         audioSelections: (projectId, offset) => {
+          const fixture = musicFixture;
+          if (fixture && projectId === fixture.selection.researchProjectId) {
+            if (offset === 0) return Promise.resolve({ audio: [], nextOffset: 1 });
+            const { researchProjectId, sourceId, itemVersion, startMs, endMs } = fixture.selection;
+            const audio: ResearchAudioChoice[] = [
+              { status: "candidate", selection: { ...fixture.selection, role: "music" } },
+              { status: "relink_required", selection: { researchProjectId, sourceId, itemVersion, startMs, endMs,
+                itemId: researchId(711091), title: "File preview" } },
+              ...audioFixtures,
+            ];
+            return Promise.resolve({ audio, nextOffset: null });
+          }
           if (!audioEnabled || projectId !== loggedClip.projectId) return Promise.resolve({ audio: [], nextOffset: null });
           audioOffsets.push(offset);
           return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } :
@@ -718,16 +730,24 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve(structuredClone(choice));
         },
         audioPreparationSelection: (projectId, itemId, expectedVersion) => {
+          const fixture = musicFixture;
+          if (fixture && projectId === fixture.selection.researchProjectId && itemId === fixture.selection.itemId) {
+            if (fixture.stale || expectedVersion !== fixture.selection.itemVersion) {
+              return Promise.reject(new ResearchReadError(409, "The saved audio selection changed."));
+            }
+            return Promise.resolve({ role: "music" as const, mimeType: "audio/wav", selection: structuredClone(fixture.selection) });
+          }
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
             selection.itemId === itemId && selection.itemVersion === expectedVersion);
-          if (audioStale || !choice || !audioPlacementWav ||
+          const wav = audioPlacementWav ?? fixture?.wav;
+          if (audioStale || !choice || !wav ||
               !["candidate", "unassigned"].includes(choice.status)) {
             return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
           }
           const { researchProjectId, sourceId, itemVersion, title, startMs, endMs, role } = choice.selection;
           return Promise.resolve({ role, mimeType: "audio/wav", selection: {
             researchProjectId, sourceId, itemId, itemVersion, title, startMs, endMs, sourceVersion: 2,
-            playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex"),
+            playbackHash: "sha256:" + createHash("sha256").update(wav).digest("hex"),
           } });
         },
         matchedCutTranscript: (pin, clock) => Promise.resolve(matchingResearchCutTranscript(transcriptWorkspace, pin, clock)),
@@ -4827,6 +4847,8 @@ describe("browser authoring over the local project service", () => {
         const prior = await read();
         const stale = await open("Unsorted audio");
         await stale.waitFor();
+        expect(await page.locator("#footage-panel").textContent()).toContain("Place on current spoken words.");
+        expect(await page.locator("#footage-panel").textContent()).not.toContain("Choose a role");
         audioStale = true;
         // The stale request must reach the host and be refused there; a Place
         // that exits before enqueueing cannot satisfy this.
@@ -10487,9 +10509,22 @@ describe("browser authoring over the local project service", () => {
         const { dialog } = await open(visualOnly.id);
         musicFixture.stale = true;
         await dialog.getByRole("button", { name: /Harbor score/u }).click();
-        await expect.poll(() => page.locator("body").textContent()).toContain("The saved Music selection changed");
+        await expect.poll(() => page.locator("body").textContent()).toContain("The saved audio selection changed");
         expect(await read()).toEqual(final);
         expect(puts).toBe(12);
+        musicFixture.stale = false;
+        for (const [title, gainDb] of [["Unsorted audio", -12], ["Quiet harbor", -18]] as const) {
+          const head = await read();
+          const picker = (await open(visualOnly.id)).dialog;
+          expect(await picker.textContent()).toContain("Choose saved audio.");
+          await picker.getByRole("button", { name: new RegExp(title, "u") }).click();
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 1);
+          expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
+            startRowId: visualOnly.id, endRowId: visualOnly.id, settings: { gainDb },
+            source: { researchSelection: { title } },
+          });
+        }
+        expect((await read()).document.rowAudioSpans).toHaveLength(3);
       } finally {
         musicFixture = undefined;
         researchMedia = undefined;

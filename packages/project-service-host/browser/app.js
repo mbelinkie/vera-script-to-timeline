@@ -1208,8 +1208,8 @@ function renderEditor() {
   rowsCleanup = mountRowsEditor(root, model, {
     createBlankRow: createBlankNarrationRow,
     allowMusic: !sortingTrial,
-    musicProjects: () => researchCatalogGet(),
-    musicChoices: researchMusicCatalogGet,
+    audioProjects: () => researchCatalogGet(),
+    audioChoices: researchAudioGet,
     musicSettings: async (basis, cueId) => {
       if (!await waitForDocumentSave() || scriptDocument !== basis) throw new Error("The script changed. Select the music cue again.");
       const result = await applyBrowserCommand(basis, { kind: "get_music_cue_settings", cueId, expectedRevision: basis.rowEditRevision ?? 0 });
@@ -1893,17 +1893,6 @@ export async function researchCatalogGet(researchProjectId, clipId) {
   const catalog = await response.json();
   if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload the footage list.");
   return catalog;
-}
-
-async function researchMusicCatalogGet(researchProjectId, offset = 0) {
-  const timelineId = activeProjectId;
-  if (!uuid.test(timelineId ?? "") || !uuid.test(researchProjectId ?? "") ||
-      !Number.isSafeInteger(offset) || offset < 0) throw new Error("Choose a current Research project.");
-  const response = await researchStillRequest(
-    `/authoring/research/${timelineId}/projects/${researchProjectId}/music?offset=${offset}`);
-  const choices = await response.json();
-  if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload Music choices.");
-  return choices;
 }
 
 /** The browser sees only quotes exposed by the current authorized Research project. */

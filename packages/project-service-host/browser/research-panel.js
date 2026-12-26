@@ -932,7 +932,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
       audioExcerpt.textContent = current.speechExcerpt ?? "";
       audioAction.textContent = current.status === "relink_required" ? "Relink the original in Research before use."
         : current.status === "unavailable" ? "This selection cannot currently be used."
-        : current.status === "unassigned" ? "Choose a role for this use only." : "Place on current spoken words.";
+        : "Place on current spoken words.";
       if (insertKeptAudio && ["candidate", "unassigned"].includes(current.status)) {
         const action = make(doc, "button", "footage-item__preview", "Place audio");
         action.type = "button";

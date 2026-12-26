@@ -528,7 +528,7 @@ function openMusicPicker(state, rowId) {
   const choices = doc.createElement("div");
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
-  status.textContent = "Loading Research Music…";
+  status.textContent = "Loading Research audio…";
   const projectSelect = doc.createElement("select");
   projectSelect.setAttribute("aria-label", "Research project");
   projectSelect.hidden = true;
@@ -542,22 +542,23 @@ function openMusicPicker(state, rowId) {
   const load = async (projectId) => {
     const generation = ++loadGeneration;
     choices.replaceChildren();
-    status.textContent = "Loading Research Music…";
+    status.textContent = "Loading Research audio…";
     try {
       let offset = 0;
       do {
-        const result = await state.musicChoices(projectId, offset);
+        const result = await state.audioChoices(projectId, offset);
         if (!current() || generation !== loadGeneration) return;
-        for (const entry of result.music) {
+        for (const entry of result.audio) {
           const selection = entry.selection;
           const item = doc.createElement("div");
           const caption = `${selection.title} · ${selection.startMs / 1000}–${selection.endMs / 1000} s`;
-          if (entry.status === "candidate") {
+          if (entry.status === "candidate" || entry.status === "unassigned") {
             const choose = button(doc, "", caption);
             choose.addEventListener("click", async () => {
               if (!current() || state.busy) return;
+              const { researchProjectId, itemId, itemVersion, sourceVersion } = selection;
               const intent = { kind: "create_row_audio_span", cueId: randomId(state),
-                rowId, expectedRowVersion: row.version, selection };
+                rowId, expectedRowVersion: row.version, selection: { researchProjectId, itemId, itemVersion, sourceVersion } };
               closePicker();
               await emit(state, intent, "Add audio bed");
               focusRowMenu(state.root, rowId);
@@ -570,11 +571,11 @@ function openMusicPicker(state, rowId) {
         }
         offset = result.nextOffset;
       } while (offset !== null);
-      status.textContent = choices.childElementCount ? "Choose an existing Music selection." : "No Music sources in this Research project.";
+      status.textContent = choices.childElementCount ? "Choose saved audio." : "No saved audio in this Research project.";
     } catch {
       if (!current() || generation !== loadGeneration) return;
       choices.replaceChildren();
-      status.textContent = "Music sources are unavailable in this project editor.";
+      status.textContent = "Research audio is unavailable in this project editor.";
     }
   };
   projectSelect.addEventListener("change", () => void load(projectSelect.value));
@@ -591,7 +592,7 @@ function openMusicPicker(state, rowId) {
   cancel.focus();
   void (async () => {
     try {
-      const result = await state.musicProjects();
+      const result = await state.audioProjects();
       if (!current()) return;
       for (const project of result.projects) {
         const option = doc.createElement("option");
@@ -601,9 +602,9 @@ function openMusicPicker(state, rowId) {
       }
       projectSelect.hidden = !result.projects.length;
       if (result.projects.length) await load(projectSelect.value);
-      else status.textContent = "Music sources are unavailable in this project editor.";
+      else status.textContent = "Research audio is unavailable in this project editor.";
     } catch {
-      if (current()) status.textContent = "Music sources are unavailable in this project editor.";
+      if (current()) status.textContent = "Research audio is unavailable in this project editor.";
     }
   })();
 }
@@ -1164,8 +1165,8 @@ export function mountRowsEditor(root, scriptDocument, options = {}) {
       command: options.command,
       stashRow: options.stashRow,
       allowMusic: options.allowMusic,
-      musicProjects: options.musicProjects,
-      musicChoices: options.musicChoices,
+      audioProjects: options.audioProjects,
+      audioChoices: options.audioChoices,
       musicSettings: options.musicSettings,
       stashGroup: options.stashGroup,
       onRowDrag: options.onRowDrag,

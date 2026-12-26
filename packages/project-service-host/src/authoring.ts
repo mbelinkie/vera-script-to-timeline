@@ -2422,13 +2422,14 @@ export function createAuthoringHandler(
         }
         if (record(command) && command.kind === "create_row_audio_span") {
           const selector: Record<string, unknown> = command;
-          // The browser sends the candidate DTO, never a prepared pin.
+          const { selection } = selector;
+          // The browser identifies the catalog item and version. The host prepares the pin.
           if (!record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
               !exact(selector, ["kind", "cueId", "rowId", "expectedRowVersion", "selection"]) ||
               !uuid(command.cueId) || !uuid(command.rowId) ||
               !Number.isSafeInteger(command.expectedRowVersion) || command.expectedRowVersion <= 0 ||
               !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0 ||
-              !record(selector.selection) || !uuid(selector.selection.researchProjectId) ||
+              !record(selection) || !uuid(selection.researchProjectId) ||
               !validateScriptDocumentV2(document).valid) {
             return researchResponse(400, { error: "invalid_command" });
           }
@@ -2436,16 +2437,32 @@ export function createAuthoringHandler(
           if (body.expectedRowEditRevision !== (document.rowEditRevision ?? 0) ||
               row?.version !== command.expectedRowVersion) {
             return researchResponse(409, { ok: false, diagnostics: [{
-              message: "The script row changed. Reopen the saved script and choose Music again.",
+              message: "The script row changed. Reopen the saved script and choose audio again.",
             }] });
           }
-          if (!research) return researchResponse(503, { ok: false, diagnostics: [{ message: "Research Music is unavailable." }] });
+          const unavailable = () => researchResponse(503, { ok: false, diagnostics: [{ message: "Research audio is unavailable." }] });
+          if (!research) return unavailable();
           try {
-            const { source } = await resolveResearchMusicSource(research, researchMedia, document.projectId,
-              selector.selection.researchProjectId, selector.selection);
+            const { researchProjectId } = selection;
+            let prepared: PreparedResearchMusic & { startingLevelRole?: ResearchAudioRole };
+            if (exact(selection, ["researchProjectId", "itemId", "itemVersion", "sourceVersion"])) {
+              if (!uuid(selection.itemId) || !revision(selection.itemVersion) || selection.itemVersion === 0 ||
+                  !revision(selection.sourceVersion) || selection.sourceVersion === 0) {
+                return researchResponse(400, { error: "invalid_command" });
+              }
+              if (!researchMedia) return unavailable();
+              prepared = await resolveResearchAudioSource(research, researchMedia, document.projectId,
+                researchProjectId.toLowerCase(), selection.itemId.toLowerCase(),
+                selection.itemVersion, undefined, selection.sourceVersion);
+            } else {
+              prepared = await resolveResearchMusicSource(research, researchMedia, document.projectId,
+                researchProjectId, selection);
+            }
+            const { source, startingLevelRole } = prepared;
             const result = applyRowEditV2(document, body.expectedRowEditRevision, {
               kind: "create_row_audio_span", cueId: command.cueId, rowId: command.rowId,
               expectedRowVersion: command.expectedRowVersion, source,
+              ...(startingLevelRole === undefined ? {} : { startingLevelRole }),
             }, undefined, undefined, [source]);
             if (result.ok) lastSplit = null;
             return researchResponse(200, result);
@@ -2453,7 +2470,7 @@ export function createAuthoringHandler(
             if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
             if (error instanceof ResearchReadError) return researchResponse(error.status, { ok: false,
               diagnostics: [{ message: error.message }] });
-            return researchResponse(503, { ok: false, diagnostics: [{ message: "Research Music is unavailable." }] });
+            return unavailable();
           }
         }
         if (record(command) && VISUAL_KINDS.has(String(command.kind))) {
