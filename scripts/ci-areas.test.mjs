@@ -217,6 +217,7 @@ const DRAWN = [
   "design/fidelity/regions.json", "scripts/df-lift/measure-seed.mjs", "scripts/visual-fidelity-capture.mjs", "scripts/seed-design-script.mjs",
   "packages/project-service-host/test/fidelity-app-host.ts", "packages/contracts/test/issue-367-fixture.ts",
   "packages/project-service-host/test/page-capture-worker-fixture.ts", "packages/project-service-host/test/page-capture-seed-fixture.ts",
+  "tests/data/issue_39_public_page_capture/provenance-revision-observation.json",
   "packages/project-service-host/src/serve.ts", "packages/project-documents/src/service.ts", "packages/contracts/src/authoring-v2.ts",
   "packages/project-documents/migrations/001_stt_projects_documents.sql", "contracts/script-document-v2.schema.json",
   "python/vera_timeline_agent/research_authoring_media.py", "python/vera_timeline_agent/prep_media_research.py",
