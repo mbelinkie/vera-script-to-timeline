@@ -20,7 +20,8 @@ type Transfer = { targetUserId: string; expectedOwnerVersion: number; expectedTa
 const memberRoles = ["editor", "researcher", "viewer"] as const;
 const isProducer = (who: CatalogPerson) => who === "owner" || who === "administrator";
 
-function catalog(kind: Project["kind"] = "shared") {
+function catalog(kind: Project["kind"] = "shared",
+  settingsRoutes?: (page: Page, root: string, role: CatalogPerson) => Promise<void>) {
   const project: Project = { id: randomUUID(), name: "Synthetic", description: "Original description", version: 1,
     kind, visibility: kind === "shared" ? "invitation_only" : "private" };
   const writes: unknown[] = [];
@@ -101,6 +102,7 @@ function catalog(kind: Project["kind"] = "shared") {
           row === target ? { ...row, role: "owner", version: row.version + 1 } : row);
         await route.fulfill({ status: 204 });
       });
+      await settingsRoutes?.(page, "/api/projects/" + project.id, who);
       await page.goto(origin);
       return page;
     } catch (error) { await page.context().close(); throw error; }
@@ -354,3 +356,105 @@ it("offers no transfer to anyone except the owner and refuses requests from all 
   }
   expect(fake.owners().map(person => person.userId)).toEqual([ids.owner]);
 }, 30_000);
+
+function projectSettingFake<T extends { version: number }>(initial: T) {
+  let saved = initial;
+  const writes: unknown[] = [];
+  return {
+    writes,
+    current: () => saved,
+    compete: (value: T) => { saved = value; },
+    async write(route: Route, role: CatalogPerson, method: string, fields: string[],
+      apply: (saved: T, body: Record<string, unknown>) => T, extra = {}) {
+      const request = route.request();
+      const body = request.postDataJSON() as Record<string, unknown>;
+      writes.push(body);
+      expect(request.method()).toBe(method);
+      expect(request.headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      expect(Object.keys(body).sort()).toEqual(["expectedVersion", ...fields].sort());
+      if (!isProducer(role)) return reject(route, 403);
+      if (body.expectedVersion !== saved.version) return reject(route, 409);
+      saved = { ...apply(saved, body), version: saved.version + 1 };
+      await route.fulfill({ json: { ...saved, ...extra } });
+    },
+  };
+}
+
+async function checkPaidReadOnly(fake: ReturnType<typeof catalog>, assertControls: (page: Page) => Promise<void>,
+  suffix: string, method: string, body: object) {
+  for (const role of memberRoles) {
+    const page = await fake.open(role);
+    try {
+      await section(page, "paid");
+      await assertControls(page);
+      const status = await page.evaluate(async ({ path, method, body }) => (await fetch(path, {
+        method, headers: { "X-VERA-CSRF": "synthetic-catalog-csrf", "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      })).status, { path: "/api/projects/" + fake.project.id + suffix, method, body });
+      expect(status).toBe(403);
+    } finally { await page.context().close(); }
+  }
+}
+
+it("#2259 saves and reloads capped and uncapped limits, validates dollars and refuses stale or non-Producer writes", async () => {
+  const limit = projectSettingFake({ limitMicros: null as number | null, version: 0 });
+  const fake = catalog("shared", async (page, root, role) => {
+    await page.route(origin + root + "/paid-services", route => route.fulfill({ json: {
+      canEdit: isProducer(role), monthlyLimit: { ...limit.current(), currency: "USD", canEdit: isProducer(role) },
+    } }));
+    await page.route(origin + root + "/paid-service-limit", route =>
+      limit.write(route, role, "PUT", ["limitMicros"],
+        (_, body) => ({ ...limit.current(), limitMicros: body.limitMicros as number | null }), { currency: "USD", canEdit: true }));
+  });
+  const capped = (page: Page) => page.getByRole("radio", { name: "Limit to", exact: true });
+  const uncapped = (page: Page) => page.getByRole("radio", { name: "No limit", exact: true });
+  const amount = (page: Page) => page.getByRole("textbox", { name: "Monthly limit in dollars" });
+  const status = (page: Page) => page.locator('[data-sub="limit"] [role="status"]');
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "paid");
+    expect(await capped(page).getAttribute("data-ps-na")).toBeNull();
+    await expect.poll(() => uncapped(page).isEnabled()).toBe(true);
+    expect(await uncapped(page).isChecked()).toBe(true);
+    await capped(page).check();
+    for (const invalid of ["", "-1", "1e3", "1.0123456", "9007199254.740992"]) {
+      await amount(page).fill(invalid);
+      await amount(page).press("Enter");
+      await expect.poll(() => status(page).textContent()).toContain("Enter");
+    }
+    expect(limit.writes).toEqual([]);
+    await amount(page).fill("12.34");
+    await page.getByRole("button", { name: "Save limit" }).click();
+    await expect.poll(limit.current).toEqual({ limitMicros: 12_340_000, version: 1 });
+    expect(limit.writes).toEqual([{ limitMicros: 12_340_000, expectedVersion: 0 }]);
+    await page.reload();
+    await section(page, "paid");
+    await expect.poll(() => amount(page).inputValue()).toBe("12.34");
+    expect(await capped(page).isChecked()).toBe(true);
+
+    limit.compete({ limitMicros: 0, version: 2 });
+    await uncapped(page).click();
+    await expect.poll(() => status(page).textContent()).toContain("changed");
+    expect(await amount(page).inputValue()).toBe("0.00");
+    expect(await capped(page).isChecked()).toBe(true);
+    expect(limit.current()).toEqual({ limitMicros: 0, version: 2 });
+    await uncapped(page).click();
+    await expect.poll(limit.current).toEqual({ limitMicros: null, version: 3 });
+    await page.reload();
+    await section(page, "paid");
+    await expect.poll(() => uncapped(page).isEnabled()).toBe(true);
+    expect(await uncapped(page).isChecked()).toBe(true);
+    expect(await amount(page).isDisabled()).toBe(true);
+  } finally { await page.context().close(); }
+
+  limit.compete({ limitMicros: 12_345_678, version: 4 });
+  await checkPaidReadOnly(fake, async page => {
+    await expect.poll(() => amount(page).inputValue()).toBe("12.345678");
+    expect(await capped(page).isChecked()).toBe(true);
+    expect(await capped(page).isDisabled()).toBe(true);
+    expect(await uncapped(page).isDisabled()).toBe(true);
+    expect(await amount(page).isDisabled()).toBe(true);
+    expect(await page.getByRole("button", { name: "Save limit" }).count()).toBe(0);
+  }, "/paid-service-limit", "PUT", { limitMicros: null, expectedVersion: 4 });
+  expect(limit.current()).toEqual({ limitMicros: 12_345_678, version: 4 });
+});

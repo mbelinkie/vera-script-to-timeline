@@ -1,0 +1,139 @@
+import { keepFocus, show, button } from "./settings-dom.js";
+
+const paidServicesPath = "/paid-services";
+const paidVersion = value => Number.isInteger(value) && value >= 0 && value <= 2147483647;
+const validMicros = value => value === null || Number.isSafeInteger(value) && value >= 0;
+
+function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valueKey, draw }) {
+  const client = settings.catalogSettings;
+  const lifetime = new AbortController(), { signal } = lifetime;
+  const request = (path, method, body) => client.settings(path, signal, method, body);
+  const status = h("span", "ps-note", { role: "status" });
+  row.append(status);
+  const focus = keepFocus(row);
+  let current, busy = true, refused = false;
+  const editable = () => !signal.aborted && !busy && !refused && !readOnly &&
+    settings.writable && !settings.archived && current?.canEdit === true;
+
+  function render() {
+    if (signal.aborted) return;
+    focus.before();
+    draw(current, editable());
+    focus.after(busy);
+  }
+  async function load(message) {
+    try {
+      current = await read(request);
+      status.textContent = message;
+    } catch {
+      current = undefined;
+      status.textContent = "Could not read the shared setting. Reopen Project settings to retry.";
+    }
+  }
+  async function save(value) {
+    if (!editable()) return;
+    if (current[valueKey] === value) { render(); return; }
+    busy = true;
+    status.textContent = "Saving…";
+    render();
+    try {
+      const saved = await write(request, current.version, value);
+      if (saved.version !== current.version + 1 || saved[valueKey] !== value) throw new Error("Unconfirmed setting");
+      current = saved;
+      status.textContent = "Saved";
+    } catch (error) {
+      if (signal.aborted) return;
+      refused = error.status === 403;
+      await load(refused ? "The catalog refused the change." : error.status === 409 ?
+        "This setting changed. Check the current value and choose again." :
+        "Could not confirm the change. Check the current value before trying again.");
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+  status.textContent = "Reading shared setting…";
+  render();
+  void load("").finally(() => { busy = false; render(); });
+  return { save, editable, render, invalid(message) { status.textContent = message; }, release: () => lifetime.abort() };
+}
+
+function monthlyLimit(value) {
+  if (value?.currency !== "USD" || !paidVersion(value.version) || !validMicros(value.limitMicros) ||
+      typeof value.canEdit !== "boolean") throw new Error("Invalid monthly limit");
+  return value;
+}
+
+function dollars(micros) {
+  const digits = String(micros).padStart(7, "0");
+  return digits.slice(0, -6) + "." + digits.slice(-6).replace(/0{1,4}$/u, "");
+}
+
+function parseDollars(text) {
+  const match = /^(\d+)(?:\.(\d{1,6}))?$/u.exec(text.trim());
+  if (!match) return undefined;
+  // Join the whole and fractional digits before conversion to keep exact USD micros.
+  const micros = Number(match[1] + (match[2] ?? "").padEnd(6, "0"));
+  return validMicros(micros) ? micros : undefined;
+}
+
+export function mountCatalogMonthlyLimit(context, row, { capped, uncapped, amount, summary }) {
+  const save = button(context.h, "Save limit", " ps-btn-small");
+  let draft;
+  const control = mountCatalogControl(context, row, {
+    valueKey: "limitMicros",
+    async read(request) {
+      const settings = await request(paidServicesPath);
+      return monthlyLimit(settings?.monthlyLimit);
+    },
+    async write(request, expectedVersion, limitMicros) {
+      return monthlyLimit(await request("/paid-service-limit", "PUT", { limitMicros, expectedVersion }));
+    },
+    draw(current, editable) {
+      const savedCap = current?.limitMicros != null;
+      const editingCap = draft !== undefined;
+      capped.checked = savedCap || editingCap;
+      uncapped.checked = !!current && !capped.checked;
+      capped.disabled = uncapped.disabled = !editable;
+      amount.disabled = !editable || !capped.checked;
+      amount.value = draft ?? (savedCap ? dollars(current.limitMicros) : "");
+      summary.textContent = !current ? "" : savedCap ?
+        "The monthly limit is $" + dollars(current.limitMicros) + "." : "No monthly limit is set.";
+      show(save, editable && editingCap, row);
+    },
+  });
+  capped.addEventListener("change", () => {
+    if (!control.editable()) return;
+    draft = amount.value;
+    control.invalid("");
+    control.render();
+    amount.focus();
+  });
+  uncapped.addEventListener("change", () => {
+    if (!control.editable()) return;
+    draft = undefined;
+    control.invalid("");
+    void control.save(null);
+  });
+  amount.addEventListener("input", () => {
+    if (!control.editable()) return;
+    draft = amount.value;
+    control.invalid("");
+    show(save, true, row);
+  });
+  function commit() {
+    if (!control.editable() || draft === undefined) return;
+    const micros = parseDollars(draft);
+    if (micros === undefined) {
+      control.invalid("Enter a non-negative dollar amount with up to six decimal places.");
+      return;
+    }
+    draft = undefined;
+    void control.save(micros);
+  }
+  save.addEventListener("click", commit);
+  amount.addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); commit(); }
+  });
+  return control.release;
+}

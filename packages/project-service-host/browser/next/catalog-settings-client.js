@@ -30,6 +30,9 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
     return project;
   }
   return {
+    settings(suffix, signal, method, body) {
+      return ask(path + suffix, signal, method, body);
+    },
     async project(signal, archived) {
       const projects = await ask("/api/projects" + (archived ? "?state=archived" : ""), signal);
       return checkProject(projects.find(project => project?.id === projectId));
