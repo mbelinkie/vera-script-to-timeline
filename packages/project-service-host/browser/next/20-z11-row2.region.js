@@ -3,7 +3,7 @@ import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { recordingRead } from "./recording-read.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
-import { openAddress, pressedWithoutPointer, rememberArrival, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
+import { openAddress, prompterAddress, pressedWithoutPointer, rememberArrival, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
@@ -96,7 +96,7 @@ export default {
         }
         restoreMarker = undefined;
         first = false;
-      });
+      }, () => { if (!ctx.edits?.state()?.restoreLocked) openAddress(saved, view, prompterAddress(view.location.href)); });
     const controller = new AbortController();
     const redrawn = !!ctx.scriptRemountToken;
     ctx.defer(() => { controller.abort(); menu?.stop(); row.stop(); });

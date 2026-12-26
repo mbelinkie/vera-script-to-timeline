@@ -22,9 +22,15 @@
 }
 /* History and Build have no style-focus: r36's page-wide :focus-visible applies. */
 #next-z11-row2 [data-r32hist-btn]:focus-visible,
+#next-z11-row2 [data-prompter-btn]:focus-visible,
 #next-z11-row2 [data-r32build-btn]:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 2px;
+}
+/* r3 picture 1 draws the pointer's outline over the button's own edge. */
+#next-z11-row2 [data-prompter-btn]:hover:not(:focus-visible) {
+  outline: 2px solid #c49b50;
+  outline-offset: -1px;
 }
 #next-z11-row2 [data-r33side] > button:focus-visible {
   outline: 2px solid #f4e1b9;

@@ -13,7 +13,7 @@ export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
-const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback]";
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
