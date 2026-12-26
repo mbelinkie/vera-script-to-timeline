@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
-import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { CompilerDependenciesV2, ScriptDocumentV2, StandaloneVisualPayloadV2 } from "@vera/contracts/v2";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PNG } from "pngjs";
@@ -336,6 +336,35 @@ it("keeps same-byte Research observations in separate verified cache paths and r
   await writeFile(first.path, Buffer.alloc(raster.length));
   await expect(publishPinnedPageStill(projectRoot, PROJECT, one, raster)).rejects.toThrow("immutable byte verification");
   expect(await readFile(second.path)).toEqual(raster);
+});
+
+it("hands Prep Media the verified page version and highlight look behind saved word cues (#169)", async () => {
+  const { applyPageEdit, createPage, pageHead, pinNewPlacement } = await import("@vera/contracts/page-revision");
+  const { pageSource } = await import("@vera/contracts/research-clip-client");
+  const document = await authored();
+  const payload = (document.activeDraft.blocks[0] as { payload: StandaloneVisualPayloadV2 }).payload;
+  const group = ACTOR.principalId;
+  const edited = applyPageEdit(...(() => { const base = createPage({ pageId: ARTIFACT, sourceId: REVISION, capture: {
+    captureId: CAPTURE, rasterDigest: hash(raster), width: 2, height: 2 }, savedAt: "2026-12-01T00:00:00.000Z" });
+    return [base, pageHead(base)] as const; })(), { kind: "add_group", groupId: group, name: "Sales",
+    region: { id: PROJECT, kind: "box", shape: "box", box: { x: 0, y: 0, width: 1, height: 1 } } }, "2026-12-01T00:01:00.000Z");
+  if (!edited.ok) throw new Error("fixture");
+  const { history, revision } = edited;
+  payload.source = pageSource(PROJECT, revision);
+  payload.pageFraming = { startPercent: 0, endPercent: 100, target: { kind: "auto" } };
+  payload.pagePin = pinNewPlacement(history, { placementId: payload.payloadId, cuedGroupIds: [group] });
+  payload.pageCues = [{ id: CAPTURE, anchor: { blockId: PROJECT, tokenId: REVISION, affinity: "before", quotedWord: "sales",
+    anchorVersion: 1 }, changes: [{ groupId: group, direction: "on" }] }];
+  const directory = await root();
+  const opts = { ...options(directory, new FakeCaptureService(), document),
+    researchPages: { exactPageRaster: async () => ({ revision, bytes: raster }) } };
+  // The project's look is never guessed, and a refusal leaves no handoff behind.
+  await expect(writePageCaptureHandoff(document, opts, directory)).rejects.toThrow("highlight settings");
+  await expect(readFile(join(directory, "page-captures.json"))).rejects.toThrow();
+  const highlightAppearance = { dimPercent: 40, featherPageUnits: 3 };
+  await writePageCaptureHandoff(document, { ...opts, highlightAppearance }, directory);
+  const { captures } = JSON.parse(await readFile(join(directory, "page-captures.json"), "utf8")) as { captures: { spotlight?: unknown }[] };
+  expect(captures[0]!.spotlight).toEqual({ revision, appearance: highlightAppearance });
 });
 
 it("prepares a saved Research Page through the actual occurrence path without acquisition or latest fallback", async () => {

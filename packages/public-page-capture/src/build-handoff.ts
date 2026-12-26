@@ -40,6 +40,7 @@ export async function writePageCaptureHandoff(
       payloadId: capture.payloadId, label: capture.label, status: capture.status, reason: capture.reason,
       captureId: capture.captureId, revisionId: capture.revisionId, rasterPath: capture.rasterPath,
       rasterDigest: capture.artifactDigest, authoredSourceDigest: capture.authoredSourceDigest,
+      ...(capture.spotlight && { spotlight: capture.spotlight }),
     })),
   };
   const staging = join(inputDirectory, `.${PAGE_CAPTURE_HANDOFF_FILE}.${randomUUID()}`);

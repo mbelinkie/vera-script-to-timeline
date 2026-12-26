@@ -21,6 +21,7 @@ from .build_jobs import NeedsAction, publish_immutable_output
 from .media_preparation import MediaTools
 from .narration.models import identity_hash
 from .native_image_motion import DEFAULT_IMAGE_MOTION, MAX_STILL_PNG_BYTES
+from .page_spotlight_package import SpotlightPackageError, checked_revision
 from .prep_media_inputs import read_json_object
 from .prep_media_research_still import (
     MaterializedResearchStill,
@@ -116,11 +117,6 @@ def resolve_page_motion(
     Resolve. Every other saved choice stops here instead of being dropped.
     """
     where = f"Webpage visual {payload['payloadId']}"
-    if payload.get("pageCues"):
-        raise NeedsAction(
-            f"{where}: Spotlight cues can't be delivered to Resolve yet (#169). "
-            "Remove its cues to build it"
-        )
     override = payload.get("imageMotion")
     saved = payload.get("pageFraming")
     standard = project_default or DEFAULT_IMAGE_MOTION
@@ -214,7 +210,7 @@ def _entries(handoff: Json, document: Json) -> dict[str, Json]:
     for entry in handoff["captures"]:
         if (
             not isinstance(entry, dict)
-            or set(entry) != _ENTRY_KEYS
+            or set(entry) - {"spotlight"} != _ENTRY_KEYS
             or entry["payloadId"] in entries
         ):
             raise ValueError(f"{HANDOFF_FILE} has an invalid capture entry")
@@ -289,6 +285,26 @@ def _bind(
     rows.append(descriptor)
     media_paths[f"source:{reference_id}"] = str(path)
     return size
+
+
+def _bind_spotlight(payload: Json, spotlight: Any, dependencies: Json) -> None:
+    """Freeze the exact page version and look behind this page's saved word cues."""
+    where = f"Webpage visual {payload['payloadId']}"
+    if not payload.get("pageCues"):
+        if spotlight is not None:
+            raise ValueError(f"{where} was prepared with highlights it does not have")
+        return
+    if not isinstance(spotlight, dict) or set(spotlight) != {"revision", "appearance"}:
+        raise NeedsAction(
+            f"{where}: its highlights aren't prepared; prepare the page captures again"
+        )
+    try:
+        checked_revision(spotlight["revision"], payload["source"])
+    except (SpotlightPackageError, KeyError, TypeError) as error:
+        raise ValueError(f"{where}: {error}") from error
+    dependencies.setdefault("pageSpotlights", []).append(
+        {"payloadId": payload["payloadId"], **spotlight}
+    )
 
 
 def prepare_page_captures(
@@ -366,6 +382,7 @@ def prepare_page_captures(
                     "captureId": entry["captureId"],
                     "revisionId": entry["revisionId"],
                 }
+        _bind_spotlight(payload, (entry or {}).get("spotlight"), dependencies)
         payload["framingPolicy"], payload["imageMotion"] = resolve_page_motion(
             payload, size, (timeline["width"], timeline["height"]), default
         )

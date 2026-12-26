@@ -479,6 +479,7 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     return value, root
 
 
+SPOTLIGHT_REFUSAL = "a page's timed highlights await the #169 check in Resolve"
 PAGE_REFUSAL = "a clip inside its YouTube page awaits the #165 check in Resolve"
 
 
@@ -539,6 +540,8 @@ def load_verified_package_v2(
     # Every reader comes through here, and each would show the clip without its page.
     if any("youtubePageComposite" in event for event in manifest["events"]):
         raise WorkflowV2Error(PAGE_REFUSAL)
+    if any("pageSpotlight" in event for event in manifest["events"]):
+        raise WorkflowV2Error(SPOTLIGHT_REFUSAL)
     bars_enabled = (
         isinstance(dependencies.get("authoringDefaults"), Mapping)
         and dependencies["authoringDefaults"].get("hideEncodedBars") is True

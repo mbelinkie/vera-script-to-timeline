@@ -46,6 +46,7 @@ import type {
   VisualSequenceResolutionV2,
   YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
+import { pageSpotlight } from "./page-spotlight.js";
 import { ordinaryPdfComposite, savedPageEnlargement, savedPageSoftMessage } from "./ordinary-pdf-composite.js";
 import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
@@ -699,6 +700,38 @@ function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: Compil
   if (events.some(({ kind, provenance }) => (kind === "primary_visual" || kind === "overlay_visual") &&
       payloads.get(provenance.payloadId ?? "")?.source.kind === "research_saved_page" && !seen.has(provenance.payloadId ?? "")))
     throw new Error("A saved page needs its prepared pictures before it can be built.");
+}
+
+/** Give a page with saved cues its timed highlights; it never quietly builds without them. */
+function attachPageSpotlights(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, rows: ProgramRow[], events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
+  const refuse = (payloadId: string, message: string) => diagnostics.push(diagnostic("PAGE_SPOTLIGHT_UNAVAILABLE", message, entity("occurrence", payloadId, "pageCues"), undefined, ["prepare_media"]));
+  const inputs = new Map((dependencies.pageSpotlights ?? []).map(input => [input.payloadId, input]));
+  const used = new Set<string>();
+  for (const [payloadId, payload] of authoredVisualPayloads(document)) {
+    if (!payload.pageCues?.length) continue;
+    const matches = events.filter(event => event.provenance.payloadId === payloadId &&
+      (event.kind === "primary_visual" || event.kind === "overlay_visual"));
+    // The PDF route already carries its own drawn masks. A page with no event reports its own problem.
+    if (matches.length === 0 || matches.some(event => event.ordinaryPdfComposite)) continue;
+    used.add(payloadId);
+    const event = matches[0]!;
+    const row = rows.find(candidate => candidate.block.id === event.provenance.blockId);
+    if (matches.length !== 1 || row?.kind !== "narration") {
+      refuse(payloadId, "A page with highlight cues must be one uninterrupted shot over its own narration.");
+      continue;
+    }
+    if (event.pictureTreatment && "background" in event.pictureTreatment) {
+      refuse(payloadId, "Highlights can't be built on a page with a colored background. Use black for this project's images.");
+      continue;
+    }
+    const spotlight = pageSpotlight({ payload, projectId: document.projectId, row: row.block,
+      wordFrames: new Map([...row.tokenFrames].map(([id, frame]) => [id, row.startFrame + frame])),
+      recordRange: event.recordRange, frameRate: dependencies.timeline.frameRate }, inputs.get(payloadId));
+    if (typeof spotlight === "string") refuse(payloadId, spotlight);
+    else event.pageSpotlight = spotlight;
+  }
+  if (inputs.size !== (dependencies.pageSpotlights ?? []).length || [...inputs.keys()].some(id => !used.has(id)))
+    throw new Error("Prepared highlights do not belong to exactly one page with cues.");
 }
 
 /** Generated credit graphics follow the topmost picture, not the underlying held source. */
@@ -3173,6 +3206,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
+    attachPageSpotlights(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();

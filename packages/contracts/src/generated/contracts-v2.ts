@@ -613,6 +613,7 @@ export type TimelineEventV2 = {
           | "unsupported_picture_kind";
       };
   ordinaryPdfComposite?: OrdinaryPdfCompositeV1;
+  pageSpotlight?: PageSpotlightV1;
   youtubePageComposite?: YouTubePageCompositeV1;
   music?: MusicEventV2;
   pictureTreatment?:
@@ -2235,6 +2236,10 @@ export interface CompilerDependenciesV2 {
    * Verified page pictures for enabled YouTube presentations. Absent when none is enabled.
    */
   youtubePages?: YouTubePageInputV1[];
+  /**
+   * Verified highlight geometry for pages with saved word cues. Absent when no page has any.
+   */
+  pageSpotlights?: PageSpotlightInputV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
   /**
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
@@ -2658,6 +2663,23 @@ export interface YouTubePresentationCropV21 {
   y: number;
   width: number;
 }
+export interface PageSpotlightInputV1 {
+  payloadId: string;
+  /**
+   * The complete vera.page-revision.v1 record. Its own hash covers every field, and the script pins that hash.
+   */
+  revision: {
+    [k: string]: unknown;
+  };
+  appearance: HighlightAppearanceV1;
+}
+/**
+ * The project's highlight look when the page was prepared.
+ */
+export interface HighlightAppearanceV1 {
+  dimPercent: number;
+  featherPageUnits: number;
+}
 export interface PresenterAlignmentResolutionV1 {
   schemaVersion: "presenter-alignment/v1";
   slotId: string;
@@ -3007,6 +3029,29 @@ export interface OrdinaryPdfCompositeV1 {
   }[];
 }
 /**
+ * Present when saved words light parts of this page. The page, its range and its zoom stay on the event.
+ */
+export interface PageSpotlightV1 {
+  version: 1;
+  revisionHash: string;
+  appearance: HighlightAppearanceV1;
+  fadeFrames: number;
+  /**
+   * In order. Each fades from whatever shows at its frame to the page with exactly these groups bright.
+   */
+  cues: {
+    cueId: string;
+    /**
+     * Counted from the start of this event.
+     */
+    frame: number;
+    /**
+     * Empty returns to the normal page.
+     */
+    groupIds: string[];
+  }[];
+}
+/**
  * Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event.
  */
 export interface YouTubePageCompositeV1 {
@@ -3329,6 +3374,7 @@ export interface BuildDiagnosticV2 {
     | "TABLE_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
     | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
+    | "PAGE_SPOTLIGHT_UNAVAILABLE"
     | "SAVED_PAGE_SHOT_SOFT"
     | "PRODUCTION_NOTE_OMITTED";
   message: string;

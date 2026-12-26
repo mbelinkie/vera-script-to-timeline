@@ -557,10 +557,9 @@ def test_saved_framing_resolves_to_measured_motion(
             "disagree",
         ),
         ({}, (4000, 1000), "wider than the video"),
-        ({"pageCues": [{"id": _id(3)}], "imageMotion": _NONE}, PAGE, "#169"),
     ],
 )
-def test_unmeasured_framing_and_cues_are_refused_by_name(
+def test_unmeasured_framing_is_refused_by_name(
     change: dict[str, Any], raster: tuple[int, int], message: str
 ) -> None:
     payload = {"payloadId": _id(1), "framingPolicy": "contain", "pageFraming": _AUTO}

@@ -163,6 +163,11 @@ Clock = TypedDict(
 )
 
 
+class HighlightAppearanceV1(TypedDict):
+    dimPercent: int
+    featherPageUnits: int
+
+
 class PixelSizeV1(TypedDict):
     width: PositiveSafeInteger
     height: PositiveSafeInteger
@@ -523,6 +528,12 @@ class OrdinaryPdfDeliveryV1(TypedDict):
     output: PixelSizeV1
     boundaryFill: Literal["black", "transparent"]
     segments: list[OrdinaryPdfSegmentV1]
+
+
+class PageSpotlightInputV1(TypedDict):
+    payloadId: EntityId
+    revision: dict[str, Any]
+    appearance: HighlightAppearanceV1
 
 
 class YouTubePageInputV1(TypedDict):
@@ -948,6 +959,7 @@ class CompilerDependenciesV2(TypedDict):
     preparedMedia: list[PreparedMediaBindingV1]
     ordinaryPdfDeliveries: NotRequired[list[OrdinaryPdfDeliveryV1]]
     youtubePages: NotRequired[list[YouTubePageInputV1]]
+    pageSpotlights: NotRequired[list[PageSpotlightInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
