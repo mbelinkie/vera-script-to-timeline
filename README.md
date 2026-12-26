@@ -343,6 +343,15 @@ saves and briefly closes/reopens the named project as part of verification.
 **Whole-timeline native OTIO imports** are refused in existing-project
 mode because they cannot safely target a nonempty project using this SDK route.
 
+If importing media fails before the timeline exists, the build may write
+`failed-assembly-recovery.json` in its output directory. Inspect the project
+and retry explicitly with the same project and timeline name, a fresh
+`--output` directory, and `--recover-assembly /path/to/failed-assembly-recovery.json`.
+The retry checks the recorded project, timeline inventory, bin IDs and media
+inventory before moving the failed assembly into a new recovery bin. It does
+not delete media or overwrite an existing timeline. A changed or ambiguous
+inventory refuses recovery; inspect the retained target instead.
+
 The command prints `preparation`, `media needs`, `compile`, `package`,
 `attest`, `connect`, `preflight`, `build`, `save/reopen`, and `verify` with
 elapsed seconds, plus `Resolve step + check` for the entire locked native route

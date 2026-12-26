@@ -185,6 +185,58 @@ def test_only_changed_open_cards_offer_update() -> None:
         outbound_cards(case, {}, latest_document=latest)
 
 
+def test_unedited_sound_tracks_show_no_changes_in_either_direction() -> None:
+    """Ambience spans both rows, so its length must not stretch the first row."""
+    from vera_timeline_agent.review_target_rules import resolve_changes
+
+    def clip(event: str, kind: str, row: str, start: int, end: int) -> Json:
+        bed = _music_bed(event, row, "r2")
+        bed.update(kind=kind, recordRange={"startFrame": start, "endFrame": end})
+        if kind == "narration":
+            del bed["music"]
+        else:
+            bed["music"]["requestedEndFrame"] = end
+        return bed
+
+    events = [
+        clip("n1", "narration", "r1", 0, 48),
+        clip("n2", "narration", "r2", 48, 96),
+        clip("ambience", "row_audio", "r1", 12, 90),
+        clip("effect", "row_audio", "r2", 50, 56),
+    ]
+    lanes = {"n1": 1, "n2": 1, "ambience": 6, "effect": 7}
+    rows = [
+        {
+            "rowId": row,
+            "startFrame": start,
+            "items": [
+                {
+                    "resolveItemId": f"native-{event['eventId']}",
+                    "eventId": event["eventId"],
+                    "trackKind": "audio",
+                    "trackIndex": lanes[event["eventId"]],
+                    "startFrame": event["recordRange"]["startFrame"],
+                    "durationFrames": event["recordRange"]["endFrame"]
+                    - event["recordRange"]["startFrame"],
+                    "status": ["unchanged"],
+                }
+                for event in events
+                if event["provenance"]["blockId"] == row
+            ],
+        }
+        for row, start in (("r1", 0), ("r2", 48))
+    ]
+    fixture = _outbound_fixture(["r1", "r2"], events, events)
+    fixture["baselineDocument"] = fixture["currentDocument"]
+    fixture["baselineMap"] = {"rows": rows}
+    fixture["observation"] = {"rows": rows}
+    assert outbound_cards(fixture, {})[0] == []
+    seen = resolve_changes(fixture, {})
+    assert (seen["edited"], seen["music"], seen["added"]) == ({}, {}, [])
+    assert seen["moved"] == seen["removed"] == []
+    assert seen["starts"] == {"r1": 0, "r2": 48}
+
+
 def test_a_youtube_page_turned_on_is_a_script_change() -> None:
     """#165: otherwise accepting Resolve's trim would drop the page unseen."""
 

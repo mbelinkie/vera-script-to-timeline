@@ -41,7 +41,7 @@ function researchPresentation(item) {
     detail: [item.quote?.speakerName, item.quote?.speakerTitle, item.quote?.citationText].filter(Boolean).join(" · "), type: "Quote" };
   if (item.kind === "still") return { label: item.still?.title, detail: item.still?.credit, type: "Still image" };
   if (item.kind === "audio") return { label: item.source?.researchSelection?.title ?? item.source?.researchClipAudio?.snapshot?.video?.title,
-    type: { music: "Music", ambience: "Ambience", effects: "Sound effect", dialogue: "Dialogue" }[item.role] ?? "Audio" };
+    type: "Audio" };
   return null;
 }
 

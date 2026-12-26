@@ -1,4 +1,4 @@
-import { outboundCardsAndEdits, type OutboundEdits, type OutboundReviewCard, type OutboundReviewInput } from "./outbound-review-cards.js";
+import { isBed, outboundCardsAndEdits, type OutboundEdits, type OutboundReviewCard, type OutboundReviewInput } from "./outbound-review-cards.js";
 import {
   freezeOutbound, outboundHash, selectOutbound, type OutboundChange, type OutboundPlan,
 } from "./selective-outbound.js";
@@ -61,10 +61,10 @@ export function buildOutboundReview(
   // A moved bed's card is owned by its baseline row, while its current
   // source provenance belongs to the new row.
   const baselineBeds = new Map(input.baselineManifest.events
-    .filter(event => event.kind === "music" || (event.kind === "resolve_clip" && event.trackRole === "music"))
+    .filter(isBed)
     .map(event => [event.eventId, event.music?.startRowId ?? event.provenance.blockId]));
   for (const event of input.currentManifest.events) {
-    if ((event.kind === "music" || (event.kind === "resolve_clip" && event.trackRole === "music")) &&
+    if (isBed(event) &&
         event.provenance.sourceId && missing.has(event.provenance.sourceId)) {
       const owner = baselineBeds.get(event.eventId);
       if (owner) offlineRows.add(owner);

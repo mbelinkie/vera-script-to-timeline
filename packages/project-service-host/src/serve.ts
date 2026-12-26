@@ -488,7 +488,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         return !(error instanceof ProjectAuthError && error.status < 500);
       }
     });
-    const authorizeTimelineProject = async (projectId: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document"): Promise<void> => {
+    const authorizeTimelineProject = async (projectId: string, action = "view_document"): Promise<void> => {
       const request = new Request(origin, { headers: { authorization: authorization! } });
       const principal = await auth.authenticateRequest(request, identity);
       await auth.authorizeRequest(projectId, principal, action);
@@ -528,7 +528,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
     };
     const accountAuthoringFor = (principal: PrincipalRef): AccountAuthoring => {
-      const authorizeTimelineProject = async (projectId: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document") => {
+      const authorizeTimelineProject = async (projectId: string, action = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
       };
       const catalog = infrastructure.accountResearchCatalog?.(principal);

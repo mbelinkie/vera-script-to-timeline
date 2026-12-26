@@ -25,3 +25,22 @@
 }
 [data-z23-face][data-df-lift] [data-z23-unwired][data-df-node]:hover::after,
 [data-z23-face][data-df-lift] [data-z23-unwired][data-df-node]:focus-visible::after { display: block; }
+
+/* S17 r11: VERA works this end out from the sound's length, so it is dashed and its rail fades. */
+[data-z23-cap][data-z23-calculated][data-df-lift][data-df-variant][data-df-node] { outline: 1px dashed #6e4b8f; outline-offset: -1px; }
+[data-z23-part][data-z23-calculated][data-df-lift][data-df-variant][data-df-node] {
+  background-color: transparent;
+  background-image: linear-gradient(to bottom, #6e4b8f 0%, #6e4b8f 35%, rgb(110 75 143 / 0%) 100%);
+  background-origin: content-box;
+}
+
+/* Not in S17 r11: shown only when more sounds overlap than a build has tracks for (#1194). */
+.z23-sound-crowd {
+  margin: 0 0 8px;
+  padding: 7px 9px;
+  border: 1px solid #c98a82;
+  border-radius: 6px;
+  background: #fbf1ef;
+  color: #8c2f26;
+  font: 600 12px/1.35 Inter, sans-serif;
+}
