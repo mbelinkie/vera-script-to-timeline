@@ -11,14 +11,17 @@ import { orderedStyles } from "../../packages/project-service-host/browser/next/
 import { assertSeedOwners } from "./seed-dispatch.mjs";
 
 class Element {
-  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; }
+  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.events = new Map(); }
   get textContent() { return this.text + this.nodes.map(child => child.textContent).join(""); }
+  set textContent(value) { this.text = value; this.nodes = []; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
   removeAttribute(name) { delete this.attrs[name]; }
   get localName() { return this.tag; }
-  addEventListener() {}
+  addEventListener(name, fn) { this.events.set(name, fn); }
+  fire(name) { this.events.get(name)?.({ preventDefault() {}, stopPropagation() {} }); }
+  focus() { dom.activeElement = this; }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
   remove() { if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = undefined; } }
   querySelectorAll(selector) {
@@ -218,4 +221,31 @@ test("only writable Stash item triggers are connected; saved row provenance come
     const readonly = renderZ44Shell(dom, viewport, saved, populated, false);
     assert.ok(readonly.querySelectorAll("[data-more]")[0].hasAttribute("data-z44-unwired"));
   }
+});
+
+test("group folding is personal, retains focus and survives viewport redraw without editing the saved model", async () => {
+  const saved = receipt(rows);
+  saved.head.document.stashOutline = rows.map(row => ({ rowId: row.id, kind: "row", parentRowId: null, sectionId: null }));
+  saved.head.document.stashGroups = [{ id: "group", rowIds: rows.map(row => row.id) }];
+  const before = JSON.stringify(saved), slot = new Element("aside");
+  let viewport = sizes[0], resize, cleanup;
+  const ctx = { document: dom, savedProject: saved, edits: { writable: true }, params: new URLSearchParams("panel=stash"),
+    viewport: () => viewport, requireSlot: () => slot, onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
+  await region.mount(ctx);
+  const fold = () => slot.querySelectorAll("[data-z44-group-fold]")[0];
+  assert.equal(fold().getAttribute("aria-expanded"), "true");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
+  fold().fire("click");
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 1);
+  assert.equal(dom.activeElement, fold());
+  viewport = sizes[1]; resize();
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  cleanup(); await region.mount(ctx);
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  fold().fire("click");
+  assert.equal(slot.querySelectorAll("[data-sitem]").length, 2);
+  assert.equal(dom.activeElement, fold());
+  assert.equal(JSON.stringify(saved), before);
+  cleanup();
 });

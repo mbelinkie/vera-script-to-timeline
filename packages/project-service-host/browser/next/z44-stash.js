@@ -95,6 +95,10 @@ const stop = event => event.preventDefault();
 export function z44Inert(root, writable = false) {
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
     control.removeAttribute("disabled");
+    if (control.hasAttribute("data-z44-group-fold")) {
+      control.setAttribute("type", "button");
+      continue;
+    }
     if (writable && control.hasAttribute("data-more")) {
       control.setAttribute("type", "button");
       control.setAttribute("aria-expanded", "false");
@@ -251,7 +255,7 @@ function researchNode(document, saved) {
 const noAttribution = node => Object.hasOwn(node.attrs ?? {}, "data-by") ||
   Object.hasOwn(node.attrs ?? {}, "data-unavail");
 
-function renderEntry(document, viewport, entry, model) {
+function renderEntry(document, viewport, entry, model, fold = null) {
   const shape = String(Math.min(entry.depth, 2)) + (entry.hasChildren ? "+" : "");
   const node = entryPart(document, viewport,
     (entry.kind === "clip" && paths.clipRow[shape]) || paths.row[shape], entry, { shallow: true });
@@ -263,7 +267,15 @@ function renderEntry(document, viewport, entry, model) {
     node.setAttribute("data-z44-group-id", entry.groupId);
     node.setAttribute("data-z44-group-size", String(entry.groupSize));
   }
-  node.append(entryPart(document, viewport, entry.hasChildren ? paths.chev : paths.noChev, entry));
+  const chevron = entryPart(document, viewport, fold || entry.hasChildren ? paths.chev : paths.noChev, entry);
+  if (fold) {
+    chevron.setAttribute("data-z44-group-fold", entry.groupId);
+    chevron.setAttribute("aria-expanded", String(!fold.collapsed));
+    chevron.setAttribute("aria-label", (fold.collapsed ? "Expand" : "Collapse") + " saved group");
+    chevron.textContent = fold.collapsed ? "▸" : "▾";
+    chevron.addEventListener("click", () => fold.toggle(entry.groupId));
+  }
+  node.append(chevron);
   const checkbox = entryPart(document, viewport, paths.done, entry);
   checkbox.checked = entry.completed;
   node.append(checkbox);
@@ -326,7 +338,7 @@ export function paintZ44Picture(document, viewport, root, rowId, picture) {
   thumb.style.backgroundImage = 'url("' + picture + '")';
 }
 
-export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map()) {
+export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), folding = null) {
   const projection = projectZ44(savedProject.head.document);
   if (!projection) throw Error("Invalid saved Stash projection");
   const breakdown = stashBreakdown(projection);
@@ -353,14 +365,17 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
         previousGroup = null;
         continue;
       }
-      if (entry.groupId !== previousGroup) {
+      const first = entry.groupId !== previousGroup;
+      if (first) {
         groupNode = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
         groupNode.setAttribute("role", "group");
         groupNode.setAttribute("data-z44-group", entry.groupId);
         groupNode.setAttribute("aria-label", "Saved group · " + entry.groupSize + " rows");
         group.append(groupNode);
       }
-      groupNode.append(renderEntry(document, viewport, entry, savedProject.head.document));
+      const collapsed = Boolean(folding?.folded.has(entry.groupId));
+      if (first || !collapsed) groupNode.append(renderEntry(document, viewport, entry, savedProject.head.document,
+        first && folding ? { collapsed, toggle: folding.toggle } : null));
       previousGroup = entry.groupId;
     }
     for (const saved of section.research) group.append(researchNode(document, saved));

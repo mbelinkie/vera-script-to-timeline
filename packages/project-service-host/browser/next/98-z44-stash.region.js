@@ -8,6 +8,7 @@ import { paintZ44Picture, renderZ44Shell, z44Template } from "./z44-stash.js";
 const selected = ctx => ctx.params.get("stash-view") === "script" ? null :
   z44Template(ctx.savedProject, sidebarPanel(ctx.params));
 const mounted = new WeakSet();
+const foldsByOwner = new WeakMap();
 
 export default {
   id: "z44-stash",
@@ -27,6 +28,20 @@ export default {
     mounted.add(ctx);
     const saved = ctx.savedProject;
     const pictures = new Map();
+    const owner = ctx.edits ?? ctx;
+    const key = saved.head.document.projectId + ":" + saved.head.document.id;
+    let foldState = foldsByOwner.get(owner);
+    if (foldState?.key !== key) {
+      foldState = { key, folded: new Set() };
+      foldsByOwner.set(owner, foldState);
+    }
+    const folding = { folded: foldState.folded, toggle(id) {
+      if (foldState.folded.has(id)) foldState.folded.delete(id);
+      else foldState.folded.add(id);
+      render();
+      [...root.querySelectorAll("[data-z44-group-fold]")]
+        .find(node => node.getAttribute("data-z44-group-fold") === id)?.focus();
+    } };
     let title, root, viewport, disposed = false;
     ctx.defer(() => {
       disposed = true;
@@ -36,7 +51,7 @@ export default {
     const render = () => {
       if (disposed) return;
       viewport = ctx.viewport();
-      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures);
+      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures, folding);
       const nextTitle = renderSidePanelHeader(ctx.document, viewport, header, "Stash");
       nextTitle.querySelectorAll("button")[0].setAttribute("data-z40-unwired", "");
       ctx.requireSlot("sidePanel").append(nextTitle, next);

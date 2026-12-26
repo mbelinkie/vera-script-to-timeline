@@ -6,7 +6,11 @@ import * as scrimTemplate from "./z57-place-scrim.generated.js";
 import * as dialogTemplate from "./z57-place-dialog.generated.js";
 import * as gapTemplate from "./z57-place-gap.generated.js";
 import * as headingTemplate from "./z57-place-heading.generated.js";
-import { createPlacementChooser, filterChoices, placementIntent, placementFocus, stashMenuItems } from "./z57-placement-model.js";
+import { createPlacementChooser, filterChoices, placementIntent, placementFocus, stashMenuItems, stashActionBasis, stashSectionDestination } from "./z57-placement-model.js";
+
+import { createStashActions } from "../stash-actions.js";
+import { mountStashRowEditor } from "../stash-row-editor.js";
+import { mountFootagePlayer } from "../footage-player.js";
 
 // Direct Restore is a captured choice just like a placement dialog. Never
 // derive its destination again on a later head or dispatch in read-only mode.
@@ -30,8 +34,9 @@ export function renderStashMenu(document, viewport, trigger, items) {
       "0:data-sact": action.key, "0.0.0.0:text": action.label,
     });
     // Unsupported actions retain their design labels but are never dispatched.
-    button.setAttribute("aria-disabled", String(!action.wired && ["place", "copy"].includes(action.key)));
-    if (!action.wired) button.setAttribute("data-z57-unwired", "");
+    button.setAttribute("aria-disabled", String(!action.wired));
+    if (!action.wired && action.reason) button.setAttribute("title", action.reason);
+    else if (!action.wired) button.setAttribute("data-z57-unwired", "");
     menu.append(button);
   }
   return menu;
@@ -173,7 +178,7 @@ const carriedMenus = new WeakMap();
 const fresh = press => press && performance.now() - press.at < 1000;
 export function mountStashPlacement({ host, frame, edits, viewport, onResize }) {
   const document = host.ownerDocument;
-  let open = null, modal = null, disposed = false, pressed = null, consumed = null;
+  let open = null, modal = null, auxiliary = null, disposed = false, pressed = null, consumed = null;
   const project = edits.state()?.document?.id;
   let release = null, clickTimer = null, restorePress = null;
   const clearPress = () => {
@@ -198,7 +203,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (focus) trigger.focus();
   };
   const showMenu = trigger => {
-    if (!edits.writable || pending || modal) return;
+    if (!edits.writable || pending || modal || auxiliary) return;
     const id = trigger.getAttribute("data-more");
     const items = stashMenuItems(edits.state()?.document, id);
     if (!items.length) return;
@@ -246,6 +251,236 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     });
     ui.focus();
   }
+  const closeAuxiliary = (focus = true) => {
+    if (!auxiliary) return;
+    const { destroy, id } = auxiliary;
+    auxiliary = null;
+    destroy();
+    if (focus) findTrigger(host, id)?.focus();
+  };
+  function showAuxiliary(basis, title, build) {
+    const id = basis.entry.rowId;
+    const dialog = html(document, "dialog");
+    dialog.className = "z57-stash-dialog";
+    dialog.setAttribute("aria-label", title);
+    dialog.append(html(document, "h2", title));
+    frame.append(dialog);
+    let cleanup;
+    auxiliary = { id, destroy: () => { cleanup?.(); dialog.remove(); } };
+    const close = () => { if (!pending) closeAuxiliary(); };
+    dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
+    cleanup = build(dialog, close);
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+  }
+  function button(text, action) {
+    const node = html(document, "button", text);
+    node.type = "button";
+    node.addEventListener("click", action);
+    return node;
+  }
+  const focusFor = id => ({ selector: '[data-more=' + JSON.stringify(id) + ']' });
+  async function mutate(basis, resolve, label, research = false) {
+    if (!edits.writable || disposed || pending) return false;
+    pending = true;
+    try {
+      const result = await edits.stashCommand(resolve, label, focusFor(basis.entry.rowId), basis.model, research,
+        label === "Delete saved Stash material" ? { selector: "#next-z11-row2 [data-undo]" } : focusFor(basis.entry.rowId));
+      return Boolean(result?.ok);
+    } finally { pending = false; }
+  }
+  function actionsFor(basis) {
+    return createStashActions((resolve, label) => mutate(basis, resolve, label), () => basis.model);
+  }
+  function showChoices(basis, title, choices, confirm, action) {
+    showAuxiliary(basis, title, (dialog, close) => {
+      const status = html(document, "p");
+      status.setAttribute("role", "status");
+      let selected = null;
+      const go = button(confirm, async () => {
+        if (selected === null || pending || !edits.writable) return;
+        go.disabled = true;
+        try {
+          if (await action(selected.value)) close();
+          else status.textContent = "The saved item was not changed. Review the script status.";
+        } catch (error) { status.textContent = error.message || "The saved item was not changed."; }
+        finally { go.disabled = false; }
+      });
+      go.disabled = true;
+      const group = html(document, "fieldset");
+      group.append(html(document, "legend", title));
+      for (const choice of choices) {
+        const label = html(document, "label");
+        const input = html(document, "input");
+        input.type = "radio";
+        input.name = "stash-choice";
+        input.addEventListener("change", () => { if (input.checked) { selected = choice; go.disabled = false; } });
+        label.append(input, document.createTextNode(choice.label));
+        group.append(label);
+      }
+      if (!choices.length) status.textContent = "No eligible saved items are available.";
+      dialog.append(group, status, button("Cancel", close), go);
+    });
+  }
+  function showFootageChooser(basis, actions, replace) {
+    const title = replace ? "Replace footage" : "Add footage";
+    const id = basis.entry.rowId;
+    showAuxiliary(basis, title, (dialog, close) => {
+      const source = html(document, "select");
+      source.setAttribute("aria-label", "Footage source");
+      const option = (value, label) => { const node = html(document, "option", label); node.value = value; return node; };
+      source.append(option("", "Saved clips in Stash"));
+      const list = html(document, "fieldset");
+      const status = html(document, "p");
+      status.setAttribute("role", "status");
+      let selected = null, generation = 0, closed = false;
+      const go = button(replace ? "Replace" : "Attach", async () => {
+        if (!selected || pending || !edits.writable || closed) return;
+        const choice = selected;
+        go.disabled = source.disabled = true;
+        try {
+          const ok = choice.saved ? await actions.attachFootage(id, choice.id, replace, basis.model) :
+            await mutate(basis, () => ({ researchProjectId: choice.projectId, clipId: choice.clipId, clipVersion: choice.clipVersion,
+              placement: { kind: "stash", sectionId: basis.entry.sectionId, noteRowId: id, replace } }), title, true);
+          if (ok) close();
+          else if (!closed) status.textContent = "Footage was not changed. Review the script status.";
+        } catch (error) { if (!closed) status.textContent = error.message || "Footage was not changed."; }
+        finally { if (!closed) { go.disabled = !selected; source.disabled = false; } }
+      });
+      go.disabled = true;
+      const render = (choices, empty) => {
+        selected = null;
+        go.disabled = true;
+        list.replaceChildren(html(document, "legend", "Choose footage"));
+        for (const choice of choices) {
+          const label = html(document, "label");
+          const input = html(document, "input");
+          input.type = "radio";
+          input.name = "stash-footage";
+          input.addEventListener("change", () => {
+            if (input.checked && !pending) { selected = choice; go.disabled = false; }
+          });
+          label.append(input, document.createTextNode(choice.label));
+          list.append(label);
+        }
+        status.textContent = choices.length ? "" : empty;
+      };
+      const saved = basis.clips.map(clip => ({ saved: true, id: clip.rowId, label: clip.label }));
+      async function load() {
+        const started = ++generation;
+        if (!source.value) {
+          render(saved, "No eligible independent clips in Stash. Choose a Research project.");
+          return;
+        }
+        render([], "Loading logged clips…");
+        try {
+          const cards = await edits.stashCatalog(source.value);
+          if (closed || started !== generation) return;
+          render(cards.map(card => ({ ...card, label: card.title + " · " + card.transcript })), "No logged clips in this project.");
+        } catch { if (!closed && started === generation) render([], "Research footage is unavailable."); }
+      }
+      source.addEventListener("change", () => void load());
+      dialog.append(source, list, status, button("Cancel", close), go);
+      render(saved, "No eligible independent clips in Stash.");
+      if (edits.stashCatalog) void Promise.resolve(edits.stashCatalog()).then(projects => {
+        if (closed || disposed) return;
+        for (const project of projects) source.append(option(project.id, project.title));
+        if (!saved.length && projects.length && !source.value) {
+          source.value = projects[0].id;
+          void load();
+        }
+      }).catch(() => { if (!closed && !source.value && !saved.length) status.textContent = "No saved clips and Research footage is unavailable."; });
+      return () => { closed = true; generation++; };
+    });
+  }
+  function editSaved(basis, actions) {
+    const id = basis.entry.rowId;
+    const styles = ["/rows-editor.css", "/narration-editor.css", "/stash-row-editor.css"].map(href => {
+      const css = html(document, "link");
+      css.rel = "stylesheet";
+      css.href = href;
+      document.head.append(css);
+      return css;
+    });
+    const editor = mountStashRowEditor({ host: frame, getDocument: () => edits.state()?.document,
+      applyCommand: (...args) => edits.stageStash(...args), fetchProjection: model => edits.stashProjection(model),
+      onSave: (members, meta) => actions.saveMembers(members, meta) });
+    const dialog = frame.querySelector("dialog.stash-row-editor");
+    auxiliary = { id, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
+    dialog?.addEventListener("close", () => { if (auxiliary?.id === id) closeAuxiliary(); });
+    const opened = editor.open({ row: basis.entry.row, members: basis.members, groupId: basis.groupId,
+      expectedRevision: basis.model.rowEditRevision ?? 0, expectedRowIds: basis.members.map(row => row.id) });
+    if (!opened) closeAuxiliary();
+  }
+  function openClip(basis) {
+    const pin = basis.entry.row.researchClip;
+    if (!pin) return;
+    showAuxiliary(basis, "Clip player", (dialog, close) => {
+      const root = html(document, "section");
+      const fields = [["h3", "preview-title"], ["p", "preview-range"], ["div", "player-mount"],
+        ["p", "player-status"], ["button", "play"], ["button", "replay"], ["button", "preview-close"]];
+      for (const [tag, key] of fields) {
+        const node = html(document, tag);
+        node.setAttribute("data-footage-" + key, "");
+        if (tag === "button") node.type = "button";
+        root.append(node);
+      }
+      root.querySelector("[data-footage-preview-close]").textContent = "Close preview";
+      root.querySelector("[data-footage-play]").textContent = "Play saved range";
+      root.querySelector("[data-footage-replay]").textContent = "Replay from start";
+      const status = html(document, "p", "Checking saved clip…");
+      status.setAttribute("role", "status");
+      dialog.append(status, root, button("Close", close));
+      root.hidden = true;
+      const player = mountFootagePlayer(root, { onClose: close });
+      void Promise.resolve(edits.stashClip(pin)).then(clip => {
+        if (disposed || !dialog.isConnected) return;
+        if (!clip) { status.textContent = "The saved clip version is unavailable from Research."; return; }
+        status.textContent = "";
+        player.show(clip);
+      }).catch(() => { if (dialog.isConnected) status.textContent = "Research could not load this saved clip."; });
+      return () => player.hide();
+    });
+  }
+  function dispatch(id, action) {
+    if (["place", "copy"].includes(action.key)) { showModal(id, action.key === "copy"); return; }
+    const basis = stashActionBasis(edits.state()?.document, id);
+    if (!basis || !stashMenuItems(basis.model, id).some(item => item.key === action.key && item.wired)) return;
+    const actions = actionsFor(basis);
+    switch (action.key) {
+      case "edit": editSaved(basis, actions); break;
+      case "open": openClip(basis); break;
+      case "move":
+        showChoices(basis, "Move to section", basis.sections.map(section => ({ label: section.title, value: section.id })),
+          "Move", sectionId => actions.moveOutline(id, stashSectionDestination(basis, sectionId), basis.model));
+        break;
+      case "footage":
+      case "replace":
+        showFootageChooser(basis, actions, action.key === "replace");
+        break;
+      case "detach":
+      case "delete":
+        showAuxiliary(basis, action.label, (dialog, close) => {
+          const status = html(document, "p", action.key === "delete" ?
+            "Delete this saved item and the items below it? Undo remains available." :
+            "Return the attached footage to Stash?");
+          status.setAttribute("role", "status");
+          const go = button(action.label, async () => {
+            if (pending || !edits.writable) return;
+            go.disabled = true;
+            try {
+              const ok = await (action.key === "delete" ? actions.deleteSaved(id, basis.model) :
+                actions.detachFootage(id, undefined, basis.model));
+              if (ok) close();
+              else status.textContent = "The saved item was not changed.";
+            } catch (error) { status.textContent = error.message || "The saved item was not changed."; }
+            finally { go.disabled = false; }
+          });
+          dialog.append(status, button("Cancel", close), go);
+        });
+        break;
+    }
+  }
   const click = event => {
     const trigger = liveTrigger(event.target);
     if (trigger) {
@@ -268,7 +503,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!action?.wired || pending || !edits.writable) return;
     const { id } = open;
     closeMenu(false);
-    showModal(id, action.key === "copy");
+    dispatch(id, action);
   };
   const pointerdown = event => {
     clearPress();
@@ -315,6 +550,11 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   };
   const keydown = event => {
     clearPress();
+    if (auxiliary) {
+      if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase()))
+        event.stopImmediatePropagation();
+      return;
+    }
     if (modal) {
       if (event.key === "Escape") {
         event.preventDefault(); event.stopImmediatePropagation();
@@ -373,13 +613,14 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   }
   return () => {
     disposed = true;
-    if (edits.writable && !pending && !modal) {
+    if (edits.writable && !pending && !modal && !auxiliary) {
       const press = fresh(consumed) ? consumed : !open && fresh(pressed) ? pressed : null;
       if (open || press) carriedMenus.set(edits, { id: open?.id ?? press.id, press, project });
     }
     clearPress();
     closeMenu();
     closeModal(false);
+    closeAuxiliary(false);
     host.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
     document.removeEventListener("pointerup", cancelPress, true);

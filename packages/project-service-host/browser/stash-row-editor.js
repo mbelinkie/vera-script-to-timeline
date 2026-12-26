@@ -1,3 +1,4 @@
+import { documentStashSnapshot } from "./stash-actions.js";
 import { createBlankNarrationRow } from "./rows-editor.js";
 import { mountNarration } from "./narration-editor.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
@@ -285,7 +286,8 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     const task = queued.then(async () => {
       if (!sessionAtInput || session !== sessionAtInput) return false;
       const current = getDocument();
-      if (current?.projectId !== sessionAtInput.projectId ||
+      if (current?.projectId !== sessionAtInput.projectId || current?.id !== sessionAtInput.documentId ||
+          documentStashSnapshot(current) !== sessionAtInput.stashSnapshot ||
           (current?.rowEditRevision ?? 0) !== sessionAtInput.expectedRevision) {
         status.textContent = "The saved rows changed while you were editing. Reopen them before continuing.";
         return false;
@@ -317,14 +319,17 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
           document.activeElement?.matches?.("[data-narration-editor]");
         if (!textOnly) {
           await refreshProjection();
+          if (session !== sessionAtInput) return false;
           render();
           if (!requestedFocus) focusCaptured(focusAtInput);
         }
         status.textContent = `${caption} staged. Save to keep the changes.`;
         return true;
       } catch (error) {
+        if (session !== sessionAtInput) return false;
         status.textContent = error?.message || "The saved row edit was refused.";
         await refreshProjection();
+        if (session !== sessionAtInput) return false;
         render();
         focusCaptured(focusAtInput);
         return false;
@@ -505,7 +510,8 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     const membershipCurrent = session.groupId
       ? currentGroup && JSON.stringify(currentGroup.rowIds) === JSON.stringify(expectedRowIds)
       : members.length === 1 && currentStashRows.has(expectedRowIds[0]);
-    if (current?.projectId !== session.projectId || actualRevision !== session.expectedRevision || !membershipCurrent ||
+    if (current?.projectId !== session.projectId || current?.id !== session.documentId ||
+        documentStashSnapshot(current) !== session.stashSnapshot || actualRevision !== session.expectedRevision || !membershipCurrent ||
         [...expected].some((id) => !currentStashRows.has(id))) {
       status.textContent = "The saved rows changed while you were editing. Reopen them before saving.";
       return false;
@@ -570,6 +576,8 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       onSave: next.onSave,
       onStatus: next.onStatus,
       projectId: current.projectId,
+      documentId: current.id,
+      stashSnapshot: documentStashSnapshot(current),
       originalBundles: clone(current.stash ?? []),
       originalOutline: clone(current.stashOutline ?? []),
       originalSections: clone(current.stashSections ?? []),
@@ -604,10 +612,10 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
   function closeEditor() { requestClose(); }
 
   close.addEventListener("click", () => requestClose());
-  cancel.addEventListener("click", closeNow);
+  cancel.addEventListener("click", () => { if (!pending) closeNow(); });
   save.addEventListener("click", () => { closeAfterSave = true; void commit(); });
   promptSave.addEventListener("click", () => { closeAfterSave = true; void commit(); });
-  discard.addEventListener("click", closeNow);
+  discard.addEventListener("click", () => { if (!pending) closeNow(); });
   keep.addEventListener("click", () => {
     prompt.hidden = true;
     footer.hidden = false;

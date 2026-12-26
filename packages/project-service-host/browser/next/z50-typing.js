@@ -633,6 +633,19 @@ export function createEdits({ document, status, remount }) {
         if (writer === owner) await release();
       }
     },
+    stageStash: (...args) => writer?.stageStash(...args),
+    stashProjection: current => writer?.stashProjection(current),
+    stashClip: pin => writer?.stashClip(pin),
+    stashCatalog: projectId => writer?.stashCatalog(projectId),
+    async stashCommand(resolve, label, focus, basis, research = false, after = focus) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.stashCommand(resolve, label, focus, basis, research, after);
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, label + " completed.");
+      return result;
+    },
     /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
     async placement(intent, label, { undoFocus = null, after = null } = {}) {
       if (!edits.writable) return { ok: false };

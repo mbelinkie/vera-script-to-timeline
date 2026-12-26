@@ -108,3 +108,17 @@
 #z20-script [data-z57-range-end]:focus-visible { outline: 2px solid #a46c10; outline-offset: 2px; }
 #z20-script [data-z57-range-selected] { outline: 2px solid #b4893b; outline-offset: -2px; }
 #z20-script [data-z57-range-end] { opacity: 1; cursor: crosshair; }
+
+.z57-stash-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 1rem;
+  background: white;
+  color: #24282e;
+  border: 1px solid #c9cdd3;
+  border-radius: 8px;
+}
+.z57-stash-dialog::backdrop { background: rgb(17 19 24 / 50%); }
+.z57-stash-dialog fieldset { display: grid; gap: .5rem; margin: .75rem 0; }
+.z57-stash-dialog label { display: flex; gap: .5rem; }
+.z57-stash-dialog button { margin: .25rem; }
+.z57-stash-dialog iframe { width: 100%; aspect-ratio: 16 / 9; }

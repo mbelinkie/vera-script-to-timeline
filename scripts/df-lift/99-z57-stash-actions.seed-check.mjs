@@ -663,11 +663,63 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     assert.deepEqual(restored.document, original.document);
     return restored;
   };
+  // #2229: the other Stash menu actions operate on the same disposable saved
+  // model, and cancellation and folding must not create a revision.
+  const menuAction = async (id, action) => {
+    await next.locator('[data-cmt-stash] [data-more="' + id + '"]').click();
+    await next.locator('[data-smenu] [data-sact="' + action + '"]').click();
+    const auxiliary = next.locator("dialog.z57-stash-dialog");
+    await auxiliary.waitFor();
+    return auxiliary;
+  };
+  let auxiliary = await menuAction(parent.id, "detach");
+  await auxiliary.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(await fixture(page, path), original);
+  assert.ok(await next.locator('[data-more="' + parent.id + '"]').evaluate(el => el === document.activeElement));
+  auxiliary = await menuAction(parent.id, "detach");
+  await auxiliary.getByRole("button", { name: "Detach footage", exact: true }).click();
+  await savedAfter(next, original.revision);
+  const detached = await fixture(page, path);
+  assert.equal(rows(detached.document).get(parent.id).attachedFootage, undefined);
+  assert.ok(rows(detached.document).has(parent.attachedFootage.clip.id));
+  for (const id of [child.rowId, grandchild.rowId, clip.rowId]) assert.deepEqual(rows(detached.document).get(id), sourceRows.get(id));
+  let commandHead = await undo(detached.revision);
+  auxiliary = await menuAction(parent.id, "move");
+  const radios = auxiliary.getByRole("radio");
+  await radios.first().check();
+  await auxiliary.getByRole("button", { name: "Move", exact: true }).click();
+  await savedAfter(next, commandHead.revision);
+  const relocated = await fixture(page, path);
+  const newOutline = relocated.document.stashOutline;
+  const newParent = newOutline.find(entry => entry.rowId === parent.id);
+  assert.notEqual(newParent.sectionId, outline.find(entry => entry.rowId === parent.id).sectionId);
+  for (const id of [child.rowId, grandchild.rowId, clip.rowId]) {
+    const entry = newOutline.find(item => item.rowId === id);
+    assert.equal(entry.sectionId, newParent.sectionId);
+    assert.equal(entry.parentRowId, outline.find(item => item.rowId === id).parentRowId);
+  }
+  commandHead = await undo(relocated.revision);
+  auxiliary = await menuAction(parent.id, "delete");
+  await auxiliary.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.deepEqual(await fixture(page, path), commandHead);
+  const group = original.document.stashGroups?.[0];
+  if (group) {
+    const fold = next.locator('[data-z44-group-fold="' + group.id + '"]');
+    const members = next.locator('[data-z44-group-id="' + group.id + '"]');
+    assert.equal(await members.count(), group.rowIds.length);
+    await fold.click();
+    assert.equal(await fold.getAttribute("aria-expanded"), "false");
+    assert.equal(await members.count(), 1);
+    assert.ok(await fold.evaluate(el => el === document.activeElement));
+    await fold.press("Enter");
+    assert.equal(await members.count(), group.rowIds.length);
+    assert.deepEqual(await fixture(page, path), commandHead);
+  }
   await open(parent.id);
   assert.ok(await dialog.locator("[data-incl]").isChecked());
   await dialog.locator("[data-incl]").uncheck();
   await dialog.locator("[data-placego]").click();
-  await savedAfter(next, original.revision);
+  await savedAfter(next, commandHead.revision);
   const noteOnly = await fixture(page, path);
   const copied = noteOnly.document.activeDraft.blocks.filter(row => !existing.has(row.id));
   assert.equal(copied.length, 1);

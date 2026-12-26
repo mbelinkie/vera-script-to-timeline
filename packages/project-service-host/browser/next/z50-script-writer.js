@@ -8,10 +8,11 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { footageCatalogCards } from "./z41-library-data.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
-import { captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
+import { documentStashSnapshot, captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
@@ -1271,6 +1272,79 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         changed();
         return { ok: true, focus };
       }).finally(() => words?.close());
+    },
+    // Private staged transforms are never saved until the captured Stash
+    // command is admitted through the same serialized edit/history queue.
+    async stageStash(current, command, splitProof, expectedSequenceVersion) {
+      if (!read().writable || current.projectId !== projectId) return { ok: false };
+      const response = await send("/authoring/command", "POST", { document: current, command,
+        ...(splitProof ? { splitProof } : {}),
+        ...(expectedSequenceVersion === undefined ? {} : { expectedSequenceVersion }),
+        ...(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy", "reorder_visual_only",
+          "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition",
+          "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match",
+          "edit_presenter_choices", "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"].includes(command.kind)
+          ? { expectedRowEditRevision: current.rowEditRevision ?? 0 } : {}) });
+      const result = await response.json();
+      if (!response.ok || !result.ok) throw Error(result.diagnostics?.[0]?.message || "Saved row edit was refused.");
+      return result;
+    },
+    async stashProjection(current) {
+      if (!read().writable || current.projectId !== projectId) throw Error("The script is not editable.");
+      const response = await send("/authoring/projection", "POST", { document: current });
+      const result = await response.json();
+      if (!response.ok || !Array.isArray(result.projection?.rows)) throw Error("Saved row projection unavailable.");
+      return result.projection;
+    },
+    stashCommand(resolve, label, focus, basis, research = false, after = focus) {
+      const snapshot = documentStashSnapshot(basis);
+      return run(async () => {
+        group = null;
+        if (!read().writable || !basis || document.id !== basis.id ||
+            document.projectId !== basis.projectId || documentStashSnapshot(document) !== snapshot)
+          return refuse("The saved Stash changed. Choose the item again.");
+        try {
+          const command = resolve(document);
+          const next = research ? await applyDocument("/authoring/research-insert", {
+            timelineProjectId: projectId, document, expectedDocumentRevision: document.rowEditRevision ?? 0,
+            ...command,
+          }) : await apply(document, command);
+          if (next.id !== document.id || same(next, document)) return refuse("The Stash edit did not change the saved item.");
+          commit({ document, label, focus, reverseFocus: after }, next);
+          changed();
+          if (!await acknowledged()) return { ok: false, committed: true, focus: after, message: read().message };
+          return { ok: true, focus: after, undoToken: undoEpoch };
+        } catch (error) {
+          if (error === scriptMoved) throw error;
+          return refuse(error.message || "The Stash edit could not be applied.");
+        }
+      });
+    },
+    async stashCatalog(researchProjectId, clipId) {
+      const valid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
+      if (!read().writable || !valid(projectId) || researchProjectId !== undefined && !valid(researchProjectId) ||
+          clipId !== undefined && (!researchProjectId || !valid(clipId))) throw Error("Choose a current Research project.");
+      const path = "/authoring/research/" + projectId + "/projects" +
+        (researchProjectId ? "/" + researchProjectId + "/clips" + (clipId ? "/" + clipId : "") : "");
+      const response = await request(path, { method: "GET", credentials: "same-origin", cache: "no-store",
+        redirect: "error", headers, signal: answerDeadline(12_000) });
+      if (!response.ok) throw Error("Research footage is unavailable or no longer authorized.");
+      const result = await response.json();
+      if (!researchProjectId) {
+        if (!Array.isArray(result.projects) || !result.projects.every(project => valid(project?.id)) ||
+            new Set(result.projects.map(project => project.id)).size !== result.projects.length)
+          throw Error("Research projects are unavailable.");
+        return result.projects.map(project => ({ id: project.id, title: project.title || project.name || "Research project" }));
+      }
+      if (clipId) return result.clip;
+      const cards = footageCatalogCards(researchProjectId, result.clips);
+      if (!cards) throw Error("Research clips are unavailable.");
+      return cards;
+    },
+    async stashClip(pin) {
+      if (!Number.isSafeInteger(pin?.clipVersion) || pin.clipVersion < 1) return null;
+      const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
+      return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
     },
     /**
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
