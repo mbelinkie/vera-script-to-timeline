@@ -8,7 +8,9 @@ const your = ({ items, counted }) => !counted ? "your edits" : items.length === 
 /** `by` and `name` are missing when the host does not know them; nobody is named then. */
 export function demotedNotice({ by, role, items, counted }) {
   const title = `${by ?? "A Producer"} changed your role to ${roles[role]}`;
-  if (!items.length) return { kind: "demoted", tone: "warning", title, lead: reads + ".", buttons: ["ok"] };
+  // Not every edit has words to copy, a deleted row for one. The loss is still said.
+  if (!items.length) return { kind: "demoted", tone: "warning", title, buttons: ["ok"],
+    lead: reads + (counted ? "." : ", but you can’t edit it now, so these edits weren’t saved or sent.") };
   const one = counted && items.length === 1;
   return { kind: "demoted", tone: "warning", title, items, buttons: ["copy", "discard"],
     lead: `${reads}, but you can’t edit it now, so ${these({ items, counted })} ${one ? "wasn’t" : "weren’t"} saved or sent. ` +

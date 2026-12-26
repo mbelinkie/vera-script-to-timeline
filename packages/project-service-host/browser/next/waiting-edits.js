@@ -30,7 +30,15 @@ export function waitingEdits(projectId, actorId, storage = globalThis.localStora
   // One at a time, so that a save cannot land after the removal that follows it.
   let last = Promise.resolve();
   const next = work => { const done = last.then(work); last = done.catch(() => {}); return done; };
-  const remove = ids => next(() => inStore("readwrite", store => { for (const id of ids) store.delete([projectId, actorId, id]); }));
+  /** Each is an ID, or a loaded record: that one goes only while it is as it was loaded, since the
+   * page that wrote it may still be open and have added to it. */
+  const remove = ids => next(() => inStore("readwrite", store => {
+    for (const each of ids) {
+      if (typeof each === "string") { store.delete([projectId, actorId, each]); continue; }
+      const key = [projectId, actorId, each.id], now = store.get(key);
+      now.onsuccess = () => { if (now.result?.stamp === each.stamp) store.delete(key); };
+    }
+  }));
   const note = name => {
     const key = `vera.authoring.${name}.${projectId}.${actorId}`;
     return {
@@ -40,7 +48,7 @@ export function waitingEdits(projectId, actorId, storage = globalThis.localStora
   };
   const left = note("leftEdits"), told = note("othersEdits");
   return {
-    save: record => next(() => inStore("readwrite", store => store.put({ ...record, projectId, actorId }))),
+    save: record => next(() => inStore("readwrite", store => store.put({ ...record, stamp: crypto.randomUUID(), projectId, actorId }))),
     remove,
     /** This account's own, except what it has already chosen to leave behind. */
     async load() {

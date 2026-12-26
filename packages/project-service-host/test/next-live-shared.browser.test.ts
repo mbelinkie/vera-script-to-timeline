@@ -88,4 +88,37 @@ describe.skipIf(!hasPostgres)("live edits for people from the VERA catalog", () 
     await Promise.all([owner, editor].map(page => page.context().close()));
     expect(h.errors).toEqual([]);
   }, 90_000);
+
+  it("goes on keeping unsent words while the project is archived, and saves them once it is back (#1184)", async () => {
+    const page = await h.open("editor");
+    page.on("dialog", dialog => { void dialog.accept(); });
+    const { document } = await h.documents.getDocument(h.projectId, h.as("owner"));
+    const row = document.activeDraft.blocks.find(block => block.type === "narration")!;
+    const address = page.url();
+    await page.route("**/collaboration-ticket", route => route.abort());
+    await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })); });
+    await type(page, row.id, " kept through it");
+    await page.waitForTimeout(1_000);
+    await page.goto("about:blank");
+    await page.unroute("**/collaboration-ticket");
+    const archive = async (state: string) => {
+      await h.admin.query("UPDATE public.projects SET state=$2,version=version+1 WHERE id=$1", [h.projectId, state]);
+    };
+    const load = async () => {
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+    };
+    await archive("archived");
+    await load();
+    await page.waitForTimeout(1_000);
+    // Everyone only reads an archived project. Nobody changed this person's role.
+    expect(await page.locator('[data-pop="notice"]').count()).toBe(0);
+    await archive("active");
+    await load();
+    await page.locator('[data-notice="saved"]').waitFor();
+    expect(await page.locator("#tl-nb").innerText()).toContain("signed in as Synthetic editor and can still edit");
+    await expect.poll(async () => (await saved())[0]).toContain(" kept through it");
+    await page.context().close();
+    expect(h.errors).toEqual([]);
+  }, 90_000);
 });

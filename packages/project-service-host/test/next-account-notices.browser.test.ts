@@ -248,6 +248,11 @@ it("does not say saved when one waiting edit had no place left, and offers those
     await expect.poll(() => status(b)).toBe(offered + "three four gone");
     expect(await notice(b).count()).toBe(0);
     expect(await savedTexts(h)).toEqual(["zero kept"]);
+    // Offered again until they have really been asked about leaving them.
+    await load(h, b);
+    await expect.poll(() => status(b)).toBe(offered + "three four gone");
+    await caret(b, rows[0]!, 9);
+    await b.keyboard.press("ArrowLeft");
     await load(h, b);
     await b.waitForTimeout(500);
     expect([await status(b), await notice(b).count()]).toEqual(["", 0]);
@@ -361,3 +366,67 @@ it("only offers to copy a kept edit the host refuses, so it cannot stop later sa
     await expect.poll(() => savedTexts(h)).toEqual(["So one two fine"]);
   });
 }, 90_000);
+
+it("keeps what a second tab goes on typing while the first tab's edits go through, and never says saved for part of them", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const b = await open("editor");
+    leaves(b);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 7, " first");
+    await expect.poll(() => heldWords(b)).toEqual(["one two first"]);
+    const second = await b.context().newPage();
+    let hold = true;
+    const waiting: (() => void)[] = [];
+    await second.routeWebSocket(/collaboration/u, ws => {
+      const server = ws.connectToServer();
+      ws.onMessage(message => { if (hold) waiting.push(() => { server.send(message); }); else server.send(message); });
+      ws.onClose(() => undefined);
+      setTimeout(() => { /* the first messages open the script */ if (hold) { hold = false; for (const send of waiting.splice(0)) send(); } }, 1_500);
+    });
+    await load(h, second);
+    // Meanwhile the first tab, still cut off, has more.
+    await caret(b, rows[1]!, 10);
+    await b.keyboard.type(" later");
+    await expect.poll(async () => (await heldWords(b)).includes("three four later")).toBe(true);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two first", "three four"]);
+    await b.waitForTimeout(500);
+    expect(await heldWords(b)).toEqual(["one two first", "three four later"]);
+    await closeAway(b);
+    await second.close();
+    await load(h, b);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two first", "three four later"]);
+    await expect.poll(() => heldWords(b)).toEqual([]);
+  });
+}, 90_000);
+
+it("forgets discarded words even when the role changed again meanwhile, and says when a change had no words", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const b = await open("editor");
+    leaves(b);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 7, " offline");
+    await become(h, "viewer");
+    await reconnect(b);
+    await notice(b).waitFor({ timeout: 45_000 });
+    await become(h, "researcher");
+    await b.getByRole("alertdialog", { name: "Mira Chen changed your role to Researcher" }).waitFor();
+    expect(await notice(b).locator("li").allInnerTexts()).toEqual(["Row 1 · “one two offline”"]);
+    await notice(b).locator('[data-notice-btn="discard"]').click();
+    await expect.poll(() => heldWords(b)).toEqual([]);
+    expect(await held(b)).toEqual([]);
+
+    await become(h, "editor");
+    await load(h, b);
+    await cutOff(b);
+    await caret(b, rows[1]!, 0, 10);
+    await b.keyboard.press("Delete");
+    await expect.poll(() => status(b)).toBe(unsaved);
+    await become(h, "viewer");
+    await reconnect(b);
+    await notice(b).waitFor({ timeout: 45_000 });
+    expect(await notice(b).locator("#tl-nb").innerText()).toBe(reader + ", but you can’t edit it now, so these edits weren’t saved or sent.");
+    await b.keyboard.press("Escape");
+    await expect.poll(() => held(b)).toEqual([]);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 120_000);
