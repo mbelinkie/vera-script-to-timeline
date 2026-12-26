@@ -961,6 +961,7 @@ def test_retry_after_later_import_reuses_archive_bin_and_first_media(
     case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
     import_media = case.project.ImportMedia
     save_project = case.resolve.SaveProject
+    add_folder = case.project.AddSubFolder
     marker = case.baseline / STARTED_NAME
     calls = 0
     saves = 0
@@ -976,13 +977,22 @@ def test_retry_after_later_import_reuses_archive_bin_and_first_media(
         saves += 1
         return save_project()
 
+    def add_folder_with_archive(parent: Folder, name: str) -> Folder:
+        setup = json.loads(marker.read_text())["setup"]
+        assert setup["archiveId"] == case.project.timelines[1].GetUniqueId()
+        assert setup["binId"] is None
+        return add_folder(parent, name)
+
     def reject_second(paths: list[str]) -> list[Media]:
+        setup = json.loads(marker.read_text())["setup"]
+        assert setup["binId"] == case.project.root.children[0].GetUniqueId()
         nonlocal calls
         calls += 1
         if calls == 2:
             return []
         return import_media(paths)
 
+    monkeypatch.setattr(case.project, "AddSubFolder", add_folder_with_archive)
     monkeypatch.setattr(case.resolve, "SaveProject", save_with_intent)
     monkeypatch.setattr(case.project, "ImportMedia", reject_second)
     with pytest.raises(UncertainResult, match="did not import"):
