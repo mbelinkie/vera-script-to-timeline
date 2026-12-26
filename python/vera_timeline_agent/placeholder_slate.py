@@ -279,11 +279,13 @@ def _set_pixel(
         pixels[offset : offset + 3] = bytes(color)
 
 
-def transparent_graphic_carrier(width: int, height: int) -> bytes:
+def transparent_graphic_carrier(
+    width: int, height: int, *, opaque: bool = False
+) -> bytes:
     """Timeline-sized transparent PNG for the clip hosting an authored Fusion graph."""
     _validate_dimensions(width, height)
-    # Grayscale plus alpha, both zero. Stream one scanline at a time.
-    row = bytes(1 + 2 * width)
+    # Black grayscale plus alpha. Stream one scanline at a time.
+    row = b"\0" + (b"\0\xff" if opaque else b"\0\0") * width
     compressor = zlib.compressobj(level=9, wbits=15, strategy=zlib.Z_FIXED)
     data = (
         b"".join(compressor.compress(row) for _ in range(height)) + compressor.flush()
