@@ -362,7 +362,7 @@ test("refused ordinary input remains copyable and does not restore focus to a st
 });
 
 for (const kept of [false, true]) {
-  test(`draft read warning precedes the copyable words (${kept ? "lock refusal" : "ordinary refusal"})`, async () => {
+  test(`a draft read warning gives way to words held to copy (${kept ? "lock refusal" : "ordinary refusal"})`, async () => {
     globalThis.CSS ??= { escape: value => value };
     const field = {}, prose = { textContent: "hello", focus() { assert.fail("must not steal focus"); } };
     const document = { activeElement: field, querySelector: () => prose };
@@ -377,8 +377,8 @@ for (const kept of [false, true]) {
     });
     assert.equal((await edits.type("source", "old", "hello")).ok, false);
     assert.equal(status.textContent, kept
-      ? `${draftReadWarning} Copy your words: hello`
-      : `${message} ${draftReadWarning} Input not applied; copy your pending text here: hello`);
+      ? "Copy your words: hello"
+      : `${message} Input not applied; copy your pending text here: hello`);
   });
 }
 

@@ -306,5 +306,23 @@ it("tells someone who was offline during a Restore that their edits were kept as
     await b.keyboard.type(" after recovery");
     await shows(a, ["alpha one after recovery", "beta two"]);
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one after recovery", "beta two"]);
+
+    // A member who may now only read has no save state, but can still load the drafts kept here.
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    await b.reload();
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    await expect.poll(() => status(b)).toBe(warning);
+    const label = await b.locator("[data-sync]").innerText();
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    await retry.click();
+    await expect.poll(() => restoreDraftReadAttempts(b)).toBe(2);
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    await retry.click();
+    await expect.poll(() => status(b)).toBe("");
+    expect(await retry.count()).toBe(0);
+    expect(await b.locator("[data-sync]").innerText()).toBe(label);
+    expect(label).not.toContain("Saved");
+    expect(await storedRestoreDrafts(b)).toEqual(records);
+    expect(await savedTexts(h)).toEqual(["alpha one after recovery", "beta two"]);
   });
 }, 120_000);

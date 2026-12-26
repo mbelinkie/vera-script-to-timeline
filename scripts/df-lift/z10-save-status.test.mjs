@@ -155,3 +155,15 @@ test("live writer forwards the local recovery only while the current writer is a
   writer.retryRestoreDraftLoad();
   assert.deepEqual(calls, ["read", "read"]);
 });
+
+test("a read-only member is shown no save label and never a write retry (#1193)", () => {
+  const label = { textContent: "" }, tones = [];
+  const wrap = { getAttribute: () => null, setAttribute: (_name, tone) => tones.push(tone) };
+  const status = { parentNode: wrap, querySelector: () => label };
+  let state = { save: "saved", writable: false }, notify;
+  const view = createSaveStatus({ state: () => state, subscribe: listener => { notify = listener; return () => {}; } });
+  view.attach({ querySelector: selector => selector === "[data-sync]" ? status : null }, "1280x800", { draftReadsOnly: true });
+  for (state of [{ save: "saving", writable: false }, { save: "failed", writable: true, draftReadRetry: false }]) notify();
+  assert.equal(label.textContent, "");
+  assert.deepEqual(tones, []);
+});
