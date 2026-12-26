@@ -71,8 +71,8 @@ export interface CommentAttachmentV2 {
   /** Replay-only evidence of uninterrupted ownership of the exact text in Stash. */
   parkedStashRangeV1?: { rowId: string; raw: string };
   /** Exact return proof awaiting capture in the corresponding live save. */
-  pendingStashReturnV1?: { kind: "move"; rowId: string; raw: string } | {
-    kind: "copy"; noteRowId: string; copyRowId: string; sourceContentStamp: string; raw: string;
+  pendingStashReturnV1?: { kind: "move"; returnOperationId: string; rowId: string; raw: string } | {
+    kind: "copy"; returnOperationId: string; noteRowId: string; copyRowId: string; sourceContentStamp: string; raw: string;
     startTokenIndex: number; endTokenIndex: number;
   };
   /** Internal replay evidence. The service projects current status and omits it from thread views. */
@@ -306,7 +306,7 @@ function parkStashRange(before: ScriptDocumentV2, after: ScriptDocumentV2, saved
 /** Maintain proof across every revision, even legacy ones. Only new replacements
  * may consume it to revive a thread; historical explicit Reattach remains valid. */
 function followStashRange(before: ScriptDocumentV2, after: ScriptDocumentV2, saved: CommentAttachmentV2,
-  allowReturn: boolean): CommentAttachmentV2 {
+  allowReturn: boolean, returnOperationId: string): CommentAttachmentV2 {
   const proof = saved.parkedStashRangeV1;
   if (!proof) return saved;
   const matches = (owners: NarrationBlockV2[]) => owners.length === 1 &&
@@ -326,7 +326,7 @@ function followStashRange(before: ScriptDocumentV2, after: ScriptDocumentV2, sav
     const target = attachment(after, evidence.anchor);
     if (target && saved.anchorCapture) {
       target.status = "stale";
-      target.pendingStashReturnV1 = { kind: "move", rowId: proof.rowId, raw: proof.raw };
+      target.pendingStashReturnV1 = { kind: "move", returnOperationId, rowId: proof.rowId, raw: proof.raw };
     }
     return target ?? saved;
   }
@@ -388,7 +388,7 @@ export function isStashReturnCurrentV1(document: ScriptDocumentV2, saved: Commen
 /** Consume a trusted place_stash_rows receipt only when every selected source word
  * is still in its original note and the new spoken row is an exact full-note copy. */
 function followStashNoteCopy(
-  before: ScriptDocumentV2, after: ScriptDocumentV2, saved: CommentAttachmentV2, authorizedNoteIds: readonly string[],
+  before: ScriptDocumentV2, after: ScriptDocumentV2, saved: CommentAttachmentV2, authorizedNoteIds: readonly string[], returnOperationId: string,
 ): CommentAttachmentV2 | null {
   const proof = saved.parkedStashRangeV1;
   if (!proof || !authorizedNoteIds.includes(proof.rowId)) return null;
@@ -421,7 +421,7 @@ function followStashNoteCopy(
       copy.text.slice(copy.tokens[startTokenIndex]!.startOffset, copy.tokens[endTokenIndex]!.endOffset) !== proof.raw) return null;
   if (saved.anchorCapture) {
     target.status = "stale";
-    target.pendingStashReturnV1 = { kind: "copy", noteRowId: proof.rowId, copyRowId: copy.id, sourceContentStamp,
+    target.pendingStashReturnV1 = { kind: "copy", returnOperationId, noteRowId: proof.rowId, copyRowId: copy.id, sourceContentStamp,
       raw: proof.raw, startTokenIndex, endTokenIndex };
   }
   return target;
@@ -594,14 +594,14 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           if (op.kind === "replace_document" && saved.parkedStashRangeV1) {
             const noteRowId = saved.parkedStashRangeV1.rowId;
             if (op.stashNoteReturnsV1?.includes(noteRowId)) {
-              const returned = followStashNoteCopy(state.document, document, saved, op.stashNoteReturnsV1);
+              const returned = followStashNoteCopy(state.document, document, saved, op.stashNoteReturnsV1, op.id);
               if (returned) thread.attachment = returned;
               else {
                 delete saved.parkedStashRangeV1;
                 saved.status = "stale";
               }
             } else {
-              thread.attachment = followStashRange(state.document, document, saved, op.stashReturnV1 === true);
+              thread.attachment = followStashRange(state.document, document, saved, op.stashReturnV1 === true, op.id);
             }
           } else if (op.kind === "replace_document" && op.liveStashParkThreadsV1?.includes(thread.id)) {
             parkStashRange(state.document, document, saved);
@@ -622,13 +622,13 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           const parked = thread.attachment.parkedStashRangeV1;
           if (thread.attachment.status === "stale" && op.kind === "replace_document" && parked &&
               op.stashNoteReturnsV1?.includes(parked.rowId)) {
-            const returned = followStashNoteCopy(state.document, document, thread.attachment, op.stashNoteReturnsV1);
+            const returned = followStashNoteCopy(state.document, document, thread.attachment, op.stashNoteReturnsV1, op.id);
             if (returned) thread.attachment = returned;
             else delete thread.attachment.parkedStashRangeV1;
           }
           if (thread.attachment.status === "stale") {
             thread.attachment = followStashRange(state.document, document, thread.attachment,
-              op.kind === "replace_document" && op.stashReturnV1 === true);
+              op.kind === "replace_document" && op.stashReturnV1 === true, op.id);
           }
           // A later document operation cannot revive an older orphan by coincidence.
           delete thread.attachment.orphanedByDocumentOperationId;

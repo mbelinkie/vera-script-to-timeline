@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { applyRowEditV2, deserializeCommentStateV2, serializeCommentStateV2,
+import { applyRowEditV2, compactCommentStateV2, deserializeCommentStateV2, serializeCommentStateV2,
   type CommentAnchorCaptureV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
@@ -173,7 +173,8 @@ describe("atomic document PUT / anchored comment bridge", () => {
       "SELECT count(*)::integer AS n FROM stt_comment_events")).rows[0]?.n).toBe(1);
   });
 
-  it("reattaches a cut word to the fresh spoken row created by the authorized compact-note placement", async () => {
+  it.each(["normal", "folded", "folded-later-no-op"] as const)("checks the authorized compact-note return (%s)", async (mode) => {
+    const foldHistory = mode !== "normal";
     const h = await setup();
     if (!h.block.primaryVisualSequence) throw new Error("Expected the default camera sequence");
     h.block.primaryVisualSequence.slots = [{
@@ -200,7 +201,7 @@ describe("atomic document PUT / anchored comment bridge", () => {
     const anchorCapture: CommentAnchorCaptureV2 = { projectId: h.projectId, documentRevision: 0,
       liveSequence: 1, anchor, liveText: { startRelative: "AA==", endRelative: "AQ==",
         quote: "blue", characterDigest: "a".repeat(64) } };
-    await comments.applyOperation(h.projectId, h.editor, {
+    const created = await comments.applyOperation(h.projectId, h.editor, {
       expectedCommentRevision: 0, clientMutationId: id(), operation: { ...h.create, anchor, anchorCapture },
     });
     const bundleId = id();
@@ -236,6 +237,36 @@ describe("atomic document PUT / anchored comment bridge", () => {
       "SELECT updated_by FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!.updated_by;
     const beforeCapture = await comments.getComments(h.projectId, h.owner);
     expect(beforeCapture.threads[0]?.attachment.status).toBe("stale");
+    if (foldHistory) {
+      const saved = (await h.db.query<{ state_json: string }>(
+        "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+      const folded = compactCommentStateV2(deserializeCommentStateV2(saved.state_json), false,
+        new Map([[created.commentRevision, created.digest]]));
+      expect(folded.history).toEqual([]);
+      expect(folded.threads[0]!.attachment.pendingStashReturnV1).toMatchObject({ returnOperationId: "document-revision:2" });
+      const json = serializeCommentStateV2(folded);
+      await h.db.query("UPDATE stt_comment_heads SET state_json=$2,state_digest=$3 WHERE project_id=$1",
+        [h.projectId, json, sha256(json)]);
+    }
+    if (mode === "folded-later-no-op") {
+      // An identical saved document still has a new storage revision. The
+      // folded proof cannot authorize a capture at that later revision.
+      await documents.putDocument(h.projectId, h.owner, {
+        expectedRevision: 2, clientMutationId: id(), document: placedDocument.document,
+      });
+      liveRevision = 3;
+      liveSequence = 4;
+      await completeStashReturns(h.db, h.projectId, actor, (await resolve(h.db, h.projectId))!);
+      expect(await comments.getComments(h.projectId, h.owner)).toMatchObject({
+        documentRevision: 3, threads: [{ attachment: { status: "stale" } }],
+      });
+      const saved = (await h.db.query<{ state_json: string }>(
+        "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+      const state = deserializeCommentStateV2(saved.state_json);
+      expect(state.threads[0]!.attachment.pendingStashReturnV1).toBeUndefined();
+      expect(state.threads[0]!.attachment.anchorCapture).toBeUndefined();
+      return;
+    }
     await completeStashReturns(h.db, h.projectId, actor, (await resolve(h.db, h.projectId))!);
     const view = await comments.getComments(h.projectId, h.owner);
     expect(view).toMatchObject({ documentRevision: 2, commentRevision: 4, threads: [{
@@ -247,7 +278,8 @@ describe("atomic document PUT / anchored comment bridge", () => {
     const persisted = await h.db.query<{ state_json: string }>(
       "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId]);
     const state = deserializeCommentStateV2(persisted.rows[0]!.state_json);
-    expect(state.history.at(-2)).toMatchObject({ kind: "replace_document", stashNoteReturnsV1: [stashRowId] });
+    if (foldHistory) expect(state.compacted?.revision).toBe(3);
+    else expect(state.history.at(-2)).toMatchObject({ kind: "replace_document", stashNoteReturnsV1: [stashRowId] });
     expect(state.history.at(-1)).toMatchObject({ kind: "complete_stash_return", threadId: h.threadId });
     expect(state.threads[0]!.attachment.anchor).toEqual(view.threads[0]!.attachment.anchor);
     expect(state.threads[0]!.attachment.anchorCapture).toMatchObject({

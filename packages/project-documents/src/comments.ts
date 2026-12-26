@@ -389,10 +389,10 @@ export async function completeStashReturns(
     const attachment = thread.attachment;
     const pending = attachment.pendingStashReturnV1;
     if (!pending) continue;
-    const lastDocumentEdit = state.history.findLast((operation) =>
-      operation.kind === "replace_document" || operation.kind === "undo_document");
+    // The originating operation ID remains in the replay-derived proof even
+    // when history compaction folds away the corresponding document edit.
     let capture: CommentAnchorCaptureV2 | null = null;
-    if (lastDocumentEdit?.id === `document-revision:${head.revision}` &&
+    if (pending.returnOperationId === `document-revision:${head.revision}` &&
         isStashReturnCurrentV1(head.document, attachment) &&
         (!merged || isStashReturnCurrentV1(merged, attachment))) {
       capture = await live.capture(attachment.anchor, head.document.id);
