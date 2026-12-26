@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -268,10 +268,17 @@ def timeline_by_uid(project: Any, uid: str) -> Any:
     return matches[0]
 
 
-def timeline_names(project: Any) -> set[str]:
+def timeline_inventory(project: Any) -> dict[str, str]:
     count = project.GetTimelineCount()
     _require(type(count) is int and count > 0, "timeline list is unreadable")
-    return {project.GetTimelineByIndex(i).GetName() for i in range(1, count + 1)}
+    result: dict[str, str] = {}
+    for index in range(1, count + 1):
+        timeline = project.GetTimelineByIndex(index)
+        _require(timeline is not None, "timeline list is unreadable")
+        uid = identity(timeline.GetUniqueId())
+        _require(uid not in result, "timeline IDs are ambiguous")
+        result[uid] = timeline.GetName()
+    return result
 
 
 def select(project: Any, timeline: Any) -> None:
@@ -283,15 +290,21 @@ def select(project: Any, timeline: Any) -> None:
     )
 
 
-def duplicate_archive(project: Any, original: Any, name: str) -> Any:
+def duplicate_archive(
+    project: Any, original: Any, name: str, prior_ids: Sequence[str]
+) -> Any:
     """Duplicate the timeline; the caller records its ID before reselecting."""
-    _require(name not in timeline_names(project), "archive name is already in use")
+    inventory = timeline_inventory(project)
+    _require(
+        set(inventory) == set(prior_ids) and name not in inventory.values(),
+        "the timeline inventory changed before the archive ID was recorded",
+    )
     select(project, original)
     archive = original.DuplicateTimeline(name)
     _require(
         archive is not None
         and archive.GetName() == name
-        and archive.GetUniqueId() != original.GetUniqueId(),
+        and identity(archive.GetUniqueId()) not in inventory,
         "Resolve did not create the archive copy",
     )
     return archive
@@ -315,10 +328,13 @@ def _inventory(folder: Any, *, media: bool = False) -> dict[str, Any]:
     return result
 
 
-def update_bin_names(project: Any) -> set[str]:
+def update_bin_inventory(project: Any) -> dict[str, str]:
     pool = project.GetMediaPool()
     _require(pool is not None, "the Media Pool is unavailable")
-    return {folder.GetName() for folder in _inventory(pool.GetRootFolder()).values()}
+    return {
+        uid: folder.GetName()
+        for uid, folder in _inventory(pool.GetRootFolder()).items()
+    }
 
 
 def import_sources(
@@ -342,8 +358,11 @@ def import_sources(
     )
     if bin_id is None:
         _require(
-            bin_name not in names and not recorded,
-            "the update bin exists without a recorded identity",
+            set(folders) == set(setup["priorBinIds"])
+            and bin_name not in names
+            and not recorded,
+            "the Media Pool bin inventory changed before the update bin ID "
+            "was recorded",
         )
         folder = pool.AddSubFolder(root, bin_name)
         _require(folder is not None, "could not create the Media Pool bin")
@@ -404,12 +423,12 @@ def import_sources(
         _require(
             uid not in live
             and set(seen) == set(live) | {uid}
-            and item.GetClipProperty("File Path") == str(path),
+            and seen[uid].GetClipProperty("File Path") == str(path),
             "Resolve did not return the new replacement picture by ID",
         )
         recorded[source_id] = {"id": uid, "path": str(path)}
         checkpoint()
-        imported[source_id] = item
+        imported[source_id] = seen[uid]
         live = seen
     return imported
 

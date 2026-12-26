@@ -855,11 +855,13 @@ def update_once(
         stamp = archive_name.rsplit(" archive ", 1)[1]
         bin_name = f"VERA update {stamp}"
         note = read_started(baseline)
-        setup = note.get("setup") if note is not None else None
-        if setup is None:
-            if archive_name in native.timeline_names(
-                project
-            ) or bin_name in native.update_bin_names(project):
+        if note is None or "setup" not in note:
+            timeline_inventory = native.timeline_inventory(project)
+            bin_inventory = native.update_bin_inventory(project)
+            if (
+                archive_name in timeline_inventory.values()
+                or bin_name in bin_inventory.values()
+            ):
                 raise BuildJobError(
                     "the archive or update bin name is already in use; "
                     "wait a second and run the update again"
@@ -870,9 +872,12 @@ def update_once(
                 "archiveId": None,
                 "binName": bin_name,
                 "binId": None,
+                "priorTimelineIds": sorted(timeline_inventory),
+                "priorBinIds": sorted(bin_inventory),
                 "media": {},
             }
         else:
+            setup = note["setup"]
             if not isinstance(setup, dict) or setup.get("plan") != frozen["hash"]:
                 raise NeedsAction(
                     "an earlier update has an unfinished setup; retry its "
@@ -891,21 +896,23 @@ def update_once(
             if not manager.SaveProject():
                 raise native.NativeUpdateError("Resolve could not save the project")
             if setup["archiveId"] is None:
-                archive = native.duplicate_archive(project, timeline, archive_name)
+                archive = native.duplicate_archive(
+                    project, timeline, archive_name, setup["priorTimelineIds"]
+                )
                 archive_uid = native.identity(archive.GetUniqueId())
                 setup["archiveId"] = archive_uid
                 checkpoint()
             else:
                 archive_uid = native.identity(setup["archiveId"])
-                archive = native.timeline_by_uid(project, archive_uid)
+            archive = native.timeline_by_uid(project, archive_uid)
             if archive.GetName() != archive_name or archive_uid == saved["timelineId"]:
                 raise native.NativeUpdateError(
                     "the recorded archive cannot be identified"
                 )
+            native.select(project, timeline)
             archive_before = native.snapshot(archive)
             if not native.same_content(archive_before, before):
                 raise native.NativeUpdateError("the archive copy differs")
-            native.select(project, timeline)
             if native.unexpected_changes(before, native.snapshot(timeline), {}):
                 raise native.NativeUpdateError(
                     "making the archive changed the timeline"

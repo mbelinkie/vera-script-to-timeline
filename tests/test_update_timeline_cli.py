@@ -14,6 +14,7 @@ import pytest
 from vera_timeline_agent import timeline_baseline
 from vera_timeline_agent import timeline_retime_native as retime
 from vera_timeline_agent import timeline_update as planning
+from vera_timeline_agent import timeline_update_native as native
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
 from vera_timeline_agent.build_timeline_once import (
@@ -1036,7 +1037,7 @@ def test_retry_refuses_unverified_setup_without_creating_duplicates(
         folder.uid = "different-bin"
     elif damage == "bytes":
         Path(folder.clips[0].path).write_bytes(b"changed since the import")
-    before = cli.native.snapshot(case.timeline)
+    before = native.snapshot(case.timeline)
     case.output = tmp_path / "retry"
     with pytest.raises(
         UncertainResult,
@@ -1051,7 +1052,42 @@ def test_retry_refuses_unverified_setup_without_creating_duplicates(
     assert len(case.project.timelines) == 2
     assert case.project.root.children == [folder]
     assert calls == 2
-    assert cli.native.snapshot(case.timeline) == before
+    assert native.snapshot(case.timeline) == before
+
+
+@pytest.mark.parametrize("object_kind", ["archive", "bin"])
+def test_retry_refuses_creation_with_no_returned_id(
+    object_kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    duplicate = case.timeline.DuplicateTimeline
+    add_folder = case.project.AddSubFolder
+    calls = 0
+
+    def uncertain_duplicate(name: str) -> None:
+        nonlocal calls
+        calls += 1
+        duplicate(name + " renamed")
+
+    def uncertain_bin(parent: Folder, name: str) -> None:
+        nonlocal calls
+        calls += 1
+        add_folder(parent, name + " renamed")
+
+    if object_kind == "archive":
+        monkeypatch.setattr(case.timeline, "DuplicateTimeline", uncertain_duplicate)
+    else:
+        monkeypatch.setattr(case.project, "AddSubFolder", uncertain_bin)
+    with pytest.raises(UncertainResult, match="VERA did not edit any clip"):
+        case.run("safe")
+    case.project.SetCurrentTimeline(case.timeline)
+    case.output = tmp_path / "retry"
+    with pytest.raises(UncertainResult, match="inventory changed before"):
+        case.run("safe")
+    assert calls == 1
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.children) == (1 if object_kind == "bin" else 0)
+    assert not case.project.imported
 
 
 def test_retry_refuses_a_different_selection_for_incomplete_setup(
