@@ -152,22 +152,6 @@ export default {
   },
   async afterResize(_ctx, _state, face) { await face?.dispose(); },
   async perViewportStates({ next, viewport }, bed) {
-    // DF-71 turns the saved Music face into the real S17 opener.
-    const face = next.locator('[data-z23-face="' + bed.id + '"] button');
-    const panel = next.locator('[data-z70-audio-editable]');
-    await face.click();
-    await panel.waitFor();
-    assert.equal(await panel.getAttribute("data-z70-dark-panel"), bed.id);
-    assert.equal(await face.getAttribute("aria-expanded"), "true");
-    await panel.locator('[data-f="fclose"]').click();
-    await panel.waitFor({ state: "detached" });
-    await face.focus();
-    await next.keyboard.press("Enter");
-    await panel.waitFor();
-    assert.equal(await panel.getAttribute("data-z70-dark-panel"), bed.id);
-    await panel.locator('[data-f="fclose"]').click();
-    await panel.waitFor({ state: "detached" });
-    await face.blur();
     // Proves the brackets come from saved data: a clone of the real page and receipt,
     // with the bed removed or ending a row earlier, renders that instead.
     const result = await next.evaluate(async ({ size, id, rows }) => {
@@ -212,23 +196,27 @@ export default {
           assert.deepEqual(receipt.head, saved);
           await verifyCounts(next, 2);
           for (const bed of beds) await verify(next, viewport, bed);
-          const second = next.locator('[data-z23-face="' + beds[1].id + '"] button');
+          assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin), "loading only reads");
+          // DF-71: a saved sound's face opens its own S17 panel, by mouse and by keyboard.
           const panel = next.locator("[data-z70-audio-editable]");
-          await second.click();
-          await panel.waitFor();
-          assert.equal(await panel.getAttribute("data-z70-dark-panel"), beds[1].id);
-          await panel.locator('[data-f="fclose"]').click();
-          await panel.waitFor({ state: "detached" });
-          await second.focus();
-          await next.keyboard.press("Enter");
-          await panel.waitFor();
-          assert.equal(await panel.getAttribute("data-z70-dark-panel"), beds[1].id);
-          await panel.locator('[data-f="fclose"]').click();
-          await panel.waitFor({ state: "detached" });
-          await second.blur();
+          for (const { id } of beds) {
+            const face = next.locator('[data-z23-face="' + id + '"] button');
+            for (const open of [() => face.click(), async () => { await face.focus(); await next.keyboard.press("Enter"); }]) {
+              await open();
+              await panel.waitFor();
+              assert.equal(await panel.getAttribute("data-z70-dark-panel"), id);
+              assert.equal(await face.getAttribute("aria-expanded"), "true");
+              await panel.locator('[data-f="fclose"]').click();
+              await panel.waitFor({ state: "detached" });
+            }
+            await face.blur();
+          }
           await next.mouse.move(0, 0);
           assert.deepEqual(await readSaved(), saved, "variant remains read-only");
-          assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
+          // Opening the panel asks the host for verified timing, which is a POST that saves nothing.
+          assert.ok(requests.every(req => new URL(req.url).origin === origin &&
+            (req.method === "GET" || req.method === "POST" && new URL(req.url).pathname === "/authoring/command")));
+          requests.length = 0;
           console.log("Z23 separate saved audio-visual-only fixture:", variantId, viewport);
         }
       } finally { await context.close(); }
