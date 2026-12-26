@@ -96,7 +96,7 @@ export function fullCameraCards(row) {
  * being interpreted as another appearance while the write waits. */
 export function captureCameraFraming(doc, rowId, card) {
   const rows = doc?.activeDraft?.blocks?.filter(row => row.id === rowId);
-  if (rows?.length !== 1 || !doc.id || !doc.projectId || !doc.activeDraft.id) return null;
+  if (rows?.length !== 1 || !doc.id || !doc.projectId) return null;
   const row = rows[0], sequence = row.primaryVisualSequence;
   if (row.type !== "narration" || !Number.isSafeInteger(row.version) ||
       !sequence?.id || !Number.isSafeInteger(sequence.version)) return null;
@@ -105,7 +105,7 @@ export function captureCameraFraming(doc, rowId, card) {
     item.startTokenIndex === card.startTokenIndex && item.endTokenIndexExclusive === card.endTokenIndexExclusive &&
     item.framing === card.framing);
   if (!current) return null;
-  return Object.freeze({ projectId: doc.projectId, documentId: doc.id, draftId: doc.activeDraft.id,
+  return Object.freeze({ projectId: doc.projectId, documentId: doc.id, draftId: doc.activeDraft.id ?? null,
     rowId, rowVersion: row.version, sequenceId: sequence.id, sequenceVersion: sequence.version,
     ...current, rowSnapshot: JSON.stringify(row) });
 }

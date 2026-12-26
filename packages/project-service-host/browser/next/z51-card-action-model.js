@@ -31,7 +31,7 @@ function names(owner) {
 
 /** Capture a named active-Draft placement and its exact editing basis. */
 export function capturePlacement(doc, rowId, slotId, payloadId) {
-  if (!id(doc?.activeDraft?.id) || !id(payloadId)) return null;
+  if (!Array.isArray(doc?.activeDraft?.blocks) || !id(payloadId)) return null;
   const rows = doc.activeDraft.blocks.filter(row => row.id === rowId);
   if (rows.length !== 1) return null;
   const row = rows[0];
@@ -44,14 +44,14 @@ export function capturePlacement(doc, rowId, slotId, payloadId) {
     const occurrence = family === "z32" || owner !== row ? payloadId : row.id;
     if (!family || occurrence !== slotId) return null;
   }
-  return Object.freeze({ ...basis, occurrenceId: slotId, draftId: doc.activeDraft.id, ...names(owner) });
+  return Object.freeze({ ...basis, occurrenceId: slotId, draftId: doc.activeDraft.id ?? null, ...names(owner) });
 }
 
 /** A saved name is a placement override. Empty or the source name restores the default.
  * Resolve again inside the writer's queue. A changed row, draft, slot or payload
  * never turns a previously opened dialog into an edit of a different occurrence. */
 export function renameFor(doc, basis, rawName) {
-  if (!basis || typeof rawName !== "string" || doc?.activeDraft?.id !== basis.draftId) return null;
+  if (!basis || typeof rawName !== "string" || (doc?.activeDraft?.id ?? null) !== basis.draftId) return null;
   const row = resolveMoveCard(doc, basis);
   const current = row && capturePlacement(doc, basis.rowId, basis.occurrenceId, basis.payloadId);
   if (!current) return null;
@@ -67,7 +67,7 @@ export function renameFor(doc, basis, rawName) {
 /** Stash transfers one occurrence. A standalone row may travel whole only
  * when it contains exactly that one picture; never stash its siblings. */
 export function captureStashCard(doc, rowId, slotId, payloadId) {
-  if (!id(doc?.activeDraft?.id) || !id(payloadId)) return null;
+  if (!Array.isArray(doc?.activeDraft?.blocks) || !id(payloadId)) return null;
   const rows = doc.activeDraft.blocks.filter(row => row.id === rowId);
   if (rows.length !== 1) return null;
   const row = rows[0];
@@ -93,12 +93,12 @@ export function captureStashCard(doc, rowId, slotId, payloadId) {
           payload.sourceUsage?.sourceInFrame !== range.startFrame) return null;
     } else if (payload.selectedSourceRange || payload.sourceUsage) return null;
   }
-  return Object.freeze({ ...basis, occurrenceId: slotId, draftId: doc.activeDraft.id,
+  return Object.freeze({ ...basis, occurrenceId: slotId, draftId: doc.activeDraft.id ?? null,
     placementSnapshot: JSON.stringify(owner) });
 }
 
 export function stashFor(doc, basis, newId) {
-  if (!basis || typeof newId !== "function" || doc?.activeDraft?.id !== basis.draftId ||
+  if (!basis || typeof newId !== "function" || (doc?.activeDraft?.id ?? null) !== basis.draftId ||
       !resolveMoveCard(doc, basis)) return null;
   const current = captureStashCard(doc, basis.rowId, basis.occurrenceId, basis.payloadId);
   if (!current || JSON.stringify(current) !== JSON.stringify(basis)) return null;

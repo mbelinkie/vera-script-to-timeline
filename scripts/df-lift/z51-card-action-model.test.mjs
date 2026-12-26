@@ -225,3 +225,21 @@ test("#2226 Stash captures only the exact transferable occurrence, never an enti
     kind: "stash_rows", rowIds: ["wordless"], bundleId: "bundle",
   });
 });
+
+test("real V2 Drafts have no separate ID; document and exact saved row identity bind Rename and Stash", () => {
+  const doc = fixture();
+  delete doc.activeDraft.id;
+  const placed = doc.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload;
+  placed.sourceUsage = { sourceInFrame: 12 };
+  placed.selectedSourceRange = { startFrame: 12, durationFrames: 30 };
+  const rename = capturePlacement(doc, "row", "placed", "placed-p");
+  const stash = captureStashCard(doc, "row", "placed", "placed-p");
+  assert.ok(rename);
+  assert.ok(stash);
+  assert.equal(renameFor(doc, structuredClone(rename), "New").payloadId, "placed-p");
+  assert.equal(stashFor(doc, structuredClone(stash), () => "fresh").slotId, "placed");
+  const changed = structuredClone(doc);
+  changed.id = "different-document";
+  assert.equal(renameFor(changed, rename, "New"), null);
+  assert.equal(stashFor(changed, stash, () => assert.fail("stale ID")), null);
+});

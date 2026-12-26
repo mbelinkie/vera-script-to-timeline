@@ -781,7 +781,7 @@ test("range does not intercept typing, IME or global Undo, and late refusal cann
 
 test("#2226 one compatible Stash visual can return to an exact narrated row, without guessing words", () => {
   const model = savedFixture();
-  model.activeDraft.id = "draft";
+  // Use the real ID-less ActiveDraft shape.
   const target = model.activeDraft.blocks[0];
   target.version = 2;
   target.tokens = [{ id: "word", value: "First" }];

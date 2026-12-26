@@ -296,7 +296,7 @@ test("#2226 framing captures the exact drawn passage and refuses a changed row, 
 test("#2226 mounted framing controls dispatch the saved occurrence once and never after disposal", async () => {
   const f = fixture();
   Object.assign(f.saved, { id: "doc", projectId: "project" });
-  f.saved.activeDraft.id = "draft";
+  // ActiveDraft does not carry a separate ID in the V2 contract.
   for (const r of f.saved.activeDraft.blocks) {
     r.version = 2;
     Object.assign(r.primaryVisualSequence, { id: r.id + "-seq", version: 5 });

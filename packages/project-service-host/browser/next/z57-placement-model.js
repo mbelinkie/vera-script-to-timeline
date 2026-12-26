@@ -173,7 +173,7 @@ export function placementFocus(chooser) {
 /** A single compatible saved picture can move into a spoken row as a waiting
  * visual. Whole-row destinations remain available for other timing or provenance. */
 export function captureStashInsert(model, rowId, destinationRowId) {
-  if (!model?.activeDraft?.id) return null;
+  if (!Array.isArray(model?.activeDraft?.blocks)) return null;
   const entry = entriesOf(projectZ44(model)).find(item => item.rowId === rowId);
   const bundle = model.stash?.find(item => item.rows.some(row => row.id === rowId));
   const row = entry?.row, timing = row?.visualOnlyTiming, payload = row?.payload;
@@ -191,7 +191,7 @@ export function captureStashInsert(model, rowId, destinationRowId) {
   const destination = captureMoveRow(model, destinationRowId);
   const receiving = destination && resolveMoveRow(model, destination);
   if (receiving?.type !== "narration" || !receiving.tokens.some(token => token.spoken !== false)) return null;
-  return Object.freeze({ kind: "stash_insert_intent", rowId, destination, destinationSnapshot: JSON.stringify(receiving), draftId: model.activeDraft.id,
+  return Object.freeze({ kind: "stash_insert_intent", rowId, destination, destinationSnapshot: JSON.stringify(receiving), draftId: model.activeDraft.id ?? null,
     stashSnapshot: JSON.stringify([model.stash, model.stashOutline, model.stashGroups, model.stashSections, model.stashResearchItems]) });
 }
 
