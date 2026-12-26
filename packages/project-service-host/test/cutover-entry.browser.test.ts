@@ -187,7 +187,8 @@ it("the other everyday actions work at the root address: split, join, Undo, a vi
     await caret(page, rows[1]!, 5, 8);
     await prose(page, rows[1]!).dispatchEvent("mouseup");
     await page.locator('[data-cmt-selbtn="visual"]').click();
-    await page.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
+    // Named, not the first one offered: Graphic now comes first, and it opens a form (#1176).
+    await page.locator('[data-z51-selection-menu] [data-z51-action="select:placeholder"]').click();
     await expect.poll(() => cards.count()).toBeGreaterThan(drawn);
     await expect.poll(slots, { timeout: 10_000 }).toBeGreaterThan(saved);
     await page.locator("[data-undo]").click();

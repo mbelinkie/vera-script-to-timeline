@@ -1696,6 +1696,37 @@ function takeStashRows(document: ScriptDocumentV2, selected: Set<string>, visibl
   return { rows: moved };
 }
 
+// Highlighted Tables validate against their timing bundle's outside neighbours.
+// Refresh only a retained Table edge, and only when the exact old gap and the
+// entire actual insertion order prove adjacency. Ordinary parked overlays keep
+// their historical gap (including the existing join behaviour).
+function refreshPartialRestoreBoundary(
+  before: ScriptDocumentV2, working: ScriptDocumentV2, destination: RowGapV2, inserted: readonly Row[],
+): void {
+  const insertedIds = inserted.map((row) => row.id);
+  if (!insertedIds.length) return;
+  const sameIds = (a: readonly string[], b: readonly string[]) =>
+    a.length === b.length && a.every((id, index) => id === b[index]);
+  const highlightedTable = (row: Row) => row.type === "narration" &&
+    row.overlayEvents.some((event) => event.table?.values.highlightWord !== undefined);
+  for (const bundle of working.stash ?? []) {
+    const old = before.stash?.find((candidate) => candidate.id === bundle.id);
+    const gap = old?.originalGap;
+    if (!old || !gap || old.rows.length <= bundle.rows.length ||
+      gap.sectionId !== destination.sectionId || gap.afterRowId !== destination.afterRowId ||
+      gap.beforeRowId !== destination.beforeRowId) continue;
+    const prior = old.rows.map((row) => row.id);
+    const remaining = bundle.rows.map((row) => row.id);
+    if (highlightedTable(bundle.rows[0]) && sameIds(prior, [...insertedIds, ...remaining])) {
+      bundle.originalGap = { ...gap, afterRowId: insertedIds.at(-1)! };
+    } else if (highlightedTable(bundle.rows.at(-1)!) && sameIds(prior, [...remaining, ...insertedIds])) {
+      bundle.originalGap = { ...gap, beforeRowId: insertedIds[0]! };
+      // The former tail has moved; its historical following heading must not be lent to another row.
+      delete bundle.originalFollowingSection;
+    }
+  }
+}
+
 function moveOutlineRowsToSection(document: ScriptDocumentV2, rowIds: string[], sectionId: string | null): string | null {
   const entries = ensureStashOutline(document);
   const selected = new Set(rowIds);
@@ -1826,10 +1857,39 @@ function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>,
   });
 }
 
-/** #1100: a role-less Library sound is a Music cue, except on a row that
- * already has a Music bed, where it is placed as an Effects cue instead. */
+// Authored row coverage, not structural references or measured frame times.
+// Match moveMusicCueEndpointV2's timed row order and half-open row edges.
+function musicPinIntervalCoversRow(document: ScriptDocumentV2, rowId: string): boolean {
+  const rows = document.activeDraft.blocks.filter((row) => row.type === "visual_only" ||
+    row.type === "narration" && row.state === "active" && row.plainDirection !== true && spokenTokensV2(row).length > 0);
+  const index = rows.findIndex((row) => row.id === rowId);
+  if (index < 0) return false;
+  type Order = readonly [number, number];
+  const compare = (a: Order, b: Order) => a[0] - b[0] || a[1] - b[1];
+  const boundary = (point: MusicCueTimingV2["timelineIn"]): Order | undefined => {
+    if (!point || point.kind === "frame") return undefined;
+    const rowIndex = rows.findIndex((row) => row.id === (point.kind === "word" ? point.anchor.blockId : point.blockId));
+    const row = rows[rowIndex];
+    if (!row || !isMusicCuePointCurrentV2(point, row)) return undefined;
+    if (point.kind === "row_edge") return point.edge === "start" ? [rowIndex, 0] : [rowIndex + 1, 0];
+    if (row.type !== "narration") return undefined;
+    const order = wordBoundaryOrderV2(point.anchor, row);
+    return order === null ? undefined : [rowIndex, order + 1];
+  };
+  const rowStart: Order = [index, 0], rowEnd: Order = [index + 1, 0];
+  return (document.rowAudioSpans ?? []).some((span) => {
+    if ((span.role ?? "music") !== "music") return false;
+    const start = boundary(span.timing?.timelineIn), end = boundary(span.timing?.timelineOut);
+    return start !== undefined && end !== undefined && compare(start, end) < 0 &&
+      compare(start, rowEnd) < 0 && compare(rowStart, end) < 0;
+  });
+}
+
+/** #1100/#1188: a role-less Library sound becomes Effects over a Music bed,
+ * including intermediate timed rows reached by its moved brackets. */
 export function roleLessRowAudioRoleV2(document: ScriptDocumentV2, rowId: string): "music" | "effects" {
-  return audioSpanTouchesRows(document, new Set([rowId]), true) ? "effects" : "music";
+  return audioSpanTouchesRows(document, new Set([rowId]), true) ||
+    musicPinIntervalCoversRow(document, rowId) ? "effects" : "music";
 }
 
 function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: { attachedClipIds: string[] }): { rows: Row[] } | AuthoringDiagnosticV2 {
@@ -3950,6 +4010,9 @@ export function applyRowEditV2(
     };
     blocks.splice(index, 0, ...moved);
   } else return refused(document, "ROW_COMMAND_INVALID", "Unknown row edit command.");
+  if (command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") {
+    refreshPartialRestoreBoundary(document, working, command.destination, moved);
+  }
   const transitionOnly = command.kind === "set_transition_menu" || command.kind === "add_row_transition" || command.kind === "edit_row_transition" || command.kind === "remove_row_transition";
   if (!transitionOnly) {
     if (working.stashSections?.length === 0) delete working.stashSections;
