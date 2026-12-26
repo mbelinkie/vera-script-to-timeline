@@ -980,7 +980,7 @@ export function createAuthoringHandler(
     const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } | null };
     return settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
   }
-  async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string): Promise<unknown> {
+  async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string) {
     if (researchMedia?.projectId !== document.projectId || !researchMedia.preparedInputs) {
       throw new Error("Refresh current verified source and timeline timing before adjusting this cue.");
     }
@@ -1020,15 +1020,18 @@ export function createAuthoringHandler(
     const inputs: unknown = JSON.parse((await runResearchMediaWorker(researchMedia, {
       action: "music_settings_inputs", preparedInputs: researchMedia.preparedInputs, document: head.document, holdMs,
     })).toString());
-    await authorizeTimelineProject?.(document.projectId, "edit_document");
-    await verifySource();
-    const latest = await readHead();
-    if (!latest.ok) throw new ResearchReadError(latest.status, "The saved script is unavailable.");
-    const current = await latest.json() as DocumentView;
-    if (current.revision !== head.revision || current.digest !== head.digest || holdMs !== await projectVisualHoldMs(document.projectId)) {
-      throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
-    }
-    return inputs;
+    const assertCurrent = async () => {
+      await authorizeTimelineProject?.(document.projectId, "edit_document");
+      await verifySource();
+      const latest = await readHead();
+      if (!latest.ok) throw new ResearchReadError(latest.status, "The saved script is unavailable.");
+      const current = await latest.json() as DocumentView;
+      if (current.revision !== head.revision || current.digest !== head.digest || holdMs !== await projectVisualHoldMs(document.projectId)) {
+        throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
+      }
+    };
+    await assertCurrent();
+    return { inputs, assertCurrent };
   }
   async function projectQuotePin(projectId: string): Promise<QuoteTemplatePin> {
     const options = await projects(new Request(`${origin}/v1/projects/${projectId}/quote-template-options`, { headers: { authorization } }));
@@ -2418,7 +2421,7 @@ export function createAuthoringHandler(
         const body = await request.json() as { document: ScriptDocumentV2; command: RowEditCommandV2;
           splitProof?: string; expectedSequenceVersion?: unknown; expectedRowEditRevision?: unknown };
         const { command, document, splitProof } = body;
-        if (record(command) && String(command.kind) === "get_row_audio_settings") {
+        if (record(command) && ["get_row_audio_settings", "preview_row_audio_range"].includes(String(command.kind))) {
           const selector: Record<string, unknown> = command;
           if (!record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
               !exact(selector, ["kind", "cueId", "expectedRevision"]) || !uuid(selector.cueId) ||
@@ -2428,9 +2431,18 @@ export function createAuthoringHandler(
             return researchResponse(409, { ok: false, diagnostics: [{ message: "The saved script changed. Select the cue again." }] });
           }
           try {
-            const inputs = await verifiedRowAudioInputs(document, selector.cueId);
+            const { inputs, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId);
             const settings = projectVerifiedRowAudioGeometryV2(document, selector.cueId, inputs);
-            if (settings) return researchResponse(200, { ok: true, settings });
+            if (settings && selector.kind === "get_row_audio_settings") return researchResponse(200, { ok: true, settings });
+            if (settings && researchMedia?.preparedInputs && selector.kind === "preview_row_audio_range") {
+              const bytes = await runResearchMediaWorker(researchMedia, {
+                action: "saved_audio_range_preview", preparedInputs: researchMedia.preparedInputs,
+                document, cueId: selector.cueId, geometry: settings,
+              }, undefined, request.signal);
+              await assertCurrent();
+              return new Response(new Uint8Array(bytes), { headers: { "Cache-Control": "no-store",
+                "Content-Type": "audio/wav", "X-Content-Type-Options": "nosniff" } });
+            }
           } catch (error) {
             if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
             if (error instanceof ResearchReadError) return researchResponse(error.status, { error: "research_audio_unavailable" });
@@ -2559,7 +2571,7 @@ export function createAuthoringHandler(
               code: "ROW_AUDIO_TIMING_UNAVAILABLE", jsonPath: "/rowAudioSpans", message,
             }] });
             try {
-              const inputs = await verifiedRowAudioInputs(document, rowCommand.cueId);
+              const { inputs } = await verifiedRowAudioInputs(document, rowCommand.cueId);
               const ceiling = resolveSavedRowAudioSourceFramesV2(document, inputs, rowCommand.cueId);
               if (ceiling === undefined) return refuse("The exact audio source is unavailable.");
               const result = applyRowEditV2(document, expected, rowCommand, undefined, undefined, undefined, ceiling);

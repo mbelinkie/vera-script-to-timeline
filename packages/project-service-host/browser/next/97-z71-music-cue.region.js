@@ -27,12 +27,13 @@ export default {
           for (const attr of ["disabled", "aria-disabled", "tabindex"]) control.removeAttribute(attr);
           editable.push(control);
         };
-        let pending = false, cancelPick = () => {};
-        disposals.set(root, () => cancelPick());
+        let pending = false, cancelPick = () => {}, stopPreview = () => {};
+        disposals.set(root, () => { cancelPick(); stopPreview(); });
         const current = () => body.isConnected && ctx.edits.writable && ctx.edits.audioCueId === saved.id;
         const perform = async action => {
           if (!current() || pending) return;
           cancelPick();
+          stopPreview();
           pending = true;
           for (const control of editable) control.disabled = true;
           try { await action(); }
@@ -71,6 +72,63 @@ export default {
           for (const [i, duration] of [0, geometry.sourceDurationMs / 2, geometry.sourceDurationMs].entries()) {
             const tick = body.querySelector(`[data-df-node="0.1.3.1.0.${i}.0"]`);
             if (tick) tick.textContent = `${Math.round(duration) / 1000} s`;
+          }
+          const preview = root.querySelector('[data-f="prange"]');
+          const loop = root.querySelector('[data-f="loop"]');
+          const view = ctx.document.defaultView;
+          if (preview && loop && view?.Audio && view.URL?.createObjectURL && typeof ctx.edits.previewAudioRange === "function") {
+            let controller, player, url, looping = false;
+            const label = preview.children[0];
+            const playhead = root.querySelector('[data-f="phlabel"]');
+            const updateHead = () => {
+              if (playhead && player && current()) {
+                const frame = Math.min(geometry.sourceRange.endFrame, geometry.sourceRange.startFrame + Math.floor(player.currentTime * 1000 / frameMs));
+                playhead.textContent = `Frame ${frame}`;
+                playhead.setAttribute("aria-label", `Source playhead frame ${frame}`);
+              }
+            };
+            stopPreview = () => {
+              const old = controller; controller = undefined;
+              old?.abort();
+              if (player) { player.pause(); player.removeAttribute("src"); player.load(); player = undefined; }
+              if (url) { view.URL.revokeObjectURL(url); url = undefined; }
+              label.textContent = "Play range";
+              preview.setAttribute("aria-pressed", "false");
+              if (playhead) { playhead.textContent = "—"; playhead.setAttribute("aria-label", "Playhead unavailable"); }
+            };
+            enable(preview); preview.removeAttribute("title");
+            enable(loop); loop.removeAttribute("title");
+            loop.addEventListener("click", () => {
+              if (!current() || pending) return;
+              looping = !looping; loop.setAttribute("aria-pressed", String(looping));
+              if (player) player.loop = looping;
+            });
+            preview.addEventListener("click", async () => {
+              if (!current() || pending) return;
+              if (controller) { stopPreview(); return; }
+              cancelPick();
+              const token = new AbortController(); controller = token;
+              label.textContent = "Cancel preview"; preview.setAttribute("aria-pressed", "true");
+              try {
+                const blob = await ctx.edits.previewAudioRange(saved, token.signal);
+                if (controller !== token || !current()) return;
+                if (!blob) throw Error("Verified audio preview unavailable");
+                url = view.URL.createObjectURL(blob);
+                player = new view.Audio(url); player.loop = looping;
+                player.addEventListener("timeupdate", updateHead, { signal: token.signal });
+                player.addEventListener("ended", stopPreview, { signal: token.signal });
+                player.addEventListener("error", () => {
+                  stopPreview(); if (current() && note) note.textContent = "Verified audio preview unavailable.";
+                }, { signal: token.signal });
+                await player.play();
+                if (controller !== token || !current()) return;
+                label.textContent = "Stop range"; updateHead();
+              } catch {
+                if (controller === token) {
+                  stopPreview(); if (current() && note) note.textContent = "Verified audio preview unavailable.";
+                }
+              }
+            });
           }
           const script = ctx.slots.get("z20Root");
           if (script && Object.keys(saved.timing ?? {}).length === 3) {

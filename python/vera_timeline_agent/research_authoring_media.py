@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import math
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import wave
+from array import array
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -18,7 +23,7 @@ from typing import Any
 from .build_jobs import BuildJobError
 from .build_stage_receipt import hash_file
 from .media_preparation import MediaPreparationError, MediaTools
-from .music_input import resolve_music_bindings
+from .music_input import _plain_music_path, music_event_id, resolve_music_bindings
 from .prep_media_research import ResearchCutAuthorizationError
 from .research_cut_binding import (
     CutGeometry,
@@ -453,6 +458,108 @@ def music_settings_inputs(root: Path, request: dict[str, Any]) -> dict[str, Any]
     return resolve_music_bindings(document, deps, paths).dependencies
 
 
+def saved_audio_range_preview(root: Path, request: dict[str, Any]) -> bytes:
+    """Render a compiler-verified occurrence, not a caller-selected file or URL.
+
+    The host supplies the delivered frame range and mix values. Re-read and
+    hash the exact project artifact on the same descriptor as the PCM slice.
+    """
+    document = request["document"]
+    spans = [
+        span
+        for span in document.get("rowAudioSpans", [])
+        if span["id"] == request["cueId"]
+    ]
+    if len(spans) != 1:
+        raise BuildJobError("Choose one saved audio cue")
+    span = spans[0]
+    source = span["source"]
+    scoped = {**document, "rowAudioSpans": spans}
+    directory = Path(request["preparedInputs"])
+    paths = json.loads((directory / "media-paths.json").read_text())
+    locate_research_music(scoped, root, paths)
+    key = f"event:{music_event_id(document['id'], span['id'], source['artifactId'])}"
+    if key not in paths:
+        raise BuildJobError("Verified audio locator is unavailable")
+    path = _plain_music_path(paths[key])
+    geometry = request["geometry"]
+    rate = Fraction(
+        geometry["frameRate"]["numerator"], geometry["frameRate"]["denominator"]
+    )
+    first, last = preview_audio_bounds(
+        geometry["sourceRange"]["startFrame"],
+        geometry["sourceRange"]["endFrame"],
+        rate,
+        48000,
+    )
+    count = last - first
+    if count <= 0 or count * 2 + 44 > LIBRARY_SEGMENT_MAX_BYTES:
+        raise BuildJobError("Audio preview exceeds the worker response limit")
+    gain = geometry["gainDb"]
+    fades = [geometry["fadeInFrames"], geometry["fadeOutFrames"]]
+    if (
+        type(gain) not in {int, float}
+        or not math.isfinite(gain)
+        or not -60 <= gain <= 0
+        or any(type(value) is not int or value < 0 for value in fades)
+    ):
+        raise BuildJobError("Invalid verified audio mix")
+    fade_in, fade_out = (min(count, math.ceil(value * 48000 / rate)) for value in fades)
+    descriptor = os.open(
+        path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    )
+    with os.fdopen(descriptor, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise BuildJobError("Audio preview requires a regular file")
+        try:
+            with wave.open(stream, "rb") as wav:
+                if (
+                    wav.getnchannels(),
+                    wav.getsampwidth(),
+                    wav.getframerate(),
+                    wav.getcomptype(),
+                ) != (1, 2, 48000, "NONE") or last > wav.getnframes():
+                    raise BuildJobError("Verified audio preview bounds changed")
+                wav.setpos(first)
+                pcm = wav.readframes(count)
+        except (wave.Error, EOFError) as error:
+            raise BuildJobError("Verified audio preview is not PCM") from error
+        stream.seek(0)
+        digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        after = os.fstat(stream.fileno())
+        if (
+            len(pcm) != count * 2
+            or digest != source["contentHash"]
+            or (before.st_ino, before.st_dev, before.st_size, before.st_mtime_ns)
+            != (after.st_ino, after.st_dev, after.st_size, after.st_mtime_ns)
+            or (path.stat().st_ino, path.stat().st_dev)
+            != (before.st_ino, before.st_dev)
+        ):
+            raise BuildJobError("Verified audio preview bytes changed")
+    samples = array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    amplitude = 10 ** (gain / 20)
+    for i, sample in enumerate(samples):
+        ramp = min(
+            1.0,
+            i / fade_in if fade_in else 1.0,
+            (count - 1 - i) / fade_out if fade_out else 1.0,
+        )
+        samples[i] = round(sample * amplitude * ramp)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(samples.tobytes())
+    return output.getvalue()
+
+
 def main() -> int:
     try:
         stream = sys.stdin.buffer
@@ -479,6 +586,8 @@ def main() -> int:
             print(json.dumps(music_settings_inputs(root, request)))
         elif request["action"] == "saved_clip_audio_duration":
             print(json.dumps(saved_clip_audio_duration(root, request)))
+        elif request["action"] == "saved_audio_range_preview":
+            sys.stdout.buffer.write(saved_audio_range_preview(root, request))
         else:
             cancel = None
             # Library, resolve and clock reads use cooperative cancellation.

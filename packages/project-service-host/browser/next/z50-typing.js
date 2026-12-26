@@ -459,6 +459,11 @@ export function createEdits({ document, status, remount }) {
       if (!owner || !edits.writable || audioCueId !== cue.id) return null;
       return owner.readAudioGeometry(cue, () => owner === writer && audioCueId === cue.id);
     },
+    async previewAudioRange(cue, signal) {
+      const owner = writer;
+      if (!owner || !edits.writable || audioCueId !== cue.id) return null;
+      return owner.previewAudioRange(cue, signal, () => owner === writer && audioCueId === cue.id);
+    },
     async setAudioSettings(cue, edit) {
       const owner = writer, sequence = ++receiptSequence;
       if (!owner || !edits.writable || audioCueId !== cue.id) return { ok: false };

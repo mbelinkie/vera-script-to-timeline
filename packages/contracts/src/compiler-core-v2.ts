@@ -2871,7 +2871,7 @@ export function projectVerifiedRowAudioGeometryV2(document: ScriptDocumentV2, cu
       sourceRange: cue.sourceRange, recordRange: cue.recordRange, frameRate: rate,
       sourceFrames: availableMusicFrames(binding.durationSamples, binding.sampleRate, rate),
       sourceDurationMs: Math.floor(binding.durationSamples * 1000 / binding.sampleRate),
-      fadeInFrames: cue.music.fadeInFrames, fadeOutFrames: cue.music.fadeOutFrames, maxFadeMs,
+      fadeInFrames: cue.music.fadeInFrames, fadeOutFrames: cue.music.fadeOutFrames, gainDb: cue.music.gainDb, maxFadeMs,
       overlaps: music.events.some(other => other !== cue && other.trackId === cue.trackId &&
         other.recordRange.startFrame < cue.recordRange.endFrame && other.recordRange.endFrame > cue.recordRange.startFrame),
       warnings: music.diagnostics.filter(item => item.entity.id === cueId && item.severity === "warning").map(item => item.message),

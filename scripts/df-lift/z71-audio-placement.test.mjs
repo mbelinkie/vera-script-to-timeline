@@ -17,6 +17,28 @@ const pin = { researchClipAudio: { snapshot: { researchProjectId, clipId: clip.c
 const anchor = tokenId => ({ kind: "word", anchor: { tokenId } });
 const cue = { id: cueId, role: "dialogue", source: pin, startRowId: row.id, endRowId: row.id,
   timing: { timelineIn: anchor(id(5)), timelineOut: anchor(id(6)) }, settings: { overlapPolicy: "allow_overlap" } };
+test("audio preview only returns a WAV for the same current saved occurrence", async () => {
+  const before = { ...doc, rowAudioSpans: [cue] };
+  let release, started, current = true;
+  const wait = new Promise(resolve => { release = resolve; });
+  const ready = new Promise(resolve => { started = resolve; });
+  const calls = [];
+  const writer = createScriptWriter({ projectId, head: { document: before, revision: 1, digest: "sha256:" + "0".repeat(64) },
+    headers: {}, request: async (path, init) => {
+      calls.push([path, JSON.parse(init.body)]); started(); await wait;
+      return new Response(new Uint8Array(46), { headers: { "Content-Type": "audio/wav" } });
+    } });
+  const stale = writer.previewAudioRange(cue, undefined, () => current);
+  await ready; current = false; release();
+  assert.equal(await stale, null);
+  assert.deepEqual(calls[0], ["/authoring/command", { document: before, expectedRowEditRevision: 0,
+    command: { kind: "preview_row_audio_range", cueId, expectedRevision: 0 } }]);
+  current = true;
+  assert.equal((await writer.previewAudioRange(cue, undefined, () => current)).size, 46);
+  const abort = new AbortController(); abort.abort();
+  assert.equal(await writer.previewAudioRange(cue, abort.signal), null);
+  assert.equal(calls.length, 2);
+});
 test("word picking keeps exactly three points and resolves current narration tokens", () => {
   const point = (token, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: token.id,
     quotedWord: token.value, anchorVersion: row.version, affinity } });

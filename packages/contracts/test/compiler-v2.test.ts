@@ -5398,7 +5398,8 @@ describe("#1035 saved audio compatibility", () => {
       const event = events.find(item => item.music?.spanId === span.id)!;
       const geometry = projectVerifiedRowAudioGeometryV2(doc, span.id, deps);
       expect(geometry).toMatchObject({ recordRange: event.recordRange, sourceRange: event.sourceRange,
-        frameRate: deps.timeline.frameRate, fadeInFrames: event.music?.fadeInFrames, fadeOutFrames: event.music?.fadeOutFrames });
+        frameRate: deps.timeline.frameRate, fadeInFrames: event.music?.fadeInFrames, fadeOutFrames: event.music?.fadeOutFrames,
+        gainDb: event.music?.gainDb });
       expect(geometry?.maxFadeMs).toBe(Math.min(8000, Math.floor((event.recordRange.endFrame - event.recordRange.startFrame) * 1000 / 48)));
       expect(verifiedRowAudioCandidateProblemV2(doc, span.id, deps)).toBeNull();
     }
