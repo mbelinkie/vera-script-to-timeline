@@ -140,7 +140,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     const error = refuse((metadata.ok ? saved : metadata).status);
     if (error.reason === "no-access" && identity.mode === "local") {
       try {
-        const account = await get("/authoring/account");
+        const account = await get("/authoring/account?memberCode=1");
         if (account.ok) {
           const enrolled = await account.json();
           if (enrolled?.mode === "local" && typeof enrolled.actorId === "string" &&

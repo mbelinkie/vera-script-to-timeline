@@ -1071,7 +1071,8 @@ export function createAuthoringHandler(
     }
     const path = reportsProblem ? "/problem-reports" : url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
-      if (localActorId && !url.search && sameOriginBrowser(request) &&
+      // Keep the default account probe consistent for callers that already send proof.
+      if (localActorId && url.search === "?memberCode=1" && sameOriginBrowser(request) &&
           matchesProof(request.headers.get("x-vera-session"), browserProof)) {
         return Response.json({ mode: "local", actorId: await localActorId() }, { headers: { "Cache-Control": "no-store" } });
       }
