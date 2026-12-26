@@ -344,6 +344,59 @@ describe.skipIf(!hasPostgres)("closing a catalog project from Authoring", () => 
     expect(h.errors).toEqual([]);
   }, 60_000);
 
+  it("leaves for the project list with a typed name when the person chooses to, and asks nothing once it is put back", async () => {
+    const name = "Name to leave behind", id = await create(name);
+    const [{ page: typed }, { page: restored }] = [await open("owner", id), await open("administrator", id)];
+    const asked = { typed: 0, restored: 0 };
+    typed.on("dialog", dialog => { asked.typed++; void dialog.accept(); });
+    restored.on("dialog", dialog => { asked.restored++; void dialog.accept(); });
+    for (const page of [typed, restored]) {
+      await general(page);
+      await expect.poll(() => page.locator("[data-ps-name]").isEnabled()).toBe(true);
+      await page.locator("[data-ps-name]").fill("Not saved");
+    }
+    await restored.locator("[data-ps-name]").fill(name);
+    await close(id, "archived");
+    for (const [who, page] of [["owner", typed], ["administrator", restored]] as const) {
+      await arrived(page);
+      expect(await note(page), who).toEqual({ userId: h.ids[who], kind: "archived", name, interrupted: true });
+    }
+    expect(asked).toEqual({ typed: 1, restored: 0 });
+    expect(await project(id)).toMatchObject({ name, state: "archived" });
+    for (const page of [typed, restored]) await page.context().close();
+    expect(h.errors).toEqual([]);
+  }, 60_000);
+
+  it("asks once, not twice, about an unsaved name and an unposted comment together", async () => {
+    const row = (await h.documents.getDocument(h.projectId, h.as("owner"))).document.activeDraft.blocks[0]!;
+    const { commentRevision } = await h.comments.getComments(h.projectId, h.as("owner"));
+    const threadId = randomUUID();
+    await h.comments.applyOperation(h.projectId, h.as("owner"), { expectedCommentRevision: commentRevision, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId, messageId: randomUUID(), body: "Another question", mentionActorIds: [], anchor: { kind: "block", blockId: row.id } } });
+    const { page } = await open("owner", h.projectId);
+    let asked = 0;
+    page.on("dialog", dialog => { asked++; void dialog.dismiss(); });
+    await page.locator("[data-cmt-view-btn]").click();
+    await page.locator(`[data-cmt-item="${threadId}"]`).click();
+    const composer = page.locator("[data-z58-discussion] [data-cmt-composer]"), input = page.locator("[data-ps-name]");
+    await composer.fill("Half an answer");
+    await general(page);
+    await expect.poll(() => input.isEnabled()).toBe(true);
+    await input.fill("Half a name");
+    await close(h.projectId, "archived");
+    try {
+      await expect.poll(() => asked, { timeout: 20_000 }).toBe(1);
+      await expect.poll(() => page.locator("#next-status").innerText()).toContain("Copy anything you want to keep");
+      // The live connection looks every five seconds, and must not ask again.
+      await page.waitForTimeout(6_000);
+      expect(asked).toBe(1);
+      expect(await input.inputValue()).toBe("Half a name");
+      expect(await composer.inputValue()).toBe("Half an answer");
+    } finally { await close(h.projectId, "active"); }
+    await page.context().close();
+    expect(h.errors).toEqual([]);
+  }, 60_000);
+
   it("keeps a comment that wasn’t posted, to copy first", async () => {
     const row = (await h.documents.getDocument(h.projectId, h.as("owner"))).document.activeDraft.blocks[0]!;
     const { commentRevision } = await h.comments.getComments(h.projectId, h.as("owner"));
