@@ -5,6 +5,7 @@
 import { projectZ44, clipPresentation } from "./z44-stash-model.js";
 import { rowGaps } from "../row-model.js";
 import { captureSavedPlacement, captureStashGroupPlacement } from "../stash-actions.js";
+import { captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
 import { rowHasApproximateTimes } from "./approximate-times.js";
 
 // TL1107 r4's helpers (FMT, OPEN, Q), the same words for the same input.
@@ -210,4 +211,115 @@ export function extrasCountLine(model, section, canEdit) {
     ? pl(model.extras.length, "saved item", "saved items") + " from the script, grouped by the section they came from"
     : block.items.length + " of " + model.extras.length + " from " + block.title + (block.items[0].deleted ? " (deleted)" : "");
   return lead + ". Not part of the build until restored." + (canEdit ? " Restore puts one back where it was; drag to choose a place." : "");
+}
+
+// Capture the saved source, including complete group and bundle metadata.
+export function captureExtraSource(document, id) {
+  const item = projectZ68(document)?.extras.find(candidate => candidate.id === id);
+  if (!item) return null;
+  const group = document.stashGroups?.find(group => group.rowIds.includes(id));
+  const ids = group?.rowIds ?? [id];
+  const bundles = (document.stash ?? []).filter(bundle => bundle.rows.some(row => ids.includes(row.id)));
+  if (ids.some(id => !bundles.some(bundle => bundle.rows.some(row => row.id === id)))) return null;
+  return { projectId: document.projectId, documentId: document.id, id, ids: [...ids],
+    groupId: group?.id ?? null, kind: item.kind, label: item.sum,
+    snapshot: JSON.stringify([bundles, document.stashOutline?.filter(entry => ids.includes(entry.rowId)), group ?? null]) };
+}
+
+export function sameExtraSource(document, source) {
+  const fresh = source && captureExtraSource(document, source.id);
+  return !!fresh && fresh.projectId === source.projectId && fresh.documentId === source.documentId &&
+    fresh.snapshot === source.snapshot;
+}
+
+export function extraMenuItems(document, id, trial, writable) {
+  const item = projectZ68(document)?.extras.find(item => item.id === id);
+  if (!item || !writable) return [];
+  const placed = trial?.placed?.includes(id);
+  const held = trial?.held?.some(source => source.id === id);
+  const action = (key, label) => ({ key, label, wired: true });
+  if (placed || held) return [
+    ...(held ? [action("choose", item.kind === "clip" ? "Attach to row…" : "Choose a place…")] : []),
+    action("cancel-extra", "Cancel placement"),
+  ];
+  if (trial) return [action("add-extra", "Add to Sorting")];
+  return [action("restore-extra", item.restore), action("elsewhere", "Place elsewhere in Sorting…"),
+    action("duplicate-extra", "Duplicate"), action("delete", "Delete")];
+}
+
+export function extraCueRows(document) {
+  return (document?.activeDraft?.blocks ?? []).filter(row => row.type === "narration" &&
+    row.state === "active" && !row.plainDirection && Number.isSafeInteger(row.version) &&
+    row.version > 0 && row.version < Number.MAX_SAFE_INTEGER - 1 &&
+    Number.isSafeInteger(row.primaryVisualSequence?.version) && row.primaryVisualSequence.version > 0 &&
+    row.primaryVisualSequence.version < Number.MAX_SAFE_INTEGER - 1 &&
+    row.tokens?.some(token => token.spoken !== false && token.id &&
+      Number.isSafeInteger(token.startOffset) && Number.isSafeInteger(token.endOffset)));
+}
+
+export function extraCueSelection(document, rowId, startTokenId, endTokenId) {
+  const row = extraCueRows(document).find(row => row.id === rowId);
+  return row ? captureSelectedWordsPlacement(document, { kind: "selected_words", rowId,
+    expectedRowVersion: row.version, expectedSequenceVersion: row.primaryVisualSequence.version,
+    startTokenId, endTokenId }) : null;
+}
+
+export function extraTransferOperations(document, source, choice, makeId) {
+  if (!sameExtraSource(document, source)) return null;
+  const row = document.stash.flatMap(bundle => bundle.rows).find(row => row.id === source.id);
+  if (choice?.cue) {
+    if (source.groupId || row.type !== "visual_only" || row.clearedNarration || row.additionalVisuals?.length) return null;
+    const cue = selectedDropPlacement(document, choice.cue);
+    if (!cue) return null;
+    const slotId = makeId();
+    return { kind: "batch", operations: [
+      { kind: "command", command: { kind: "insert_stash_visual", stashRowId: source.id,
+        destinationRowId: cue.rowId, destinationSlotId: slotId } },
+      { kind: "visual", expectedSequenceVersion: cue.expectedSequenceVersion + 1,
+        command: { kind: "attach_visual_to_words", blockId: cue.rowId, slotId,
+          startTokenId: cue.startTokenId, endTokenId: cue.endTokenId } },
+    ] };
+  }
+  if (!choice?.gap) return null;
+  if (source.kind === "clip") {
+    const range = row.visualOnlyTiming?.selectedSourceRange;
+    if (!range || !Number.isSafeInteger(range.startFrame) || !Number.isSafeInteger(range.endFrame) ||
+        range.endFrame <= range.startFrame) return null;
+  }
+  if (source.groupId) {
+    const intent = captureStashGroupPlacement(document, source.groupId, choice.gap);
+    return intent && { kind: "command", command: { kind: "place_stash_group", groupId: source.groupId, destination: intent.destination } };
+  }
+  const entry = projectZ44(document)?.sections.flatMap(section => section.entries).find(entry => entry.rowId === source.id);
+  if (!entry || completed(entry)) return null;
+  const kind = entry.kind === "row" && entry.parentRowId === null && !entry.hasChildren ? "restore_stash_rows" : "place_stash_rows";
+  const intent = captureSavedPlacement(document, kind, [source.id], choice.gap, kind === "place_stash_rows" ? false : undefined);
+  return intent && { kind: "command", command: { kind, rowIds: [source.id], destination: intent.destination,
+    ...(kind === "place_stash_rows" ? { includeDescendants: false } : {}) } };
+}
+
+// Compare only versioned Research identities. A missing catalog record is not
+// evidence of equivalence; the caller must explicitly retain the saved copy.
+export async function checkExtraResearch(document, source, catalog) {
+  if (!sameExtraSource(document, source)) return "unverified";
+  const rows = (document.stash ?? []).flatMap(bundle => bundle.rows).filter(row => source.ids.includes(row.id));
+  const pins = new Map();
+  const visit = value => {
+    if (!value || typeof value !== "object") return;
+    if (value.researchClip) {
+      const pin = value.researchClip;
+      pins.set(JSON.stringify([pin.researchProjectId, pin.clipId, pin.clipVersion]), pin);
+    }
+    for (const child of Object.values(value)) visit(child);
+  };
+  rows.forEach(visit);
+  for (const pin of pins.values()) {
+    if (!pin.researchProjectId || !pin.clipId || !Number.isSafeInteger(pin.clipVersion)) return "unverified";
+    try {
+      const current = await catalog(pin.researchProjectId, pin.clipId);
+      if (!current || current.id !== pin.clipId || current.projectId !== pin.researchProjectId) return "unverified";
+      if (current.version !== pin.clipVersion) return "stale";
+    } catch { return "unverified"; }
+  }
+  return "current";
 }

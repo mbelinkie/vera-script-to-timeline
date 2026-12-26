@@ -96,6 +96,7 @@ export function parseExtrasOperationCommand(value: unknown): ExtrasStorageComman
       value.kind === "duplicate_stash_rows" && rowIds(value.rowIds) && gap(value.destination)) {
     return value as ExtrasDuplicateCommand;
   }
+  if (exactObject(value, ["kind", "rowIds"]) && value.kind === "duplicate_within_stash" && rowIds(value.rowIds)) return value as ExtrasDuplicateCommand;
   return parseExtrasStorageCommand(value);
 }
 
@@ -113,7 +114,7 @@ export function applyExtrasStorageOperation(
     return refused("EXTRAS_COMMAND_INVALID", "Provide a plain JSON Extras operation without custom object behavior.");
   }
   if (!command) return refused("EXTRAS_COMMAND_INVALID", "Provide a supported whole-row Extras operation with exact identifiers and locations.");
-  if (command.kind === "duplicate_stash_rows") return duplicateExtrasRows(document, command, allocateId);
+  if (command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash") return duplicateExtrasRows(document, command, allocateId);
   try {
     const edited = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
     if (!edited.ok) return edited;

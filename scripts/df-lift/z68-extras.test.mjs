@@ -541,3 +541,59 @@ test("writable Restore sends the captured intent, not a recaptured source; read-
   const viewer = renderZ68(dom, sizes[0], { ...saved, headerContext: { role: "viewer" } }, { writable: true, restore: () => assert.fail("Viewer dispatch") });
   assert.equal(viewer.querySelectorAll("[data-xrestore]").length, 0);
 });
+
+test("Extras menu separates idle, held and placed commands; group identity is exact", async () => {
+  const { captureExtraSource, sameExtraSource, extraMenuItems, extraTransferOperations } =
+    await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const doc = sample().head.document;
+  const group = captureExtraSource(doc, "m1");
+  assert.deepEqual(group.ids, ["m1", "m2"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", null, true).map(item => item.key),
+    ["restore-extra", "elsewhere", "duplicate-extra", "delete"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", {}, true).map(item => item.key), ["add-extra"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", { held: [group] }, true).map(item => item.key), ["choose", "cancel-extra"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", { placed: ["m1"] }, true).map(item => item.key), ["cancel-extra"]);
+  assert.deepEqual(extraMenuItems(doc, "m1", null, false), []);
+  const gap = { sectionId: "h3", afterRowId: null, beforeRowId: null };
+  assert.deepEqual(extraTransferOperations(doc, group, { gap }, () => "unused"),
+    { kind: "command", command: { kind: "place_stash_group", groupId: "g", destination: gap } });
+  doc.stashGroups[0].rowIds.reverse();
+  assert.equal(sameExtraSource(doc, group), false);
+  assert.equal(extraTransferOperations(doc, group, { gap }, () => "unused"), null);
+});
+
+test("visual choice captures exact spoken IDs and refuses a changed row or missing duration", async () => {
+  const { captureExtraSource, extraCueSelection, extraTransferOperations } =
+    await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const doc = sample().head.document;
+  doc.id = "doc"; doc.projectId = "project";
+  const target = doc.activeDraft.blocks[1];
+  Object.assign(target, { text: "One two", state: "active", version: 1,
+    tokens: [{ id: "one", startOffset: 0, endOffset: 3 }, { id: "two", startOffset: 4, endOffset: 7 }],
+    primaryVisualSequence: { version: 1 } });
+  doc.stashOutline.find(entry => entry.rowId === "v1").kind = "clip";
+  const source = captureExtraSource(doc, "v1");
+  const cue = extraCueSelection(doc, target.id, "one", "two");
+  assert.ok(cue);
+  const batch = extraTransferOperations(doc, source, { cue }, () => "slot");
+  assert.deepEqual(batch.operations.map(item => item.command.kind), ["insert_stash_visual", "attach_visual_to_words"]);
+  assert.equal(batch.operations[1].expectedSequenceVersion, 2);
+  assert.equal(batch.operations[1].command.endTokenId, "two");
+  assert.equal(extraTransferOperations(doc, source, { gap: { sectionId: "h3", afterRowId: null, beforeRowId: null } }, () => "slot"), null);
+  target.version++;
+  assert.equal(extraTransferOperations(doc, source, { cue }, () => "slot"), null);
+  target.tokens[1].spoken = false;
+  assert.equal(extraCueSelection(doc, target.id, "one", "two"), null);
+});
+
+test("Research version checking never equates unavailable or changed footage with the saved pin", async () => {
+  const { captureExtraSource, checkExtraResearch } =
+    await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const doc = sample().head.document;
+  Object.assign(doc.stash[1].rows[0].researchClip, { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
+  const source = captureExtraSource(doc, "v1");
+  assert.equal(await checkExtraResearch(doc, source, async () => ({ projectId: "rp", id: "c", version: 2 })), "current");
+  assert.equal(await checkExtraResearch(doc, source, async () => ({ projectId: "rp", id: "c", version: 3 })), "stale");
+  assert.equal(await checkExtraResearch(doc, source, async () => null), "unverified");
+  assert.equal(await checkExtraResearch(doc, source, async () => { throw Error("unavailable"); }), "unverified");
+});

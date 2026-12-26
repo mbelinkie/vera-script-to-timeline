@@ -17,6 +17,8 @@ import * as tileMore from "./z56-sort-tile-more.generated.js";
 import { instantiate as tabpanelShell } from "./z56-sort-tabpanel.generated.js";
 import { instantiate as pageShell } from "./z56-sort-page.generated.js";
 import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
+import { draftGapChoices } from "../stash-actions.js";
+import { extraCueRows, extraCueSelection, extraTransferOperations } from "./z68-extras-model.js";
 import { pressedWithoutPointer } from "./sidebar-navigation.js";
 import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
 import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
@@ -462,7 +464,7 @@ function sortDialog(document, title) {
   document.querySelector("[data-z56-dialog]")?.remove();
   const origin = document.activeElement;
   const marker = ["data-omoveto", "data-ohandle", "data-osechandle", "data-orow", "data-oback",
-    "data-stash-btn", "data-cmt-view-btn", "data-lib-btn"].find(key => origin?.hasAttribute(key));
+    "data-stash-btn", "data-cmt-view-btn", "data-lib-btn", "data-xrestore", "data-more"].find(key => origin?.hasAttribute(key));
   const identity = marker && origin.getAttribute(marker);
   const dialog = document.createElement("dialog");
   dialog.setAttribute("data-z56-dialog", "");
@@ -539,7 +541,14 @@ export function requestSortExit(view, saved, go) {
       action(now);
     };
     if (!latest.stale || latest.uncertain) button("data-oaccept", latest.uncertain ? "Retry acceptance" : "Accept",
-      guard(() => void run(() => trial.accept())));
+      guard(now => {
+        if (now.held?.length && !view.confirm(now.held.length + " waiting item(s) have no destination. Accept the other changes and leave these in Stash?")) return;
+        void run(async () => {
+          if (!now.uncertain && now.placedSources?.length && saved.confirmSortingSources &&
+              !await saved.confirmSortingSources(now.placedSources)) return { ok: false, message: "Sorting was not accepted." };
+          return trial.accept();
+        });
+      }));
     if (!latest.uncertain) button("data-odiscardall", latest.stale ? "Abandon and reload" : "Discard", guard(now => {
       if (!view.confirm(now.stale ? "Abandon this trial and reload the saved script?" : "Discard all Sorting changes?")) return;
       void run(() => now.stale ? { ok: trial.abandon() } : trial.discard());
@@ -723,4 +732,69 @@ function bindSortList(body, sections, interaction) {
   });
   on("dragend", () => { drag = null; reset(); });
   return () => { reset(); controller.abort(); };
+}
+
+// An explicit destination picker in the private trial. A held item is still
+// in Stash until the replay verifies both the transfer and the chosen words.
+export function chooseExtraDestination(document, trial, source) {
+  if (!trial?.read().writable || !trial.read().held.some(item => item.id === source.id)) return;
+  const basis = trial.read().document;
+  const modal = sortDialog(document, source.kind === "clip" ? "Attach to row…" : "Choose a place…");
+  if (!modal) return;
+  const { dialog, button, close } = modal;
+  const status = document.createElement("p");
+  status.setAttribute("role", "status");
+  status.textContent = "Nothing is saved until you accept Sorting.";
+  dialog.append(status);
+  let running = false;
+  async function stage(choice) {
+    if (running) return;
+    running = true;
+    try {
+      const result = await trial.stageExtra(source.id, choice);
+      if (result.ok) close();
+      else status.textContent = result.message || "Choose the destination again.";
+    } finally { running = false; }
+  }
+  const row = basis.stash?.flatMap(bundle => bundle.rows).find(row => row.id === source.id);
+  if (!source.groupId && row?.type === "visual_only" && !row.clearedNarration && !row.additionalVisuals?.length) {
+    for (const target of extraCueRows(basis)) {
+      button("data-extra-attach-row", target.text, () => {
+        for (const element of dialog.querySelectorAll("[data-extra-attach-row], [data-extra-gap], [data-extra-word-picker]")) element.remove();
+        const field = document.createElement("div");
+        field.setAttribute("data-extra-word-picker", "");
+        const tokens = target.tokens.filter(token => token.spoken !== false && token.id);
+        const select = label => {
+          const wrapper = document.createElement("label");
+          wrapper.textContent = label;
+          const input = document.createElement("select");
+          for (const token of tokens) {
+            const option = document.createElement("option");
+            option.value = token.id;
+            option.textContent = target.text.slice(token.startOffset, token.endOffset);
+            input.append(option);
+          }
+          wrapper.append(input); field.append(wrapper);
+          return input;
+        };
+        const start = select("First word"), end = select("Last word");
+        const attach = document.createElement("button");
+        attach.type = "button"; attach.textContent = "Attach to these words";
+        attach.addEventListener("click", () => {
+          const cue = extraCueSelection(basis, target.id, start.value, end.value);
+          if (!cue) { status.textContent = "Choose a valid spoken word range."; return; }
+          void stage({ cue });
+        });
+        field.append(attach); dialog.append(field); start.focus();
+      });
+    }
+  }
+  for (const { gap, label } of draftGapChoices(basis)) {
+    if (!extraTransferOperations(basis, source, { gap }, () => "")) continue;
+    button("data-extra-gap", (source.kind === "clip" ? "Create visual-only row · " : "") + label,
+      () => void stage({ gap, draftSnapshot: JSON.stringify(basis.activeDraft) }));
+  }
+  button("data-z56-cancel", "Cancel", () => { if (!running) close(); });
+  dialog.addEventListener("cancel", event => { if (running) event.preventDefault(); });
+  modal.show();
 }

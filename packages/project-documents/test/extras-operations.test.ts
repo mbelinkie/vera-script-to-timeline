@@ -5,7 +5,7 @@ import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/author
 import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
-import { applyExtrasStorageOperation, parseExtrasStorageCommand } from "../src/extras-operations.js";
+import { applyExtrasStorageOperation, parseExtrasStorageCommand, parseExtrasOperationCommand } from "../src/extras-operations.js";
 import { documentFor } from "./helpers.js";
 
 const id = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
@@ -193,4 +193,14 @@ describe("Extras pure storage and explicit restoration", () => {
     expect(document.activeDraft.blocks[0]).toEqual(first);
     expect(JSON.stringify(document)).toBe(before);
   });
+});
+
+it("allows only exact within-Stash duplication requests with distinct UUIDs", () => {
+  const command = { kind: "duplicate_within_stash", rowIds: [id(11), id(12)] };
+  expect(parseExtrasOperationCommand(command)).toEqual(command);
+  expect(parseExtrasStorageCommand(command)).toBeNull();
+  for (const invalid of [{ ...command, destination: null }, { ...command, rowIds: [id(11), id(11)] },
+    { ...command, rowIds: [] }, { ...command, rowIds: ["wrong"] }]) {
+    expect(parseExtrasOperationCommand(invalid)).toBeNull();
+  }
 });

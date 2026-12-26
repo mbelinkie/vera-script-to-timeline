@@ -2678,7 +2678,7 @@ export class ProjectDocumentService {
         const revision = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
         if (revision.digest !== prior.rows[0].content_digest) throw unavailable();
         // The first answer may have been lost, so a repeated copy says again what it left out.
-        const copied = !history && command.kind === "duplicate_stash_rows" ? applyExtrasStorageOperation(
+        const copied = !history && (command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash") ? applyExtrasStorageOperation(
           (await this.selectRevision(db, projectId, revision.revision - 1)).document, command, randomUUID) : null;
         return { projectId, clientMutationId: mutationId, revision: revision.revision,
           digest: revision.digest, duplicateDelivery: true, ...savedWarnings(copied?.diagnostics) };
@@ -2742,7 +2742,7 @@ export class ProjectDocumentService {
             { operationCode });
         }
         next = checkedDocument(result.document, projectId, current.document_id);
-        warnings = savedWarnings(command.kind === "duplicate_stash_rows" ? result.diagnostics : []);
+        warnings = savedWarnings(command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash" ? result.diagnostics : []);
       }
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });

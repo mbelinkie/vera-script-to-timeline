@@ -1,3 +1,4 @@
+import { checkExtraResearch } from "./z68-extras-model.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { mountSpelling } from "./spelling.js";
@@ -13,6 +14,7 @@ import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
+import { sortingAddress } from "./z56-sorting.js";
 import { openLiveScript } from "./live-script.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
@@ -170,6 +172,23 @@ let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
+    async confirmSortingSources(sources) {
+      for (const source of sources) {
+        const result = await checkExtraResearch(edits.state()?.document, source, (...args) => edits.stashCatalog(...args));
+        if (result !== "current" && !window.confirm("Research footage has changed or could not be verified. Keep the saved source for this placement? Cancel returns to Sorting.")) return false;
+      }
+      return true;
+    },
+    async openExtraSorting(source) {
+      if (!sortTrial) {
+        if (!edits.writable) return null;
+        const url = new URL(sortingAddress(location.href));
+        url.searchParams.set("panel", "stash");
+        url.searchParams.set("stash-view", "script");
+        if (!await views.open(url.href)) return null;
+      }
+      return sortTrial?.holdExtra(source) ? sortTrial : null;
+    },
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {

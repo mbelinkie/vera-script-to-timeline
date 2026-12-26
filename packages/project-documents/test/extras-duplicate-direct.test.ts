@@ -78,3 +78,21 @@ describe("direct Extras duplication", () => {
     refuse(before, command, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", () => { throw new Error("allocator unavailable"); });
   });
 });
+
+describe("duplicate within Stash", () => {
+  it("keeps Draft and original bundle intact; inserts a fresh row and rekeyed citation below the original", () => {
+    const { before, command } = parkedFixture();
+    const original = before.stash![0]!;
+    const result = duplicateExtrasRows(before, { kind: "duplicate_within_stash", rowIds: command.rowIds }, allocator());
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.document.activeDraft).toEqual(before.activeDraft);
+    expect(result.document.stash![0]).toEqual(original);
+    const copy = result.document.stash![1]!;
+    expect(copy.id).not.toBe(original.id);
+    expect(copy.rows[0]!.id).toBe(id(100000));
+    expect(copy.originalGap).toEqual(original.originalGap);
+    expect(copy.supportingItems[0]!.id).not.toBe(original.supportingItems[0]!.id);
+    expect(result.document.stashOutline!.map(entry => entry.rowId)).toEqual([original.rows[0]!.id, copy.rows[0]!.id]);
+    valid(result.document);
+  });
+});

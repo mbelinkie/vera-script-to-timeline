@@ -855,6 +855,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // The exact same snapshot guard protects direct group Restore and ordinary
   // saved placement. The group command is atomic, not a series of row moves.
   function placementCommand(script, intent, refreshDraft = false) {
+    if (intent?.kind === "duplicate_within_stash") {
+      if (script.projectId !== intent.projectId || script.id !== intent.documentId ||
+          documentStashSnapshot(script) !== intent.stashSnapshot ||
+          !Array.isArray(intent.rowIds) || !intent.rowIds.length)
+        throw Error("The saved item changed. Choose it again.");
+      return { kind: intent.kind, rowIds: [...intent.rowIds] };
+    }
     if (intent?.kind === "place_stash_group") {
       const groupIntent = { ...intent };
       delete groupIntent.kind;
@@ -1322,7 +1329,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     async stashCatalog(researchProjectId, clipId) {
       const valid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
-      if (!read().writable || !valid(projectId) || researchProjectId !== undefined && !valid(researchProjectId) ||
+      if (!(read().writable || sortingOwner && !blocked() && !restoreLock && (!live || live.state().writable)) || !valid(projectId) || researchProjectId !== undefined && !valid(researchProjectId) ||
           clipId !== undefined && (!researchProjectId || !valid(clipId))) throw Error("Choose a current Research project.");
       const path = "/authoring/research/" + projectId + "/projects" +
         (researchProjectId ? "/" + researchProjectId + "/clips" + (clipId ? "/" + clipId : "") : "");

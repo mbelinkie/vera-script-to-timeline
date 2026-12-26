@@ -8,7 +8,8 @@ import * as gapTemplate from "./z57-place-gap.generated.js";
 import * as headingTemplate from "./z57-place-heading.generated.js";
 import { createPlacementChooser, filterChoices, placementIntent, placementFocus, stashMenuItems, stashActionBasis, stashSectionDestination } from "./z57-placement-model.js";
 
-import { createStashActions } from "../stash-actions.js";
+import { createStashActions, documentStashSnapshot } from "../stash-actions.js";
+import { sameExtraSource } from "./z68-extras-model.js";
 import { mountStashRowEditor } from "../stash-row-editor.js";
 import { mountFootagePlayer } from "../footage-player.js";
 
@@ -18,7 +19,7 @@ export async function restoreExtra(edits, intent, item) {
   if (!edits?.writable || !intent || !item || intent.rowIds[0] !== item.id) return { ok: false };
   return edits.placement(intent, "Restore " + item.sum, {
     undoFocus: { selector: '[data-xrestore=' + JSON.stringify(item.id) + ']' },
-    after: { selector: '[data-rowmenu=' + JSON.stringify(item.id) + ']' },
+    redoFocus: { selector: '[data-rowmenu=' + JSON.stringify(item.id) + ']' },
   });
 }
 
@@ -42,8 +43,8 @@ export function renderStashMenu(document, viewport, trigger, items) {
   return menu;
 }
 
-const selector = '[data-cmt-stash] [data-more]:not([data-z44-unwired]):not([data-z68-unwired])';
-const directRestoreSelector = '[data-z68-extras] [data-xrestore]:not([data-z68-unwired])';
+const selector = '[data-cmt-stash] [data-more]:not([data-z44-unwired]):not([data-z68-unwired]):not([data-z68-menu])';
+const directRestoreSelector = '[data-z68-extras] [data-xrestore]:not([data-z68-unwired]), [data-z68-extras] [data-z68-menu]';
 const findTrigger = (host, id) => [...host.querySelectorAll(selector)].find(el => el.getAttribute("data-more") === id);
 const html = (document, tag, text) => {
   const node = document.createElement(tag);
@@ -629,4 +630,21 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     document.defaultView.removeEventListener("keydown", keydown, true);
     document.defaultView.removeEventListener("blur", windowBlur);
   };
+}
+
+// Separate controller for the approved Extras menu; the ordinary Stash menu
+// must never dispatch these actions (particularly during a Sorting lease).
+export async function duplicateExtra(edits, source, basis) {
+  if (!edits?.writable || !sameExtraSource(edits.state()?.document, source)) return { ok: false };
+  return edits.placement({ kind: "duplicate_within_stash", projectId: source.projectId,
+    documentId: source.documentId, rowIds: source.ids, stashSnapshot: documentStashSnapshot(basis) },
+    "Duplicate saved item", { undoFocus: { selector: '[data-more=' + JSON.stringify(source.id) + ']' } });
+}
+
+export async function deleteExtra(edits, source, basis) {
+  if (!edits?.writable || !sameExtraSource(edits.state()?.document, source)) return false;
+  const actions = createStashActions((resolve, label) => edits.stashCommand(resolve, label,
+    { selector: '[data-more=' + JSON.stringify(source.id) + ']' }, basis).then(result => result?.ok),
+    () => basis);
+  return actions.deleteSaved(source.id, basis);
 }
