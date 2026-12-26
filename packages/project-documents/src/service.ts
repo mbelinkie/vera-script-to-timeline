@@ -2422,7 +2422,12 @@ export class ProjectDocumentService {
       const current = head.rows[0];
       if (sha256(current.document_json) !== current.content_digest) throw unavailable();
       const priorHead = viewDocument(projectId, current);
-      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) throw conflict();
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) {
+        // An identical delivery can commit between the first lookup and this lock.
+        const concurrent = await this.selectFootageReceipt(db, projectId, actor, mutationId, requestDigest);
+        if (concurrent) return concurrent;
+        throw conflict();
+      }
 
       let nextDocument: ScriptDocumentV2;
       if (input.edit.kind === "replace") {

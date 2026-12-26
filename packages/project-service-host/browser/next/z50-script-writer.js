@@ -756,12 +756,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const undoing = !!history;
     if (!await takeSettledHead()) return refuse("Finish saving before changing this footage.");
     if (undoing && digest !== history.digest) return { ok: false, incompatible: true };
-    const identity = resolveLibraryCard(document, libraryCatalog(), intent.source);
+    const identity = undoing ? null : resolveLibraryCard(document, libraryCatalog(), intent.source);
     const { rowId, placementId, payloadId } = intent.target;
     if (!undoing && (!identity || !same(captureReplacement(document, rowId, placementId, payloadId), intent.target))) {
       return { ...refuse("The footage or drop target changed. Choose it again."), incompatible: true };
     }
-    const originalRevision = revision;
+    const originalRevision = revision, documentId = document.id;
     const clientMutationId = newId();
     const body = { timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest, clientMutationId,
       ...(undoing ? { originalRevision: history.originalRevision, undoProof: history.undoProof }
@@ -774,12 +774,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       } catch { continue; }
       if (!response.ok) {
         if (response.status >= 500) continue;
-        const message = receipt.diagnostics?.[0]?.message ??
+        const message = receipt?.diagnostics?.[0]?.message ??
           (response.status === 403 ? "You can’t change this Library footage." : "The Footage change was refused.");
         return { ...refuse(message), incompatible: response.status === 409 };
       }
-      if (receipt.clientMutationId !== clientMutationId || receipt.revision !== originalRevision + 1 ||
-          !savedDigest.test(receipt.digest) || !undoing && !/^[0-9a-f]{64}$/u.test(receipt.undoProof)) continue;
+      if (receipt?.clientMutationId !== clientMutationId || receipt.revision !== originalRevision + 1 ||
+          !savedDigest.test(receipt.digest) || receipt.document?.id !== documentId ||
+          receipt.document.projectId !== projectId || (!undoing && !/^[0-9a-f]{64}$/u.test(receipt.undoProof))) continue;
       await live.arrived(receipt.revision);
       document = latest();
       return { ok: true, originalRevision, digest: receipt.digest, undoProof: receipt.undoProof };
