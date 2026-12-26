@@ -106,7 +106,11 @@ export default {
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopImmediatePropagation();
-        interaction.clear();
+        const id = interaction.collapseSummary();
+        if (id) {
+          [...document.querySelectorAll("#next-sort-body [data-orow]")]
+            .find(node => node.getAttribute("data-orow") === id)?.focus({ preventScroll: true });
+        } else interaction.clear();
       }
     };
     if (trial) {

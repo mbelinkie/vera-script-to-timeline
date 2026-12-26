@@ -20,7 +20,7 @@ import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
 import { pressedWithoutPointer } from "./sidebar-navigation.js";
 import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
 import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
-import { laterReserve, rowCount, rowExcerpt, rowName, sortTiles, sortingView } from "./z56-sort-model.js";
+import { laterReserve, rowCount, rowExcerpt, rowName, rowSummaryDetail, sortTiles, sortingView } from "./z56-sort-model.js";
 
 import { toggleSelection, extendSelection, selectionRun, rowIdsForHandle, moveRowGaps,
   moveRowsCommand, moveSectionGaps, moveSectionCommand } from "./z56-sort-actions.js";
@@ -290,7 +290,7 @@ function wordElements(document, viewport, words) {
     (marker, key) => key === "data-b" ? (word.b ? "1" : "0") : key === "text" ? word.t : undefined));
 }
 
-function rowElement(document, viewport, row, excerpt, pictures, selected = false, waiting = []) {
+function rowElement(document, viewport, row, excerpt, pictures, selected = false, waiting = [], expanded = false, supported = false) {
   const template = rowTemplate(row, excerpt);
   const name = rowName(row);
   const tiles = sortTiles(row.beats).map(tile => ({ ...tile, picture: tile.beat ? pictures(tile.beat) : null }));
@@ -303,7 +303,7 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
       case "data-ohandle": return { "data-ohandle": id, "aria-label": "Move this row",
         title: "Drag to move this row, or click for Move to…", text: "⠿" }[key];
       case "data-oslot": case "data-ovis": case "data-omusic": return id;
-      case "data-obody": return { "data-obody": id, title: "Row summary" }[key];
+      case "data-obody": return { "data-obody": id, title: supported ? (expanded ? "Click to collapse" : "Click to expand") : "Row summary" }[key];
       case "data-otext": case "data-open": case "data-close": return "1";
       case "data-oonce": return key === "text" ? "Visual only · no narration" : "1";
       case "data-oclip": return key === "text" ? "Footage" : "1";
@@ -314,7 +314,15 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
     }
   };
   const element = part(document, template, viewport, root, values);
-  element.removeAttribute("aria-expanded");
+  if (supported) {
+    element.setAttribute("aria-expanded", String(expanded));
+    element.setAttribute("aria-label", (selected ? "Selected. " : "") + name + ". Enter to " + (expanded ? "collapse" : "expand") + ".");
+    const summary = element.querySelector("[data-obody]");
+    summary.setAttribute("role", "button");
+    summary.setAttribute("tabindex", "-1");
+    summary.setAttribute("aria-label", (expanded ? "Collapse " : "Expand ") + name);
+    summary.setAttribute("aria-expanded", String(expanded));
+  } else element.removeAttribute("aria-expanded");
   element.querySelector("[data-ogutter]").setAttribute("aria-pressed", String(selected));
   if (selected) element.setAttribute("data-z56-selected", "");
   const slot = selector => element.querySelector(selector);
@@ -343,6 +351,44 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
   return element;
 }
 
+// r36 opens a light authoring row under its dark summary. This slice exposes
+// its full content for inspection only: the trial currently owns row moves,
+// not authoring edits. Never mount the ordinary saved-script write handlers.
+function detailElement(document, viewport, row, block, pictures, waiting) {
+  const detail = rowSummaryDetail(block, row);
+  if (!detail) return null;
+  const root = document.createElement("div");
+  root.setAttribute("data-z56-detail", row.id);
+  root.setAttribute("role", "region");
+  root.setAttribute("aria-label", "Full row: " + rowName(row));
+  const prose = document.createElement("div");
+  prose.setAttribute("data-z56-full-text", "");
+  if (row.kind === "clip") prose.append("Footage · “");
+  for (const run of detail.runs) {
+    const node = document.createElement(run.kind === "on-camera" ? "strong" : run.kind === "direction" ? "em" : "span");
+    node.textContent = run.text;
+    prose.append(node);
+  }
+  if (row.kind === "clip") prose.append("”");
+  if (!detail.runs.length) prose.textContent = "Visual only · no narration";
+  root.append(prose);
+  const visuals = document.createElement("div");
+  visuals.setAttribute("data-z56-full-visuals", "");
+  for (const [index, beat] of detail.beats.entries()) {
+    const card = document.createElement("div");
+    const holder = document.createElement("div");
+    const tile = { which: "Visual " + (index + 1), beat, picture: pictures(beat) };
+    holder.append(tileElement(document, viewport, tile));
+    if (!tile.picture && beat.kind !== "on-camera") waiting.push({ holder, tile });
+    const label = document.createElement("span");
+    label.textContent = beat.name;
+    card.append(holder, label);
+    visuals.append(card);
+  }
+  root.append(visuals);
+  return root;
+}
+
 // Text is measured the way r36 measures it (srtMw): canvas text in Inter.
 function canvasMeasure(document) {
   const context = document.createElement("canvas").getContext("2d");
@@ -361,7 +407,9 @@ function canvasMeasure(document) {
 // collapsed sections are view state only, as in r36; nothing is saved.
 export function mountSorting(change, savedProject, viewport, pictures, collapsed = new Set(), interaction) {
   const document = change.ownerDocument;
-  const view = sortingView(interaction?.document() ?? savedProject.head.document);
+  const source = interaction?.document() ?? savedProject.head.document;
+  const view = sortingView(source);
+  const blocks = new Map((source?.activeDraft?.blocks ?? []).map(block => [block.id, block]));
   view.sections.forEach((section, index) => { section.key = section.id ?? "unsectioned-" + index; });
   const panel = tabpanelShell(document, viewport, { "0:id": "next-sort-panel", "0:aria-labelledby": "next-script-change" });
   const page = pageShell(document, viewport, {});
@@ -380,6 +428,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
     waiting = [];
     const canAct = interaction?.enabled();
     const selected = new Set(interaction?.selected());
+    const expanded = interaction?.expanded();
     view.sections.forEach((section, index) => {
       const shut = collapsed.has(section.key);
       if (section.title !== null) {
@@ -391,19 +440,23 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
       for (const row of section.rows) {
         const excerpt = width === null ? (row.words.length ? { open: [], close: [] } : { vo: true }) :
           rowExcerpt(row, { width, measure, reserve: laterReserve(row.later, measure) });
-        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id), waiting);
+        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id), waiting, expanded === row.id, interaction?.supported);
         element.dataset.z56RowIndex = String(section.rows.indexOf(row));
         element.dataset.z56SectionIndex = String(index);
         body.append(element);
+        if (expanded === row.id) {
+          const detail = detailElement(document, viewport, row, blocks.get(row.id), pictures, waiting);
+          if (detail) body.append(detail);
+        }
       }
     });
     for (const control of body.querySelectorAll("[data-ogutter], [data-ohandle], [data-osechandle], [data-obody]")) {
-      if (!interaction?.supported || control.hasAttribute("data-obody")) {
+      if (!interaction?.supported) {
         control.setAttribute("data-z56-unwired", "");
       }
       // Enabled native buttons already expose their enabled state. Keep the
       // lifted rest markup, and explicitly mark unavailable controls only.
-      if (control.tagName === "BUTTON") {
+      if (control.tagName === "BUTTON" || control.hasAttribute("data-obody")) {
         if (canAct) control.removeAttribute("aria-disabled");
         else control.setAttribute("aria-disabled", "true");
       }
@@ -432,9 +485,15 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
       const select = event.target.closest?.("[data-ogutter]");
       const row = event.target.closest?.("[data-ohandle]");
       const section = event.target.closest?.("[data-osechandle]");
+      const summary = event.target.closest?.("[data-obody]");
       if (select) interaction.toggle(select.getAttribute("data-ogutter"));
       else if (row) interaction.openRows(row.getAttribute("data-ohandle"));
       else if (section) interaction.openSection(section.getAttribute("data-osechandle"));
+      else if (summary) {
+        const target = summary.closest("[data-orow]");
+        target.focus({ preventScroll: true });
+        expandSummary(body, target, interaction);
+      }
       return;
     }
     if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
@@ -557,6 +616,7 @@ export function createSortInteraction(saved, document, changed) {
   const trial = saved.sortTrial;
   let selection = { ids: [], anchorId: null };
   let navigationAnchor = null;
+  let expanded = null;
   const current = () => trial?.read();
   const doc = () => current()?.document ?? saved.head.document;
   const sections = () => sortingView(doc()).sections;
@@ -608,11 +668,26 @@ export function createSortInteraction(saved, document, changed) {
   const undo = () => { if (enabled() && current().undoDepth) void trial.undo(); };
   return {
     document: doc, enabled, supported: Boolean(trial), selected: () => [...selection.ids], source, dispatch,
+    expanded: () => expanded,
+    toggleSummary(id) {
+      if (!enabled() || !selectionRun(sections(), [id])) return false;
+      expanded = expanded === id ? null : id;
+      changed();
+      return true;
+    },
+    collapseSummary() {
+      if (!enabled() || !expanded) return null;
+      const id = expanded;
+      expanded = null;
+      changed();
+      return id;
+    },
     reconcile() {
-      if (!selection.ids.length && !navigationAnchor) return;
+      if (!selection.ids.length && !navigationAnchor && !expanded) return;
       const list = sections();
       if (selection.ids.length && !selectionRun(list, selection.ids)) selection = { ids: [], anchorId: null };
       if (navigationAnchor && !selectionRun(list, [navigationAnchor])) navigationAnchor = null;
+      if (expanded && !selectionRun(list, [expanded])) expanded = null;
     },
     // Plain arrows move focus and the next range origin, not the selected run.
     navigate(to) {
@@ -641,6 +716,21 @@ export function createSortInteraction(saved, document, changed) {
   };
 }
 
+// Switching between expanded rows must not jump the clicked summary when
+// the previously expanded row above it shrinks. Keep its visual anchor.
+function expandSummary(body, row, interaction) {
+  const document = body.ownerDocument;
+  const id = row.getAttribute("data-orow");
+  const top = row.getBoundingClientRect().top;
+  if (!interaction.toggleSummary(id)) return;
+  const next = [...document.querySelectorAll("#next-sort-body [data-orow]")]
+    .find(node => node.getAttribute("data-orow") === id);
+  const scroller = document.getElementById("next-page-scroller");
+  if (!next || !scroller) return;
+  scroller.scrollTop += next.getBoundingClientRect().top - top;
+  next.focus({ preventScroll: true });
+}
+
 function bindSortList(body, sections, interaction) {
   const controller = new AbortController();
   const on = (name, handler) => body.addEventListener(name, handler, { signal: controller.signal });
@@ -650,12 +740,15 @@ function bindSortList(body, sections, interaction) {
     const row = event.target.closest?.("[data-orow]");
     if (!row) return;
     const id = row.getAttribute("data-orow");
-    if (event.key === " " && event.target === row) {
+    if ((event.key === "Enter" && event.target === row) ||
+      (["Enter", " "].includes(event.key) && event.target === row.querySelector("[data-obody]"))) {
+      event.preventDefault(); expandSummary(body, row, interaction);
+    } else if (event.key === " " && event.target === row) {
       event.preventDefault(); interaction.toggle(id);
     } else if (event.key.toLowerCase() === "m") {
       event.preventDefault(); interaction.openRows(id);
     } else if (event.key === "Escape") {
-      event.preventDefault(); interaction.clear();
+      event.preventDefault(); if (!interaction.collapseSummary()) interaction.clear();
     } else if (["ArrowUp", "ArrowDown"].includes(event.key)) {
       const all = rows();
       const target = all[all.indexOf(row) + (event.key === "ArrowUp" ? -1 : 1)];

@@ -111,3 +111,47 @@
 }
 [data-z56-dialog] button:focus-visible { outline: 2px solid #c49b50; }
 [data-z56-dialog] button[data-oaccept] { color: #f4e1b9; border-color: #c49b50; }
+
+/* r36 expanded occurrence: a light row under the unchanged dark summary.
+   Inspection is deliberately not a second live authoring surface. */
+#next-sort-body [data-orow][aria-expanded="true"]:not([data-z56-selected]) {
+  background: #171a20;
+  border-bottom-color: transparent;
+}
+#next-sort-body [data-z56-detail] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  margin: 0 26px 10px 72px;
+  padding: 8px 10px;
+  border: 1px solid #d8dbdf;
+  border-top: none;
+  border-radius: 0 0 6px 6px;
+  background: #fff;
+  color: #16181c;
+  font: 400 14.5px/1.5 Inter, sans-serif;
+}
+#next-sort-body [data-z56-full-text] {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#next-sort-body [data-z56-full-visuals] {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+#next-sort-body [data-z56-full-visuals] > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid #d8dbdf;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+#next-sort-body [data-obody][aria-disabled="true"] { cursor: default; }
