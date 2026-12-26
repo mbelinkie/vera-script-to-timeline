@@ -41,6 +41,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   // The script being drawn; a choice elsewhere can only follow a redraw.
   const script = () => mounted.saved.head.document;
   const canChoose = () => canEditAuthoring(scriptPageRole(mounted?.saved)) && !!mounted.edits?.writable;
+  // The design's button face: a hidden icon, then its word, each in its own span.
+  const face = (icon, word) => [el("span", { "aria-hidden": "true" }, el("span", {}, icon)), el("span", {}, word)];
   const announce = text => { live.textContent = ""; window.setTimeout(() => { live.textContent = text; }, 80); };
 
   const signature = () => footageOccurrences(script()).filter(card => card.clipId)
@@ -252,15 +254,14 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     const choices = canChoose();
     const panels = {}, buttons = {};
     let player = null, url = null, loading = null, tick = 0, busy = false, side = null, drawn = "";
-    const title = el("h2", { id: "z36-title", tabindex: "-1" }, "Which range should this clip use?");
+    const title = el("h2", { id: "cmp-title", tabindex: "-1" }, "Which range should this clip use?");
     const shut = el("button", { type: "button", "data-z36-close": "", "aria-label": "Close without changes" }, "✕");
     shut.addEventListener("click", () => close());
     const body = el("div", { "data-z36-body": "" });
     for (const key of ["saved", "changed"]) {
-      const heading = "z36-" + key;
+      const heading = key === "saved" ? "cmp-saved-k" : "cmp-research-k";
       const preview = el("button", { type: "button", "data-z36-preview": key, "aria-pressed": "false",
-        "aria-label": "Preview " + names[key].toLowerCase() + " range, " + text[key] },
-      el("span", { "aria-hidden": "true" }, "▶"), "Preview");
+        "aria-label": "Preview " + names[key].toLowerCase() + " range, " + text[key] }, ...face("▶", "Preview"));
       preview.addEventListener("click", () => void start(key));
       const row = el("div", {}, preview);
       if (choices) {
@@ -277,10 +278,11 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       body.append(panels[key]);
     }
     const node = el("div", { "data-z36-overlay": "" },
-      el("div", { "data-z36-dialog": "", tabindex: "-1", role: "dialog", "aria-modal": "true", "aria-labelledby": "z36-title", "aria-describedby": "z36-clip" },
-        el("div", { "data-z36-head": "" }, el("div", {}, title, el("span", { id: "z36-clip" }, view.saved.title + " · Research")), shut), body));
+      el("div", { "data-z36-dialog": "", tabindex: "-1", role: "dialog", "aria-modal": "true", "aria-labelledby": "cmp-title", "aria-describedby": "cmp-clip" },
+        el("div", { "data-z36-head": "" }, el("div", {}, title, el("span", { id: "cmp-clip" }, view.saved.title + " · Research")), shut), body));
 
-    const label = el("span", { "data-z36-label": "", role: "status" }), time = el("span", { "data-z36-clock": "" });
+    const labelText = el("span"), timeText = el("span");
+    const label = el("span", { "data-z36-label": "", role: "status" }, labelText), time = el("span", { "data-z36-clock": "" }, timeText);
     const video = el("video", { playsinline: "", preload: "auto" });
     const toggle = el("button", { type: "button", "data-z36-toggle": "" });
     const bar = el("span");
@@ -295,24 +297,25 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       if (!side || !player) return;
       const status = state(), range = ranges[side], length = range.endMs - range.startMs;
       const at = status === "Finished" ? length : Math.min(length, Math.max(0, (video.currentTime || 0) * 1000));
-      time.textContent = rangeText({ startMs: range.startMs + at, endMs: 0 }, text[side].includes(".")).split("–")[0] + " of " + text[side];
+      timeText.textContent = rangeText({ startMs: range.startMs + at, endMs: 0 }, text[side].includes(".")).split("–")[0] + " of " + text[side];
       bar.style.width = (length ? at / length * 100 : 0) + "%";
       // The rest is said once per change: this runs on every frame of a playing
       // preview, and the label is what a screen reader hears.
       if (drawn === side + status) return;
       drawn = side + status;
-      label.textContent = status + ": " + names[side] + " · " + text[side];
+      labelText.textContent = status + ": " + names[side] + " · " + text[side];
       const active = status === "Playing" || status === "Loading";
-      toggle.replaceChildren(el("span", { "aria-hidden": "true" }, status === "Playing" ? "❚❚" : "▶"),
-        status === "Playing" ? "Pause" : status === "Finished" ? "Play again" : status === "Preview unavailable" ? "Try again" : "Play");
+      toggle.replaceChildren(...face(status === "Playing" ? "❚❚" : "▶",
+        status === "Playing" ? "Pause" : status === "Finished" ? "Play again" : status === "Preview unavailable" ? "Try again" : "Play"));
       // Not natively disabled: that would drop the keyboard focus this button may hold.
-      toggle.setAttribute("aria-disabled", String(status === "Loading"));
+      if (status === "Loading") toggle.setAttribute("aria-disabled", "true");
+      else toggle.removeAttribute("aria-disabled");
       for (const key of ["saved", "changed"]) {
         const on = key === side;
         panels[key].toggleAttribute("data-z36-on", on);
         buttons[key].setAttribute("aria-pressed", String(on));
-        buttons[key].replaceChildren(el("span", { "aria-hidden": "true" }, on && active ? "■" : "▶"),
-          !on || status === "Preview unavailable" ? "Preview" : active ? "Playing" : "Previewed");
+        buttons[key].replaceChildren(...face(on && active ? "■" : "▶",
+          !on || status === "Preview unavailable" ? "Preview" : active ? "Playing" : "Previewed"));
       }
     }
     const follow = () => { draw(); tick = video.paused || video.ended ? 0 : window.requestAnimationFrame(follow); };
@@ -336,7 +339,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       side = key;
       if (!player) {
         player = el("div", { "data-z36-player": "", role: "group", "aria-label": "Range preview" },
-          el("div", {}, label, time), video, el("div", {}, toggle, el("span", { "aria-hidden": "true" }, bar)));
+          el("div", {}, label, el("span", { "data-z36-player-spacer": "" }), time),
+          video, el("div", {}, toggle, el("span", { "aria-hidden": "true" }, bar)));
         body.append(player);
       }
       video.setAttribute("aria-label", "Preview video, " + names[key] + ", " + text[key]);

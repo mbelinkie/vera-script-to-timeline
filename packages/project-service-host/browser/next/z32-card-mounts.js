@@ -1,9 +1,10 @@
 import { insertCard } from "./z20-card-order.js";
 import { z32Rows } from "./z32-card-model.js";
 import { createZ32Card } from "./z32-card-renderer.js";
+import { pagePayload, mountPageCapture } from "./z32-page-capture.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 
-export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor") {
+export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor", edits) {
   const rows = z32Rows(savedDocument);
   const expected = new Map(rows.map(row => [row.id, row]));
   if (root.id !== "z20-script" || root.querySelector("[data-z32-occurrence]")) {
@@ -42,12 +43,19 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
   const hover = mountReselectHover(root, savedDocument, mounts.map(({ element, card }) => ({
     element, rowId: card.rowId, slotId: card.occurrenceId, kind: "still image",
   })), viewport, writable && (role === "producer" || role === "editor"));
+  const pageDisposers = [];
   const dispose = () => {
+    for (const disposePage of pageDisposers) disposePage();
     hover.dispose();
     for (const { element } of mounts) element.remove();
   };
   try {
-    for (const { right, card, element } of mounts) insertCard(right, savedDocument, "z32", card.occurrenceId, element);
+    for (const { right, card, element } of mounts) {
+      insertCard(right, savedDocument, "z32", card.occurrenceId, element);
+      const payload = pagePayload(savedDocument, card);
+      if (payload && (payload.source.kind !== "unresolved_visual" || writable))
+        pageDisposers.push(mountPageCapture(element, payload, writable ? edits ?? null : null, card));
+    }
   } catch (error) {
     dispose();
     throw error;
