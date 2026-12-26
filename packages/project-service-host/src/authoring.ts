@@ -73,6 +73,7 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
   ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
   ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
+  ["/table-paste.js", ["table-paste.js", "text/javascript; charset=utf-8"]],
   ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/row-model.js", ["row-model.js", "text/javascript; charset=utf-8"]],
