@@ -3,7 +3,7 @@
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
-import { catalogNameLimit, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { catalogNameLimit, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { mountClosureButton } from "./project-closure.js";
@@ -21,7 +21,7 @@ export const sections = [
   { id: "video", label: "Video & audio", access: "Applies from the next build",
     subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
       ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
-      ["grade", "Grade and framing", true], ["color", "Color conversion", true]] },
+      ["grade", "Grade and framing", true], ["color", "Color conversion", true], ["audio-low", "Low audio level"]] },
   { id: "delivery", label: "Delivery", access: "Drive uploads, render presets",
     subs: [["drive", "Drive uploads"], ["presets", "Render presets"]] },
 ];
@@ -342,9 +342,22 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     h("label", "ps-choice ps-muted", null, "Camera color", select(h, ["Automatic"], { disabled: true }))));
   // Not in r7. Kept last so every approved card keeps its place.
   releases.push(mountAppearanceCard(parent, settings.appearance));
+  const low = number(h, { min: "-60", max: "0", step: "any", "aria-label": "Low audio attenuation in dB" });
+  const lowRow = card(h, "audio-low", cardHead(h, "Low audio level"),
+    note(h, "Attenuation relative to Full for audio cues. Applies to previews and the next build. Default: −15 dB."),
+    h("label", "ps-choice ps-wrap", null, "Low", low, h("span", "ps-unit", null, "dB")));
+  add(lowRow);
+  const lowTyped = typedField(low, { drafts, key: "audio-low", invalid: (...args) => lowSetting.invalid(...args),
+    parse: input => Number.isFinite(input.valueAsNumber) && input.valueAsNumber >= -60 && input.valueAsNumber <= 0
+      ? { value: input.valueAsNumber } : { error: "Enter an attenuation from −60 to 0 dB." },
+    save(value) { settings.lowAudio.edit(value); void settings.lowAudio.save(); } });
+  const lowSetting = mountSetting(lowRow, settings.lowAudio, { key: "audio-low", title: "Low audio level", label: lowAudioLabel,
+    isDefault: value => value === -15,
+    draw(s, enabled, value) { lowTyped.draw(value === null ? "" : String(value), s.writable); low.disabled = !enabled; } });
+  void settings.lowAudio.open();
   return keep => {
-    live = false; typed.release(keep);
-    for (const setting of [stillSetting, motion, barsSetting]) setting.release();
+    live = false; typed.release(keep); lowTyped.release(keep);
+    for (const setting of [stillSetting, motion, barsSetting, lowSetting]) setting.release();
     for (const release of releases) release();
   };
 }

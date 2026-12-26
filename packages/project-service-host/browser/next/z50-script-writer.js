@@ -57,6 +57,7 @@ function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
+import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit } from "./z71-audio-placement.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -221,6 +222,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
+  let audioPending = false;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
@@ -1415,6 +1417,128 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         placementPending = false;
         changed();
       });
+    },
+    /** Occurrence-owned audio edit, one ordinary revisioned save and Undo. */
+    setAudioLevel(cue, level, current = () => true) {
+      const snapshot = structuredClone(cue);
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (!current() || !read().writable || !await acknowledged())
+          return refuse("Finish saving the script before editing audio.");
+        const prior = document;
+        const command = audioLevelIntent(prior, snapshot, level);
+        if (!current() || !command) return refuse("The audio cue changed or already has that level.");
+        let next;
+        try {
+          next = await apply(prior, command, { expectedRowEditRevision: command.expectedRevision });
+        } catch (error) { return refuse(error.message || "The audio edit was refused."); }
+        if (!current() || document !== prior || !matchesAudioLevelEdit(prior, next, command))
+          return refuse("The audio edit could not be confirmed.");
+        commit({ document: prior, label: "Change audio level", focus: null, reverseFocus: null }, next);
+        if (!await acknowledged()) return { ok: false, committed: true, message: read().message };
+        return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /** Read only the host-verified source and delivered cue geometry for this saved occurrence. */
+    async readAudioGeometry(cue, current = () => true) {
+      await settled();
+      const basis = latest(), revision = basis?.rowEditRevision ?? 0;
+      const matches = (basis?.rowAudioSpans ?? []).filter(item => item.id === cue.id);
+      if (!current() || !read().writable || !read().settled || matches.length !== 1 || !same(matches[0], cue)) return null;
+      try {
+        const response = await send("/authoring/command", "POST", { document: basis, expectedRowEditRevision: revision,
+          command: { kind: "get_row_audio_settings", cueId: cue.id, expectedRevision: revision } }, undefined, 135_000);
+        const result = await response.json();
+        if (!current() || !read().settled || !same(basis, latest()) || !response.ok || !result?.ok) return null;
+        return result.settings ?? null;
+      } catch { return null; }
+    },
+    async previewAudioRange(cue, signal, current = () => true, scope = "range") {
+      if (!["range", "source"].includes(scope)) return null;
+      await settled();
+      const basis = latest(), revision = basis?.rowEditRevision ?? 0;
+      const matches = (basis?.rowAudioSpans ?? []).filter(item => item.id === cue.id);
+      if (signal?.aborted || !current() || !read().writable || !read().settled || matches.length !== 1 || !same(matches[0], cue)) return null;
+      try {
+        const response = await send("/authoring/command", "POST", { document: basis, expectedRowEditRevision: revision,
+          command: { kind: scope === "source" ? "preview_row_audio_source" : "preview_row_audio_range", cueId: cue.id, expectedRevision: revision } }, signal, 250_000);
+        if (!response.ok || response.headers.get("Content-Type") !== "audio/wav") return null;
+        const blob = await response.blob();
+        return !signal?.aborted && current() && read().settled && same(basis, latest()) && blob.size > 44 ? blob : null;
+      } catch { return null; }
+    },
+    /** The slow geometry verification is outside the authoring queue. Admit its
+     * result only against the exact still-current saved basis, once. */
+    async setAudioSettings(cue, edit, current = () => true) {
+      const snapshot = structuredClone(cue);
+      await settled();
+      const basis = latest();
+      if (!current() || !read().writable || !read().settled) return refuse("Finish saving the script before editing audio.");
+      const command = audioSettingsIntent(basis, snapshot, edit);
+      if (!command) return refuse("Choose current words and exactly three audio timing points, or valid fades.");
+      let next;
+      try {
+        const response = await send("/authoring/command", "POST", { document: basis, command,
+          expectedRowEditRevision: command.expectedRevision }, undefined, 135_000);
+        const result = await response.json();
+        if (!response.ok || !result?.ok) return refuse(result?.diagnostics?.[0]?.message || result?.error || "The audio edit was refused.");
+        next = result.document;
+      } catch (error) { return refuse(error.message || "The audio edit was refused."); }
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (!current() || !read().writable || !await acknowledged() || !current() || !same(basis, latest()) || !same(basis, document) ||
+            !matchesAudioSettingsEdit(basis, next, command)) return refuse("The audio edit could not be confirmed against the current saved cue.");
+        commit({ document: basis, label: command.edit.kind === "fades" ? "Change audio fades" : "Change audio timing", focus: null, reverseFocus: null }, next);
+        if (!await acknowledged()) return { ok: false, committed: true, message: read().message };
+        return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /** #961: slow clip/Stash acquisition never occupies the authoring queue. */
+    async placeAudio(source, target, { confirmed = false, current = () => true } = {}) {
+      if (audioPending || !read().writable || !target) return { ok: false, message: "Choose audio and current spoken words." };
+      const selection = structuredClone(target), chosen = structuredClone(source), cueId = newId();
+      const active = () => current() && read().writable && !blocked();
+      const make = doc => active() && audioIntent(chosen, doc, selection, cueId, confirmed);
+      const post = async (path, doc, body, timeout) => {
+        const response = await send("/authoring/" + path, "POST", {
+          timelineProjectId: projectId, document: doc, expectedDocumentRevision: doc.rowEditRevision ?? 0, ...body,
+        }, undefined, timeout);
+        const result = await response.json();
+        if (!response.ok || !result?.ok) throw new Error(result?.diagnostics?.[0]?.message || result?.error || "Audio placement refused.");
+        return result;
+      };
+      audioPending = true;
+      try {
+        await settled();
+        const basis = latest(), intent = make(basis);
+        if (!intent) return refuse("The audio selection changed. Choose again.");
+        let preparedReceipt;
+        if (intent.prepare) {
+          const prepared = await post(intent.prepare, basis, intent.body, 1_200_000);
+          preparedReceipt = prepared.preparedReceipt;
+          if (typeof preparedReceipt !== "string" || !preparedReceipt) return refuse("Audio preparation could not be confirmed.");
+        }
+        return await run(async () => {
+          group = null;
+          if (!active() || !await acknowledged()) return refuse("Finish saving before placing audio.");
+          const prior = document, nextIntent = make(prior);
+          if (!nextIntent || !same(intent, nextIntent)) return refuse("The audio selection changed. Choose again.");
+          let result;
+          try {
+            result = await post(intent.path, prior, { ...intent.body,
+              ...(preparedReceipt ? { preparedReceipt } : {}) }, intent.prepare ? 12_000 : 250_000);
+          } catch (error) { return refuse(error.message); }
+          if (!active() || !matchesAudioPlacement(prior, result.document, chosen, cueId, intent.body.placement))
+            return refuse("The prepared audio did not match the requested placement.");
+          const focus = { rowId: selection.rowId, offset: selection.startOffset };
+          commit({ document: prior, label: "Place audio", focus, reverseFocus: focus }, result.document);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, document, focus, undoToken: undoEpoch };
+        });
+      } catch (error) { return refuse(error.message || "Audio preparation failed."); }
+      finally { audioPending = false; changed(); }
     },
     /** DF-54: protected quote preparation, then the ordinary revisioned PUT.
      * One queue, one Undo, and no repeated POST on an ambiguous save. */

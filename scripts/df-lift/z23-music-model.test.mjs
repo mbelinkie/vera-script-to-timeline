@@ -53,11 +53,11 @@ test("a visual-only endpoint has no word cap", () => {
   assert.deepEqual([bed.startToken, bed.endToken, bed.words], [null, null, 0]);
 });
 
-test("nothing is inferred: missing, reversed, stale, non-music and duplicate cues are left out", () => {
+test("nothing is inferred: missing, reversed, stale, unknown-role and duplicate cues are left out", () => {
   assert.deepEqual(savedMusicBrackets(doc([
     cue("missing", "absent", "c"),
     cue("reversed", "c", "a"),
-    cue("fx", "a", "b", { role: "effects" }),
+    cue("fx", "a", "b", { role: "unknown" }),
     cue("stale", "a", "b", { timing: { timelineIn: word("a", 1, "before", "changed") } }),
     cue("pinned-elsewhere", "a", "b", { timing: { timelineOut: edge("absent", "end") } }),
     cue("same", "a", "b"), cue("same", "b", "c"),
@@ -213,4 +213,13 @@ test("the gate measures the bed over the visuals-only row at enrolled sizes, rev
       assert.deepEqual(group.side.setup, designSideOf(region, states).setup);
     }
   }
+});
+
+test("each saved audio role has an occurrence-owned bracket and shared cue identity", () => {
+  const spans = ["music", "effects", "ambience", "dialogue"].map(role => cue(role, "a", "b", { role,
+    timing: { timelineIn: word("a", 1, "before", "two"), timelineOut: word("b", 0, "after", "four"), sourceInFrame: 0 } }));
+  const before = structuredClone(spans);
+  assert.deepEqual(savedMusicBrackets(doc(spans)).map(bed => [bed.id, bed.startToken, bed.endToken]),
+    spans.map(span => [span.id, "a-t1", "b-t0"]));
+  assert.deepEqual(spans, before);
 });

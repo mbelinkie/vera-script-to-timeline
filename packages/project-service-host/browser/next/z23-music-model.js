@@ -1,6 +1,6 @@
 import { z20Blocks } from "./z20-model.js";
 
-// Music beds beside the script (S03 r29, carried by r36), read only from the
+// Saved audio cues beside the script (S03 r29, carried by r36), read only from the
 // saved document's rowAudioSpans. A cue's own pins (timelineIn/timelineOut)
 // decide where its bracket starts and ends; without a row or word pin the saved
 // startRowId/endRowId row edges do. Nothing is inferred from names or positions.
@@ -30,6 +30,8 @@ function boundary(point, rows, byId, fallbackRow, start) {
   return [index, words.indexOf(matches[0]) + (anchor.affinity === "after" ? 1 : 0)];
 }
 
+export const isSavedAudioRole = role => ["music", "effects", "ambience", "dialogue"].includes(role ?? "music");
+
 export function savedMusicBrackets(document) {
   const spans = document?.rowAudioSpans;
   if (!Array.isArray(spans) || !spans.length) return [];
@@ -39,7 +41,7 @@ export function savedMusicBrackets(document) {
   const counts = new Map();
   for (const cue of spans) if (nonempty(cue?.id)) counts.set(cue.id, (counts.get(cue.id) ?? 0) + 1);
   return spans.flatMap(cue => {
-    if (!nonempty(cue?.id) || counts.get(cue.id) !== 1 || (cue.role ?? "music") !== "music") return [];
+    if (!nonempty(cue?.id) || counts.get(cue.id) !== 1 || !isSavedAudioRole(cue.role)) return [];
     if (!byId.has(cue.startRowId) || !byId.has(cue.endRowId)) return [];
     const from = boundary(cue.timing?.timelineIn, rows, byId, cue.startRowId, true);
     const to = boundary(cue.timing?.timelineOut, rows, byId, cue.endRowId, false);
@@ -52,7 +54,7 @@ export function savedMusicBrackets(document) {
     const title = cue.source?.researchSelection?.title;
     return [{
       id: cue.id,
-      title: nonempty(title) ? title : "Saved music cue",
+      title: nonempty(title) ? title : (cue.role ?? "music") === "music" ? "Saved music cue" : "Saved audio cue",
       rows: covered.map(row => row.id),
       // Caps sit before the first covered word and after the last one, as r36 draws them.
       startToken: spoken(rows[from[0]])[from[1]]?.id ?? null,

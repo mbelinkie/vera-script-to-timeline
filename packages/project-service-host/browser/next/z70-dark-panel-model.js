@@ -1,3 +1,5 @@
+import { isSavedAudioRole } from "./z23-music-model.js";
+
 // Milliseconds as m:ss, keeping a saved fraction. Null unless a real range was saved.
 function selectionLength(selection) {
   const { startMs, endMs } = selection ?? {};
@@ -11,17 +13,22 @@ function selectionLength(selection) {
 export function savedMusicPanels(document) {
   const spans = document?.rowAudioSpans;
   if (!Array.isArray(spans)) return [];
-  return spans.filter(cue => cue && typeof cue.id === "string" && cue.id.length > 0 &&
-    (cue.role ?? "music") === "music").map(cue => {
+  const counts = new Map();
+  for (const cue of spans) if (typeof cue?.id === "string") counts.set(cue.id, (counts.get(cue.id) ?? 0) + 1);
+  return spans.filter(cue => cue && typeof cue.id === "string" && cue.id.trim().length > 0 &&
+    counts.get(cue.id) === 1 && isSavedAudioRole(cue.role)).map(cue => {
     const title = cue.source?.researchSelection?.title;
     return {
       id: cue.id,
-      title: typeof title === "string" && title.trim() ? title : "Saved music cue",
+      title: typeof title === "string" && title.trim() ? title : (cue.role ?? "music") === "music" ? "Saved music cue" : "Saved audio cue",
       selection: selectionLength(cue.source?.researchSelection),
     };
   });
 }
 
 export function firstSavedMusicPanel(document) {
-  return savedMusicPanels(document)[0] ?? null;
+  // The legacy diagnostic URL remains Music-specific; the normal selected
+  // occurrence uses savedMusicPanels for all roles.
+  const panels = savedMusicPanels(document);
+  return panels.find(panel => (document.rowAudioSpans.find(cue => cue?.id === panel.id)?.role ?? "music") === "music") ?? null;
 }
