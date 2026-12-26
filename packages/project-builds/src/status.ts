@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, sha256, type ProjectSettings } from "@vera/project-documents";
 
@@ -482,7 +483,18 @@ export class ProjectBuildStatusService {
           safeNumber(dispatch.lease_epoch), now, "stale_snapshot", agentId);
         return { refused: "stale_snapshot" } as const;
       }
+      // An item absent from a partial inventory has unknown availability.
+      const missing = await db.query<{ item_id: string }>(
+        "SELECT item_id FROM stt_resolve_items WHERE project_id=$1 AND agent_id=$2 " +
+          "AND item_id IN ($3,$4) AND missing_since IS NOT NULL ORDER BY item_id",
+        [projectId, agentId, CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID],
+      );
+      const missingResolveTransitions = missing.rows.flatMap(({ item_id }) => {
+        const effect = transitionMenuDescriptorV2(item_id)?.effect;
+        return effect ? [effect] : [];
+      });
       return {
+        ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
         jobId, targetId: frozen.row.target_id, projectId,
         documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
         documentRevision: safeNumber(frozen.row.expected_revision),

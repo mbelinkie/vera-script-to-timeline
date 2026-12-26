@@ -43,7 +43,14 @@ from vera_timeline_agent.media_preparation_support import (
     sound_ends_too_early,
     sound_starts_too_early,
 )
-from vera_timeline_agent.music_input import inspect_music, music_event_id
+from vera_timeline_agent.music_input import (
+    SOUND_LANES,
+    assign_sound_lanes,
+    highest_sound_lane,
+    inspect_music,
+    music_event_id,
+    spare_sound_track,
+)
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from vera_timeline_agent.ordinary_pdf_package import (
@@ -751,7 +758,10 @@ def _validate_inputs(
         raise _error(
             "timeline settings differ across manifest, report, and dependencies"
         )
-    if manifest.get("tracks") != dependencies.get("tracks"):
+    if manifest.get("tracks") != [
+        *cast(list[JsonObject], dependencies.get("tracks")),
+        *_added_sound_tracks(document, dependencies, manifest),
+    ]:
         raise _error("manifest tracks differ from compiler dependencies")
     if manifest.get("roles") != dependencies.get("roles"):
         raise _error("manifest roles differ from compiler dependencies")
@@ -994,7 +1004,11 @@ def _validate_manifest_semantics(
 
     tracks = _unique_by_id(manifest.get("tracks"), "track")
     dependency_tracks = _unique_by_id(dependencies.get("tracks"), "dependency track")
-    if tracks != dependency_tracks:
+    added_tracks = {
+        track["id"]: track
+        for track in _added_sound_tracks(document, dependencies, manifest)
+    }
+    if tracks != dependency_tracks | added_tracks:
         raise _error("manifest and dependencies track maps differ")
     slots: set[tuple[str, int]] = set()
     for track_record in tracks.values():
@@ -1151,6 +1165,7 @@ def _validate_manifest_semantics(
         for span in document.get("rowAudioSpans", [])
         if span.get("role", "music") != "music"
     }
+    sound_lanes = _sound_lanes(document, dependencies, manifest)
     for event in events.values():
         event_id = cast(str, event["eventId"])
         event_kind = cast(str, event["kind"])
@@ -1280,26 +1295,22 @@ def _validate_manifest_semantics(
                 raise _error(f"source audio {event_id} is outside a configured track")
         elif event_kind in {"music", "row_audio"}:
             expected_role = "music" if event_kind == "music" else role
-            lanes = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}
-            if expected_role not in lanes or (
+            if expected_role not in SOUND_LANES or (
                 event_kind == "row_audio" and expected_role == "music"
             ):
                 raise _error("unsupported row audio role")
-            expected_lane = lanes[expected_role]
-            if (
-                track_id != roles.get(f"{expected_role}TrackId")
-                or role != expected_role
-                or event_track.get("index") != expected_lane
-            ):
-                raise _error(
-                    f"{expected_role} event {event_id} must use dedicated "
-                    f"audio A{expected_lane}"
-                )
+            if role != expected_role:
+                raise _error(f"{expected_role} event {event_id} has another role")
             if track_id == roles.get("narrationTrackId") or track_id in roles.get(
                 "sourceAudioTrackIds", []
             ):
                 raise _error(
-                    "music A5 must be distinct from narration and source audio"
+                    "Sound tracks must be distinct from narration and source audio"
+                )
+            if event_track.get("index") != sound_lanes[event_id]:
+                raise _error(
+                    f"{expected_role} event {event_id} is not on the free track "
+                    f"VERA picks for it (A{sound_lanes[event_id]})"
                 )
         elif event_kind == "script_marker":
             if track_id != roles.get("markerTrackId") or role != "marker":
@@ -1874,6 +1885,84 @@ def _music_pin_frame(
     return frame
 
 
+def _open_sound_lanes(dependencies: JsonObject) -> dict[int, bool]:
+    """Which of A5-A8 may hold a sound, and whether the build has to add it."""
+    roles = cast(JsonObject, dependencies.get("roles"))
+    tracks = cast(list[JsonObject], dependencies.get("tracks"))
+    ids = {track.get("id") for track in tracks}
+    taken = {
+        roles.get("narrationTrackId"),
+        *cast(list[str], roles.get("sourceAudioTrackIds", [])),
+    }
+    lanes: dict[int, bool] = {}
+    for role, index in SOUND_LANES.items():
+        own = roles.get(f"{role}TrackId")
+        there = [
+            track.get("id")
+            for track in tracks
+            if track.get("kind") == "audio" and track.get("index") == index
+        ]
+        if there:
+            if there == [own] and own not in taken:
+                lanes[index] = False
+        elif own is None and spare_sound_track(index)["id"] not in ids:
+            lanes[index] = True
+    return lanes
+
+
+def _sound_lanes(
+    document: JsonObject, dependencies: JsonObject, manifest: JsonObject
+) -> dict[str, int | None]:
+    """Recompute every sound's track from the signed ranges, not the signed tracks."""
+    order = {
+        span["id"]: position
+        for position, span in enumerate(document.get("rowAudioSpans", []))
+    }
+    sounds = sorted(
+        (
+            event
+            for event in cast(list[JsonObject], manifest.get("events"))
+            if event.get("kind") in {"music", "row_audio"}
+            and event.get("trackRole") in SOUND_LANES
+        ),
+        key=lambda event: order.get(event["music"]["spanId"], len(order)),
+    )
+    lanes = _open_sound_lanes(dependencies)
+    for event in sounds:
+        role = event["trackRole"]
+        # Every label in use keeps its own signed track, wherever its sounds land.
+        if lanes.get(SOUND_LANES[role]) is not False:
+            raise _error(
+                f"{role} event {event['eventId']} must have its dedicated audio "
+                f"A{SOUND_LANES[role]}"
+            )
+    picked = assign_sound_lanes(
+        [
+            (
+                SOUND_LANES[event["trackRole"]],
+                event["recordRange"]["startFrame"],
+                event["recordRange"]["endFrame"],
+            )
+            for event in sounds
+        ],
+        list(lanes),
+    )
+    return {event["eventId"]: lane for event, lane in zip(sounds, picked, strict=True)}
+
+
+def _added_sound_tracks(
+    document: JsonObject, dependencies: JsonObject, manifest: JsonObject
+) -> list[JsonObject]:
+    """The exact tracks a build adds because sounds overlap."""
+    lanes = _open_sound_lanes(dependencies)
+    used = set(_sound_lanes(document, dependencies, manifest).values())
+    return [
+        spare_sound_track(index)
+        for index, added in sorted(lanes.items())
+        if added and index in used
+    ]
+
+
 def _validate_music_event(
     document: JsonObject,
     dependencies: JsonObject,
@@ -2165,7 +2254,6 @@ def _validate_music_event(
         acknowledged = settings.get("narrationOverlapAcknowledged") is True
         policy = (
             settings.get("overlapPolicy") == "allow_overlap"
-            and "researchClipAudio" in span["source"]
             and "narrationOverlapAcknowledged" not in settings
             and (treatment is not None or not legacy_speech)
         )
@@ -4364,25 +4452,15 @@ def _otio_track_order(tracks: list[JsonObject]) -> list[JsonObject]:
 
 
 def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
-    """Pad sparse native lanes so OTIO imports quote boxes on V4 and music on A5."""
+    """Pad sparse native lanes so OTIO imports quote boxes on V4 and sound on A5-A8."""
     tracks = cast(list[JsonObject], view["tracks"])
     kinds = {event["kind"] for event in view["events"]}
     ids = {track["id"] for track in tracks}
     padding: list[JsonObject] = []
+    highest_sound = highest_sound_lane(view)
     for event_kind, kind, prefix, target in (
-        ("music", "audio", "A", 5),
-        (
-            "row_audio",
-            "audio",
-            "A",
-            8
-            if any(
-                event.get("kind") == "row_audio"
-                and event.get("v2Event", {}).get("trackRole") == "dialogue"
-                for event in view["events"]
-            )
-            else 7,
-        ),
+        ("music", "audio", "A", max(5, highest_sound)),
+        ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
         (
@@ -4628,7 +4706,7 @@ def _make_encoded_bars_evidence(
     source_records = _unique_by_id(manifest.get("sources"), "source")
     manifest_events = cast(list[JsonObject], manifest["events"])
     has_native_otio_route = any(
-        event.get("kind") == "music"
+        event.get("kind") in {"music", "row_audio"}
         or (
             isinstance(event.get("pictureTreatment"), dict)
             and "imageMotion" in event["pictureTreatment"]
