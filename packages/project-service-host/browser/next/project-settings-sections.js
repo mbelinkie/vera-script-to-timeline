@@ -384,7 +384,7 @@ function members({ h, add, settings, actorId, readOnly }) {
   const list = h("div", "ps-roster");
   const feedback = h("span", "ps-note", { role: "status" });
   const management = settings.canManageMembers ? createMemberControls({
-    feedback, changeMember: settings.changeMember, refresh: loadRoster,
+    feedback, changeMember: settings.changeMember,
     classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
   }) : null;
   if (management) {
@@ -397,11 +397,11 @@ function members({ h, add, settings, actorId, readOnly }) {
         unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"))),
       note(h, "They get an email and show here as pending until they accept.")));
   }
-  async function loadRoster() {
+  async function loadRoster(pending) {
     if (!live) return;
     const read = ++readNumber;
     try {
-      const roster = await settings.members();
+      const roster = await (pending ?? settings.members());
       if (!live || read !== readNumber) return;
       list.replaceChildren();
       const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
@@ -414,8 +414,10 @@ function members({ h, add, settings, actorId, readOnly }) {
           h("ul", "ps-people", { "aria-label": title + " · " + people.length }, people.map(member => {
             const name = member.displayName ?? "Member " + member.actorId.slice(0, 8);
             const initials = name.split(/\s+/u).map(word => word[0]).slice(0, 2).join("").toUpperCase();
-            return h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, initials),
-              h("span", "ps-person-name", null, name + (member.actorId === actorId ? " (you)" : "")),
+            const label = name + (member.actorId === actorId ? " (you)" : "");
+            return h("li", "ps-person", management ? { "aria-label": label + " · " + member.actorId } : null,
+              h("span", "ps-initials", { "aria-hidden": "true" }, initials),
+              h("span", "ps-person-name", null, label, management && h("br"), management && h("code", "", null, member.actorId)),
               management ? h("div", "ps-actions ps-member-actions", null, management.roleControls(member, roleNames[role])) :
                 unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
           })));
@@ -426,6 +428,7 @@ function members({ h, add, settings, actorId, readOnly }) {
       summary.textContent = "Could not read the members.";
     }
   }
+  const stop = management && settings.onRosterChange(loadRoster);
   if (!readOnly) void loadRoster();
   add(list);
   if (!management) add(h("div", "ps-card ps-own", null, cardTitle(h, "Ownership"),
@@ -433,7 +436,7 @@ function members({ h, add, settings, actorId, readOnly }) {
     !readOnly && h("div", "ps-actions", null, unwired(button(h, "Hand ownership on…")))));
   add(h("div", "ps-card", null, h("label", "ps-choice ps-title", null, unwired(h("input", "", { type: "checkbox" }), readOnly), "Open to join"),
     note(h, "When it’s on, anyone with a VERA account can join as a Researcher.")));
-  return () => { live = false; };
+  return () => { live = false; stop?.(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

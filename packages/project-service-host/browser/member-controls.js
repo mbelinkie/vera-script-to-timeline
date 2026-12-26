@@ -3,6 +3,10 @@ const roles = ["producer", "editor", "viewer"];
 export const roleName = (role) => role[0].toUpperCase() + role.slice(1);
 
 export const memberCodeNote = "Add an existing member code. A script link grants no access. Research permissions are separate.";
+const outcomeFeedback = new Map([
+  ["unconfirmed", "Couldn’t confirm the access change. Reopen Members to check."],
+  ["different", "The current roster doesn’t show this access change."],
+]);
 
 export function createMemberControls({ feedback, changeMember, refresh, classes = {} }) {
   const form = node("form", "");
@@ -37,9 +41,13 @@ export function createMemberControls({ feedback, changeMember, refresh, classes 
     const change = async (nextRole) => {
       save.disabled = remove.disabled = true;
       try {
-        await changeMember(entry.actorId, nextRole);
+        const message = outcomeFeedback.get(await changeMember(entry.actorId, nextRole));
+        if (message) {
+          feedback.textContent = message;
+          return;
+        }
         feedback.textContent = "Access updated.";
-        await refresh("change");
+        await refresh?.("change");
       } catch { feedback.textContent = "Access could not be changed. Keep at least one Producer; use a known member code."; }
       finally { save.disabled = remove.disabled = false; }
     };
@@ -54,8 +62,12 @@ export function createMemberControls({ feedback, changeMember, refresh, classes 
     event.preventDefault();
     add.disabled = true;
     try {
-      await changeMember(code.value.trim(), selected.value);
-      code.value = ""; feedback.textContent = "Member added."; await refresh("add");
+      const message = outcomeFeedback.get(await changeMember(code.value.trim(), selected.value));
+      if (message) {
+        feedback.textContent = message;
+        return;
+      }
+      code.value = ""; feedback.textContent = "Member added."; await refresh?.("add");
     } catch { feedback.textContent = "Couldn’t add this member. Ask them for their signed-in member code."; }
     finally { add.disabled = false; }
   };

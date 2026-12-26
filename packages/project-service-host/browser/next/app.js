@@ -404,7 +404,7 @@ async function start() {
       if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
     });
   } catch (error) {
-    failProject(error?.reason ?? "unavailable");
+    failProject(error?.reason ?? "unavailable", error?.memberCode);
   }
 }
 
@@ -435,7 +435,7 @@ function signInButton() {
   return button;
 }
 
-function failProject(reason) {
+function failProject(reason, memberCode) {
   spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
@@ -468,6 +468,11 @@ function failProject(reason) {
     home.href = "/?open=" + encodeURIComponent(params.get("project") ?? "");
     home.textContent = "Back to Authoring home";
     status.append(...(reason === "signed-out" ? [" ", signInButton()] : []), " ", home);
+  }
+  if (reason === "no-access" && memberCode) {
+    const code = document.createElement("span");
+    code.textContent = `Member code: ${memberCode}`;
+    status.append("\n", code);
   }
 }
 void start();
