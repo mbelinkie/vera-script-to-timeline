@@ -20,6 +20,9 @@ export function createProjectSettings(options: SettingOptions & {
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>;
   readonly writable: boolean; readonly archived: boolean; sharedCatalog: boolean; closure: ProjectClosure | null;
+  readonly nameDraft: string | undefined;
+  setNameDraft(value: string | undefined): void;
+  hasUnsavedName(): boolean;
   setAccess(access: Pick<SettingOptions, "role" | "headers"> & { archived?: boolean }): void;
   view(): { open: boolean; section: string; sub: string | null };
   show(section?: string, sub?: string | null): void;
