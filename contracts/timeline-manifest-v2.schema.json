@@ -605,6 +605,26 @@
         "requestedEndFrame": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger" }
       }
     },
+    "WallOfTextTitleV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "countdown": { "$ref": "#/$defs/WallOfTextCountdownPlacementV2" }
+      }
+    },
+    "WallOfTextCountdownPlacementV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["predecessorEventId", "recordRange", "sourceRange", "trackIndex"],
+      "properties": {
+        "predecessorEventId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+        "recordRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "sourceRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "trackIndex": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      }
+    },
     "TimelineEventV2": {
       "type": "object",
       "additionalProperties": false,
@@ -634,6 +654,7 @@
             "quote_box",
             "lower_third",
             "still_credit",
+            "wall_of_text",
             "source_audio",
             "music",
             "row_audio",
@@ -709,6 +730,7 @@
             }
           ]
         },
+        "wallOfText": { "$ref": "#/$defs/WallOfTextTitleV2" },
         "encodedBars": {
           "$ref": "#/$defs/EncodedBarsIntentV1",
           "description": "Frozen project intent for optional package-time baked-bar analysis."
@@ -868,6 +890,29 @@
               }
             }
           }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "wall_of_text" } }, "required": ["kind"] },
+          "then": {
+            "required": ["wallOfText"],
+            "properties": {
+              "wallOfText": {},
+              "trackRole": { "const": "primary_root" },
+              "provenance": {
+                "type": "object",
+                "properties": {
+                  "payloadId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+                  "sourceId": { "type": "null" }
+                }
+              },
+              "sourceRange": { "type": "null" },
+              "sourceTimeMapping": { "type": "null" },
+              "preparationBindingHash": { "type": "null" },
+              "audio": { "type": "null" },
+              "pictureTreatment": { "type": "null" }
+            }
+          },
+          "else": { "not": { "properties": { "wallOfText": {} }, "required": ["wallOfText"] } }
         },
         {
           "if": { "properties": { "kind": { "const": "still_credit" } }, "required": ["kind"] },

@@ -2,6 +2,9 @@ import {
   ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort,
 } from "@vera/project-authorization";
 
+import { checkedStoredSettings } from "@vera/project-documents";
+import type { AuthoringProjectSettingsV2 } from "@vera/contracts/v2";
+
 import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { guardedAgentResponse } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
@@ -63,6 +66,8 @@ export interface BuildHttpDependencies {
   readonly status: ProjectBuildStatusService;
   readonly agents?: ProjectAgentAuthenticationService;
   readonly resolveInventory: ProjectResolveInventoryService;
+  readonly countdownBytes?: (projectId: string,
+    descriptor: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>, ordinal: number) => Uint8Array | null;
 }
 
 /** Private backend transport. No request path can grant native write permission. */
@@ -84,7 +89,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
-      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results)$/u.exec(path);
+      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|countdown\/(0|[1-9]\d*))$/u.exec(path);
       const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       if (inventory) {
@@ -136,6 +141,22 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         const epoch = Number(agentLease[3]);
         if (!Number.isSafeInteger(epoch)) return invalid();
         const credential = machine(request, agentLease[1]!);
+        if (agentLease[5] !== undefined && request.method === "GET" && request.body === null) {
+          const ordinal = Number(agentLease[5]);
+          if (!Number.isSafeInteger(ordinal)) return invalid();
+          const frozen = await deps.status.frozenForAgent(credential, agentLease[2]!, epoch);
+          const settings = checkedStoredSettings(JSON.parse(frozen.settingsJson), frozen.projectId).settings;
+          const descriptor = settings.schemaVersion === "authoring-project-settings/v2" ? settings.wallOfTextCountdown : undefined;
+          const document = JSON.parse(frozen.documentJson) as { activeDraft: { blocks: { type: string; payload?: { pictureKind: string } }[] } };
+          const activeWall = document.activeDraft.blocks.some(row => row.type === "visual_only" && row.payload?.pictureKind === "wall_of_text");
+          const bytes = activeWall && descriptor && ordinal <= descriptor.frameCount
+            ? deps.countdownBytes?.(frozen.projectId, descriptor, ordinal) : null;
+          if (!bytes) return machineReply(credential, 404, { error: "countdown_unavailable" });
+          const response = new Response(new Uint8Array(bytes), { headers: {
+            ...HEADERS, "Content-Type": ordinal === 0 ? "application/json" : "image/png",
+          } });
+          return deps.authorization.sharedCatalog ? guardedAgentResponse(response, deps.agents!, credential) : response;
+        }
         if (agentLease[4] === "frozen" && request.method === "GET" && request.body === null) {
           return machineReply(credential, 200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
         }

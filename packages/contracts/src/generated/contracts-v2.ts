@@ -570,6 +570,7 @@ export type TimelineEventV2 = {
     | "quote_box"
     | "lower_third"
     | "still_credit"
+    | "wall_of_text"
     | "source_audio"
     | "music"
     | "row_audio"
@@ -596,6 +597,7 @@ export type TimelineEventV2 = {
   sourceTimeMapping: PreparationTimeMappingV1 | null;
   preparationBindingHash: string | null;
   audio: SourceAudioEventV2 | null;
+  wallOfText?: WallOfTextTitleV2;
   /**
    * Frozen project intent for optional package-time baked-bar analysis.
    */
@@ -2237,6 +2239,14 @@ export interface CompilerDependenciesV2 {
   youtubePages?: YouTubePageInputV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
   /**
+   * Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.
+   */
+  wallOfTextCountdown?: {
+    assetId: string;
+    contentHash: string;
+    frameCount: number;
+  };
+  /**
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
    */
   lowerThirdTemplateRevision?: string | null;
@@ -2996,6 +3006,16 @@ export interface EventProvenanceV2 {
   boundaryEvidenceMethod?:
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
 }
+export interface WallOfTextTitleV2 {
+  text: string;
+  countdown?: WallOfTextCountdownPlacementV2;
+}
+export interface WallOfTextCountdownPlacementV2 {
+  predecessorEventId: string;
+  recordRange: FrameRangeV2;
+  sourceRange: FrameRangeV2;
+  trackIndex: number;
+}
 /**
  * Original camera stays available to overlays; background samples are rebased into delivered PNG space.
  */
@@ -3268,6 +3288,7 @@ export interface EventResultV2 {
     | "quote_box"
     | "lower_third"
     | "still_credit"
+    | "wall_of_text"
     | "source_audio"
     | "music"
     | "row_audio"
@@ -3308,6 +3329,7 @@ export interface BuildDiagnosticV2 {
     | "MIGRATION_REVIEW_REQUIRED"
     | "PRESENTER_ALIGNMENT_UNRESOLVED"
     | "TEMPORARY_PRESENTER_STILL"
+    | "WALL_COUNTDOWN_NOT_SET"
     | "BOUNDARY_EVIDENCE_REQUIRED"
     | "GRAPHIC_PROVENANCE_INCOMPLETE"
     | "GRAPHIC_PROVENANCE_MISMATCH"

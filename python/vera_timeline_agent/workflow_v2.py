@@ -785,6 +785,7 @@ def _validate_view(
                 "quote_box",
                 "lower_third",
                 "still_credit",
+                "wall_of_text",
             }:
                 event_id = event.get("eventId")
                 if isinstance(event_id, str):
@@ -1168,15 +1169,18 @@ def _validate_view(
                         raise WorkflowV2Error(
                             "placeholder bytes differ from the authored reference"
                         )
-            elif event_kind == "still_credit":
+            elif event_kind in {"still_credit", "wall_of_text"}:
+                field = "wallOfText" if event_kind == "wall_of_text" else "stillCredit"
                 if (
                     source_id != event_id
                     or delivery_source.get("kind") != "still"
-                    or not isinstance(original.get("stillCredit"), Mapping)
+                    or not isinstance(original.get(field), Mapping)
                     or not isinstance(provenance, Mapping)
                     or provenance.get("sourceId") is not None
                 ):
-                    raise WorkflowV2Error("still credit identity or values are invalid")
+                    raise WorkflowV2Error(
+                        "generated still carrier identity or values are invalid"
+                    )
             elif event_kind in {"quote_box", "lower_third"}:
                 field = "quoteBox" if event_kind == "quote_box" else "lowerThird"
                 title = original.get(field)
@@ -1255,10 +1259,10 @@ def _validate_view(
                     raise WorkflowV2Error(
                         "source audio range differs from safe timeline counters"
                     )
-            elif event_kind == "still_credit":
+            elif event_kind in {"still_credit", "wall_of_text"}:
                 if source_start != 0 or source_duration != record_duration:
                     raise WorkflowV2Error(
-                        "still credit hold differs from its record duration"
+                        "generated still carrier hold differs from its record duration"
                     )
             elif isinstance(picture, Mapping) and picture.get("kind") == "still_frame":
                 if source_duration != record_duration:
@@ -1276,6 +1280,7 @@ def _validate_view(
             "quote_box",
             "lower_third",
             "still_credit",
+            "wall_of_text",
             "music",
             "row_audio",
         }:
@@ -1385,7 +1390,8 @@ def _picture_supported(event_kind: object, picture: object, source_kind: str) ->
         return event_kind != "placeholder" and (
             source_kind in {"video", "audio"}
             or (
-                event_kind in {"quote_box", "lower_third", "still_credit"}
+                event_kind
+                in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
                 and source_kind == "still"
             )
         )
@@ -4631,6 +4637,13 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        if action == "build" and any(
+            event["kind"] == "wall_of_text" for event in view["events"]
+        ):
+            result["refusal"] = (
+                "Wall of Text needs native Text+ and countdown placement on the Mac."
+            )
+            raise WorkflowV2Error(result["refusal"])
         if action == "build" and shows_pdf_pictures(view):
             result["refusal"] = NATIVE_REFUSAL
             raise WorkflowV2Error(NATIVE_REFUSAL)

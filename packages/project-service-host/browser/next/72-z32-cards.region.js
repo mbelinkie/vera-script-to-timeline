@@ -21,7 +21,7 @@ export default {
   styleStates(ctx) {
     const templates = z32Rows(ctx.savedProject.head.document)
       .flatMap(row => row.cards.map(card => z32Template(card, roleOf(ctx))));
-    return [...new Set(templates)].filter(template => template.styleFiles);
+    return [...new Set(templates)].filter(template => template?.styleFiles);
   },
   mount(ctx) {
     const mounted = mountZ32Cards(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,

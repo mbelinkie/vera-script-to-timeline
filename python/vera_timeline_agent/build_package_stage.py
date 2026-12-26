@@ -128,6 +128,16 @@ class PackageStagePort:
             for name in snapshot.inputs
             if name.startswith("ordinary-pdf:")
         }
+        if any(
+            event.get("wallOfText", {}).get("countdown") for event in manifest["events"]
+        ):
+            result.update(
+                {
+                    name: path
+                    for name, path in snapshot.inputs.items()
+                    if name.startswith("countdown:")
+                }
+            )
         replaced = replaced_source_ids(manifest)
         for source in manifest["sources"]:
             key = f"source:{source['id']}"

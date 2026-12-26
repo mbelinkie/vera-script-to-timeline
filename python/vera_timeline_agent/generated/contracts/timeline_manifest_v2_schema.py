@@ -191,6 +191,13 @@ class MusicEventV2(TypedDict):
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger
 
 
+class WallOfTextCountdownPlacementV2(TypedDict):
+    predecessorEventId: compiler_dependencies_v2_schema.EntityId
+    recordRange: FrameRangeV2
+    sourceRange: FrameRangeV2
+    trackIndex: int
+
+
 class StillCredit(TypedDict):
     pictureEventId: compiler_dependencies_v2_schema.EntityId
     text: str
@@ -287,6 +294,11 @@ class MusicManifestSourceV2(TypedDict):
     musicAudio: compiler_dependencies_v2_schema.ReadyMusicBindingV2
 
 
+class WallOfTextTitleV2(TypedDict):
+    text: str
+    countdown: NotRequired[WallOfTextCountdownPlacementV2]
+
+
 type PictureTreatmentV2 = (
     StillPictureTreatmentV2 | SlatePictureTreatmentV2 | StillFramePictureTreatmentV2
 )
@@ -308,6 +320,7 @@ class TimelineEventV2(TypedDict):
         "quote_box",
         "lower_third",
         "still_credit",
+        "wall_of_text",
         "source_audio",
         "music",
         "row_audio",
@@ -336,6 +349,7 @@ class TimelineEventV2(TypedDict):
     sourceTimeMapping: compiler_dependencies_v2_schema.PreparationTimeMappingV1 | None
     preparationBindingHash: ContentHash | None
     audio: SourceAudioEventV2 | None
+    wallOfText: NotRequired[WallOfTextTitleV2]
     encodedBars: NotRequired[EncodedBarsIntentV1]
     ordinaryPdfComposite: NotRequired[OrdinaryPdfCompositeV1]
     youtubePageComposite: NotRequired[YouTubePageCompositeV1]

@@ -655,14 +655,14 @@ export function createEdits({ document, status, remount }) {
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */
-    async visual(rowId, command, label, focus) {
+    async visual(rowId, command, label, focus, expectedCopy) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.visual(rowId, command, label, focus);
+      const result = await owner.visual(rowId, command, label, focus, expectedCopy);
       if (owner !== writer) return result;
-      await redraw(focus);
+      if (result.ok || command.kind !== "set_wall_of_text_copy") await redraw(focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },

@@ -1590,7 +1590,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * checks a visual command against its row's sequence version and a row command
      * (no blockId) against the script's row-edit revision (classic applyBrowserCommand).
      */
-    visual(rowId, command, label, focus) {
+    visual(rowId, command, label, focus, expectedCopy) {
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
@@ -1667,6 +1667,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!row || (!rowCommand && (row.type !== "narration" || !Number.isSafeInteger(row.primaryVisualSequence?.version)))) {
           return { ok: false, message: "This row changed before the edit was saved." };
         }
+        if (command.kind === "set_wall_of_text_copy" &&
+            (row.type !== "visual_only" || row.payload.payloadId !== command.payloadId ||
+             row.payload.source.kind !== "wall_of_text" || row.payload.source.text !== expectedCopy)) {
+          return { ok: false, message: "The Wall of Text changed. Open the current copy before editing again." };
+        }
         let next;
         try {
           // As the classic editor sends it: the version the edit was made on.
@@ -1680,6 +1685,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document, label, focus }, next);
         changed();
+        if (command.kind === "set_wall_of_text_copy" && !await acknowledged()) {
+          return { ok: false, committed: true, message: read().message };
+        }
         if (lowerThirdAction && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
         return { ok: true, focus, undoToken: undoEpoch };
       });
