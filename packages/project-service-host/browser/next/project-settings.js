@@ -30,9 +30,13 @@ export const motionLabel = value => value?.mode === "none" ? "None" : "Automatic
 export const motionKind = settingKind({ key: "imageMotionDefault", defaultValue: { mode: "automatic" }, label: motionLabel,
   valid: value => record(value) && ["none", "automatic", "native_dynamic_zoom"].includes(value.mode), note: nextBuild });
 
-export const barsLabel = value => value ? "On" : "Off";
-export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: false, label: barsLabel,
+export const onOffLabel = value => value ? "On" : "Off";
+export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: false, label: onOffLabel,
   valid: value => typeof value === "boolean", note: nextBuild });
+
+// Only what VERA flags and suggests: no build reads it, so it says nothing about the next build.
+export const jumpCutsKind = settingKind({ key: "allowJumpCuts", effective: true, defaultValue: false, label: onOffLabel,
+  valid: value => typeof value === "boolean" });
 
 const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
@@ -105,6 +109,7 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     still: createSettingController(stillKind, access),
     motion: createSettingController(motionKind, access),
     bars: createSettingController(barsKind, access),
+    jumpCuts: createSettingController(jumpCutsKind, access),
   };
   const lifetime = new AbortController();
   const follow = (controller, hear) => {

@@ -824,7 +824,8 @@ export default {
     assert.equal((await shown(next)).label, "Add a visual on “the” … “channel”");
     assert.deepEqual((await shown(next)).items, [
       ["Footage", "unwired"], ["On Camera", "unwired"], ["Still Image", "unwired"],
-      ["Web Capture", "unwired"], ["Graphic", "unwired"], ["Onscreen Placeholder", "select:placeholder"],
+      // #1176: Graphic opens the lower third's fields.
+      ["Web Capture", "unwired"], ["Graphic", "select:graphic"], ["Onscreen Placeholder", "select:placeholder"],
       ["Need to Find", "select:needfind"]]);
     await next.locator(menu + " [data-z51-unwired]").nth(1).click();
     assert.equal(await next.locator(menu).count(), 1);

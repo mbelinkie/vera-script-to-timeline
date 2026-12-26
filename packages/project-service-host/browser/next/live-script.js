@@ -30,6 +30,7 @@ const unstorable = "Live changes cannot be saved yet";
 const accessEnded = "Your access to this script changed. Copy anything you want to keep, then reload the page.";
 // While words are held for comparison a reload would lose them, so it does not ask for one.
 const accessHeld = "Your access to this script changed. Copy anything you want to keep.";
+const draftReadMessage = "Saved Restore drafts could not be loaded.";
 const keptDraft = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
 // #2046. In the person's own words where it can be: "saved" is only ever said of what was.
 const lockedFirst = "The script was locked before your last change was saved.";
@@ -435,7 +436,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   function state() {
     const live = binding.readState(), at = savedHead();
     const status = { ...head, writable: writable(), lock: lockState(), save: "saved", message: "",
-      settled: at?.revision === head.revision && at.digest === head.digest };
+      settled: at?.revision === head.revision && at.digest === head.digest,
+      restoreDraftReadState: live.restoreDraftReadState,
+      draftReadWarning: live.restoreDraftReadState === "failed" ? draftReadMessage : "",
+      draftReadRetry: false };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
     if (lockedOutOf) Object.assign(status, { message: lockedFirst, kept: { instead: lockedFirst, label: lockedKept }, refused: locked() });
     if (unproven.size) return { ...status, save: "failed", message: unprovenByLock ? lockedFirst : accessHeld };
@@ -444,6 +448,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       return { ...status, save: "failed", message: unsent };
     if (live.status?.materialization === "unstorable") return { ...status, save: "failed", message: unstorable };
     if (live.hasUnsyncedChanges) status.save = "saving";
+    status.draftReadRetry = !signal.aborted && !ended && !demoted && !live.held &&
+      live.canRetryRestoreDraftLoad === true;
     return status;
   }
   const until = (done, ms) => new Promise(resolve => {
@@ -670,6 +676,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     },
     top: direction => { const action = binding.history(direction).at(-1); return action && entries.get(action); },
     retry: () => binding.retry(),
+    retryRestoreDraftLoad() {
+      if (state().draftReadRetry) binding.retryRestoreDraftLoad();
+    },
     /** A Producer's switch. Resolves once the host has done it and this page has been told. */
     async setScriptLock(on) {
       const response = await request(`/authoring/projects/${access.projectId}/script-lock`, { method: "PUT",
