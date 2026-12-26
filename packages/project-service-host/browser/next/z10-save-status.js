@@ -7,8 +7,8 @@ export function savePresentation(state, fallback = "") {
   // #2046: the script is saved, but not this person's last words, which are offered to copy.
   if (state.save === "saved" && state.refused) return { label: "Sync failed", tone: "failed", retry: false };
   switch (state.save) {
-    case "saved": return { label: "Saved", tone: "saved", retry: false };
-    case "saving": return { label: "Saving…", tone: "saving", retry: false };
+    case "saved": return { label: "Saved", tone: "saved", retry: state.draftReadRetry === true };
+    case "saving": return { label: "Saving…", tone: "saving", retry: state.draftReadRetry === true && !state.refused };
     case "failed": return { label: "Sync failed", tone: "failed", retry: state.writable === true };
     case "conflict":
     case "uncertain": return { label: "Sync failed", tone: "failed", retry: false };
@@ -20,6 +20,10 @@ export function savePresentation(state, fallback = "") {
 // an additional lift; attach it beside the status, never replace the header.
 export function createSaveStatus(edits, fallback) {
   let attachment, disposed = false, retrying = false;
+  const present = (state, draftReadsOnly) => {
+    const current = savePresentation(state, fallback);
+    return draftReadsOnly && state?.save === "failed" ? { ...current, retry: false } : current;
+  };
   function removeRetry(keepFocus = false) {
     const retry = attachment?.retry;
     if (!retry) return;
@@ -40,18 +44,19 @@ export function createSaveStatus(edits, fallback) {
   }
   function update() {
     if (disposed || !attachment) return;
-    const { row, viewport, status, label, group, wrap } = attachment;
-    const current = savePresentation(edits.state(), fallback);
+    const { row, viewport, status, label, group, wrap, draftReadsOnly } = attachment;
+    const state = edits.state();
+    const current = present(state, draftReadsOnly);
     // Edit the text node in place: replacing it is a tree change, which the frame's :has()
     // rules answer by restyling every row, on the first keystroke after each save (DF-80).
-    if (label.textContent !== current.label) {
+    if (!draftReadsOnly && label.textContent !== current.label) {
       if (label.firstChild) label.firstChild.nodeValue = current.label;
       else label.textContent = current.label;
     }
-    if (wrap.getAttribute("data-save-tone") !== current.tone) wrap.setAttribute("data-save-tone", current.tone);
+    if (!draftReadsOnly && wrap.getAttribute("data-save-tone") !== current.tone) wrap.setAttribute("data-save-tone", current.tone);
     if (!current.retry) {
       removeRetry(true);
-      if (current.tone === "saved") attachment.restoreRetryFocus = false;
+      if (current.tone === "saved" && state?.restoreDraftReadState !== "loading") attachment.restoreRetryFocus = false;
       return;
     }
     if (attachment.retry) return;
@@ -60,9 +65,10 @@ export function createSaveStatus(edits, fallback) {
     });
     async function activate() {
       if (disposed || retrying || attachment?.retry?.button !== button ||
-          !savePresentation(edits.state(), fallback).retry) return;
+          !present(edits.state(), draftReadsOnly).retry) return;
       retrying = true;
-      try { await edits.retrySave(); }
+      const state = edits.state();
+      try { await edits.retrySave(state?.save === "failed" ? "write" : "draft-read"); }
       finally { retrying = false; }
     }
     button.addEventListener("click", activate);
@@ -76,11 +82,11 @@ export function createSaveStatus(edits, fallback) {
   }
   const unsubscribe = edits.subscribe(update);
   return {
-    attach(row, viewport) {
+    attach(row, viewport, { draftReadsOnly = false } = {}) {
       if (disposed) return;
       detach();
       const status = row.querySelector("[data-sync]");
-      attachment = { row, viewport, status, label: status.querySelector("span"),
+      attachment = { row, viewport, draftReadsOnly, status, label: status.querySelector("span"),
         wrap: status.parentNode, group: row.querySelector("[data-topstatus]") };
       update();
     },

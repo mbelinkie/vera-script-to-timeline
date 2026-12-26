@@ -14,14 +14,20 @@ const spellingModules = ["/spellcheck-core.js", "/spellcheck-dictionary-key.js",
 
 function watchLoads(page) {
   const started = [], pending = new Set();
+  let leaving = false;
   const start = request => {
-    // A navigation drops the old document's loads.
-    if (request.isNavigationRequest()) { started.length = 0; pending.clear(); }
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) leaving = true;
     started.push(new URL(request.url()).pathname);
     pending.add(request);
   };
   const end = request => pending.delete(request);
-  page.on("request", start).on("requestfinished", end).on("requestfailed", end);
+  // Until the new page arrives the old one's worker can still ask for its files, and
+  // those requests never end. Everything asked for before then is the old page's.
+  const arrived = frame => {
+    if (!leaving || frame !== page.mainFrame()) return; // Not a change of address within the page.
+    leaving = false; started.length = 0; pending.clear();
+  };
+  page.on("request", start).on("requestfinished", end).on("requestfailed", end).on("framenavigated", arrived);
   return {
     async finished() {
       const deadline = Date.now() + 30_000;
@@ -36,7 +42,7 @@ function watchLoads(page) {
         await delay(50);
       }
     },
-    stop() { page.off("request", start).off("requestfinished", end).off("requestfailed", end); },
+    stop() { page.off("request", start).off("requestfinished", end).off("requestfailed", end).off("framenavigated", arrived); },
   };
 }
 

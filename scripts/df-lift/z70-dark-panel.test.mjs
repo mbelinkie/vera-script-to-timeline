@@ -125,7 +125,7 @@ test("saved audio model excludes unknown roles and binds real titles literally w
   const before = structuredClone(doc);
   assert.deepEqual(savedMusicPanels(doc), [
     { id: "music-a", title: "Saved <literal> & title", selection: null },
-    { id: "music-b", title: "Saved music cue", selection: null },
+    { id: "music-b", title: "Saved sound", selection: null },
   ]);
   assert.deepEqual(firstSavedMusicPanel(doc), { id: "music-a", title: "Saved <literal> & title", selection: null });
   assert.deepEqual(doc, before);

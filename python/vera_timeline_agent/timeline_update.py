@@ -56,7 +56,8 @@ NOTHING_TO_UPDATE = (
 AFTER_A_STOP = (
     "VERA saved the project just before that update changed anything. If it has "
     "not been saved since, close it in Resolve without saving, open it again and "
-    "run the update again before changing anything else. If VERA then says that "
+    "run the update again before changing anything else. This may not undo that "
+    "update: Live Save may already have kept part of it. If VERA then says that "
     "an earlier update stopped partway, build the timeline afresh. The archive "
     "timeline still has your work, but VERA cannot update that copy."
 )
@@ -239,6 +240,20 @@ def _retime_row(
         for old, new in zip(before[key], after[key], strict=True):
             if old["v2Event"] == new["v2Event"]:
                 continue
+            kind = new["v2Event"]["kind"]
+            # The in-place sound path has been measured on A5 only.
+            if kind == "row_audio" and not any(
+                track["id"] == new["trackId"]
+                and track["kind"] == "audio"
+                and track["index"] == 5
+                for track in current_view.get("tracks", ())
+            ):
+                return (
+                    "This row changes a sound that VERA cannot yet move or "
+                    "resize in place. Build the timeline afresh.",
+                    [],
+                    [],
+                )
             saved = saved_items[old["id"]]
             uid = saved["resolveItemId"]
             seen = observed.get(uid)
@@ -251,7 +266,6 @@ def _retime_row(
                     edits.append(edit)
                 continue
             source, old_source = sources[new["sourceId"]], old_sources[old["sourceId"]]
-            kind = new["v2Event"]["kind"]
             same_media = source["contentHash"] == old_source["contentHash"] and (
                 new.get("sourceRange") or {}
             ).get("startFrame") == (old.get("sourceRange") or {}).get("startFrame")

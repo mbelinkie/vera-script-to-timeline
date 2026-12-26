@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bedDuration, rowLabel, savedMusicBrackets, spineGeometry } from "../../packages/project-service-host/browser/next/z23-music-model.js";
+import { bedDuration, rowLabel, savedMusicBrackets, soundCrowdMessage, soundCrowds, soundRails, spineGeometry } from "../../packages/project-service-host/browser/next/z23-music-model.js";
 
 const token = (row, value, i, extra = {}) => ({ id: row + "-t" + i, value, ...extra });
 const narration = (id, text) => {
@@ -53,11 +53,10 @@ test("a visual-only endpoint has no word cap", () => {
   assert.deepEqual([bed.startToken, bed.endToken, bed.words], [null, null, 0]);
 });
 
-test("nothing is inferred: missing, reversed, stale, unknown-role and duplicate cues are left out", () => {
+test("nothing is inferred: missing, reversed, stale and duplicate cues are left out", () => {
   assert.deepEqual(savedMusicBrackets(doc([
     cue("missing", "absent", "c"),
     cue("reversed", "c", "a"),
-    cue("fx", "a", "b", { role: "unknown" }),
     cue("stale", "a", "b", { timing: { timelineIn: word("a", 1, "before", "changed") } }),
     cue("pinned-elsewhere", "a", "b", { timing: { timelineOut: edge("absent", "end") } }),
     cue("same", "a", "b"), cue("same", "b", "c"),
@@ -70,7 +69,7 @@ test("rows follow the current document order, and each cue keeps its own identit
   const moved = [narration("a", "one"), narration("c", "two"), narration("b", "three")];
   const beds = savedMusicBrackets(doc([cue("m1", "a", "b"), cue("m2", "a", "b")], moved));
   assert.deepEqual(beds.map(bed => [bed.id, bed.rows]), [["m1", ["a", "c", "b"]], ["m2", ["a", "c", "b"]]]);
-  assert.equal(savedMusicBrackets(doc([cue("m1", "a", "a", { source: {} })]))[0].title, "Saved music cue");
+  assert.equal(savedMusicBrackets(doc([cue("m1", "a", "a", { source: {} })]))[0].title, "Saved sound");
 });
 
 test("overlapping beds retain independent saved endpoints across a visual-only row", () => {
@@ -137,6 +136,47 @@ test("Text small: zoomed boxes give the same CSS offsets as full size", () => {
   const small = box => Object.fromEntries(Object.entries(box).map(([side, value]) => [side, value * 0.8]));
   assert.deepEqual(spineGeometry(cells.map(small), small({ top: 150 }), small({ bottom: 450 }), 0.8),
     spineGeometry(cells, { top: 150 }, { bottom: 450 }));
+});
+
+test("#1194 every saved sound is drawn alike, whatever its label", () => {
+  const timing = { sourceInFrame: 0, timelineIn: word("a", 0, "before", "one"), timelineOut: word("a", 2, "after", "three") };
+  const strip = ({ id: _id, ...bed }) => bed;
+  const [first, ...rest] = savedMusicBrackets(doc([undefined, "music", "ambience", "effects", "dialogue"].map((role, i) =>
+    cue("s" + i, "a", "a", { timing, ...(role ? { role } : {}) })))).map(strip);
+  assert.equal(rest.length, 4);
+  for (const bed of rest) assert.deepEqual(bed, first);
+  // A sound with only its start and length pinned ends where the length runs out.
+  const [once] = savedMusicBrackets(doc([cue("once", "a", "a", { role: "effects",
+    timing: { sourceInFrame: 0, sourceOutFrame: 12, timelineIn: word("a", 0, "before", "one") } })]));
+  assert.deepEqual([once.startToken, once.endToken, once.calculatedEnd], ["a-t0", "a-t1", true]);
+});
+
+test("#1194 r11 rails: overlapping sounds take the next rail, touching ones share it", () => {
+  const span = (id, from, to, quoted, extra = {}) => cue(id, "c", "c", { ...extra, timing: { sourceInFrame: 0,
+    timelineIn: word("c", from, "before", quoted[0]), timelineOut: word("c", to, "after", quoted[1]) } });
+  const saved = doc([
+    span("a", 0, 2, ["six", "eight"]), span("b", 1, 1, ["seven", "seven"], { role: "ambience" }),
+    span("c", 3, 3, ["nine", "nine"], { role: "dialogue" }), span("d", 2, 3, ["eight", "nine"]),
+  ]);
+  assert.deepEqual([...soundRails(saved)], [["a", 0], ["b", 1], ["d", 1], ["c", 0]]);
+  assert.deepEqual(soundCrowds(saved), []);
+  assert.equal(soundRails(doc([])).size, 0);
+});
+
+test("#1194 a fifth sound at once is named before the build, without a type", () => {
+  const crowd = count => doc(Array.from({ length: count }, (_, i) => cue("s" + i, "a", "a",
+    { source: { researchSelection: { title: "Take " + (i + 1) } } })));
+  assert.deepEqual(soundCrowds(crowd(4)), []);
+  const [found, ...more] = soundCrowds(crowd(5));
+  assert.equal(more.length, 0);
+  assert.equal(found.rowId, "a");
+  assert.equal(soundCrowdMessage(found), "About 5 sounds play at once here: Take 1, Take 2, Take 3, Take 4, Take 5. "
+    + "VERA can build 4 at a time. Move, trim or remove one before you build.");
+  // A short file is over before the fifth starts.
+  const short = crowd(5);
+  short.rowAudioSpans[0].source.researchSelection = { title: "Take 1", startMs: 0, endMs: 300 };
+  short.rowAudioSpans[4].timing = { sourceInFrame: 0, timelineIn: word("a", 1, "before", "two"), timelineOut: edge("a", "end") };
+  assert.deepEqual(soundCrowds(short), []);
 });
 
 test("rows are named as r36 names them in bed labels", () => {

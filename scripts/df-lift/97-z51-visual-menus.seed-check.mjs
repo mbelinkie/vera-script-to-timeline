@@ -764,7 +764,7 @@ export default {
       "Visual actions: " + stillMenu.items.map(([label]) => label.replace("…", "")).join(", "));
     await next.locator(menu + ' [data-z51-action="type"]').click();
     assert.deepEqual(await shown(next), { label: "Change type", role: "menu", template: "z51-menu", heading: "Change type",
-      items: [["Footage", "unwired"], ["On Camera", "unwired"], ["Web Capture", "unwired"], ["Graphic", "unwired"],
+      items: [["Footage", "unwired"], ["On Camera", "unwired"], ["Web Capture", "change:capture"], ["Graphic", "unwired"],
         ["Onscreen Placeholder", "change:placeholder"], ["Need to Find", "change:needfind"], ["Visual Undefined", "change:undefined"]] });
     // Keyboard: arrows move between items.
     await next.keyboard.press("ArrowDown");
@@ -824,7 +824,8 @@ export default {
     assert.equal((await shown(next)).label, "Add a visual on “the” … “channel”");
     assert.deepEqual((await shown(next)).items, [
       ["Footage", "unwired"], ["On Camera", "unwired"], ["Still Image", "unwired"],
-      ["Web Capture", "unwired"], ["Graphic", "unwired"], ["Onscreen Placeholder", "select:placeholder"],
+      // #1179: Web Capture adds a card that takes a page. #1176: Graphic opens the lower third's fields.
+      ["Web Capture", "select:capture"], ["Graphic", "select:graphic"], ["Onscreen Placeholder", "select:placeholder"],
       ["Need to Find", "select:needfind"]]);
     await next.locator(menu + " [data-z51-unwired]").nth(1).click();
     assert.equal(await next.locator(menu).count(), 1);

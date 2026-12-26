@@ -34,7 +34,7 @@ const field = (h, label, control) => h("label", "ps-field", null, h("span", "ps-
 const when = (h, text) => h("div", "ps-when", null, h("span", "ps-when-label", null, "When it applies"), h("span", "ps-when-text", null, text));
 const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs });
 
-function general({ h, add, settings, readOnly, drafts, askClosure }) {
+function general({ h, add, settings, readOnly, askClosure }) {
   add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
   const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: String(settings.sharedCatalog ? catalogNameLimit : 300) });
   const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
@@ -43,34 +43,39 @@ function general({ h, add, settings, readOnly, drafts, askClosure }) {
   const row = card(h, "name", h("label", "ps-field ps-field-title", null, cardTitle(h, "Project name"), input),
     note(h, "One name, shown in Research, in Authoring and on the home page."));
   add(row);
-  const canRename = settings.writable;
-  const dirty = () => canRename && drafts.name !== undefined && drafts.name !== settings.title.state().current?.value;
+  const canRename = settings.writable && !settings.archived;
+  const dirty = () => canRename && settings.hasUnsavedName();
   const drawActions = () => {
     if (!dirty()) actions.remove(); else if (!actions.parentNode) row.insertBefore(actions, row.children[2] ?? null);
   };
   const setting = mountSetting(row, settings.title, { key: "name", label: titleLabel,
     draw(_s, enabled, value) {
       // Newer typing outlives a retry of the earlier name.
-      const text = (canRename ? drafts.name : undefined) ?? value ?? "";
+      // A closed project cannot accept the draft. Keep it selectable for the person
+      // who dismissed the navigation warning, without restoring write controls.
+      const retained = settings.archived && settings.hasUnsavedName();
+      const text = (canRename || retained ? settings.nameDraft : undefined) ?? value ?? "";
       if (input.value !== text) input.value = text;
-      input.disabled = !enabled;
+      input.readOnly = retained;
+      input.disabled = !retained && (!canRename || !enabled);
       drawActions();
     } });
   const commit = () => {
+    if (!canRename) return;
     const name = input.value.trim();
     if (!name) { setting.invalid("Enter a name for the project.", input); input.focus(); return; }
-    drafts.name = undefined;
+    settings.setNameDraft(undefined);
     settings.title.edit(name);
     // An unchanged name writes nothing, so redraw the field and buttons here.
     void settings.title.save();
     input.value = name;
     drawActions();
   };
-  input.addEventListener("input", () => { drafts.name = input.value; setting.invalid(""); drawActions(); });
+  input.addEventListener("input", () => { if (canRename) { settings.setNameDraft(input.value); setting.invalid(""); drawActions(); } });
   input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); commit(); } });
   save.addEventListener("click", commit);
   cancel.addEventListener("click", () => {
-    drafts.name = undefined; setting.invalid("");
+    settings.setNameDraft(undefined); setting.invalid("");
     input.value = settings.title.state().current?.value ?? "";
     drawActions(); input.focus();
   });

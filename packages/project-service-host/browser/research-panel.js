@@ -1,6 +1,6 @@
 import { lowerThirdTitle } from "./lower-third.js";
 import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.js";
-import { audioRoleLabel, filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
+import { filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
 import { normalizeResearchStillPage } from "./research-still-panel.js";
 import { mountFootagePlayer, mountVerifiedFootagePlayer } from "./footage-player.js";
 
@@ -218,10 +218,10 @@ export function researchAudioUsage(model, audio) {
   });
 }
 
-const audioStatus = (item) => ({ candidate: "Available", unassigned: "Role unassigned",
+const audioStatus = (item) => ({ candidate: "Available", unassigned: "Available",
   relink_required: "Relink required", unavailable: "Unavailable" }[item.status] ?? "Unavailable");
 const audioRange = (item) => `${(item.startMs / 1000).toFixed(3)}s – ${(item.endMs / 1000).toFixed(3)}s`;
-const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(item)} · ${audioStatus(item)}`;
+const audioDetails = (item) => `Audio · ${audioRange(item)} · ${audioStatus(item)}`;
 
 /** Sidebar & quick picker share one authorized catalog and one cancellation path. */
 export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
@@ -932,7 +932,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
       audioExcerpt.textContent = current.speechExcerpt ?? "";
       audioAction.textContent = current.status === "relink_required" ? "Relink the original in Research before use."
         : current.status === "unavailable" ? "This selection cannot currently be used."
-        : current.status === "unassigned" ? "Choose a role for this use only." : "Place on current spoken words.";
+        : "Place on current spoken words.";
       if (insertKeptAudio && ["candidate", "unassigned"].includes(current.status)) {
         const action = make(doc, "button", "footage-item__preview", "Place audio");
         action.type = "button";

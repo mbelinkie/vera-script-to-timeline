@@ -34,6 +34,9 @@ export interface RetainedRestoreDraft {
   root: JsonObject;
 }
 
+/** Local draft reads are independent of the live document's server-sync state. */
+export type RestoreDraftReadState = "idle" | "loading" | "ready" | "failed";
+
 export interface RestoreDraftStore {
   load(): RetainedRestoreDraft[] | Promise<RetainedRestoreDraft[]>;
   save(draft: RetainedRestoreDraft): void | Promise<void>;
@@ -84,6 +87,9 @@ export class CollaborationClient {
   private readonly listeners = new Set<() => void>();
   private shared: ReturnType<CollaborationClient["createDocument"]>;
   private readonly drafts: RetainedRestoreDraft[] = [];
+  private draftReadState: RestoreDraftReadState = "idle";
+  /** A waiter belongs to this live document, not its replacement after retention. */
+  private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" } = {};
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
   private refusedByLock = 0;
@@ -116,6 +122,7 @@ export class CollaborationClient {
   /** Undo and redo cover only this person's own changes in this session. */
   get undoManager(): Y.UndoManager { return this.shared.undoManager; }
   get retainedRestoreDrafts(): readonly RetainedRestoreDraft[] { return this.drafts; }
+  get restoreDraftReadState(): RestoreDraftReadState { return this.draftReadState; }
   /**
    * This client has just kept a draft because a checkpoint was restored while it
    * was offline. Drafts loaded from an earlier session do not count, nor does a
@@ -126,12 +133,37 @@ export class CollaborationClient {
   /** The client has a shared document available for changes, including ordinary offline edits. */
   get isDocumentReady(): boolean { return this.loaded && !this.pendingDraft; }
 
+  /** Retry only the retained-draft read, without sending edits or reconnecting. */
+  retryRestoreDraftLoad(): void {
+    if (this.draftReadState === "failed" && this.options.restoreDraftStore) {
+      void this.loadRestoreDrafts(this.options.restoreDraftStore);
+    }
+  }
+
   private async loadRestoreDrafts(store: RestoreDraftStore): Promise<void> {
+    if (this.destroyed || this.draftReadState === "loading") return;
+    this.draftReadState = "loading";
+    this.notify();
+    // Even a synchronous store failure becomes observable after construction.
+    await Promise.resolve();
+    if (this.destroyed) return;
     let saved: RetainedRestoreDraft[];
-    try { saved = await store.load(); } catch { return; }
+    try {
+      saved = await store.load();
+    } catch {
+      if (this.destroyed) return;
+      this.draftReadState = "failed";
+      this.notify();
+      return;
+    }
     if (this.destroyed) return;
     const current = new Set(this.drafts.map((draft) => draft.id));
-    this.drafts.unshift(...saved.filter((draft) => !current.has(draft.id)));
+    this.drafts.unshift(...saved.filter((draft) => {
+      if (current.has(draft.id)) return false;
+      current.add(draft.id);
+      return true;
+    }));
+    this.draftReadState = "ready";
     this.notify();
   }
 
@@ -215,6 +247,10 @@ export class CollaborationClient {
   /** True while this person has changes the server has not yet stored. */
   get hasUnsyncedChanges(): boolean { return this.ackedSeq < this.localSeq; }
 
+  /** This person's changes so far, and how many of them the server has stored. */
+  get changeCount(): number { return this.localSeq; }
+  get storedChangeCount(): number { return this.ackedSeq; }
+
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -290,6 +326,7 @@ export class CollaborationClient {
       ...(this.draftBasis && { basis: this.draftBasis }) };
     this.drafts.push(draft);
     this.pendingDraft = draft;
+    this.syncGeneration.refusal = reason ?? "restore_epoch_mismatch";
     if (reason) this.refusedByLock += 1;
     // Before this connection's first document update, the Restore was missed while away.
     this.pendingDraftMissedRestore = !this.handshaken && !reason;
@@ -316,6 +353,7 @@ export class CollaborationClient {
     this.resend = false;
     this.loaded = false;
     this.localSeq = this.ackedSeq = 0;
+    this.syncGeneration = {};
     this.restoreRevision = 0;
     this.draftBasis = undefined;
     const previous = this.shared;
@@ -442,8 +480,10 @@ export class CollaborationClient {
 
   /** Resolves once everything changed here is durably stored; rejects if the server refused it. */
   whenSynced(): Promise<void> {
+    const generation = this.syncGeneration;
     return new Promise((resolve, reject) => {
       const check = (): boolean => {
+        if (generation.refusal) { stop(); reject(new Error(generation.refusal)); return true; }
         const state = this.state;
         if (state === "synced") { stop(); resolve(); return true; }
         if (state === "sync failed") { stop(); reject(new Error(this.failure ?? "sync failed")); return true; }

@@ -1,6 +1,7 @@
 import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
+import { loadPageCaptureConfig, openPageCapture, type PageCaptureConfig, type PageCaptureHost } from "./page-capture.js";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import type { Server } from "node:http";
@@ -24,7 +25,8 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_P
 
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
-import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
+import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
+import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
@@ -93,6 +95,8 @@ export interface QaHostInfrastructure {
   /** Exact capture and per-principal Research verification; absent fails closed. */
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
+  /** The host's own capture service and worker. Absent, pages can't be captured here. */
+  pageCapture?: PageCaptureConfig;
   researchMedia?: ResearchMediaConfig;
   scriptPreview?: ScriptPreviewConfig;
   /**
@@ -117,6 +121,8 @@ export interface QaHostInfrastructure {
   historySize?: { diskPath: string; write: (line: string) => void };
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
+  /** Presenter recordings on this Mac. Left out, nothing local can be started. */
+  presenterImport?: Omit<PresenterImportConfig, "root"> & { root?: string };
   /** The computer voice for rows without current narration; absent keeps those rows silent in the preview. */
   previewVoice?: PreviewVoice | null;
   /** Add a file from this Mac (#85). Absent everywhere but the Mac install. */
@@ -128,7 +134,7 @@ export interface QaHostInfrastructure {
  * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
 const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|agent-pairing-offers|agent-readiness|agents|members|" +
   "write-session|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
-const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|settings)$/u;
+const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|resolve-inventory|settings)$/u;
 
 /**
  * The production routing seam: `handleApi` flushes a pending live edit into a saved revision before
@@ -154,7 +160,8 @@ export function createProjectApiWiring(
     // document dependency (the browser's per-edit access check, its build poll)
     // must not force a revision, nor may a request that will be refused.
     const needsNoSave = NEEDS_NO_SAVE.test(pathname) ||
-      request.method === "GET" && READS_NEEDING_NO_SAVE.test(pathname);
+      request.method === "GET" && READS_NEEDING_NO_SAVE.test(pathname) ||
+      request.method === "PATCH" && /^\/v1\/projects\/[^/]+\/settings$/u.test(pathname);
     const build = /^\/v1\/projects\/[^/]+\/builds(?:\/|$)/u.test(pathname);
     // Restore must never materialize pending edits before its guard can refuse.
     const restore = request.method === "POST" && /\/checkpoints\/[^/]+\/restore$/u.test(pathname);
@@ -191,7 +198,7 @@ export async function startQaServer(
 
 /** Only an explicitly integrated front door can start shared mode. No CLI,
  * local token or automatic migration path exposes this seam. */
-export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "presenterImport"> {
   /** #287: the private file with the secret Research signs each request with. */
   readonly frontDoorSecretFile?: string;
   /** Isolated tests only: synthetic ports instead of the front door. Never with a secret file. */
@@ -249,7 +256,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let imports: PresenterImport | undefined;
   let previewNarration: PreviewNarration | undefined;
+  let pageCapture: PageCaptureHost | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
   let started = false;
@@ -267,6 +276,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let closePreview: (() => void) | undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
+      // First, so nothing new starts here while open connections are waited for.
+      // The current step runs again on the next start.
+      const importsClosed = imports?.close().catch(() => undefined);
+      const capturesClosed = pageCapture?.close().catch(() => undefined);
       drain?.stopAccepting();
       closePreview?.();
       if (shared) hub?.beginDrain();
@@ -285,6 +298,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           }
         });
       }
+      await importsClosed;
+      await capturesClosed;
       // Disconnect live editors and write any pending merged text before the pool closes.
       try {
         try { await drain?.settled(); }
@@ -405,14 +420,44 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
     const researchChoices = researchChoicePort
       ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
-    const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
+    if (infrastructure.pageCapture) {
+      try {
+        pageCapture = await openPageCapture(infrastructure.pageCapture, { auth, documents, sourceSha: config.sourceSha,
+          ...(gate && admission && { admit: () => gate.admit(admission.identity, "authoring", "materializer") }) });
+      } catch {
+        // Writing goes on without it; the card says page capture is not set up or not running.
+        process.stderr.write("Page capture is unavailable: check its database, its folder and that it was set up\n");
+      }
+    }
+    const pageAuthoring = infrastructure.pageAuthoring ?? (pageCapture || infrastructure.researchReaders ? {
+      ...(pageCapture && { capture: pageCapture.service }),
+      ...(infrastructure.researchReaders && { researchFor: researchClientFor(infrastructure.researchReaders, pool) }),
+    } : undefined);
+    const pagePort = infrastructure.pageAuthoringPort ?? (pageAuthoring && createPageAuthoringPort(pageAuthoring));
+    const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
+    // It publishes from its own background job, which holds no maintenance lease.
+    if (infrastructure.presenterImport && config.deploymentMode === "development-qa") {
+      try {
+        const root = infrastructure.presenterImport.root ??
+          resolve(dirname(realpathSync(config.identityFile)), "presenter-imports-" + config.databaseName);
+        if (infrastructure.presenterImport.root === undefined) mkdirSync(root, { recursive: true, mode: 0o700 });
+        imports = new PresenterImport({ ...infrastructure.presenterImport, root }, { auth, documents, recordings,
+          readScript: async (projectId, principal) => {
+            if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
+            return await documents.getDocument(projectId, principal);
+          } }, checkoutRoots);
+      } catch {
+        // An unplugged import disk must not prevent writing; the routes say it is unavailable.
+      }
+    }
+    const presenterImport = createPresenterImportHandler(auth, identity, imports);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
-      presenterRecordings: new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability),
+      presenterRecordings: recordings,
       scriptLock: live,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
@@ -421,6 +466,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const path = new URL(request.url).pathname;
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
+      const presenterImportResponse = await presenterImport(request);
+      if (presenterImportResponse) return presenterImportResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||
@@ -441,7 +488,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         return !(error instanceof ProjectAuthError && error.status < 500);
       }
     });
-    const authorizeTimelineProject = async (projectId: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document"): Promise<void> => {
+    const authorizeTimelineProject = async (projectId: string, action = "view_document"): Promise<void> => {
       const request = new Request(origin, { headers: { authorization: authorization! } });
       const principal = await auth.authenticateRequest(request, identity);
       await auth.authorizeRequest(projectId, principal, action);
@@ -481,7 +528,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
     };
     const accountAuthoringFor = (principal: PrincipalRef): AccountAuthoring => {
-      const authorizeTimelineProject = async (projectId: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document") => {
+      const authorizeTimelineProject = async (projectId: string, action = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
       };
       const catalog = infrastructure.accountResearchCatalog?.(principal);
@@ -552,6 +599,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         return frontDoor.admits(incoming, kind, isPublicAssetRequest(incoming.method, path)) ? frontDoor.answer(incoming) : undefined;
       }));
     if (idleFailed) throw new QaStartupRefusal();
+    imports?.resume();
     historyWatch?.check();
     started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
@@ -584,6 +632,9 @@ function localQuoteTemplates(env: NodeJS.ProcessEnv): ProjectQuoteTemplates {
 export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   authoring = false,
+  // Trusted host integration; never selected by an HTTP request or environment flag.
+  // The pool/migration overrides are for disposable launcher acceptance only.
+  pageInfrastructure: Pick<QaHostInfrastructure, "pageAuthoring" | "pageAuthoringPort" | "createPool" | "migrate"> = {},
 ): Promise<QaRunningServer> {
   if (env.VERA_STT_MODE === "shared-catalog") throw new QaStartupRefusal();
   const problemReports = problemReportsFromEnvironment(env);
@@ -604,7 +655,11 @@ export async function serveQaFromEnvironment(
       readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
       ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
     };
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, historySize,
+    // Without this file a page can't be captured. Named but unusable is a refusal.
+    const captureFile = env.VERA_PAGE_CAPTURE_FILE;
+    const page = { ...(captureFile === undefined ? {} : { pageCapture: await loadPageCaptureConfig(captureFile, protectedCheckoutRoots()) }),
+      ...pageInfrastructure };
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { ...page, problemReports, historySize,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
@@ -654,13 +709,21 @@ export async function serveQaFromEnvironment(
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
+    const presenterRoot = env.VERA_PRESENTER_IMPORT_ROOT;
+    if (presenterRoot !== undefined && !isAbsolute(presenterRoot)) throw new QaStartupRefusal();
     const cacheRoot = env.VERA_SCRIPT_PREVIEW_CACHE_ROOT;
     if (cacheRoot !== undefined && (!researchMedia || !isAbsolute(cacheRoot))) throw new QaStartupRefusal();
+    // Kept beside the private identity file, like the preview's computer voice, unless a folder is named.
+    const previewCache = cacheRoot ?? resolve(dirname(realpathSync(config.identityFile)), "preview-media-" + config.databaseName);
     const localFiles = researchCatalog &&
       localFilesFromEnvironment(env, config.identityFile, config.databaseName, protectedCheckoutRoots());
     return await startQaServer({ ...config, authoringToken }, {
+      ...page,
       ...(localFiles ? { localFiles } : {}),
       problemReports,
+      presenterImport: { python: resolve(REPOSITORY_ROOT, ".venv/bin/python"), cwd: REPOSITORY_ROOT,
+        ...(presenterRoot !== undefined && { root: presenterRoot }),
+        ...(process.platform === "darwin" && { chooseFiles: chooseFilesOnMac }) },
       previewVoice: systemPreviewVoice(),
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       historySize,
@@ -668,7 +731,7 @@ export async function serveQaFromEnvironment(
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
-      ...(researchMedia && cacheRoot ? { scriptPreview: { ...researchMedia, cacheRoot } } : {}),
+      ...(researchMedia ? { scriptPreview: { ...researchMedia, cacheRoot: previewCache } } : {}),
     });
   } catch {
     throw new QaStartupRefusal();

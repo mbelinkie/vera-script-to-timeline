@@ -1,4 +1,7 @@
-import { isSavedAudioRole } from "./z23-music-model.js";
+import { soundTitle } from "./z23-music-model.js";
+
+// Internal routing label only; the writer never sees it (#1194).
+export const isSavedAudioRole = role => ["music", "effects", "ambience", "dialogue"].includes(role ?? "music");
 
 // Milliseconds as m:ss, keeping a saved fraction. Null unless a real range was saved.
 function selectionLength(selection) {
@@ -17,10 +20,9 @@ export function savedMusicPanels(document) {
   for (const cue of spans) if (typeof cue?.id === "string") counts.set(cue.id, (counts.get(cue.id) ?? 0) + 1);
   return spans.filter(cue => cue && typeof cue.id === "string" && cue.id.trim().length > 0 &&
     counts.get(cue.id) === 1 && isSavedAudioRole(cue.role)).map(cue => {
-    const title = cue.source?.researchSelection?.title;
     return {
       id: cue.id,
-      title: typeof title === "string" && title.trim() ? title : (cue.role ?? "music") === "music" ? "Saved music cue" : "Saved audio cue",
+      title: soundTitle(cue),
       selection: selectionLength(cue.source?.researchSelection),
     };
   });

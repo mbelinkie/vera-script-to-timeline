@@ -266,6 +266,12 @@ def checked_compiler_dependencies(
             projected["rowAudioLowAttenuationDb"] = settings["rowAudioLowAttenuationDb"]
         else:
             projected.pop("rowAudioLowAttenuationDb", None)
+        # Only the lease-scoped inventory projection can attest absence.
+        projected.pop("missingResolveTransitions", None)
+        if "missingResolveTransitions" in manifest:
+            projected["missingResolveTransitions"] = manifest[
+                "missingResolveTransitions"
+            ]
         # Only the submission says which production notes this build has.
         projected.pop("productionNotes", None)
         if manifest.get("productionNotesJson") is not None:

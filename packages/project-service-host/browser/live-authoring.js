@@ -131,7 +131,19 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     }
     return [...activities.values()];
   }
+  // A read retry is scoped to this active account/project binding. It never
+  // calls the write retry or opens a socket, including for read-only members.
+  const canRetryRestoreDraftLoad = () => !socketSignal.aborted && !held && !paused &&
+    !(connectionRefused && client.state === "offline") && !client.lockedOut && client.failure === undefined &&
+    !(client.hasUnsyncedChanges && client.state === "offline") &&
+    client.status?.materialization !== "unstorable" &&
+    client.restoreDraftReadState === "failed";
+  const draftReadState = () => ({
+    restoreDraftReadState: client.restoreDraftReadState,
+    canRetryRestoreDraftLoad: canRetryRestoreDraftLoad(),
+  });
   const read = () => ({
+    ...draftReadState(),
     document: client.read().document,
     documentReady: client.isDocumentReady,
     state: connectionRefused && client.state === "offline" ? "sync failed" : client.state, status: client.status,
@@ -261,9 +273,11 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     keepWords,
     // The save state alone, without projecting the document.
     readState: () => ({
+      ...draftReadState(),
       ready: client.isDocumentReady, held, status: client.status, failure: client.failure,
       state: connectionRefused && client.state === "offline" ? "sync failed" : client.state,
       hasUnsyncedChanges: client.hasUnsyncedChanges, acknowledged: client.hasAcknowledgedDocument,
+      changeCount: client.changeCount, storedChangeCount: client.storedChangeCount,
       keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
       scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
     }),
@@ -331,6 +345,9 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     subscribe(listener) {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
+    },
+    retryRestoreDraftLoad() {
+      if (canRetryRestoreDraftLoad()) client.retryRestoreDraftLoad();
     },
     retry() {
       if (!editable()) return;

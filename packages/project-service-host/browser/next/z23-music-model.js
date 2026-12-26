@@ -4,6 +4,7 @@ import { z20Blocks } from "./z20-model.js";
 // saved document's rowAudioSpans. A cue's own pins (timelineIn/timelineOut)
 // decide where its bracket starts and ends; without a row or word pin the saved
 // startRowId/endRowId row edges do. Nothing is inferred from names or positions.
+// Every saved sound is drawn the same way, whatever its label says (#1194).
 
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
 const spoken = row => (row?.type === "narration" && !row.plainDirection && Array.isArray(row.tokens)
@@ -30,8 +31,6 @@ function boundary(point, rows, byId, fallbackRow, start) {
   return [index, words.indexOf(matches[0]) + (anchor.affinity === "after" ? 1 : 0)];
 }
 
-export const isSavedAudioRole = role => ["music", "effects", "ambience", "dialogue"].includes(role ?? "music");
-
 export function savedMusicBrackets(document) {
   const spans = document?.rowAudioSpans;
   if (!Array.isArray(spans) || !spans.length) return [];
@@ -41,28 +40,114 @@ export function savedMusicBrackets(document) {
   const counts = new Map();
   for (const cue of spans) if (nonempty(cue?.id)) counts.set(cue.id, (counts.get(cue.id) ?? 0) + 1);
   return spans.flatMap(cue => {
-    if (!nonempty(cue?.id) || counts.get(cue.id) !== 1 || !isSavedAudioRole(cue.role)) return [];
+    if (!nonempty(cue?.id) || counts.get(cue.id) !== 1) return [];
     if (!byId.has(cue.startRowId) || !byId.has(cue.endRowId)) return [];
     const from = boundary(cue.timing?.timelineIn, rows, byId, cue.startRowId, true);
-    const to = boundary(cue.timing?.timelineOut, rows, byId, cue.endRowId, false);
+    const ends = calculatedEnd(cue, rows, from);
+    const to = ends ?? boundary(cue.timing?.timelineOut, rows, byId, cue.endRowId, false);
     if (!from || !to || from[0] > to[0] || (from[0] === to[0] && from[1] >= to[1] && spoken(rows[from[0]]).length)) return [];
     const covered = rows.slice(from[0], to[0] + 1);
     const words = covered.reduce((sum, row, i) => {
       const count = spoken(row).length;
       return sum + (i === covered.length - 1 ? to[1] : count) - (i === 0 ? from[1] : 0);
     }, 0);
-    const title = cue.source?.researchSelection?.title;
     return [{
       id: cue.id,
-      title: nonempty(title) ? title : (cue.role ?? "music") === "music" ? "Saved music cue" : "Saved audio cue",
+      title: soundTitle(cue),
       rows: covered.map(row => row.id),
       // Caps sit before the first covered word and after the last one, as r36 draws them.
       startToken: spoken(rows[from[0]])[from[1]]?.id ?? null,
       endToken: to[1] > 0 ? spoken(rows[to[0]])[to[1] - 1]?.id ?? null : null,
       words,
+      ...(ends ? { calculatedEnd: true } : {}),
     }];
   });
 }
+
+// The browser has no measured timing, so overlaps are estimated: 0.38 s per spoken
+// word (r36 bedSecs), a wordless row's own hold, and source frames at 24 fps. The
+// compiler places sounds from exact frames (assignSoundLanes) and has the last word.
+const WORD_SECONDS = 0.38, FRAME_SECONDS = 1 / 24, SOUND_TRACKS = 4;
+
+export const soundTitle = cue => [cue.source?.researchSelection?.title, cue.source?.researchClipAudio?.snapshot?.video?.title]
+  .find(nonempty) ?? "Saved sound";
+
+const rowSeconds = row => row.type === "visual_only"
+  ? (row.visualOnlyTiming?.durationOverrideMs ?? 4000) / 1000 : spoken(row).length * WORD_SECONDS;
+
+// A sound pinned at its start with a fixed length ends where its length runs out.
+function calculatedEnd(cue, rows, from) {
+  const { sourceInFrame, sourceOutFrame, timelineIn, timelineOut } = cue.timing ?? {};
+  if (!from || !timelineIn || timelineOut || !(sourceOutFrame > (sourceInFrame ?? 0))) return null;
+  let left = (sourceOutFrame - (sourceInFrame ?? 0)) * FRAME_SECONDS, [index, word] = from;
+  for (; index < rows.length; index++, word = 0) {
+    const room = rowSeconds(rows[index]) - word * WORD_SECONDS;
+    if (left <= room || index === rows.length - 1) {
+      const count = spoken(rows[index]).length;
+      return [index, Math.min(count, word + Math.max(1, Math.ceil(left / WORD_SECONDS)))];
+    }
+    left -= room;
+  }
+  return null;
+}
+
+function sourceSeconds(cue) {
+  const { researchSelection: file, researchClipAudio: clip } = cue.source ?? {};
+  const seconds = file ? (file.endMs - file.startMs) / 1000 : clip ? (clip.endSample - clip.firstSample) / 48000 : Infinity;
+  return seconds > 0 ? seconds : Infinity;
+}
+
+// Estimated [start, end) seconds of every sound that still has current pins, in start order.
+export function estimatedSounds(document) {
+  const beds = savedMusicBrackets(document);
+  if (!beds.length) return [];
+  const blocks = new Map((document.activeDraft?.blocks ?? []).map(block => [block?.id, block]));
+  const starts = new Map();
+  let clock = 0;
+  for (const { id, kind } of z20Blocks(document)) if (kind === "row") {
+    starts.set(id, clock);
+    clock += rowSeconds(blocks.get(id));
+  }
+  const at = (rowId, tokenId, after) => {
+    const row = blocks.get(rowId), index = tokenId ? spoken(row).findIndex(token => token.id === tokenId) : -1;
+    return starts.get(rowId) + (index < 0 ? (after ? rowSeconds(row) : 0) : (index + (after ? 1 : 0)) * WORD_SECONDS);
+  };
+  const cues = new Map(document.rowAudioSpans.map(cue => [cue.id, cue]));
+  return beds.map(bed => {
+    const cue = cues.get(bed.id), { sourceInFrame, sourceOutFrame } = cue.timing ?? {};
+    let start = at(bed.rows[0], bed.startToken, false), end = at(bed.rows.at(-1), bed.endToken, true);
+    // A short source stops early, or starts late when only its end is pinned.
+    if (sourceInFrame === undefined && sourceOutFrame !== undefined) start = Math.max(start, end - sourceOutFrame * FRAME_SECONDS);
+    else end = Math.min(end, start + Math.max(0, sourceSeconds(cue) - (sourceInFrame ?? 0) * FRAME_SECONDS));
+    return { id: bed.id, title: bed.title, rowId: bed.rows[0], start, end };
+  }).sort((a, b) => a.start - b.start);
+}
+
+// S17 r11 rail lanes: in start order, the first rail that is free again.
+export function soundRails(document) {
+  const ends = [], rails = new Map();
+  for (const { id, start, end } of estimatedSounds(document)) {
+    let rail = ends.findIndex(busy => busy <= start);
+    if (rail < 0) rail = ends.length;
+    ends[rail] = end;
+    rails.set(id, rail);
+  }
+  return rails;
+}
+
+// Moments where more sounds play at once than a build has tracks for.
+export function soundCrowds(document) {
+  const crowds = [];
+  let playing = [];
+  for (const sound of estimatedSounds(document)) {
+    playing = [...playing.filter(({ end }) => end > sound.start), sound];
+    if (playing.length > SOUND_TRACKS) crowds.push({ rowId: sound.rowId, titles: playing.map(({ title }) => title) });
+  }
+  return crowds;
+}
+
+export const soundCrowdMessage = ({ titles }) =>
+  `About ${titles.length} sounds play at once here: ${titles.join(", ")}. VERA can build ${SOUND_TRACKS} at a time. Move, trim or remove one before you build.`;
 
 // r36 bedSecs: without a fixed playback length the face shows "~" and 0.38 s per covered word.
 export const bedDuration = words => "~" + (Math.max(0, words) * 0.38).toFixed(1) + "s";

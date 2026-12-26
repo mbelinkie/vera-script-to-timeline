@@ -154,7 +154,7 @@ export function addVisualOnSelectionV2(
   const version = row.primaryVisualSequence?.version;
   if (version === undefined) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no picture sequence.", row.id);
   // A command from JSON is not guaranteed to respect its TypeScript discriminant.
-  if (visualType !== "onscreen_placeholder" && visualType !== "need_to_find" && visualType !== "visual_undefined") {
+  if (visualType !== "onscreen_placeholder" && visualType !== "need_to_find" && visualType !== "visual_undefined" && visualType !== "web_capture") {
     return refusal("ADD_VISUAL_TYPE_INVALID", "Choose an available source-free visual type.", slotId);
   }
   if (version >= Number.MAX_SAFE_INTEGER) {

@@ -177,7 +177,11 @@ def consent(snapshot: FrozenBuildSnapshot) -> NarrationAuthorization:
 
 
 def _snapshot_with_notes(
-    setup: NarrationCase, *, notes: list[dict[str, Any]], include_spoken: bool = True
+    setup: NarrationCase,
+    *,
+    notes: list[dict[str, Any]],
+    include_spoken: bool = True,
+    settings: dict[str, Any] | None = None,
 ) -> tuple[FrozenBuildSnapshot, StageContext]:
     tmp, original, ctx = setup
     source = tmp / "note-inputs"
@@ -192,20 +196,27 @@ def _snapshot_with_notes(
     doc_file.write_text(json.dumps(document))
     deps_file = source / "deps.json"
     deps_file.write_text("{}")
+    inputs = {"document": doc_file, "dependencies": deps_file}
+    settings_hash = "a" * 64
+    if settings is not None:
+        settings_file = source / "settings.json"
+        settings_file.write_text(json.dumps(settings))
+        settings_hash = hashlib.sha256(settings_file.read_bytes()).hexdigest()
+        inputs["settings"] = settings_file
     repo = SnapshotRepository(
         tmp / "note-snapshots",
         read_roots=(source,),
         write_root=tmp / "note-build",
         live_head=lambda _: (1, "d" * 64, "rev-1"),
-        live_settings=lambda _: "a" * 64,
+        live_settings=lambda _: settings_hash,
     )
     frozen = repo.freeze(
         project_id="p",
         mode="free",
         build_id="build-notes",
         build_class="preview",
-        settings_hash="a" * 64,
-        inputs={"document": doc_file, "dependencies": deps_file},
+        settings_hash=settings_hash,
+        inputs=inputs,
         adapter_versions={"narration-v2": "local-test/v1"},
     )
     return frozen, replace(ctx, snapshot_id=frozen.snapshot_id)
@@ -350,6 +361,82 @@ def test_unapproved_voice_spend_never_calls_provider(setup: NarrationCase) -> No
         port.execute(ctx, snapshot)
     assert provider.calls == 0
     assert port.inspect(ctx, snapshot).state == EffectState.ABSENT
+
+
+def test_frozen_voice_selects_cache_and_estimates_only_missing_rows(
+    setup: NarrationCase,
+) -> None:
+    tmp, _, _ = setup
+    settings = {"narratorVoice": {"profileId": "fixture-alternate"}}
+    snapshot, ctx = _snapshot_with_notes(setup, notes=[_plain("")], settings=settings)
+    document = json.loads(snapshot.file("document").read_bytes())
+    note, spoken = document["activeDraft"]["blocks"]
+    default_provider, alternate_provider = LocalProvider(), LocalProvider()
+    default = service(tmp, default_provider)
+    alternate = service(tmp, alternate_provider)
+    alternate.config = replace(
+        alternate.config,
+        profile=replace(
+            alternate.config.profile, profile_id="fixture-alternate", voice_id="Fixture"
+        ),
+    )
+    default.process_block(spoken)
+    port = NarrationStagePort(
+        default, consent(snapshot), additional_voices=(alternate,)
+    )
+
+    first = port.estimate(document, settings)
+    assert first.profile_id == "fixture-alternate"
+    assert first.uncached_block_ids == (BLOCK_ID,)
+    assert first.reused_rows == 0
+    assert first.estimated_cost_usd == pytest.approx(0.000125)
+    assert port.estimate(document, {}).reused_rows == 1
+    with pytest.raises(NeedsAction, match="explicit"):
+        port.execute(ctx, snapshot)
+    assert alternate_provider.calls == 0
+    assert default_provider.calls == 1
+
+    alternate_asset = alternate.process_block(spoken)
+    changed_id = "10000000-0000-4000-8000-000000000003"
+    changed = {
+        **spoken,
+        "id": changed_id,
+        "text": "Again",
+        "tokens": [
+            {
+                **spoken["tokens"][0],
+                "id": "20000000-0000-4000-8000-000000000003",
+                "value": "Again",
+            }
+        ],
+    }
+    candidate = {"activeDraft": {"blocks": [note, spoken, changed]}}
+    estimate = port.estimate(candidate, settings)
+    assert estimate.reused_rows == 1
+    assert estimate.uncached_block_ids == (changed_id,)
+    assert estimate.estimated_cost_usd == pytest.approx(0.000125)
+    assert port.estimate(document, settings).estimated_cost_usd == 0
+
+    port.execute(ctx, snapshot)
+    inspected = port.inspect(ctx, snapshot)
+    assert inspected.state == EffectState.VERIFIED
+    assert inspected.evidence is not None
+    result = json.loads(inspected.evidence.outputs["assets"].read_bytes())
+    assert result["assets"][0]["requestHash"] == alternate_asset.request_hash
+    inspected.evidence.outputs["assets"].unlink()
+    assert port.inspect(ctx, snapshot).state == EffectState.VERIFIED
+    assert alternate_provider.calls == default_provider.calls == 1
+
+
+def test_unavailable_project_voice_never_falls_back(setup: NarrationCase) -> None:
+    tmp, _, _ = setup
+    settings = {"narratorVoice": {"profileId": "unavailable"}}
+    snapshot, ctx = _snapshot_with_notes(setup, notes=[], settings=settings)
+    provider = LocalProvider()
+    port = NarrationStagePort(service(tmp, provider), consent(snapshot))
+    with pytest.raises(NeedsAction, match="voice is unavailable"):
+        port.execute(ctx, snapshot)
+    assert provider.calls == 0
 
 
 def test_failure_placeholder_never_becomes_ready_and_retry_is_uncertain(
