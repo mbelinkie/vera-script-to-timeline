@@ -5,7 +5,6 @@ import { compactReturns, projectReturnCards } from "./z35-data.js";
 const validId = id => typeof id === "string" && id.length > 0;
 const wanted = new Map([["image", "still"], ["capture", "web-capture"]]);
 const picture = new Map([
-  ["wall_of_text", "wall-of-text"],
   ["image", "still"], ["capture", "web-capture"],
   ["intentional_placeholder", "placeholder"], ["unresolved_visual", "need-to-find"],
 ]);
@@ -20,6 +19,8 @@ export function isFootage(payload, pin = payload?.researchClip) {
 export function z32Kind(payload, pin = payload?.researchClip) {
   if (payload?.kind === "undefined") return "undefined";
   if (payload?.kind !== "visual" || payload.researchQuotePicture || isFootage(payload, pin)) return null;
+  if (payload.pictureKind === "wall_of_text" && payload.source?.kind === "wall_of_text" &&
+      typeof payload.source.text === "string") return "wall-of-text";
   if (payload.pictureKind === "unresolved_visual" && payload.source?.kind === "unresolved_visual" &&
       payload.source.wantedPictureKind !== undefined) {
     return wanted.get(payload.source.wantedPictureKind) ?? null;

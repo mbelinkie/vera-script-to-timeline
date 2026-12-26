@@ -86,6 +86,16 @@ test("standalone base and additions use payload identity and actual saved hold, 
     [["p1", 0, "1.25", "standalone"], ["p3", 2, "2.5", "standalone"], ["p4", 3, null, "standalone"], ["p5", 4, null, "standalone"]]);
 });
 
+test("a saved Wall of Text card retains its exact copy and hold", () => {
+  for (const text of ["", "First paragraph.\n\nSecond paragraph. "]) {
+    const [row] = z32Rows(doc({ type: "visual_only", id: "wall",
+      payload: visual("copy", "wall_of_text", { kind: "wall_of_text", text }),
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } }));
+    assert.deepEqual(row.cards.map(({ kind, copy, holdSeconds }) => [kind, copy, holdSeconds]),
+      [["wall-of-text", text, "4"]]);
+  }
+});
+
 test("rejects duplicate identities including sibling return collisions and missing owned payload IDs", () => {
   assert.throws(() => z32Rows(doc(row("r", [slot("s", still("a")), slot("s", still("b"))]))), /duplicate/);
   assert.throws(() => z32Rows(doc(row("r", [{ kind: "return", id: "s" }], [{ slotId: "s", payload: still("a") }]))), /duplicate/);
