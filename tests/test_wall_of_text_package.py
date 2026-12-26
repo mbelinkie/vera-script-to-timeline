@@ -18,6 +18,7 @@ from vera_timeline_agent.v2_package import (
 from vera_timeline_agent.wall_countdown import countdown_digest
 
 
+@pytest.mark.slow
 def test_packages_editable_title_black_carrier_and_verified_countdown(
     tmp_path: Path,
 ) -> None:
