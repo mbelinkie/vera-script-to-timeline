@@ -406,11 +406,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const response = await attempt();
     // The gateway checks the write session before anything runs, so an ended one may be renewed
     // once. Any other refusal keeps it: a new one could no longer undo this one's Stash edits.
-    if (response.status !== 403) return response;
+    if (response.status !== 403 && response.status !== 429) return response;
     const refusal = await response.clone().json().catch(() => null);
-    // Every command shows a refusal's own words, so this one is put into words here.
-    if (refusal?.error === "script_locked") return new Response(
-      JSON.stringify({ error: lockedRefusal, diagnostics: [{ message: lockedRefusal }] }), { status: 403 });
+    // Every command shows a refusal's own words, so these are put into words here. The front
+    // door says itself why it refused a save over the usage limits, and for how long (Research #890).
+    const words = refusal?.error === "script_locked" ? lockedRefusal : response.status === 429 && refusal?.error?.message;
+    if (typeof words === "string") return new Response(
+      JSON.stringify({ error: words, diagnostics: [{ message: words }] }), { status: response.status });
     if (refusal?.error !== "action_not_allowed") return response;
     lease = null;
     return attempt();
@@ -524,6 +526,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         if (reply?.error !== "version_conflict") return { ok: false, message: unknownOutcome };
         continue;
       }
+      if (response.status === 429 && typeof reply?.error === "string") return { ok: false, message: reply.error };
       return { ok: false, incompatible: response.status === 409, message: "The saved Stash action was refused" +
         (reply?.operationCode ? " (" + reply.operationCode + ")" : "") + ". Choose again." };
     }
