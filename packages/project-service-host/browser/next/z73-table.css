@@ -35,7 +35,6 @@
   background: #fff;
   color: #16181c;
   font: 600 12px/1 Inter, sans-serif;
-  cursor: pointer;
 }
 .z73-card-edit:disabled { color: #8a9099; cursor: default; }
 
@@ -56,7 +55,7 @@
   background: #161920;
   box-shadow: 0 22px 54px rgb(0 0 0 / 58%);
   color: #e7e4dd;
-  font-family: Inter, sans-serif;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
 }
 .z73-panel[data-layout="two_groups"] { top: 72px; max-height: calc(100% - 84px); }
 .z73-header { display: flex; flex: none; align-items: center; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid #2a2f38; }
@@ -70,10 +69,10 @@
   background: #1c2028;
   color: #e7e4dd;
   font: 600 12px/1 Inter, sans-serif;
-  cursor: pointer;
 }
 .z73-body { display: grid; gap: 10px; align-content: start; min-height: 0; padding: 10px 12px 12px; overflow: auto; }
-.z73-over { display: grid; gap: 3px; padding-bottom: 8px; border-bottom: 1px solid #2a2f38; font: 400 11.5px/1.45 Inter, sans-serif; color: #c3c8d0; }
+.z73-over { display: grid; gap: 3px; padding-bottom: 8px; border-bottom: 1px solid #2a2f38; }
+.z73-words { font: 400 11.5px/1.45 Inter, sans-serif; color: #c3c8d0; }
 .z73-pin { font: 400 11px/1.4 ui-monospace, Menlo, monospace; color: #9aa1ab; }
 .z73-label { font: 600 11.5px/1.3 Inter, sans-serif; color: #c3c8d0; }
 .z73-label.z73-quiet { color: #7d848f; }
@@ -96,7 +95,6 @@
 .z73-data.z73-good { color: #9fd8b8; }
 .z73-data.z73-quiet { color: #9aa1ab; }
 .z73-button {
-  flex: none;
   height: 28px;
   padding: 0 11px;
   border: 1px solid #3a4048;
@@ -104,10 +102,9 @@
   background: #1c2028;
   color: #e7e4dd;
   font: 600 12px/1 Inter, sans-serif;
-  white-space: nowrap;
-  cursor: pointer;
 }
-.z73-button:disabled { border-color: #2f3540; background: transparent; color: #5f6670; cursor: default; }
+.z73-button:disabled { border-color: #2f3540; background: transparent; color: #5f6670; }
+.z73-misfit .z73-button { white-space: nowrap; }
 .z73-button.z73-set:not(:disabled), .z73-button.z73-picking { border-color: #c49b50; background: #2a2318; color: #f4e1b9; }
 .z73-button.z73-picking { box-shadow: 0 0 0 2px rgb(196 155 80 / 45%); }
 .z73-button.z73-clear { padding: 0 9px; }
@@ -147,7 +144,6 @@
   background: rgb(22 25 32 / 85%);
   color: #e7e4dd;
   font: 600 11px/1 Inter, sans-serif;
-  cursor: pointer;
 }
 .z73-plate {
   position: absolute;
@@ -200,7 +196,7 @@
 .z73-row.z73-layout { gap: 10px; }
 .z73-row.z73-sizing { gap: 14px; }
 .z73-segments { display: inline-flex; flex: none; border: 1px solid #3a4048; border-radius: 6px; overflow: hidden; }
-.z73-segments button { height: 28px; padding: 0 10px; border: 0; background: transparent; color: #c3c8d0; font: 600 12px/1 Inter, sans-serif; cursor: pointer; }
+.z73-segments button { height: 28px; padding: 0 10px; border: 0; background: transparent; color: #c3c8d0; font: 600 12px/1 Inter, sans-serif; }
 .z73-segments button + button { border-left: 1px solid #2f3540; }
 .z73-segments button[aria-pressed="true"] { background: #2b313c; color: #f2efe8; }
 .z73-segments button:disabled { color: #5f6670; cursor: default; }
@@ -252,8 +248,8 @@
 .z73-refusal strong { font-weight: 600; color: #f8ddd8; }
 
 .z73-footer { display: flex; flex: none; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid #2a2f38; }
-.z73-footer.z73-note { display: block; padding: 9px 12px; }
-.z73-place { height: 30px; padding: 0 14px; border: 0; border-radius: 6px; background: #c49b50; color: #16181c; font: 700 12px/1 Inter, sans-serif; cursor: pointer; }
+.z73-footer.z73-note { display: block; gap: normal; align-items: normal; padding: 9px 12px; }
+.z73-place { height: 30px; padding: 0 14px; border: 0; border-radius: 6px; background: #c49b50; color: #16181c; font: 700 12px/1 Inter, sans-serif; }
 .z73-place:disabled { border: 1px solid #3a4048; background: transparent; color: #6f7680; cursor: default; }
 .z73-panel :is(button, input, summary, .z73-paste-here):focus-visible, .z73-card-edit:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 
@@ -279,7 +275,6 @@
 [data-z73-graphic-menu] {
   position: fixed;
   z-index: 90;
-  box-sizing: border-box;
   width: 290px;
   padding: 5px;
   border: 1px solid #d4d8dd;

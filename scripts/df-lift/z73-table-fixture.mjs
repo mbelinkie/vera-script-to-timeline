@@ -153,7 +153,7 @@ export async function prepareState(page, state, saved) {
     await page.locator(key("title")).fill(state === "groups" ? "Eurovision 2024 Grand Final" : state === "refuse" ? "Every finalist, Eurovision 2024" : title);
     await pasteInto(page, tsv(state === "groups" ? grouped : state === "refuse" ? tooBig : tableData));
     if (state === "paste") await page.locator(key("row-2")).check();
-    if (state === "groups") await page.locator(key("row-1")).check();
+    if (state === "groups") for (const row of ["row-1", "row-18"]) await page.locator(key(row)).check();
   } else {
     await page.locator(card).waitFor();
     if (state === "saved") return;

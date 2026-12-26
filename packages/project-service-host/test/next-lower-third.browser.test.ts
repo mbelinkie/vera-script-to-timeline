@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, prose, status, studio, type Studio } from "./next-live-studio.js";
+import { actAndHold, caret, interceptable, prose, savedTexts, status, studio, type Studio } from "./next-live-studio.js";
 
 const panel = "[data-z72-panel]";
 const field = (page: Page, name: string) => page.locator(`${panel} [data-f="${name}"]`);
@@ -73,18 +73,20 @@ it("a lower third is placed on words, then each change saves by itself, and Undo
     expect(await page.locator(panel).count()).toBe(0);
     await expect.poll(() => focused(page)).toBe("card");
 
-    // Otis has no Year; going back to a country asks for one before saving.
+    // Otis has no Year; the next country gets it back. Without one, the panel asks and saves nothing.
     await page.locator("[data-z33-card]").click();
     await field(page, "country").selectOption("otis");
     await expect.poll(async () => (await saved(s))[0]).toMatchObject({ country: "otis" });
     expect((await saved(s))[0]).not.toHaveProperty("year");
     expect(await field(page, "year").isDisabled()).toBe(true);
     await field(page, "country").selectOption("croatia");
+    await expect.poll(async () => (await saved(s))[0]).toMatchObject({ country: "croatia", year: 2024 });
+    await field(page, "year").fill("");
+    await page.keyboard.press("Tab");
     expect(await page.locator("[data-z72-status]").innerText()).toBe("Enter a Year as a whole number.");
-    expect((await saved(s))[0]?.country).toBe("otis");
     await field(page, "fclose").click();
     expect(await page.locator(panel).count()).toBe(0);
-    expect((await saved(s))[0]?.country).toBe("otis");
+    expect((await saved(s))[0]?.year).toBe(2024);
     expect(await status(page)).not.toMatch(/could not|couldn’t/iu);
   });
 }, 60_000);
@@ -128,11 +130,20 @@ it("a saved template VERA doesn't have is named beside the script, and choosing 
     const row = document.activeDraft.blocks[0]!;
     if (row.type !== "narration") throw new Error("Expected the narration row");
     row.overlayEvents[0]!.lowerThird!.templateRevision = `sha256:${"0".repeat(64)}`;
+    const second = structuredClone(row.overlayEvents[0]!);
+    second.id = randomUUID(); second.payload.payloadId = randomUUID();
+    row.overlayEvents.push(second);
     await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: head.revision, clientMutationId: randomUUID(), document });
 
     page = await s.open("editor");
     const alert = page.locator("[data-z72-template-missing]");
     expect(await alert.innerText()).toContain("This lower third uses a template VERA doesn’t have");
+    // Opening a card changes nothing: it shows the alert for that graphic.
+    await page.locator(`[data-z33-card="${second.id}"]`).click();
+    expect(await alert.getAttribute("data-z72-template-missing")).toBe(second.id);
+    expect(await revision()).not.toBe(pinned);
+    await alert.getByRole("button", { name: "Remove" }).click();
+    await expect.poll(async () => (await saved(s)).length).toBe(1);
     await alert.getByRole("button", { name: "Choose template" }).click();
     await expect.poll(revision).toBe(pinned);
     await expect.poll(() => alert.count()).toBe(0);
@@ -145,5 +156,64 @@ it("a saved template VERA doesn't have is named beside the script, and choosing 
     await alert.getByRole("button", { name: "Remove" }).click();
     await expect.poll(() => saved(s)).toEqual([]);
     await expect.poll(() => alert.count()).toBe(0);
+  });
+}, 60_000);
+
+async function placed(page: Page, row: string) {
+  await choose(page, row);
+  await field(page, "country").selectOption("switzerland");
+  await field(page, "year").fill("2024");
+  await page.locator("[data-z72-place]").click();
+  await page.locator(panel).waitFor({ state: "detached" });
+  await expect.poll(() => focused(page)).toBe("card");
+}
+
+it("words typed in the script while a field saves are kept, and typing in the row doesn't stop the next change", async () => {
+  await studio(["Nemo sang The Code", "Second row"], async (s) => {
+    const page = await s.open("editor", "", interceptable);
+    await placed(page, s.rows[0]!);
+    await page.keyboard.press("Enter");
+    await field(page, "year").fill("2023");
+    // Leaving the field for another row starts the save, which is held while the writer goes on.
+    const save = await actAndHold(page, "command", "the Year", () => caret(page, s.rows[1]!, 10));
+    await page.keyboard.type(" keeps every");
+    await save.continue();
+    await page.keyboard.type(" word typed here", { delay: 25 });
+    await expect.poll(() => savedTexts(s.h)).toEqual(["Nemo sang The Code", "Second row keeps every word typed here"]);
+    await expect.poll(async () => (await saved(s))[0]?.year).toBe(2023);
+
+    // The graphic didn't change when its row did.
+    await caret(page, s.rows[0]!, 18);
+    await page.keyboard.type(" live");
+    await expect.poll(async () => (await savedTexts(s.h))[0]).toBe("Nemo sang The Code live");
+    if (!await page.locator(panel).count()) await page.locator("[data-z33-card]").click();
+    await field(page, "year").fill("2022");
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await saved(s))[0]?.year).toBe(2022);
+    expect(await focused(page)).toBe("ovr-top");
+  });
+}, 60_000);
+
+it("a refused save brings the closed panel back with what was typed, and Otis doesn't lose the Year", async () => {
+  await studio(["Nemo sang The Code"], async (s) => {
+    const page = await s.open("editor", "", interceptable);
+    await placed(page, s.rows[0]!);
+    await page.keyboard.press("Enter");
+    await field(page, "country").selectOption("otis");
+    await expect.poll(async () => (await saved(s))[0]?.country).toBe("otis");
+    await field(page, "country").selectOption("switzerland");
+    await expect.poll(() => saved(s)).toMatchObject([{ country: "switzerland", year: 2024 }]);
+
+    await field(page, "ovr-top").check();
+    await expect.poll(async () => (await saved(s))[0]?.topLineOverride).toBe("“The Code”");
+    await field(page, "top").fill("My own line");
+    const save = await actAndHold(page, "command", "the Top line", () => page.keyboard.press("Escape"));
+    expect(await page.locator(panel).count()).toBe(0);
+    await save.fulfill({ status: 500, json: { error: "test" } });
+    await page.locator(panel).waitFor();
+    expect(await field(page, "top").inputValue()).toBe("My own line");
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await saved(s))[0]?.topLineOverride).toBe("My own line");
+    expect(await page.locator(panel).count()).toBe(0);
   });
 }, 60_000);

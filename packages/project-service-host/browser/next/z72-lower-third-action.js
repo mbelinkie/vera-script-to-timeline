@@ -13,9 +13,10 @@ export function lowerThirdCommand(document, intent, newId) {
   const basis = intent?.basis;
   if (!basis || basis.projectId !== document.projectId || basis.documentId !== document.id) return null;
   const row = document.activeDraft.blocks.find(item => item.id === basis.rowId && item.type === "narration" && item.state === "active");
-  if (!row || row.version !== basis.rowVersion) return null;
+  if (!row) return null;
   let overlayEvents;
   if (intent.kind === "place") {
+    if (row.version !== basis.rowVersion) return null;
     const words = resolveSelection(document, basis);
     if (!words || !intent.value) return null;
     const anchor = (tokenId, affinity) => ({ blockId: row.id, tokenId, affinity, anchorVersion: row.version,
@@ -26,6 +27,7 @@ export function lowerThirdCommand(document, intent, newId) {
       payload: { kind: "visual", payloadId: newId(), pictureKind: "graphic", sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain",
         source: { kind: "graphic_revision", graphicId: "5580321e-660b-4e31-aabc-a922a940055d", revisionId: "7abb4e07-a3c6-472f-993e-6b752a862385" } } }];
   } else {
+    // Words typed in the row since don't touch the graphic; a change to the graphic itself does.
     if (basis.draftId !== document.activeDraft.id) return null;
     const event = row.overlayEvents.find(item => item.id === basis.eventId);
     if (!event?.lowerThird || event.version !== basis.eventVersion || !["edit", "remove"].includes(intent.kind)) return null;

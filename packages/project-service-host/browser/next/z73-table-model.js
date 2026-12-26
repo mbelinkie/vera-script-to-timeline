@@ -109,9 +109,10 @@ export function tableAction(document, intent, schema, newId) {
   const basis = intent.basis;
   const found = basis && tableOccurrence(document, basis.rowId, basis.overlayId);
   if (!found || document.projectId !== basis.projectId || document.id !== basis.documentId || document.activeDraft.id !== basis.draftId ||
-      found.row.state !== "active" || found.row.plainDirection || found.row.version !== basis.rowVersion ||
+      found.row.state !== "active" || found.row.plainDirection ||
       !same(found.event, basis.event) || found.event.table.templateRevision !== schema.revision)
     return fail("The Table or its narration changed. Reopen its fields.");
+  // Words typed in the row since don't touch the Table; a change to the Table itself does.
   const { row, event } = found;
   if (!Number.isSafeInteger(event.version + 1)) return fail("The Table revision cannot advance.");
   if (intent.type === "highlight") return { ok: true, command: { kind: "edit_table_highlights",

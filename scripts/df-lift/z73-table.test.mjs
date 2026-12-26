@@ -78,7 +78,7 @@ test("Table intents refuse a reused row identity across drafts, projects or row 
     d => { d.projectId = "other-project"; },
     d => { d.id = "other-document"; },
     d => { d.activeDraft.id = "other-draft"; },
-    d => { d.activeDraft.blocks[0].version++; },
+    d => { d.activeDraft.blocks[0].overlayEvents.at(-1).version++; },
   ]) {
     const changed = structuredClone(doc);
     change(changed);

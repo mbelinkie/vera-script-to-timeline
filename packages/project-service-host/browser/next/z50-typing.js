@@ -649,14 +649,21 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
-    /** `schema` is the Table region's own pinned template. A Table gesture keeps its transient draft separate from the saved script. */
-    async table(rowId, intent, schema, label, focus, done) {
-      if (!writer || !edits.writable) return { ok: false };
+    /**
+     * A change made in a graphic's open panel (#1176). It never takes focus from where the person has
+     * gone since: someone now writing in the script keeps their page until they leave its text.
+     */
+    async panel(rowId, command, label, focus, done) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.visual(rowId, { kind: "table_intent", intent, schema }, label, focus);
+      const result = await owner.visual(rowId, command, label, focus);
       if (owner !== writer) return result;
-      if (result.ok || result.committed) await redraw(focus);
+      if (editableProse(document.activeElement)) typedSinceMount = true;
+      else await redraw(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) document.querySelector(focus.selector)?.focus({ preventScroll: true });
+      });
       await actionReceipt(owner, sequence, result, done ?? label + " completed.");
       return result;
     },

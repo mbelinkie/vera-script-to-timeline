@@ -23,7 +23,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-graphic-menu]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.main.submenu-heading",
@@ -47,7 +48,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-graphic-menu] > :first-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.main.submenu-opaque",
@@ -71,7 +73,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-graphic-menu] > :last-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.saved.card",
@@ -95,7 +98,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-row]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.saved.card-type",
@@ -119,7 +123,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-row] > :first-child > span"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.saved.card-edit",
@@ -143,7 +148,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-row] > button"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.paste.panel",
@@ -167,7 +173,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.panel",
@@ -191,7 +198,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.groups.panel",
@@ -215,7 +223,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.refuse.panel",
@@ -239,7 +248,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.unticked.panel",
@@ -263,7 +273,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.pick.panel",
@@ -287,7 +298,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.expanded.panel",
@@ -311,7 +323,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.heading",
@@ -335,7 +348,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :first-child > h3"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.pin",
@@ -359,7 +373,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(1) > :nth-child(2)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.title",
@@ -383,7 +398,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(2)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.graphic",
@@ -407,7 +423,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.plate",
@@ -431,7 +448,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.highlight",
@@ -455,7 +473,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(5) > :first-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.size",
@@ -479,7 +498,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(6) > :nth-child(4)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.advanced",
@@ -503,7 +523,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(7)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.edit.footer",
@@ -527,7 +548,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :last-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.paste.data",
@@ -551,7 +573,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(3)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.paste.plate",
@@ -575,7 +598,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.paste.highlight",
@@ -599,7 +623,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(5)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.paste.footer",
@@ -623,7 +648,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :last-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.groups.data",
@@ -647,7 +673,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(3)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.groups.plate",
@@ -671,7 +698,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.refuse.data",
@@ -695,7 +723,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(3)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.refuse.refusal",
@@ -719,7 +748,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.refuse.footer",
@@ -743,7 +773,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :last-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.unticked.highlight",
@@ -767,7 +798,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(5)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.expanded.heading",
@@ -791,7 +823,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :first-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.expanded.plate",
@@ -815,7 +848,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(1) > :nth-child(2) > :nth-child(2) > :last-child"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.expanded.formatting",
@@ -839,7 +873,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(2)"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "table-card.dfz-z73.expanded.footer",
@@ -863,7 +898,8 @@
         "state": "next-project",
         "title": "Eurovision voting split",
         "selector": "[data-z73-panel] > :last-child"
-      }
+      },
+      "alignPageY": true
     }
   ]
 }

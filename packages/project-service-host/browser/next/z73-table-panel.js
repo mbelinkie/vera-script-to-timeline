@@ -1,5 +1,4 @@
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
-import { focusAfterSave } from "./z72-lower-third-controller.js";
 import { control, el } from "./z73-table-card.js";
 import { blankTable, layoutNames, pasteRefusal, pasteTable, rangeTokens, tableBasis, tableCheck, tableOccurrence } from "./z73-table-model.js";
 import { measureFit, renderTablePreview } from "./z73-table-preview.js";
@@ -81,8 +80,12 @@ function createSession(document, schema) {
   function close(restore = true) {
     const state = active;
     if (!state) { releaseOverlay(document, close); return; }
-    // A field being typed in is saved, as leaving it would.
-    if (panel?.contains(document.activeElement)) document.activeElement.blur();
+    // A field with words not saved yet is saved, as leaving it would. Words already refused are left on the page instead.
+    for (const input of panel?.querySelectorAll("input[data-z73-was]") ?? []) {
+      if (input.value === input.dataset.z73Was) continue;
+      if (input.dataset.z73Key === "title" && input.value === state.refusedTitle) ctx.edits.retain(input.value);
+      else input.dispatchEvent(new view.Event("change"));
+    }
     active = null;
     panel?.remove(); shade?.remove();
     panel = shade = null;
@@ -95,23 +98,23 @@ function createSession(document, schema) {
     paintMarks();
   }
 
-  function start(state) {
+  function start(state, focus) {
     if (!writable() || busy || ctx.frame.querySelector('[data-f="float"]:not([data-z73-panel])')) return false;
     close(false);
     release = ctx.edits.holdBlurRefresh();
     active = Object.assign(state, { later: [], fit: null });
     claimOverlay(document, close);
-    render("heading");
+    render(focus);
     return true;
   }
   function edit(rowId, overlayId) {
     const basis = tableBasis(model(), rowId, overlayId);
     if (!basis || basis.event.table.templateRevision !== schema?.revision) return false;
-    return start({ rowId, overlayId, basis, values: structuredClone(basis.event.table.values) });
+    return start({ rowId, overlayId, basis, values: structuredClone(basis.event.table.values) }, "heading");
   }
   function begin(snapshot) {
     if (!schema || !resolveSelection(model(), snapshot)) return false;
-    return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: blankTable(schema) });
+    return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: blankTable(schema) }, "heading");
   }
 
   /** Take the saved version (this edit, or an Undo). False once the Table is gone. */
@@ -130,9 +133,24 @@ function createSession(document, schema) {
     const intent = build(state);
     if (!intent) return;
     busy = true;
-    const result = await ctx.edits.table(state.rowId, intent, schema, label, focusAfterSave(document, state.overlayId)).catch(() => ({ ok: false }));
+    const asked = state.values;
+    const result = await ctx.edits.panel(state.rowId, { kind: "table_intent", intent, schema }, label,
+      { selector: `[data-z33-card="${view.CSS.escape(state.overlayId)}"] button` }).catch(() => ({ ok: false }));
     busy = false;
     const present = refresh(state);
+    if (active !== state && !result.ok) {
+      // It closed while its last change was being saved: bring it back, saying so, with the title that was typed.
+      state.later = [];
+      if (present && !active && ctx.edits.writable) {
+        const writing = document.activeElement?.closest?.("[data-prose]");
+        start({ rowId: state.rowId, overlayId: state.overlayId, basis: state.basis, values: state.values }, writing ? undefined : "heading");
+        active.message = result.message || "The Table could not be saved.";
+        render();
+        const title = panel.querySelector('[data-z73-key="title"]');
+        if (title && asked.title !== state.values.title) title.value = active.refusedTitle = asked.title;
+      } else if (asked.title !== state.values.title) ctx.edits.retain(asked.title);
+      return;
+    }
     if (active === state) {
       if (!present) { close(); return; }
       if (!result.ok) state.message = result.message || "The Table could not be saved.";
@@ -205,8 +223,9 @@ function createSession(document, schema) {
     if (busy || !range.length) return;
     busy = true;
     render();
-    const result = await ctx.edits.table(state.rowId, { type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values }, schema, "Place Table",
-      { rowId: state.rowId, offset: state.snapshot.endOffset ?? 0 },
+    const result = await ctx.edits.panel(state.rowId, { kind: "table_intent", schema,
+      intent: { type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values } }, "Place Table",
+    { selector: `[data-prose="${view.CSS.escape(state.rowId)}"]` },
       "Placed on " + quote(range.length > 3 ? range.slice(0, 2).map(word => word.value).join(" ") + " … " + range.at(-1).value : range.map(word => word.value).join(" ")) + " · EV24 Table revision 1")
       .catch(() => ({ ok: false }));
     busy = false;
@@ -285,7 +304,13 @@ function createSession(document, schema) {
   function advanced() {
     const state = active, { values } = state, columns = values.tableData[0].length, node = el(document, "details", "z73-advanced");
     node.open = !!state.advanced;
-    node.addEventListener("toggle", () => { state.advanced = node.open; });
+    node.append(el(document, "summary", "", "Advanced · column widths"));
+    node.addEventListener("toggle", () => {
+      if (node.open === !!state.advanced) return;
+      state.advanced = node.open;
+      if (active === state) render();
+    });
+    if (!state.advanced) return node;
     const widths = values.columnWidths ?? Array(columns).fill(1), fields = el(document, "div", "z73-widths");
     widths.forEach((width, index) => {
       const input = field("number", "width-" + index, width, value => change({ columnWidths: widths.with(index, value) }, "Table column widths"));
@@ -295,7 +320,7 @@ function createSession(document, schema) {
       fields.append(label);
     });
     fields.append(button("Reset widths", () => change({ columnWidths: undefined }, "Reset Table column widths"), "reset-widths", { disabled: !values.columnWidths }));
-    node.append(el(document, "summary", "", "Advanced · column widths"), fields);
+    node.append(fields);
     return node;
   }
   const highlighted = () => {
@@ -398,7 +423,7 @@ function createSession(document, schema) {
     button(!rows ? "Paste" : state.overlayId ? "Replace data" : "Paste again", () => void askPaste(), "paste"));
     if (state.overlayId) data.append(button("Delete table", remove, "delete"));
     else if (rows) data.append(button("Clear", () => { state.pasted = false; state.refusal = null; change({ tableData: [], highlightRows: [], highlightWord: undefined, columnWidths: undefined }, "Clear Table"); render("paste-here"); }, "clear"));
-    body.append(row("z73-over", text("", range.length ? "Over " + quote(range.map(word => word.value).join(" ")) : "The words this Table was over have changed"), text("z73-pin", "EV24 Table · revision 1 · pinned")), title, data);
+    body.append(row("z73-over", text("z73-words", range.length ? "Over " + quote(range.map(word => word.value).join(" ")) : "The words this Table was over have changed"), text("z73-pin", "EV24 Table · revision 1 · pinned")), title, data);
     if (state.refusal) body.append(refusal());
     if (!rows || state.pasting) body.append(pasteHere());
     let drawn;

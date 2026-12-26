@@ -1,7 +1,7 @@
 // DF-73 (#1177): placing and editing a Table on the real page, saved by the real host.
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, prose, status, studio, type Studio } from "./next-live-studio.js";
+import { actAndHold, caret, interceptable, prose, savedTexts, status, studio, type Studio } from "./next-live-studio.js";
 
 const panel = "[data-z73-panel]";
 const at = (page: Page, key: string) => page.locator(`${panel} [data-z73-key="${key}"]`);
@@ -82,5 +82,42 @@ it("a Table is pasted, placed, edited and undone, and quick changes are not lost
     await page.locator("[data-undo]").click();
     await expect.poll(async () => (await saved(s)).length).toBe(1);
     expect(await status(page)).not.toMatch(/could not|couldn’t|invalid/iu);
+  });
+}, 60_000);
+
+it("words typed in the script while a Table saves are kept, and a refused save brings the panel back", async () => {
+  await studio(["The jury and the public disagreed", "Second row"], async (s) => {
+    const page = await s.open("editor", "", interceptable);
+    await open(page, s.rows[0]!);
+    await paste(page, sheet);
+    await at(page, "place").click();
+    await expect.poll(async () => (await saved(s)).length).toBe(1);
+    await page.locator(panel).waitFor({ state: "detached" });
+    await page.locator("[data-z73-edit]").click();
+    await at(page, "title").fill("First title");
+    const save = await actAndHold(page, "command", "the title", () => caret(page, s.rows[1]!, 10));
+    await page.keyboard.type(" keeps every");
+    await save.continue();
+    await page.keyboard.type(" word typed here", { delay: 25 });
+    await expect.poll(() => savedTexts(s.h)).toEqual(["The jury and the public disagreed", "Second row keeps every word typed here"]);
+    await expect.poll(async () => (await saved(s))[0]?.title).toBe("First title");
+
+    // Typing in the Table's own row doesn't stop its next change.
+    await caret(page, s.rows[0]!, 33);
+    await page.keyboard.type(" live");
+    await expect.poll(async () => (await savedTexts(s.h))[0]).toBe("The jury and the public disagreed live");
+    if (!await page.locator(panel).count()) await page.locator("[data-z73-edit]").click();
+    await at(page, "row-3").check({ force: true });
+    await expect.poll(async () => (await saved(s))[0]?.highlightRows).toEqual([3]);
+
+    await at(page, "title").fill("Second title");
+    const refused = await actAndHold(page, "command", "the title", () => page.keyboard.press("Escape"));
+    await refused.fulfill({ status: 500, json: { error: "test" } });
+    await page.locator(panel).waitFor();
+    expect(await at(page, "title").inputValue()).toBe("Second title");
+    await page.keyboard.press("Escape");
+    expect(await page.locator(panel).count()).toBe(0);
+    await expect.poll(() => page.locator("body").innerText()).toContain("Second title");
+    expect((await saved(s))[0]?.title).toBe("First title");
   });
 }, 60_000);

@@ -40,7 +40,6 @@ export function createTableCard(document, graphic, viewport, writable) {
     const edit = el(document, "button", "z73-card-edit", "Edit table");
     edit.type = "button";
     edit.setAttribute("data-z73-edit", graphic.id);
-    edit.setAttribute("aria-haspopup", "dialog");
     if (pinnedTableSchema?.revision !== graphic.table.templateRevision) {
       edit.disabled = true;
       edit.title = "The pinned Table template is unavailable.";

@@ -241,7 +241,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     selected.node.setAttribute("data-z73-graphic-open", "");
     frame.append(node);
     const rect = selected.node.getBoundingClientRect();
-    const left = rect.right + 294 <= window.innerWidth ? rect.right + 4 : Math.max(6, rect.left - 294);
+    const left = rect.right + 306 <= window.innerWidth ? rect.right + 4 : Math.max(6, rect.left - 306);
     node.style.left = left + "px";
     node.style.top = Math.max(6, Math.min(rect.top, window.innerHeight - node.getBoundingClientRect().height - 6)) + "px";
     node.querySelector("[data-z51-action]")?.focus({ preventScroll: true });
