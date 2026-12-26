@@ -6,7 +6,8 @@ import { entryRange } from "./z75-recording.js";
 // address with float=prompter; this region owns the full script page itself.
 const preferences = new WeakMap();
 export function mountPrompter(ctx) {
-  const { document, frame, savedProject: saved } = ctx, view = document.defaultView;
+  const { document, frame } = ctx, view = document.defaultView;
+  let saved = ctx.savedProject;
   const projectId = saved.project.projectId;
   const remembered = preferences.get(frame);
   const options = remembered?.projectId === projectId ? remembered.options : defaultPrompterOptions();
@@ -80,7 +81,7 @@ export function mountPrompter(ctx) {
     caret.textContent = open ? "▾" : "▸";
   }
 
-  let pending, generation = 0, disposed = false, prepared = null, basis = null;
+  let waiting = 0, pending, generation = 0, disposed = false, prepared = null, basis = null;
   const head = () => savedPrompterHead(saved, ctx.edits);
   const currentPair = () => samePrompterHead(prepared, head()) ? prepared : null;
   const setStatus = (message, failed = false) => {
@@ -206,10 +207,11 @@ export function mountPrompter(ctx) {
   }
 
   async function prepare(make) {
+    view.clearTimeout(waiting);
     invalidate();
     const at = head();
     basis = at;
-    if (!at || disposed) { clearText(); setStatus("Save your script before exporting."); return; }
+    if (!at || disposed) { clearText(); setStatus("Save your script before exporting."); awaitSaved(); return; }
     const own = ++generation, controller = new AbortController();
     pending = controller;
     if (make) live.textContent = "Creating prompter script…";
@@ -251,10 +253,19 @@ export function mountPrompter(ctx) {
       setStatus(error.status === 409 ? "The saved script changed. Finish saving and try again." :
         "Could not read the saved script. Check your access and try again.", true);
     } finally {
-      if (own === generation) pending = null;
+      if (own === generation) {
+        pending = null;
+        // The script moved on while this was read, so read it again once it is saved.
+        if (!disposed && root.dataset.z77Prompter === "loading") awaitSaved();
+      }
     }
   }
 
+  // A hand-off between rows can hold the script as unsaved for a moment and says nothing when it ends.
+  function awaitSaved() {
+    view.clearTimeout(waiting);
+    waiting = disposed ? 0 : view.setTimeout(() => { if (head()) void prepare(false); else awaitSaved(); }, 500);
+  }
   function refresh() {
     const at = head();
     if (samePrompterHead(at, basis)) return;
@@ -300,7 +311,8 @@ export function mountPrompter(ctx) {
   }
 
   clearReady();
-  ctx.defer(() => { disposed = true; invalidate(); clearText(); root.remove(); });
+  ctx.onScriptRedraw?.(() => { saved = ctx.savedProject; refresh(); });
+  ctx.defer(() => { disposed = true; view.clearTimeout(waiting); invalidate(); clearText(); root.remove(); });
   if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(refresh));
   const initial = prepare(false);
   ctx.readyAfter?.(initial);

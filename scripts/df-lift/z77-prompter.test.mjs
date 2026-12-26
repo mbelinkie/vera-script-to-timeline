@@ -55,11 +55,22 @@ test("the page draws the exported text's own words and cues, in order", () => {
   assert.deepEqual(prompterRows(""), []);
 });
 
-test("only the passages with no OC or VO are marked, each once and in order", () => {
-  const missing = ["The final report arrived late", "Then"].map(text => ({ passage: { text } }));
-  const rows = prompterRows("[OC] The final tide. [VO] Off.\n\n[OC] The final [quietly] report arrived late\n\n[OC] Then [VO] more.\n\n[OC] Then done.\n", missing);
-  assert.deepEqual(rows.map(parts => parts.filter(part => part.unresolved).length), [0, 1, 1, 0]);
-  assert.equal(prompterRows("[OC] The final report arrived late\n").flat().some(part => part.unresolved), false);
+test("only the passages with no OC or VO are marked", () => {
+  const mark = (text, ...missing) => prompterRows(text, missing.map(words => ({ passage: { text: words } })))
+    .map(parts => parts.filter(part => part.unresolved).length);
+  // The same opening on camera, a direction inside or before punctuation, and one that can't be found.
+  assert.deepEqual(mark("[OC] So let’s look at the harbor.\n\n[OC] So let’s look [quietly] at the report.\n\n[OC] The tide [beat]. Then we left. [VO] More.\n",
+    "Gone from this text", "So let’s look at the report.", "The tide. Then we left."), [0, 1, 1]);
+  // The same words twice: both when both are open, neither when one was chosen.
+  assert.deepEqual(mark("[OC] Again.\n\n[OC] Again.\n", "Again.", "Again."), [1, 1]);
+  assert.deepEqual(mark("[OC] Again.\n\n[OC] Again.\n", "Again."), [0, 0]);
+  assert.deepEqual(mark("[OC] Again.\n"), [0]);
+});
+
+test("a label may hold an opening bracket", () => {
+  const text = "[SECTION: Act [1\\]]\n[OC] Words.\n";
+  assert.deepEqual(prompterRows(text)[0].map(part => [part.kind, part.text]),
+    [["section", "[SECTION: Act [1\\]]"], ["spoken", "\n"], ["camera", "[OC]"], ["spoken", " Words."]]);
 });
 
 test("names and times read as the approved pictures write them", () => {

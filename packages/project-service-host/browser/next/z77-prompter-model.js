@@ -48,19 +48,20 @@ export function passageName(text, words = 5) {
   return all.length > words ? all.slice(0, words).join(" ") + " …" : all.join(" ");
 }
 
-const cuePattern = /\[(?:\\.|[^[\]\\])*\]/gu;
+// A label (SECTION, SAY and so on) escapes "]" and "\" in its value; a direction holds no brackets.
+const cuePattern = /\[(?:[A-Z]+: (?:\\.|[^\]\\\n])*|[^[\]\n]*)\]/gu;
 const cueKind = cue => cue === "[OC]" || cue === "[VO]" ? "camera" : cue.startsWith("[SECTION: ") ? "section" : "direction";
-const bare = text => text.replace(/\s+/gu, " ").trim();
+const letters = text => text.replace(/\s+/gu, "");
 
 /**
  * The exported text as the page draws it: rows, each a list of spoken words and
  * bracketed cues. Joining every part gives the row back unchanged, so the page
  * never shows words the presenter's file doesn't have. A camera cue is
- * "unresolved" when a passage with no OC or VO starts there.
+ * "unresolved" when a passage with no OC or VO starts there. If the same words
+ * also start an ordinary OC passage, neither is marked: the warning names it.
  */
 export function prompterRows(text, missing = []) {
-  const waiting = missing.map(item => bare(item.passage?.text ?? "")).filter(Boolean);
-  return text.replace(/\n$/u, "").split("\n\n").filter(Boolean).map(row => {
+  const rows = text.replace(/\n$/u, "").split("\n\n").filter(Boolean).map(row => {
     const parts = [];
     let at = 0;
     for (const match of row.matchAll(cuePattern)) {
@@ -69,16 +70,21 @@ export function prompterRows(text, missing = []) {
       at = match.index + match[0].length;
     }
     if (at < row.length) parts.push({ kind: "spoken", text: row.slice(at) });
-    for (const [index, part] of parts.entries()) {
-      if (part.text !== "[OC]" || !waiting.length) continue;
-      const after = bare(parts.slice(index + 1).filter(item => item.kind === "spoken").map(item => item.text).join(" "));
-      // Compare only the opening words: a direction may sit inside the passage.
-      if (!after.startsWith(waiting[0].split(" ").slice(0, 3).join(" "))) continue;
-      part.unresolved = true;
-      waiting.shift();
-    }
     return parts;
   });
+  const wanted = new Map();
+  for (const item of missing) {
+    const words = letters(item.passage?.text ?? "");
+    if (words) wanted.set(words, (wanted.get(words) ?? 0) + 1);
+  }
+  if (!wanted.size) return rows;
+  const starts = rows.flatMap(parts => parts.flatMap((part, index) => part.text === "[OC]" && part.kind === "camera" ?
+    [{ part, words: letters(parts.slice(index + 1).filter(item => item.kind === "spoken").map(item => item.text).join("")) }] : []));
+  for (const [words, count] of wanted) {
+    const found = starts.filter(start => start.words.startsWith(words));
+    if (found.length === count) for (const { part } of found) part.unresolved = true;
+  }
+  return rows;
 }
 
 /** "13 Dec, 9:40 am", as r3 writes when a script was made. */
