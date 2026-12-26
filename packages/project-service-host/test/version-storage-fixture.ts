@@ -61,6 +61,16 @@ export function randomEdit(before: ScriptDocumentV2, random: () => number): Scri
   return next;
 }
 
+/** One word typed at the end of a row: far smaller than the script, so it is always stored as a difference. */
+export function typeWord(before: ScriptDocumentV2, at: number, word: string): ScriptDocumentV2 {
+  const next = structuredClone(before), old = next.activeDraft.blocks[at];
+  if (old?.type !== "narration") throw new Error("expected narration");
+  const startOffset = old.text.length + 1;
+  next.activeDraft.blocks[at] = { ...old, text: `${old.text} ${word}`, version: old.version + 1,
+    tokens: [...old.tokens, { id: randomUUID(), value: word, startOffset, endOffset: startOffset + word.length }] };
+  return next;
+}
+
 export async function openVersions(postgres: DisposablePostgres, database: string) {
   const config = { deploymentMode: "development-qa", databaseUrl: postgres.url(OWNER, database),
     databaseName: database, databaseUser: OWNER } as QaConfig;
