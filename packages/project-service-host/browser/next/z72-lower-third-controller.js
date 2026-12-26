@@ -149,7 +149,8 @@ function createSession(document, pinned) {
     if (open !== attempt) { await finish(attempt, attempt.last ?? shown, result, label); return; }
     const item = liveItem();
     if (item) refresh(item);
-    say(result.ok ? "" : failed(result));
+    // A change that is in the script but not confirmed yet is the save status's to report, not a failure.
+    say(result.ok || result.committed ? "" : failed(result));
     if (open.again) { open.again = false; if (result.ok) await commit(); }
   }
 
@@ -189,7 +190,8 @@ function createSession(document, pinned) {
       .catch(() => ({ ok: false }));
     submitting = false;
     if (open !== attempt) return;
-    if (!result.ok) { find("[data-z72-place]").disabled = false; say(failed(result)); return; }
+    // Placing again after a stalled connection would put it in twice.
+    if (!result.ok && !result.committed) { find("[data-z72-place]").disabled = false; say(failed(result)); return; }
     const placed = savedLowerThirds(liveDocument()).find(item => item.rowId === rowId && !known.has(item.id));
     open.from = placed && cardOf(placed.id);
     close();
