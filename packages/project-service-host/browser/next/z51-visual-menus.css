@@ -113,3 +113,27 @@
 }
 [data-r20renin]:focus { outline: 2px solid #c49b50; outline-offset: 1px; }
 [data-r20ren] button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+
+#z20-script [data-z51-comment-hidden] { display: none !important; }
+#z20-script [data-z51-card-comment-chip] {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  margin: 0 2px;
+  border: 1px solid #d1ad67;
+  border-radius: 999px;
+  background: #fbf4e3;
+  color: #6d5316;
+  font: 700 10.5px/1 Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#z20-script [data-z51-card-comment-create] { opacity: 0; }
+#z20-script [data-rowband]:hover [data-z51-card-comment-create],
+#z20-script [data-rowband]:focus-within [data-z51-card-comment-create] { opacity: 1; }

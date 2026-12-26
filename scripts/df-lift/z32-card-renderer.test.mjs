@@ -226,8 +226,8 @@ test("#1591: a Still Image's ⋯ names exactly its menu's items in every state t
     row("directions", "[pause]", [{ value: "[pause]", spoken: false }], [["unspoken", still("p7")]]),
     { type: "visual_only", id: "hold", payload: still("p8") },
   ] } };
-  const reselect = "Visual actions: Rename, Reselect range, Change type, Stash, Comment, Delete";
-  const plain = "Visual actions: Rename, Change type, Stash, Comment, Delete";
+  const reselect = "Visual actions: Rename, Reselect range, Change type, Comment, Delete";
+  const plain = "Visual actions: Rename, Change type, Comment, Delete";
   const expected = { picked: reselect, unpicked: reselect, cutaway: reselect, pinned: reselect,
     waiting: plain, "no-words": plain, unspoken: plain };
   const seen = [];

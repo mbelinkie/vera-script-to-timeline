@@ -1,3 +1,4 @@
+import { cardAnchorFor } from "./z45-comments-model.js";
 import { capturePlacement, captureStashCard } from "./z51-card-action-model.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
@@ -98,7 +99,7 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis }) {
+export function cardMenu({ kind, words, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, commentAnchor }) {
   const visual = canDelete({ kind, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
@@ -107,7 +108,8 @@ export function cardMenu({ kind, words, pinned, placement, reselect = false, tri
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", visual && !pinned ? "type" : null));
   if (stashBasis) items.push(entry("Stash", "stash"));
-  items.push(entry("Comment"), entry("Delete", visual && !standalone ? "delete" : null));
+  if (commentAnchor !== null) items.push(entry("Comment", commentAnchor ? "comment" : null));
+  items.push(entry("Delete", visual && !standalone ? "delete" : null));
   return { label: (KIND_NAME[kind] || "Visual") + " actions",
     items: placement === "standalone" || standalone ? items.filter(item => item.action || item.label === "Comment") : items };
 }
@@ -186,7 +188,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onStashed }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onStashed, onComment, commentable = () => false }) {
   let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -202,6 +204,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!visual && trim && footage.kind === "visual_only" && footage.placementId === footage.rowId)
       visual = { rowId: footage.rowId, slotId: footage.placementId, kind: "clip", trim: true, standalone: true, pinned: true, placement: "standalone" };
     if (!row || (button.hasAttribute("data-vmore") && !visual)) continue;
+    if (visual) visual.commentAnchor = commentable() ? cardAnchorFor(savedDocument, rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
     // Excluded rows cannot pass liveTrigger; standalone cards only offer a
     // menu when their actual occurrence supports at least one action.
     if (row.state === "excluded" ||
@@ -214,7 +217,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
     // r36 gives a card's ⋯ aria-expanded, but not + Visual (open or closed); keep its markup.
     const expands = button.hasAttribute("data-vmore");
-    if (expands) button.setAttribute("aria-expanded", "false");
+    if (expands) {
+      button.setAttribute("aria-expanded", "false");
+      button.setAttribute("aria-label", "Visual actions: " + cardMenu(visual).items.map(item => item.label.replace("…", "")).join(", "));
+    }
     triggers.push({ button, rowId, visual, footage, expands,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
@@ -298,6 +304,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         Object.keys(visual.renameBasis).some(key => visual.renameBasis[key] !== trigger.visual.renameBasis[key]))) {
       delete visual.renameBasis;
     }
+    if (visual) visual.commentAnchor = commentable() && trigger.visual.commentAnchor ? cardAnchorFor(state.document, trigger.rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
     if (visual?.stashBasis && JSON.stringify(visual.stashBasis) !== JSON.stringify(trigger.visual.stashBasis)) delete visual.stashBasis;
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
@@ -444,7 +451,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     }
     // A committed action owns a separate blur hold, even after its popover
     // closes. Navigation alone remains tied to the open menu.
-    const intent = { selected, navigation: action === "type" || action === "reselect" || action === "rename", release: edits.holdBlurRefresh() };
+    const intent = { selected, navigation: action === "type" || action === "reselect" || action === "rename" || action === "comment", release: edits.holdBlurRefresh() };
     pendingPick = intent;
     try {
       await edits.settled();
@@ -462,6 +469,11 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       if (action === "reselect") {
         // Acquire the new owner synchronously before either menu hold is released.
         onReselect?.(live.rowId, live.visual.slotId, trigger.button);
+        if (stillOpen) close(false);
+        return;
+      }
+      if (action === "comment") {
+        onComment?.(live.visual.commentAnchor);
         if (stillOpen) close(false);
         return;
       }

@@ -4,6 +4,7 @@ import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { mountReselect } from "./z51-reselect.js";
 import { mountSelectionToolbar, selectionStyles } from "./z51-selection-toolbar.js";
+import { mountCardComments } from "./z51-card-comments.js";
 import { mountVisualMenus } from "./z51-visual-menus.js";
 
 // DF-51: the visual menus (card ⋯, Change type, + Visual). Only a writable local
@@ -23,7 +24,8 @@ export default {
       placementOwns: () => ctx.slots.get("quotePlacement")?.owns() }) : null;
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,
-      viewport: ctx.viewport, onStashed: () => {
+      viewport: ctx.viewport, commentable: () => ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
+      onComment: anchor => ctx.savedProject.openComment?.(anchor), onStashed: () => {
         if (view.location.href === address && ctx.edits?.state()?.document?.id === ctx.savedProject.head.document.id) {
           const destination = tabAddress(address, "stash");
           if (destination !== address) openAddress(ctx.savedProject, view, destination);
@@ -44,6 +46,7 @@ export default {
       ctx.slots.set("closeForQuotePlacement", () => { toolbar.close(); menus?.close(); reselect?.close(); });
       ctx.defer(() => ctx.slots.delete("closeForQuotePlacement"));
     }
+    ctx.defer(mountCardComments({root: ctx.requireSlot("z20Root"), frame: ctx.frame, saved: () => ctx.savedProject}));
     ctx.defer(toolbar.dispose);
     if (menus) ctx.defer(menus);
     if (reselect) ctx.defer(reselect.dispose);

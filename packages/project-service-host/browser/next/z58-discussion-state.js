@@ -200,7 +200,7 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
   const thread = view.threads.find(t => t.id === body.operation.threadId);
   if (committed && (!thread || !next.openable.has(thread.id) ||
       !commentTargets(view,saved.head)?.find(t => t.thread.id === thread.id)?.attached ||
-      thread.attachment.quotedText !== capture.liveText.quote ||
+      thread.attachment.quotedText !== (capture.liveText?.quote ?? null) ||
       messageIn(view,body.operation)?.body !== body.operation.body ||
       typeOf(thread) !== (body.operation.type ?? "ordinary") ||
       !sameCommentAnchor(thread.attachment.anchor,body.operation.anchor)))

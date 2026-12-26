@@ -3,6 +3,7 @@ import { footageCommentAnchorId, footageFrameRequest, footageOccurrences } from 
 import { footageTemplate, jumpToFootage, mountFootage } from "./z31-footage.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { cardCommentCount } from "../comment-model.js";
+import { cardCommentEvidence } from "./z45-comments-model.js";
 
 // The shared read validates the entire receipt, but its Z22 projection retains
 // text anchors only. Keep just counts for exact supported saved card anchors.
@@ -20,8 +21,10 @@ export default {
     const saved = ctx.savedProject;
     const { head, headerContext } = saved;
     saved.footageCommentCounts = null;
+    saved.cardCommentEvidence = null;
     const reply = await readCommentReply(get, head, headerContext?.mode, scope);
     if (!matchingCommentView(reply, head)) return;
+    saved.cardCommentEvidence = cardCommentEvidence(reply, head);
     const counts = new Map();
     for (const card of footageOccurrences(head.document)) {
       const cardId = footageCommentAnchorId(card);

@@ -85,6 +85,14 @@ export function mountCamera(root, savedDocument, viewport, viewer, edits) {
     right: joined.get(row.id), card, rowId: row.id,
     element: renderCamera(root.ownerDocument, viewport, card, viewer, row.id, names.get(row.id)),
   })));
+  for (const {element, card, rowId} of mounts) {
+    const slot = expected.get(rowId).primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === card.slotId);
+    if (slot?.payload?.kind === "on_camera") {
+      element.setAttribute("data-card-comment-id", slot.id);
+      element.setAttribute("data-z30-comment-slot", slot.id);
+      element.setAttribute("data-z30-comment-payload", "on_camera");
+    }
+  }
   let disposed = false, pending = false;
   const dispose = () => { disposed = true; for (const { element } of mounts) element.remove(); };
   if (!viewer && edits?.writable) for (const { element, card, rowId } of mounts) {

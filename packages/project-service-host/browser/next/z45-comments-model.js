@@ -18,14 +18,56 @@ export function firstLast(text) {
 }
 
 // r36's cmVis: a card is one of the row's own saved visuals.
-function savedCard(row, cardId) {
+export function savedCard(row, cardId) {
+  if (!row || !nonempty(cardId)) return undefined;
+  let matches = [];
   if (row.type === "narration") {
-    return row.primaryVisualSequence?.slots?.find(slot => slot.kind === "content" && slot.id === cardId)?.payload ??
-      row.unattachedVisuals?.find(visual => visual.slotId === cardId)?.payload;
+    matches = [...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.id === cardId),
+      ...(row.unattachedVisuals ?? []).filter(visual => visual.slotId === cardId)];
+  } else if (row.type === "visual_only") {
+    matches = [row, ...(row.additionalVisuals ?? [])].filter(item => item.payload?.payloadId === cardId);
   }
-  if (row.type !== "visual_only") return undefined;
-  if (row.payload?.payloadId === cardId) return row.payload;
-  return row.additionalVisuals?.find(visual => visual.payload?.payloadId === cardId)?.payload;
+  return matches.length === 1 && matches[0].kind !== "return" && cardPayloadIdentity(matches[0].payload) ? matches[0].payload : undefined;
+}
+
+// Camera slots have no payload ID in the contract; their own slot is their identity.
+export const cardPayloadIdentity = payload => payload?.kind === "on_camera" ? "on_camera" : nonempty(payload?.payloadId) ? payload.payloadId : null;
+
+export function cardAnchorPayload(document, anchor) {
+  if (anchor?.kind !== "card" || !nonempty(anchor.blockId) || !nonempty(anchor.cardId)) return undefined;
+  const rows = document?.activeDraft?.blocks?.filter(row => row.id === anchor.blockId);
+  return rows?.length === 1 ? savedCard(rows[0], anchor.cardId) : undefined;
+}
+
+export function cardAnchorFor(document, rowId, occurrenceId, payloadId) {
+  const rows = document?.activeDraft?.blocks?.filter(row => row.id === rowId);
+  if (rows?.length !== 1 || !nonempty(payloadId)) return null;
+  const row = rows[0];
+  if (row.type === "visual_only" && occurrenceId !== payloadId &&
+      !(occurrenceId === rowId && row.payload?.payloadId === payloadId)) return null;
+  const anchor = {kind: "card", blockId: rowId, cardId: row.type === "visual_only" ? payloadId : occurrenceId};
+  return cardPayloadIdentity(cardAnchorPayload(document, anchor)) === payloadId ? anchor : null;
+}
+
+// Redacted, exact-revision marker evidence, without message bodies.
+export function cardCommentEvidence(view, head) {
+  if (!matchingCommentView(view, head)) return null;
+  const threads = new Map();
+  for (const thread of view.threads) {
+    const {anchor, status} = thread.attachment;
+    if (thread.resolved || status !== "attached" || !cardAnchorPayload(head.document, anchor)) continue;
+    const key = JSON.stringify([anchor.blockId, anchor.cardId]);
+    const ids = threads.get(key) ?? [];
+    ids.push(thread.id);
+    threads.set(key, ids);
+  }
+  return {projectId: view.projectId, documentRevision: view.documentRevision, commentRevision: view.commentRevision, threads};
+}
+
+export function cardCommentThreads(evidence, head, anchor) {
+  if (!evidence || evidence.projectId !== head?.projectId || evidence.documentRevision !== head.revision ||
+      !cardAnchorPayload(head.document, anchor)) return [];
+  return evidence.threads.get(JSON.stringify([anchor.blockId, anchor.cardId])) ?? [];
 }
 
 // A single, validated target projection for the Comments list and discussion.

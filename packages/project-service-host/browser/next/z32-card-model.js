@@ -1,3 +1,4 @@
+import { captureStashCard } from "./z51-card-action-model.js";
 import { visualOrdinals, z32Kind } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 export { z32Kind };
@@ -82,6 +83,7 @@ export function z32Rows(document) {
         ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal, cutaway,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
         canReselect: model.kind === "still" && placement === "content" && spokenTokens,
+        canStash: !!captureStashCard(document, block.id, id, model.payloadId),
       });
     }
     // r36 canSwap: two level-0 visuals, neither On Camera nor a placeholder, and neither

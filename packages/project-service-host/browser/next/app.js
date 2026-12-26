@@ -1,3 +1,4 @@
+import { cardPayloadIdentity, cardAnchorPayload, cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { mountSpelling } from "./spelling.js";
@@ -251,28 +252,32 @@ const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.
 // Marked words open their thread, from whichever sidebar tab is showing (#1278).
 // `keepCaret` is a click in words being edited: it never moves focus or rebuilds the page. Showing
 // Comments redraws the script under it, so from another tab such a click only places the caret.
-const openCommentThread = (threadId, { keepCaret = false } = {}) =>
-  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
+const openCommentThread = (threadId, { keepCaret = false, cardAnchor } = {}) =>
+  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret, cardAnchor);
 // Only the tab address enters browser history. Capture, proof and draft never do.
-function openComment(anchor, threadId, keepCaret = false) {
+function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   if (openingComment || !commentAccount?.active || !savedProject || !threadId && !commentAccount.canComment) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
-    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
+    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret, cardAnchor}}));
     return true;
   }
+  const payloadId = anchor?.kind === "card" ? cardPayloadIdentity(cardAnchorPayload(savedProject.head.document, anchor)) : undefined;
+  if (anchor?.kind === "card" && !payloadId) return false;
   openingComment = true;
   let project = savedProject;
   void (async () => {
     try {
       if (liveScript) { await liveScript.current(); project = savedProject; }
-      const capture = await commentAccount.capture(project.head, anchor);
+      if (payloadId && cardPayloadIdentity(cardAnchorPayload(project.head.document, anchor)) !== payloadId) throw Error("Stale card");
+      const capture = threadId ? null : await commentAccount.capture(project.head, anchor);
       if (!threadId && !capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId} : capture);
+      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId, cardAnchor} : capture);
     } catch {
       status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
+        anchor?.kind === "card" ? "Couldn’t capture this visual. Reload the project and try again." :
         "Couldn’t capture these words. Reload the project and select them again.";
       status.setAttribute("role", "alert");
     } finally { openingComment = false; }
@@ -291,6 +296,7 @@ async function showComments(project, event, detail) {
   // Someone else's save can have arrived while the panel opened.
   if (detail.anchor && detail.documentRevision !== savedProject.head.revision) detail = await liveScript?.freshComment(detail, commentAccount);
   if (!detail) throw Error("Stale selection");
+  if (detail.cardAnchor && !cardCommentThreads(cardCommentEvidence(savedProject.commentDiscussions.view, savedProject.head), savedProject.head, detail.cardAnchor).includes(detail.threadId)) throw Error("Stale card discussion");
   frame.dispatchEvent(new CustomEvent(event, {detail}));
 }
 
