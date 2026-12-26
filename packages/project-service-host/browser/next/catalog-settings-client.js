@@ -48,9 +48,9 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
         { targetUserId, expectedOwnerVersion, expectedTargetVersion });
       if (receipt !== null) throw new Error("Invalid ownership transfer receipt");
     },
-    async patch(suffix, project, fields, signal) {
+    async patch(suffix, project, fields, signal, idempotencyKey = crypto.randomUUID()) {
       return checkProject(await ask(path + suffix, signal, "PATCH", {
-        ...fields, expectedVersion: project.version, idempotencyKey: crypto.randomUUID(),
+        ...fields, expectedVersion: project.version, idempotencyKey,
       }));
     },
   };
