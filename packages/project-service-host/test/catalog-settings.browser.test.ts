@@ -494,8 +494,22 @@ it.each([
     expect(await selector(page).getAttribute("data-ps-na")).toBeNull();
     await expect.poll(() => selector(page).inputValue()).toBe("approval_required");
     expect(await row(page).innerText()).toContain("Job approvals are unavailable");
-    await selector(page).selectOption("producers");
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
+    const saveUrl = origin + "/api/projects/" + fake.project.id + suffix;
+    const holdSave = async (route: Route) => { await saveGate; await route.fallback(); };
+    await page.route(saveUrl, holdSave);
+    try {
+      const saveStarted = page.waitForRequest(saveUrl);
+      await selector(page).selectOption("producers");
+      await saveStarted;
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await section(page, "paid");
+      expect(await selector(page).isDisabled()).toBe(true);
+    } finally { releaseSave(); }
     await expect.poll(policy.current).toEqual({ service, policy: "producers", version: 1 });
+    await expect.poll(() => selector(page).inputValue()).toBe("producers");
+    await page.unroute(saveUrl, holdSave);
     expect(policy.writes).toEqual([{ policy: "producers", expectedVersion: 0 }]);
     await page.reload();
     await section(page, "paid");

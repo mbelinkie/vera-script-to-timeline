@@ -3,11 +3,17 @@ import { keepFocus, show, button } from "./settings-dom.js";
 const paidServicesPath = "/paid-services";
 const paidVersion = value => Number.isInteger(value) && value >= 0 && value <= 2147483647;
 const validMicros = value => value === null || Number.isSafeInteger(value) && value >= 0;
+const pendingSaves = new WeakMap();
 
-// All three cards mount together. Share their read, then allow fresh conflict reads.
-export function catalogPaidServicesReader() {
+// The three cards share a response. A reopened panel reads it after any saves
+// submitted by the previous mount have settled.
+export function catalogPaidServicesReader(client) {
   let pending;
-  return request => pending ??= request(paidServicesPath).finally(() => { pending = undefined; });
+  return request => pending ??= (async () => {
+    const saves = pendingSaves.get(client);
+    if (saves?.size) await Promise.allSettled(saves);
+    return request(paidServicesPath);
+  })().finally(() => { pending = undefined; });
 }
 
 function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valueKey, draw }) {
@@ -43,8 +49,12 @@ function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valu
     busy = true;
     status.textContent = "Saving…";
     render();
+    let saves = pendingSaves.get(client);
+    if (!saves) pendingSaves.set(client, saves = new Set());
+    const submitted = write(request, current.version, value).finally(() => { saves.delete(submitted); });
+    saves.add(submitted);
     try {
-      const saved = await write(request, current.version, value);
+      const saved = await submitted;
       if (saved.version !== current.version + 1 || saved[valueKey] !== value) throw new Error("Unconfirmed setting");
       current = saved;
       confirmed();

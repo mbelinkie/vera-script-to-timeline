@@ -113,7 +113,7 @@ const policies = ["Off", "Approval required", "Producers", "Producers and Editor
 function paid(context) {
   const { h, add, readOnly, settings } = context;
   const release = [];
-  const readServices = catalogPaidServicesReader();
+  const readServices = catalogPaidServicesReader(settings.catalogSettings);
   add(heading(h, "Paid services", "What this project may spend money on, and who can."));
   add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
   // No provider, price or spending figure: VERA has none to show yet.
