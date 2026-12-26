@@ -56,7 +56,7 @@ export function rowTransitionDefaultV2(document: ScriptDocumentV2, fromRowId: st
 
   const edge = (row: TransitionRow, side: "start" | "end") => {
     if (row.type === "visual_only") return "broll";
-    if (row.state !== "active" || row.plainDirection) return undefined;
+    if (row.type !== "narration" || row.state !== "active" || row.plainDirection) return undefined;
     const slots = row.primaryVisualSequence?.slots;
     const slot = side === "start" ? slots?.[0] : slots?.at(-1);
     const content = slot?.kind === "return" ? slots?.find(candidate => candidate.id === slot.parentSlotId) : slot;
