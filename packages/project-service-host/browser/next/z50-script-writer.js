@@ -1450,14 +1450,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return result.settings ?? null;
       } catch { return null; }
     },
-    async previewAudioRange(cue, signal, current = () => true) {
+    async previewAudioRange(cue, signal, current = () => true, scope = "range") {
+      if (!["range", "source"].includes(scope)) return null;
       await settled();
       const basis = latest(), revision = basis?.rowEditRevision ?? 0;
       const matches = (basis?.rowAudioSpans ?? []).filter(item => item.id === cue.id);
       if (signal?.aborted || !current() || !read().writable || !read().settled || matches.length !== 1 || !same(matches[0], cue)) return null;
       try {
         const response = await send("/authoring/command", "POST", { document: basis, expectedRowEditRevision: revision,
-          command: { kind: "preview_row_audio_range", cueId: cue.id, expectedRevision: revision } }, signal, 250_000);
+          command: { kind: scope === "source" ? "preview_row_audio_source" : "preview_row_audio_range", cueId: cue.id, expectedRevision: revision } }, signal, 250_000);
         if (!response.ok || response.headers.get("Content-Type") !== "audio/wav") return null;
         const blob = await response.blob();
         return !signal?.aborted && current() && read().settled && same(basis, latest()) && blob.size > 44 ? blob : null;

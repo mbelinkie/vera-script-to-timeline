@@ -1,6 +1,6 @@
 import { savedMusicBody } from "./z71-music-model.js";
 import { createMusicBody } from "./z71-music-body.js";
-import { scriptAudioTimingEdit, sourceAudioTimingEdit } from "./z71-audio-placement.js";
+import { modeAudioTimingEdit, pickedAudioModeEdit, scriptAudioTimingEdit, sourceAudioTimingEdit } from "./z71-audio-placement.js";
 import { readSelection } from "./z51-selection-toolbar.js";
 
 // Prepare runs once, but composition reads the current mount's saved receipt.
@@ -33,6 +33,7 @@ export default {
         const perform = async action => {
           if (!current() || pending) return;
           cancelPick();
+          body.querySelector('[data-z71-mode-offer]')?.remove();
           stopPreview();
           pending = true;
           for (const control of editable) control.disabled = true;
@@ -73,18 +74,129 @@ export default {
             const tick = body.querySelector(`[data-df-node="0.1.3.1.0.${i}.0"]`);
             if (tick) tick.textContent = `${Math.round(duration) / 1000} s`;
           }
+          const script = ctx.slots.get("z20Root");
+          const pickWord = (button, label, chooseEdit) => {
+            if (!script) return;
+            if (!current() || pending) return;
+            cancelPick();
+            const previousNote = note?.textContent;
+            const abort = new AbortController();
+            cancelPick = () => {
+              abort.abort();
+              button.setAttribute("aria-pressed", "false");
+              if (note) note.textContent = previousNote;
+              cancelPick = () => {};
+            };
+            button.setAttribute("aria-pressed", "true");
+            if (note) note.textContent = `Choose a spoken word for Script ${label}. Escape cancels.`;
+            const choose = target => {
+              const edit = chooseEdit(target);
+              if (!edit) {
+                if (note) note.textContent = "Choose a different current spoken word. Escape cancels.";
+                return;
+              }
+              void perform(() => ctx.edits.setAudioSettings(saved, edit));
+            };
+            script.addEventListener("pointerdown", event => {
+              if (!current() || event.button !== 0 || !event.target?.closest?.("[data-prose]")) return;
+              const range = ctx.document.caretRangeFromPoint?.(event.clientX, event.clientY);
+              if (!range) return;
+              event.preventDefault(); event.stopImmediatePropagation();
+              choose(readSelection(script, { rangeCount: 1, isCollapsed: true, getRangeAt: () => range }, { caret: true })?.target);
+            }, { capture: true, signal: abort.signal });
+            ctx.document.addEventListener("keydown", event => {
+              if (!current()) { cancelPick(); return; }
+              if (event.key === "Escape") {
+                event.preventDefault(); event.stopImmediatePropagation(); cancelPick(); button.focus();
+              } else if (event.key === "Enter" && script.contains(event.target) && !event.isComposing) {
+                event.preventDefault(); event.stopImmediatePropagation();
+                choose(readSelection(script, ctx.document.getSelection(), { caret: true })?.target);
+              }
+            }, { capture: true, signal: abort.signal });
+          };
+          const fixed = Object.keys(saved.timing ?? {}).length === 3 &&
+            saved.timing.sourceInFrame !== undefined && saved.timing.sourceOutFrame !== undefined;
+          const modeLink = body.querySelector('[data-f="modelink"]');
+          const mode = fixed ? "range-in" : "fixed";
+          if (modeLink) {
+            modeLink.textContent = fixed ? "Back to range" : "Fixed length…";
+            const missing = fixed
+              ? (geometry.modeTimelineIn ? "timelineOut" : "timelineIn")
+              : "timelineIn";
+            const canPick = script && (fixed
+              ? !!(geometry.modeTimelineIn || geometry.modeTimelineOut)
+              : !geometry.modeTimelineIn && !geometry.modeTimelineOut);
+            if (modeAudioTimingEdit(basis, saved, geometry, mode) || canPick) {
+              enable(modeLink);
+              modeLink.addEventListener("click", () => {
+                const edit = modeAudioTimingEdit(basis, saved, geometry, mode);
+                if (edit) void perform(() => ctx.edits.setAudioSettings(saved, edit));
+                else if (canPick) pickWord(modeLink, missing === "timelineIn" ? "In" : "Out",
+                  target => pickedAudioModeEdit(basis, saved, geometry, mode, missing, target));
+              });
+            }
+          }
+          const changeSource = (key, next) => {
+            const pinned = Object.hasOwn(saved.timing ?? {}, key);
+            const edit = sourceAudioTimingEdit(basis, saved, geometry, key, next);
+            if (!edit) return;
+            if (!fixed && !pinned && saved.timing?.timelineIn && saved.timing?.timelineOut) {
+              const source = { startFrame: key === "sourceInFrame" ? next : saved.timing.sourceInFrame,
+                endFrame: key === "sourceOutFrame" ? next : saved.timing.sourceOutFrame };
+              if (!modeAudioTimingEdit(basis, saved, geometry, "fixed", source)) {
+                void perform(() => ctx.edits.setAudioSettings(saved, edit)); return;
+              }
+              body.querySelector('[data-z71-mode-offer]')?.remove();
+              const offer = ctx.document.createElement("div");
+              offer.dataset.z71ModeOffer = ""; offer.setAttribute("role", "group");
+              offer.setAttribute("aria-label", "Choose audio timing mode");
+              for (const [choice, label] of [["fixed", "Make fixed length"], ["range-in", "Keep Source In"], ["range-out", "Keep Source Out"]]) {
+                const candidate = modeAudioTimingEdit(basis, saved, geometry, choice, source);
+                const option = ctx.document.createElement("button");
+                const keepCurrent = choice === (key === "sourceInFrame" ? "range-out" : "range-in");
+                option.type = "button";
+                option.textContent = choice === "fixed" ? label : label + " · Frame " +
+                  (choice === "range-in" ? source.startFrame : source.endFrame);
+                option.disabled = !candidate && !keepCurrent;
+                option.addEventListener("click", () => {
+                  offer.remove();
+                  if (candidate) void perform(() => ctx.edits.setAudioSettings(saved, candidate));
+                });
+                offer.append(option);
+              }
+              modeLink?.parentElement?.append(offer);
+              offer.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
+              return;
+            }
+            void perform(() => ctx.edits.setAudioSettings(saved, edit));
+          };
           const preview = root.querySelector('[data-f="prange"]');
           const loop = root.querySelector('[data-f="loop"]');
+          const play = root.querySelector('[data-f="play"]');
           const view = ctx.document.defaultView;
-          if (preview && loop && view?.Audio && view.URL?.createObjectURL && typeof ctx.edits.previewAudioRange === "function") {
-            let controller, player, url, looping = false;
-            const label = preview.children[0];
+          if (preview && loop && play && view?.Audio && view.URL?.createObjectURL && typeof ctx.edits.previewAudioRange === "function") {
+            let controller, player, url, looping = false, scope;
+            let frame = geometry.sourceRange.startFrame;
             const playhead = root.querySelector('[data-f="phlabel"]');
-            const updateHead = () => {
-              if (playhead && player && current()) {
-                const frame = Math.min(geometry.sourceRange.endFrame, geometry.sourceRange.startFrame + Math.floor(player.currentTime * 1000 / frameMs));
+            const ruler = body.querySelector('[data-f="wf"]');
+            const headLine = ctx.document.createElement("span");
+            headLine.setAttribute("aria-hidden", "true");
+            Object.assign(headLine.style, { position: "absolute", top: "0", bottom: "0", width: "1px",
+              background: "currentColor", pointerEvents: "none", zIndex: "2" });
+            ruler?.append(headLine);
+            const showHead = next => {
+              frame = Math.max(0, Math.min(geometry.sourceFrames, next));
+              headLine.style.left = `${100 * frame / geometry.sourceFrames}%`;
+              if (playhead) {
                 playhead.textContent = `Frame ${frame}`;
                 playhead.setAttribute("aria-label", `Source playhead frame ${frame}`);
+              }
+            };
+            const updateHead = () => {
+              if (player && current()) {
+                const start = scope === "range" ? geometry.sourceRange.startFrame : 0;
+                const end = scope === "range" ? geometry.sourceRange.endFrame : geometry.sourceFrames;
+                showHead(Math.min(end, start + Math.floor(player.currentTime * 1000 / frameMs)));
               }
             };
             stopPreview = () => {
@@ -92,88 +204,90 @@ export default {
               old?.abort();
               if (player) { player.pause(); player.removeAttribute("src"); player.load(); player = undefined; }
               if (url) { view.URL.revokeObjectURL(url); url = undefined; }
-              label.textContent = "Play range";
-              preview.setAttribute("aria-pressed", "false");
-              if (playhead) { playhead.textContent = "—"; playhead.setAttribute("aria-label", "Playhead unavailable"); }
+              preview.children[0].textContent = "Play range";
+              play.children[0].textContent = "▶ Play";
+              for (const button of [preview, play]) button.setAttribute("aria-pressed", "false");
+              scope = undefined;
             };
-            enable(preview); preview.removeAttribute("title");
-            enable(loop); loop.removeAttribute("title");
-            loop.addEventListener("click", () => {
-              if (!current() || pending) return;
-              looping = !looping; loop.setAttribute("aria-pressed", String(looping));
-              if (player) player.loop = looping;
-            });
-            preview.addEventListener("click", async () => {
-              if (!current() || pending) return;
-              if (controller) { stopPreview(); return; }
-              cancelPick();
+            const wire = (button, action) => {
+              if (!button) return;
+              enable(button); button.removeAttribute("title");
+              button.addEventListener("click", () => { if (current() && !pending) action(); });
+            };
+            const startPlayback = async nextScope => {
+              if (controller && scope === nextScope) { stopPreview(); return; }
+              stopPreview(); cancelPick();
+              if (nextScope === "source" && frame === geometry.sourceFrames) return;
+              scope = nextScope;
+              const button = scope === "range" ? preview : play;
               const token = new AbortController(); controller = token;
-              label.textContent = "Cancel preview"; preview.setAttribute("aria-pressed", "true");
+              const seek = scope === "source" ? frame : 0;
+              if (scope === "range") showHead(geometry.sourceRange.startFrame);
+              button.children[0].textContent = "Cancel preview"; button.setAttribute("aria-pressed", "true");
               try {
-                const blob = await ctx.edits.previewAudioRange(saved, token.signal);
+                const blob = await ctx.edits.previewAudioRange(saved, token.signal, nextScope);
                 if (controller !== token || !current()) return;
                 if (!blob) throw Error("Verified audio preview unavailable");
                 url = view.URL.createObjectURL(blob);
-                player = new view.Audio(url); player.loop = looping;
+                player = new view.Audio(url); player.loop = nextScope === "range" && looping;
+                if (seek) player.currentTime = seek * frameMs / 1000;
                 player.addEventListener("timeupdate", updateHead, { signal: token.signal });
-                player.addEventListener("ended", stopPreview, { signal: token.signal });
+                player.addEventListener("ended", () => { updateHead(); stopPreview(); }, { signal: token.signal });
                 player.addEventListener("error", () => {
                   stopPreview(); if (current() && note) note.textContent = "Verified audio preview unavailable.";
                 }, { signal: token.signal });
                 await player.play();
                 if (controller !== token || !current()) return;
-                label.textContent = "Stop range"; updateHead();
+                button.children[0].textContent = nextScope === "range" ? "Stop range" : "■ Stop"; updateHead();
               } catch {
                 if (controller === token) {
                   stopPreview(); if (current() && note) note.textContent = "Verified audio preview unavailable.";
                 }
               }
+            };
+            wire(preview, () => void startPlayback("range"));
+            wire(play, () => void startPlayback("source"));
+            wire(loop, () => {
+              looping = !looping; loop.setAttribute("aria-pressed", String(looping));
+              if (player) player.loop = scope === "range" && looping;
             });
+            const seekTo = next => { stopPreview(); showHead(next); };
+            wire(root.querySelector('[data-f="step-back"]'), () => seekTo(frame - 1));
+            wire(root.querySelector('[data-f="step-fwd"]'), () => seekTo(frame + 1));
+            for (const [edge, short, at] of [["sourceInFrame", "sIn", geometry.sourceRange.startFrame],
+              ["sourceOutFrame", "sOut", geometry.sourceRange.endFrame]]) {
+              wire(body.querySelector(`[data-f="goto-${short}"]`), () => seekTo(saved.timing?.[edge] ?? at));
+              wire(root.querySelector(`[data-f="set-${short === "sIn" ? "in" : "out"}"]`), () => {
+                if (sourceAudioTimingEdit(basis, saved, geometry, edge, frame)) changeSource(edge, frame);
+                else if (note) note.textContent = "Choose a different valid source frame, or convert legacy timing first.";
+              });
+            }
+            ruler?.addEventListener("pointerdown", event => {
+              if (!current() || pending || event.button !== 0 || event.target.closest("[data-handle]")) return;
+              const bounds = ruler.getBoundingClientRect();
+              if (bounds.width > 0) seekTo(Math.round((event.clientX - bounds.left) * geometry.sourceFrames / bounds.width));
+            });
+            root.addEventListener("keydown", event => {
+              const offer = body.querySelector('[data-z71-mode-offer]');
+              if (event.key === "Escape" && offer) {
+                event.preventDefault(); event.stopPropagation(); offer.remove(); modeLink?.focus(); return;
+              }
+              if (!current() || pending || event.altKey || event.ctrlKey || event.metaKey ||
+                  event.target.closest("input, textarea, select, [contenteditable], [data-handle]")) return;
+              const field = { " ": "play", p: "prange", l: "loop", i: "set-in", o: "set-out",
+                ArrowLeft: "step-back", ArrowRight: "step-fwd" }[event.key];
+              if (!field || (event.key === " " && event.target.closest("button"))) return;
+              const button = root.querySelector(`[data-f="${field}"]`);
+              if (button && !button.disabled) { event.preventDefault(); event.stopPropagation(); button.click(); }
+            });
+            showHead(frame);
           }
-          const script = ctx.slots.get("z20Root");
           if (script && Object.keys(saved.timing ?? {}).length === 3) {
             for (const [edge, short, label] of [["timelineIn", "tIn", "In"], ["timelineOut", "tOut", "Out"]]) {
               const button = body.querySelector(`[data-f="pick-${short}"]`);
               if (!button) continue;
               enable(button);
-              button.addEventListener("click", () => {
-                if (!current() || pending) return;
-                cancelPick();
-                const previousNote = note?.textContent;
-                const abort = new AbortController();
-                cancelPick = () => {
-                  abort.abort();
-                  button.setAttribute("aria-pressed", "false");
-                  if (note) note.textContent = previousNote;
-                  cancelPick = () => {};
-                };
-                button.setAttribute("aria-pressed", "true");
-                if (note) note.textContent = `Choose a spoken word for Script ${label}. Escape cancels.`;
-                const choose = target => {
-                  const edit = scriptAudioTimingEdit(basis, saved, edge, target);
-                  if (!edit) {
-                    if (note) note.textContent = "Choose a different current spoken word. Escape cancels.";
-                    return;
-                  }
-                  void perform(() => ctx.edits.setAudioSettings(saved, edit));
-                };
-                script.addEventListener("pointerdown", event => {
-                  if (!current() || event.button !== 0 || !event.target?.closest?.("[data-prose]")) return;
-                  const range = ctx.document.caretRangeFromPoint?.(event.clientX, event.clientY);
-                  if (!range) return;
-                  event.preventDefault(); event.stopImmediatePropagation();
-                  choose(readSelection(script, { rangeCount: 1, isCollapsed: true, getRangeAt: () => range }, { caret: true })?.target);
-                }, { capture: true, signal: abort.signal });
-                ctx.document.addEventListener("keydown", event => {
-                  if (!current()) { cancelPick(); return; }
-                  if (event.key === "Escape") {
-                    event.preventDefault(); event.stopImmediatePropagation(); cancelPick(); button.focus();
-                  } else if (event.key === "Enter" && script.contains(event.target) && !event.isComposing) {
-                    event.preventDefault(); event.stopImmediatePropagation();
-                    choose(readSelection(script, ctx.document.getSelection(), { caret: true })?.target);
-                  }
-                }, { capture: true, signal: abort.signal });
-              });
+              button.addEventListener("click", () => pickWord(button, label, target => scriptAudioTimingEdit(basis, saved, edge, target)));
             }
           }
           for (const [key, short, handleKey, delivered] of [["sourceInFrame", "sIn", "hIn", geometry.sourceRange?.startFrame],
@@ -191,10 +305,7 @@ export default {
               point.children[2].children[0].textContent = "Calculated · verified";
               point.setAttribute("aria-label", `Source ${short === "sIn" ? "In" : "Out"}: ${label}`);
             }
-            const change = next => {
-              const edit = sourceAudioTimingEdit(basis, saved, geometry, key, next);
-              if (edit) void perform(() => ctx.edits.setAudioSettings(saved, edit));
-            };
+            const change = next => changeSource(key, next);
             if (!pinned && button && sourceAudioTimingEdit(basis, saved, geometry, key, frame)) {
               enable(button);
               button.addEventListener("click", () => change(frame));

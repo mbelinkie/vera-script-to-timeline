@@ -174,7 +174,7 @@ export function sourceAudioTimingEdit(document, cue, geometry, edge, frame) {
 
 /** A word pick uses the exact current narration token, never a substring search
  * or an inferred word at a gap. In fixed-length mode the other script pin floats. */
-export function scriptAudioTimingEdit(document, cue, edge, target) {
+function pickedAudioWord(document, edge, target) {
   if (!["timelineIn", "timelineOut"].includes(edge) || !target) return null;
   const row = document?.activeDraft?.blocks.find(block => block.id === target.rowId);
   const offset = target.selection?.start;
@@ -184,13 +184,46 @@ export function scriptAudioTimingEdit(document, cue, edge, target) {
     (offset < token.endOffset || offset === row.text.length && offset === token.endOffset));
   if (tokens.length !== 1) return null;
   const token = tokens[0];
+  return { kind: "word", anchor: { blockId: row.id, tokenId: token.id, quotedWord: token.value,
+    anchorVersion: row.version, affinity: edge === "timelineIn" ? "before" : "after" } };
+}
+
+export function scriptAudioTimingEdit(document, cue, edge, target) {
+  const point = pickedAudioWord(document, edge, target);
+  if (!point) return null;
   const timing = structuredClone(cue?.timing);
   if (!timing || Object.keys(timing).length !== 3) return null;
   const other = edge === "timelineIn" ? "timelineOut" : "timelineIn";
   if (Object.hasOwn(timing, "sourceInFrame") && Object.hasOwn(timing, "sourceOutFrame")) delete timing[other];
   else if (!Object.hasOwn(timing, edge) || !Object.hasOwn(timing, other)) return null;
-  timing[edge] = { kind: "word", anchor: { blockId: row.id, tokenId: token.id, quotedWord: token.value,
-    anchorVersion: row.version, affinity: edge === "timelineIn" ? "before" : "after" } };
+  timing[edge] = point;
   const edit = { kind: "timing", timing };
   return audioSettingsIntent(document, cue, edit) ? edit : null;
+}
+
+
+/** Switch timing modes using only compiler-projected edges and current words.
+ * A legacy occurrence is not rewritten until the user explicitly converts it. */
+export function modeAudioTimingEdit(document, cue, geometry, mode, source = geometry?.sourceRange) {
+  if (!["fixed", "range-in", "range-out"].includes(mode) || !whole(geometry?.sourceFrames) ||
+      !whole(source?.startFrame) || !whole(source?.endFrame) ||
+      source.startFrame >= source.endFrame || source.endFrame > geometry.sourceFrames) return null;
+  const timelineIn = geometry.modeTimelineIn, timelineOut = geometry.modeTimelineOut;
+  const timing = mode === "fixed"
+    ? { sourceInFrame: source.startFrame, sourceOutFrame: source.endFrame,
+        ...(timelineIn ? { timelineIn } : timelineOut ? { timelineOut } : {}) }
+    : { timelineIn, timelineOut, ...(mode === "range-in"
+        ? { sourceInFrame: source.startFrame } : { sourceOutFrame: source.endFrame }) };
+  const edit = { kind: "timing", timing };
+  return audioSettingsIntent(document, cue, edit) ? edit : null;
+}
+
+
+// A fixed edge can fall in a pause or non-narration row. The user then
+// explicitly chooses the missing word; never silently snap to a neighbour.
+export function pickedAudioModeEdit(document, cue, geometry, mode, edge, target) {
+  const point = pickedAudioWord(document, edge, target);
+  if (!point) return null;
+  return modeAudioTimingEdit(document, cue, { ...geometry,
+    [edge === "timelineIn" ? "modeTimelineIn" : "modeTimelineOut"]: point }, mode);
 }

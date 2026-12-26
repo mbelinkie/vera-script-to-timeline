@@ -5411,6 +5411,24 @@ describe("#1035 saved audio compatibility", () => {
     expect(projectVerifiedRowAudioGeometryV2(doc, spans[1]!.id, wrongSource)).toBeNull();
   });
 
+  it("#1124 projects current word pins for explicit legacy and fixed-length conversion", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const first = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const speech = spans[3]!;
+    const legacy = projectVerifiedRowAudioGeometryV2(doc, speech.id, deps);
+    expect(legacy?.modeTimelineIn).toEqual(speech.timing!.timelineIn);
+    expect(legacy?.modeTimelineOut).toEqual(speech.timing!.timelineOut);
+    const effect = spans[1]!;
+    const fixed = projectVerifiedRowAudioGeometryV2(doc, effect.id, deps);
+    expect(fixed?.modeTimelineIn).toEqual(word(first, 0, "before"));
+    // A calculated boundary in the gap is not assigned an invented spoken word.
+    expect(fixed?.modeTimelineOut).toBeNull();
+    const music = spans[0]!;
+    deps.rowAudioLowAttenuationDb = -21.5;
+    music.settings = { gainDb: -12, level: "low" };
+    expect(projectVerifiedRowAudioGeometryV2(doc, music.id, deps)?.gainDb).toBe(-33.5);
+  });
+
   it("#1124 refuses a paired fade beyond half the source-shortened or program-clipped cue", () => {
     const { doc, deps, spans } = legacyAudioFixture();
     const music = spans[0]!;

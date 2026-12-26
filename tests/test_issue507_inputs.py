@@ -223,6 +223,24 @@ def test_bar_removal_uses_frozen_project_setting(
     assert deps["authoringDefaults"].get("hideEncodedBars") is compiler_value
 
 
+@pytest.mark.parametrize("project_value", [-21.5, 0, None])
+def test_low_audio_uses_frozen_project_setting(project_value: float | None) -> None:
+    value = manifest()
+    settings = json.loads(value["settingsJson"])
+    settings["schemaVersion"] = "authoring-project-settings/v2"
+    if project_value is not None:
+        settings["rowAudioLowAttenuationDb"] = project_value
+    value["settingsJson"] = json.dumps(settings)
+    value["settingsDigest"] = digest(value["settingsJson"])
+    deps = complete_dependencies(value)
+    deps["rowAudioLowAttenuationDb"] = -8
+
+    frozen = json.loads(checked_compiler_dependencies(deps, value, {}))
+
+    assert frozen.get("rowAudioLowAttenuationDb") == project_value
+    assert deps["rowAudioLowAttenuationDb"] == -8
+
+
 def test_allowing_jump_cuts_changes_nothing_a_build_uses() -> None:
     # #1983: the setting decides only what VERA flags and suggests.
     frozen = []

@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
+import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
   findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
@@ -980,6 +981,20 @@ export function createAuthoringHandler(
     const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } | null };
     return settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
   }
+  async function projectAudioSettings(projectId: string) {
+    const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, {
+      headers: { authorization },
+    }));
+    if (!response.ok) throw new ResearchReadError(response.status, "Project audio settings are unavailable.");
+    const view = await response.json() as { settingsRevision: number; settings: {
+      visualOnlyStillDurationMs?: number; rowAudioLowAttenuationDb?: number;
+    } | null };
+    const lowDb = view.settings?.rowAudioLowAttenuationDb ?? -15;
+    if (!revision(view.settingsRevision) || !Number.isFinite(lowDb) || lowDb < -60 || lowDb > 0) {
+      throw new Error("Invalid project audio settings.");
+    }
+    return { revision: view.settingsRevision, lowDb, holdMs: view.settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS };
+  }
   async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string) {
     if (researchMedia?.projectId !== document.projectId || !researchMedia.preparedInputs) {
       throw new Error("Refresh current verified source and timeline timing before adjusting this cue.");
@@ -1016,9 +1031,10 @@ export function createAuthoringHandler(
       }
     };
     await verifySource();
-    const holdMs = await projectVisualHoldMs(document.projectId);
+    const audioSettings = await projectAudioSettings(document.projectId);
+    const { holdMs, lowDb } = audioSettings;
     const inputs: unknown = JSON.parse((await runResearchMediaWorker(researchMedia, {
-      action: "music_settings_inputs", preparedInputs: researchMedia.preparedInputs, document: head.document, holdMs,
+      action: "music_settings_inputs", preparedInputs: researchMedia.preparedInputs, document: head.document, holdMs, lowDb,
     })).toString());
     const assertCurrent = async () => {
       await authorizeTimelineProject?.(document.projectId, "edit_document");
@@ -1026,7 +1042,7 @@ export function createAuthoringHandler(
       const latest = await readHead();
       if (!latest.ok) throw new ResearchReadError(latest.status, "The saved script is unavailable.");
       const current = await latest.json() as DocumentView;
-      if (current.revision !== head.revision || current.digest !== head.digest || holdMs !== await projectVisualHoldMs(document.projectId)) {
+      if (current.revision !== head.revision || current.digest !== head.digest || !isDeepStrictEqual(audioSettings, await projectAudioSettings(document.projectId))) {
         throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
       }
     };
@@ -2421,7 +2437,7 @@ export function createAuthoringHandler(
         const body = await request.json() as { document: ScriptDocumentV2; command: RowEditCommandV2;
           splitProof?: string; expectedSequenceVersion?: unknown; expectedRowEditRevision?: unknown };
         const { command, document, splitProof } = body;
-        if (record(command) && ["get_row_audio_settings", "preview_row_audio_range"].includes(String(command.kind))) {
+        if (record(command) && ["get_row_audio_settings", "preview_row_audio_range", "preview_row_audio_source"].includes(String(command.kind))) {
           const selector: Record<string, unknown> = command;
           if (!record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
               !exact(selector, ["kind", "cueId", "expectedRevision"]) || !uuid(selector.cueId) ||
@@ -2434,10 +2450,12 @@ export function createAuthoringHandler(
             const { inputs, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId);
             const settings = projectVerifiedRowAudioGeometryV2(document, selector.cueId, inputs);
             if (settings && selector.kind === "get_row_audio_settings") return researchResponse(200, { ok: true, settings });
-            if (settings && researchMedia?.preparedInputs && selector.kind === "preview_row_audio_range") {
+            if (settings && researchMedia?.preparedInputs && (selector.kind === "preview_row_audio_range" || selector.kind === "preview_row_audio_source")) {
               const bytes = await runResearchMediaWorker(researchMedia, {
                 action: "saved_audio_range_preview", preparedInputs: researchMedia.preparedInputs,
-                document, cueId: selector.cueId, geometry: settings,
+                document, cueId: selector.cueId, geometry: selector.kind === "preview_row_audio_source"
+                  ? { ...settings, sourceRange: { startFrame: 0, endFrame: settings.sourceFrames }, fadeInFrames: 0, fadeOutFrames: 0 }
+                  : settings,
               }, undefined, request.signal);
               await assertCurrent();
               return new Response(new Uint8Array(bytes), { headers: { "Cache-Control": "no-store",
@@ -2618,6 +2636,19 @@ export function createAuthoringHandler(
           let verifiedSourceFrames: number | undefined;
           if (rowCommand.kind === "edit_saved_row_audio" && rowCommand.edit.kind !== "delete") {
             const span = document.rowAudioSpans?.find(item => item.id === rowCommand.cueId);
+            if (span && rowCommand.edit.kind === "level" && rowCommand.edit.level === "low") {
+              try {
+                await authorizeTimelineProject?.(document.projectId, "edit_document");
+                const { lowDb } = await projectAudioSettings(document.projectId);
+                const gain = rowAudioLevelGainDbV2(span, "low", lowDb);
+                if (!gain.ok) return Response.json({ ok: false, document, diagnostics: [{
+                  code: "ROW_AUDIO_GAIN_INVALID", jsonPath: "/rowAudioSpans", message: gain.message,
+                }] });
+              } catch (error) {
+                if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+                return researchResponse(503, { error: "project_audio_settings_unavailable" });
+              }
+            }
             const pin = span?.source.researchSelection;
             if (pin) {
               try {

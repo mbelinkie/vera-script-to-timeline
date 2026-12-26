@@ -2867,7 +2867,32 @@ export function projectVerifiedRowAudioGeometryV2(document: ScriptDocumentV2, cu
     const rate = input.timeline.frameRate;
     const playableFrames = cue.recordRange.endFrame - cue.recordRange.startFrame;
     const maxFadeMs = Math.min(8000, Number(BigInt(playableFrames) * 1000n * BigInt(rate.denominator) / (2n * BigInt(rate.numerator))));
+    // Mode changes need actual measured word boundaries, not guessed frame pins.
+    // Preserve an existing current word pin; otherwise choose the word covering
+    // the delivered edge, refusing gaps rather than jumping to another section.
+    const modePoint = (affinity: "before" | "after", frame: number) => {
+      const saved = affinity === "before" ? span.timing?.timelineIn : span.timing?.timelineOut;
+      if (saved?.kind === "word" && saved.anchor.affinity === affinity &&
+          document.activeDraft.blocks.some(block => block.id === saved.anchor.blockId && block.version === saved.anchor.anchorVersion)) return saved;
+      for (const row of built.rows) {
+        if (row.kind !== "narration" || frame < row.startFrame || frame > row.startFrame + row.durationFrames) continue;
+        for (const token of spokenTokensV2(row.block)) {
+          const timing = row.tokenTimes.get(token.id);
+          if (!timing?.evidenced || !timing.end) continue;
+          const start = row.tokenFrames.get(token.id);
+          if (start === undefined) continue;
+          const first = row.startFrame + start;
+          const last = safe(BigInt(row.startFrame) + ceil(timing.end.n * BigInt(rate.numerator), timing.end.d * BigInt(rate.denominator)), "audio mode word end");
+          if (affinity === "before" ? frame < first || frame >= last : frame <= first || frame > last) continue;
+          return { kind: "word" as const, anchor: { blockId: row.block.id, tokenId: token.id,
+            quotedWord: token.value, anchorVersion: row.block.version, affinity } };
+        }
+      }
+      return null;
+    };
     return {
+      modeTimelineIn: modePoint("before", cue.recordRange.startFrame),
+      modeTimelineOut: modePoint("after", cue.recordRange.endFrame),
       sourceRange: cue.sourceRange, recordRange: cue.recordRange, frameRate: rate,
       sourceFrames: availableMusicFrames(binding.durationSamples, binding.sampleRate, rate),
       sourceDurationMs: Math.floor(binding.durationSamples * 1000 / binding.sampleRate),

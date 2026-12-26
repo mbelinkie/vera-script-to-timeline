@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
+import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit, modeAudioTimingEdit, pickedAudioModeEdit } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 const id = n => "11111111-2222-4333-8444-" + String(n).padStart(12, "0");
@@ -38,6 +38,48 @@ test("audio preview only returns a WAV for the same current saved occurrence", a
   const abort = new AbortController(); abort.abort();
   assert.equal(await writer.previewAudioRange(cue, abort.signal), null);
   assert.equal(calls.length, 2);
+  assert.equal((await writer.previewAudioRange(cue, undefined, () => current, "source")).size, 46);
+  assert.equal(calls.at(-1)[1].command.kind, "preview_row_audio_source");
+  assert.equal(await writer.previewAudioRange(cue, undefined, () => current, "arbitrary"), null);
+  assert.equal(calls.length, 3);
+});
+test("explicit mode conversion preserves the source and changes only three current pins", () => {
+  const point = (token, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: token.id,
+    quotedWord: token.value, anchorVersion: row.version, affinity } });
+  const timelineIn = point(row.tokens[0], "before"), timelineOut = point(row.tokens[1], "after");
+  const geometry = { sourceFrames: 100, sourceRange: { startFrame: 12, endFrame: 36 }, modeTimelineIn: timelineIn, modeTimelineOut: timelineOut };
+  for (const timing of [undefined, { timelineIn, timelineOut, sourceInFrame: 12, sourceOutFrame: 36 },
+    { timelineIn, timelineOut, sourceInFrame: 12 }]) {
+    const saved = { ...cue, timing };
+    if (!timing) delete saved.timing;
+    const before = { ...doc, rowAudioSpans: [saved] };
+    const fixed = modeAudioTimingEdit(before, saved, geometry, "fixed");
+    assert.deepEqual(fixed, { kind: "timing", timing: { timelineIn, sourceInFrame: 12, sourceOutFrame: 36 } });
+    const command = audioSettingsIntent(before, saved, fixed);
+    const after = { ...before, rowEditRevision: 1, rowAudioSpans: [{ ...saved, timing: fixed.timing }] };
+    assert.ok(matchesAudioSettingsEdit(before, after, command));
+    const range = modeAudioTimingEdit(after, after.rowAudioSpans[0], geometry, "range-in");
+    assert.deepEqual(range, { kind: "timing", timing: { timelineIn, timelineOut, sourceInFrame: 12 } });
+    assert.deepEqual(modeAudioTimingEdit(before, saved, geometry, "range-out")?.timing, { timelineIn, timelineOut, sourceOutFrame: 36 });
+    assert.equal(modeAudioTimingEdit(before, saved, { ...geometry, modeTimelineOut: null }, "range-in"), null);
+    assert.equal(modeAudioTimingEdit(before, saved, geometry, "fixed", { startFrame: 25, endFrame: 101 }), null);
+    assert.deepEqual(saved.timing, timing);
+  }
+});
+test("fixed-length conversion with an unmeasured edge requires an explicit current word", () => {
+  const timelineIn = { kind: "word", anchor: { blockId: row.id, tokenId: row.tokens[0].id,
+    quotedWord: "one", anchorVersion: row.version, affinity: "before" } };
+  const saved = { ...cue, timing: { timelineIn, sourceInFrame: 12, sourceOutFrame: 36 } };
+  const before = { ...doc, rowAudioSpans: [saved] };
+  const geometry = { sourceFrames: 100, sourceRange: { startFrame: 12, endFrame: 36 }, modeTimelineIn: timelineIn, modeTimelineOut: null };
+  const target = { rowId: row.id, text: row.text, selection: { start: 5, end: 5 } };
+  assert.equal(modeAudioTimingEdit(before, saved, geometry, "range-in"), null);
+  assert.equal(pickedAudioModeEdit(before, saved, geometry, "range-in", "timelineOut", { ...target, text: "changed" }), null);
+  const edit = pickedAudioModeEdit(before, saved, geometry, "range-in", "timelineOut", target);
+  assert.equal(edit.timing.timelineOut.anchor.tokenId, row.tokens[1].id);
+  assert.equal(edit.timing.sourceInFrame, 12);
+  assert.deepEqual(edit.timing.timelineIn, timelineIn);
+  assert.equal(Object.keys(edit.timing).length, 3);
 });
 test("word picking keeps exactly three points and resolves current narration tokens", () => {
   const point = (token, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: token.id,

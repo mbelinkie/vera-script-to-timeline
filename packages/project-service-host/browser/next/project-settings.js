@@ -38,6 +38,10 @@ export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: fals
 export const jumpCutsKind = settingKind({ key: "allowJumpCuts", effective: true, defaultValue: false, label: onOffLabel,
   valid: value => typeof value === "boolean" });
 
+export const lowAudioLabel = value => (value ?? -15) + " dB";
+export const lowAudioKind = settingKind({ key: "rowAudioLowAttenuationDb", effective: true, defaultValue: -15,
+  valid: value => Number.isFinite(value) && value >= -60 && value <= 0, label: lowAudioLabel, note: nextBuild });
+
 const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
 /** The project's own name has its own address and version, not a key in the settings document. */
@@ -110,6 +114,7 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     motion: createSettingController(motionKind, access),
     bars: createSettingController(barsKind, access),
     jumpCuts: createSettingController(jumpCutsKind, access),
+    lowAudio: createSettingController(lowAudioKind, access),
   };
   const lifetime = new AbortController();
   const follow = (controller, hear) => {

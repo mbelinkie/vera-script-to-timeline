@@ -455,6 +455,15 @@ def music_settings_inputs(root: Path, request: dict[str, Any]) -> dict[str, Any]
         if binding["spanId"] in current_ids
     ]
     locate_research_music(document, root, paths)
+    if "lowDb" in request:
+        low_db = request["lowDb"]
+        if (
+            type(low_db) not in {int, float}
+            or not math.isfinite(low_db)
+            or not -60 <= low_db <= 0
+        ):
+            raise BuildJobError("Invalid Low attenuation")
+        deps["rowAudioLowAttenuationDb"] = low_db
     return resolve_music_bindings(document, deps, paths).dependencies
 
 

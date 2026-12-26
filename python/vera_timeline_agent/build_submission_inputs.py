@@ -261,6 +261,11 @@ def checked_compiler_dependencies(
             "framingProfile", DEFAULT_PRESENTER_FRAMING
         )
         projected = {**raw, "authoringDefaults": defaults}
+        # The frozen project setting owns Low, not supplied compiler metadata.
+        if "rowAudioLowAttenuationDb" in settings:
+            projected["rowAudioLowAttenuationDb"] = settings["rowAudioLowAttenuationDb"]
+        else:
+            projected.pop("rowAudioLowAttenuationDb", None)
         if next(validator.iter_errors(projected), None) is not None:
             raise FrozenInputRefusal("invalid frozen compiler defaults")
         return json.dumps(
