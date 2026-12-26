@@ -23,3 +23,11 @@ export function hasUnsentComments(account, view) {
   return [...drafts.values()].some(({text}) => text.trim()) || failedReplies.size > 0 || unsaved.size > 0 ||
     !!editing?.text.trim() && editing.text.trim() !== body;
 }
+
+/** Warn before navigation would discard work kept only by this page. */
+export function warnForUnsentComments(event, account, view) {
+  if (hasUnsentComments(account, view)) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+}

@@ -333,7 +333,11 @@ test("page-Y alignment is opt-in and requires paired selectors", async () => {
     // S17's review page draws its frame at a fractional height (#1176); the comparison is still exact.
     ...inputs.regions.regions.filter(region => region.id.startsWith("table-card.dfz-z73.")).map(region => region.id),
     ...inputs.regions.regions.filter(region => /^s17\.dfz-z72-(?:fields|lookup-unavailable)(?:\.|$)/u.test(region.id)).map(region => region.id),
-    "s17.dfz-z72-template-missing"].sort());
+    "s17.dfz-z72-template-missing",
+    // S04's review page draws its frame at a fractional height too (#1181).
+    ...inputs.regions.regions.filter(region => region.id.startsWith("s04.dfz-z77.")).map(region => region.id),
+    // F19's review page centres its dialog on a different fraction of a pixel (#1180).
+    ...inputs.regions.regions.filter(region => region.id.startsWith("f19.z36-")).map(region => region.id)].sort());
   const invalid = JSON.parse(JSON.stringify(inputs.regions));
   invalid.regions.find((region) => region.id === optedIn[0]).app.selector = undefined;
   assert.throws(() => validateRegionMap(invalid, inputs.references, inputs.states), /alignPageY needs design and app selectors/);

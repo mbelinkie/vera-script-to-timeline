@@ -8,7 +8,7 @@
 //
 // Areas:
 //   python       - Python tests (6 shards)
-//   service_host - service-host tests (2 shards)
+//   service_host - service-host tests (4 shards)
 //   design       - design seed, r30 versus r36, C0 sheet, and unless skipped by
 //                  their own lists below, design fidelity shards and lift drift
 import { execFileSync } from "node:child_process";
@@ -55,7 +55,7 @@ export const RULES = Object.freeze([
   // Service-host tests feed only the service-host jobs, except the test app
   // host the design jobs start (scripts/visual-fidelity-capture.mjs,
   // scripts/seed-design-script.mjs) and what it imports.
-  { pattern: /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port|clip-breaker-fidelity-fixture|youtube-presentation-(seed|capture)-fixture|research-binding-proof-media)\.ts$/, areas: SERVICE_HOST_AND_DESIGN },
+  { pattern: /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port|clip-breaker-fidelity-fixture|youtube-presentation-(seed|capture)-fixture|research-binding-proof-media|account-fixture|research-range-fixture)\.ts$/, areas: SERVICE_HOST_AND_DESIGN },
   { pattern: /^packages\/project-service-host\/test\//, areas: Object.freeze(["service_host"]) },
 
   // Service host, its workspace dependencies and the web UI it serves.
