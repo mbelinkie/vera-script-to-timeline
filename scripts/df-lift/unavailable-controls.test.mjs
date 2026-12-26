@@ -39,6 +39,21 @@ test("new unaccounted menu entry and conditional exception fail", () => {
   assert.deepEqual(compare(valid + '\nfunction menu() { markUnavailable(button,"data-next-unwired", condition("script.fake")); }', [row], conditions), []);
   assert.match(compare(valid,[row],conditions).join("\n"), /stale condition exception/);
 });
+test("computed marker writes and unavailable wording cannot hide from the source scan", () => {
+  const fixtures = [
+    'button.setAttribute("data-z" + 99 + "-unwired", "");',
+    'button.setAttribute(`data-z${region}-unwired`, "");',
+    'const marker = "data-z99-unwired"; button.setAttribute(marker, "");',
+    'button.setAttributeNS(null, `data-next-${"unwired"}`, "");',
+    'button["set" + "Attribute"]("data-z99-unwired", "");',
+    'button.dataset["z" + 99 + "Unwired"] = "";',
+    'const attrs = { [`data-${region}-unwired`]: "" };',
+    'button.title = "Not " + "available yet";',
+    'button.title = `Not ${"available"} yet`;',
+  ];
+  for (const fixture of fixtures) assert.ok(compare(valid + "\n" + fixture).length, fixture);
+  assert.deepEqual(compare(valid + '\nconst marker = "data-z99-unwired"; button.removeAttribute(marker); button.matches(`[${marker}]`);'), []);
+});
 test("actual rebuilt editor source has no unowned or stale controls", () => {
   const manifest = JSON.parse(readFileSync(new URL("../../design/fidelity/composition.json", import.meta.url),"utf8"));
   assertUnavailableSources(manifest);
