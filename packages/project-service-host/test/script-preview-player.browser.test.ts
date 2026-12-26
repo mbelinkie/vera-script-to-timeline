@@ -279,7 +279,8 @@ it("names a clip that cannot load and keeps going; a lost sound leaves the pictu
   const narration = plan.sounds.find(item => item.rowId === row(1).rowId && item.kind === "narration") as { audioId: string };
   await open(async target => { await target.route(`**/${clipFile(0)}`, route => route.fulfill({ status: 404 })); await target.route(`**/${narration.audioId}.wav`, route => route.abort()); });
   await play({ from: row(0).endFrame - 36 });
-  expect(await state()).toMatchObject({ status: "playing", card: "Could not load: Clip 0", soundProblem: null });
+  // Playing starts before the 404 for the clip comes back, so wait for the card.
+  await expect.poll(state).toMatchObject({ status: "playing", card: "Could not load: Clip 0", soundProblem: null });
   await expect.poll(async () => (await state()).rowId).toBe(row(1).rowId);
   await expect.poll(state).toMatchObject({ status: "playing", card: null, soundProblem: "Could not load the sound: Narration" });
   expect(await visibleName()).toBe(expected.shots[1]!.file);
