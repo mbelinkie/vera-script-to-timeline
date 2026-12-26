@@ -32,6 +32,11 @@ export default {
           await prepareState(next, state, fixture.saved);
           await verifyState(next, state);
           if (["edit", "expanded", "unticked"].includes(state)) {
+            // The full-size preview goes back to the fields before anything closes.
+            if (state === "expanded") {
+              await next.keyboard.press("Escape");
+              assert.equal(await next.locator(panel).getAttribute("data-expanded"), "false");
+            }
             await next.locator(key("title")).focus();
             assert.equal(await next.locator(key("title")).evaluate(el => el === el.ownerDocument.activeElement), true);
             await next.locator(panel + " button[data-f=fclose]").click();
