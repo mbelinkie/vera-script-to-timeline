@@ -49,6 +49,7 @@ const migrationFiles = [
   ["stt_project_builds_007_submitter_access", 1, "packages/project-builds/migrations/007_submitter_access.sql"],
   ["stt_project_builds_008_resolve_inventory", 1, "packages/project-builds/migrations/008_resolve_inventory.sql"],
   ["stt_project_builds_009_production_notes", 1, "packages/project-builds/migrations/009_production_notes.sql"],
+  ["stt_project_builds_010_build_requests", 1, "packages/project-builds/migrations/010_build_requests.sql"],
   ["stt_project_collaboration_001", 1, "packages/project-collaboration/migrations/001_stt_live_collaboration.sql"],
   ["stt_project_collaboration_002", 1, "packages/project-collaboration/migrations/002_document_basis.sql"],
 ].map(([name, version, file]) => ({ name, version, sql: readFileSync(join(root, file)) }));
