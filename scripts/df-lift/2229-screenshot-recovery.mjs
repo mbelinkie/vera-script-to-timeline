@@ -13,7 +13,8 @@ import { REPOSITORY_ROOT, VIEWPORTS, loadFidelityInputs, designSideOf, stageDesi
 const out = process.env.VERA_2229_CAPTURE_DIR;
 assert.ok(out && path.isAbsolute(out), "provide an absolute synthetic evidence directory");
 const results = [];
-const latest = process.env.VERA_2229_CAPTURE_SCOPE === "menu-editor-section";
+const correction = process.env.VERA_2229_CAPTURE_SCOPE === "viewer-font-editor";
+const latest = correction || process.env.VERA_2229_CAPTURE_SCOPE === "menu-editor-section";
 async function attempt(size, name, run) {
   try {
     const file = path.join(out, size, name + ".png");
@@ -48,7 +49,22 @@ await withSeed(async seed => {
     const source = z68FixtureDocument();
     const gone = source.stash.at(-1).rows[0].id;
     const group = source.stashGroups[0].id;
-    const groupFixture = await provision(page, { baseProjectId: seed.projectId }, source);
+    const groupFixture = correction ? null : await provision(page, { baseProjectId: seed.projectId }, source);
+    let viewerStashId = seed.projectId;
+    if (correction) {
+      // A small genuine saved project: note, compact clip and two grouped rows
+      // fit at both sizes. Grant the separate seeded Viewer via the real route.
+      const { document, ordinaryClip } = polishedFewFixture();
+      const note = document.stash[0].rows[0];
+      const group = document.stashGroups[0];
+      const ids = [note.id, ordinaryClip.id, ...group.rowIds];
+      document.stash = ids.flatMap(id => document.stash.filter(bundle => bundle.rows[0].id === id));
+      document.stashOutline = ids.map(id => document.stashOutline.find(entry => entry.rowId === id));
+      document.stashSections = [];
+      const savedViewer = await provision(page, { baseProjectId: seed.projectId }, document);
+      viewerStashId = savedViewer.projectId;
+      await fixture(page, "/authoring/projects/" + viewerStashId + "/members/" + seed.viewer.actorId, "PATCH", { role: "viewer" });
+    }
     const sourceRows = new Map(saved.document.stash.flatMap(bundle => bundle.rows).map(row => [row.id, row]));
     const parent = [...sourceRows.values()].find(row => row.attachedFootage?.clip);
     assert.ok(parent, "seed note with footage");
@@ -96,7 +112,7 @@ await withSeed(async seed => {
           }
         }
         assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), original, "opening/cancelling is read-only");
-        if (latest) await attempt(name, "folded-section", async file => {
+        if (latest && !correction) await attempt(name, "folded-section", async file => {
           const before = await stash.locator("[data-sitem]").count();
           const fold = stash.locator("[data-z44-section-fold]").first();
           const id = await fold.getAttribute("data-z44-section-fold");
@@ -134,6 +150,25 @@ await withSeed(async seed => {
             });
             assert.ok(geometry.bodyTop >= geometry.headerBottom - 1 && geometry.rowTop >= geometry.bodyTop - 1, JSON.stringify(geometry));
           }
+          if (correction) {
+            const transcript = dialog.locator(".visual-card__source-transcript").first();
+            const refine = dialog.getByRole("button", { name: "Refine clip", exact: true }).first();
+            await transcript.waitFor();
+            await refine.waitFor();
+            const textStyle = await transcript.evaluate(el => {
+              const css = getComputedStyle(el);
+              return [css.fontSize, css.lineHeight, css.color, css.fontFamily];
+            });
+            assert.deepEqual(textStyle.slice(0, 3), ["12px", "16.8px", "rgb(66, 72, 80)"]);
+            assert.match(textStyle[3], /^Inter\b/);
+            const buttonStyle = await refine.evaluate(el => {
+              const css = getComputedStyle(el);
+              return [css.fontWeight, css.fontSize, css.fontFamily, css.borderRadius];
+            });
+            assert.deepEqual(buttonStyle.slice(0, 2), ["600", "12px"]);
+            assert.match(buttonStyle[2], /^Inter\b/);
+            assert.equal(buttonStyle[3], "4px");
+          }
           await shot(stash, file);
           await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
         });
@@ -154,11 +189,15 @@ await withSeed(async seed => {
               const css = await menu.locator("[data-sact]").first().evaluate(el => {
                 const style = getComputedStyle(el);
                 const rect = el.parentElement.getBoundingClientRect();
-                return { color: style.color, size: style.fontSize, border: style.borderTopWidth, top: rect.top, bottom: rect.bottom, height: innerHeight };
+                return { color: style.color, size: style.fontSize, font: style.fontFamily, border: style.borderTopWidth, top: rect.top, bottom: rect.bottom, height: innerHeight };
               });
               assert.equal(css.color, "rgb(22, 24, 28)");
               assert.equal(css.size, "12.5px");
               assert.equal(css.border, "0px");
+              if (correction) {
+                assert.match(css.font, /^Inter\b/);
+                assert.match(await menu.locator("[data-z68-action-sub]").first().evaluate(el => getComputedStyle(el).fontFamily), /^Inter\b/);
+              }
               assert.ok(css.top >= 0 && css.bottom <= css.height, JSON.stringify(css));
             }
             await shot(extras, file);
@@ -198,7 +237,7 @@ await withSeed(async seed => {
       await withViewerSession(browser, seed, async session => {
         for (const [state, query] of [["viewer-stash", ""], ["viewer-from-script", "&stash-view=script"]]) {
           await attempt(name, state, async file => {
-            const viewer = await openPage(session.context, session.origin, seed.projectId, size, query);
+            const viewer = await openPage(session.context, session.origin, query ? seed.projectId : viewerStashId, size, query);
             try {
               const current = await viewer.evaluate(async () => (await import("/next/app.js")).currentProject());
               assert.equal(current.headerContext.role, "viewer");
@@ -211,6 +250,29 @@ await withSeed(async seed => {
                 assert.equal(await viewer.locator("#next-side-panel [data-more], #next-side-panel [data-addsec], #next-side-panel [data-done]").count(), 0);
               }
               assert.equal(await viewer.locator("[data-z68-menu], [data-xrestore], [data-smenu]").count(), 0);
+              if (correction) {
+                await viewer.mouse.move(6, 6);
+                const library = viewer.locator("#next-z11-row2 [data-foot-btn]");
+                assert.equal(await library.getAttribute("aria-pressed"), "false");
+                assert.equal(await library.evaluate(el => getComputedStyle(el).boxShadow), "none");
+                if (!query) {
+                  const rows = viewer.locator('[data-cmt-stash] [data-sitem]');
+                  assert.equal(await rows.count(), 4);
+                  assert.equal(await viewer.locator('[data-cmt-stash] [data-z44-group]').count(), 1);
+                  const boxes = await rows.evaluateAll(items => items.map(item => {
+                    const box = item.querySelector(":scope > [data-sbox]");
+                    const rect = box.getBoundingClientRect();
+                    const style = getComputedStyle(box);
+                    return { kind: item.getAttribute("data-kind"), group: item.hasAttribute("data-z44-group-id"),
+                      column: style.gridColumnStart, width: rect.width, top: rect.top, bottom: rect.bottom };
+                  }));
+                  assert.ok(boxes.every(box => box.column === "3" && box.width > 100), JSON.stringify(boxes));
+                  for (const box of [boxes.find(box => box.kind === "note"), boxes.find(box => box.kind === "clip"), boxes.find(box => box.group)]) {
+                    assert.ok(box && box.top >= 0 && box.bottom <= size.height, JSON.stringify(boxes));
+                  }
+                  assert.match(await viewer.locator("[data-z44-readonly-extras]").evaluate(el => getComputedStyle(el).fontFamily), /^Inter\b/);
+                }
+              }
               await shot(viewer, file);
             } finally { await viewer.close(); }
           });
@@ -218,6 +280,7 @@ await withSeed(async seed => {
       });
     }
     // Compare menus alongside the actual interactive approved TL1107 r4, not a mock.
+    if (!correction) {
     const inputs = await loadFidelityInputs();
     const region = inputs.regions.regions.find(item => item.id === "tl1107.dfz-z68-extras.few");
     const design = inputs.references.designs.find(item => item.id === region.reference.design);
@@ -238,6 +301,7 @@ await withSeed(async seed => {
         });
       }
     } finally { await server.close(); }
+    }
   } finally { await context.close(); await browser.close(); }
 }, { viewer: true });
 await writeFile(path.join(out, "capture-results.json"), JSON.stringify(results, null, 2) + "\n");
