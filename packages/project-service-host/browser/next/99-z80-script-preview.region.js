@@ -176,7 +176,9 @@ export default {
       // A redraw gives the focus back to the same row; only another row moves the start.
       if (!row || row === ownRow || !event.target.isContentEditable) return;
       ownRow = row;
-      if (panel && !panel.playing()) panel.choose(row);
+      // While something plays, moving the caret does not interrupt it; the next Play still starts here.
+      if (panel?.playing()) panel.startFrom(row);
+      else panel?.choose(row);
     });
     listen(document, "beforeinput", event => {
       if (!panel || !event.target.closest?.("#next-doc-body")) return;

@@ -97,9 +97,16 @@ it("plays from the writer's row, follows the script, and gives back the place it
     await named(page, "Play").click();
     await expect.poll(() => currentRow(page), { message: "after the end, from the writer's row again" }).toEqual([rows[1]!.id]);
     await expect.poll(place, { message: "the script scrolls to follow" }).not.toBe(before);
+    // Moving the caret by keyboard does not interrupt it, but the next Play starts there.
+    await rowText(page, rows[0]!).evaluate(node => (node as HTMLElement).focus({ preventScroll: true }));
+    expect(await playing(page)).toBe(1);
+    await panel(page).getByRole("slider").press("End");
+    await expect.poll(() => playing(page)).toBe(0);
+    await named(page, "Play").click();
+    await expect.poll(() => currentRow(page)).toEqual([rows[0]!.id]);
     await named(page, "Close preview").click();
     expect(await place()).toBe(before);
-    expect(await rowText(page, rows[1]!).evaluate(node => node === document.activeElement)).toBe(true);
+    expect(await rowText(page, rows[0]!).evaluate(node => node === document.activeElement)).toBe(true);
     expect(errors).toEqual([]);
   } finally { await stop(); }
 }, 90_000);

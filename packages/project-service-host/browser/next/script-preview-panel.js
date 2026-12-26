@@ -221,6 +221,8 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     if (plan?.rows.some(item => item.rowId === rowId)) { waiting = null; void player.seek({ rowId }); } else waiting = rowId;
     draw();
   }
+  /** Where the next Play starts once this one has run to its end. */
+  function startFrom(rowId) { chosen = rowId; }
   play.addEventListener("click", () => { if (busy()) pause(); else void start(false); });
   only.addEventListener("click", () => void start(true));
   close.addEventListener("click", () => onClose());
@@ -253,7 +255,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   draw();
 
   return {
-    root, enlarge, choose, pause, changedScript,
+    root, enlarge, choose, startFrom, pause, changedScript,
     /** Start over from the saved script and its settings, for example after the narration pace changed. */
     refresh() { planned = null; ask(0); },
     playing: busy,
