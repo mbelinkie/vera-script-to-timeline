@@ -713,6 +713,21 @@ async function captureChromeFree(page, regions, viewport, captures) {
   }
 }
 
+/**
+ * A selected capture may only read: same-origin GETs. A screen that reads its content with a
+ * POST names that one address in its own plan (`readPosts`, patterns anchored at both ends);
+ * every other region keeps the rule as it was, and the saved receipt is still checked after.
+ */
+export function unexpectedCaptureRequests(requests, origin, plan) {
+  const reads = plan?.readPosts ?? [];
+  for (const read of reads) if (!/^\^.*\$$/u.test(read.source)) throw Error("readPosts needs whole addresses");
+  return requests.filter(request => {
+    const url = new URL(request.url);
+    if (url.origin !== origin) return true;
+    return request.method !== "GET" && !(request.method === "POST" && !url.search && reads.some(read => read.test(url.pathname)));
+  });
+}
+
 export async function selectNextCaptureApp(app, plan) {
   if (plan?.seedVariant === "f19") {
     if (!app.f19 || typeof app.readSaved !== "function") throw Error("F19 capture requires its isolated saved fixture");
@@ -1418,7 +1433,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           await opened.clipBreaker?.verify();
           if (opened.selected) {
             await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
-            assert.ok(opened.selectedTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === regionApp.origin),
+            assert.deepEqual(unexpectedCaptureRequests(opened.selectedTraffic.requests, regionApp.origin, plan), [],
               "selected capture loads only same-origin GETs");
             await opened.selected.verifySaved();
             if (isF19Capture(region)) {

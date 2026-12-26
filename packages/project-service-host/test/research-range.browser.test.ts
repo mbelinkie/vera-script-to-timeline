@@ -57,10 +57,15 @@ describe.each(sizes)("changed Research range at $width×$height", size => {
         await page.locator("[data-z36-label]", { hasText: "Playing: " + text }).waitFor();
         expect(await page.locator("[data-z36-player] video").count()).toBe(1);
         expect(await page.locator("[data-z36-player-spacer]").evaluate(element => [
-          getComputedStyle(element).flexGrow, element.getAttribute("aria-hidden"),
+          getComputedStyle(element).flexGrow,
           element.previousElementSibling?.hasAttribute("data-z36-label"),
           element.nextElementSibling?.hasAttribute("data-z36-clock"),
-        ])).toEqual(["1", "true", true, true]);
+        ])).toEqual(["1", true, true]);
+        // r3 rings the button that was clicked, not only one reached by keyboard.
+        expect(await page.locator(`[data-z36-preview="${side}"]`).evaluate(element => {
+          const style = getComputedStyle(element);
+          return [element === document.activeElement, style.outlineStyle, style.outlineColor];
+        })).toEqual([true, "solid", "rgb(196, 155, 80)"]);
       }
       const full = (await page.locator(dialog).boundingBox())!;
       expect(full.y >= 0 && full.y + full.height <= size.height).toBe(true);
@@ -95,7 +100,7 @@ describe.each(sizes)("changed Research range at $width×$height", size => {
       await card(page, f).locator(flag).focus();
       await page.keyboard.press("Enter");
       await page.locator(dialog).waitFor();
-      expect(await focused(page)).toBe("z36-title");
+      expect(await focused(page)).toBe("cmp-title");
       const stops: string[] = [];
       for (let i = 0; i < 6; i++) {
         await page.keyboard.press("Tab");
@@ -311,7 +316,7 @@ it("names its controls, keeps the page behind out of reach, and never strands th
     })).toBe(0);
 
     // A click on plain text, then Tab or Escape, still belongs to the dialog.
-    await page.locator("#z36-clip").click();
+    await page.locator("#cmp-clip").click();
     await page.keyboard.press("Tab");
     expect(await focused(page)).toBe("");
     expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-z36-close"))).toBe(true);

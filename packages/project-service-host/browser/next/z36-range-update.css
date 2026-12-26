@@ -41,8 +41,9 @@
 [data-z36-control="flag"]:hover {
   background: #f4e6c7;
 }
-[data-z36-control]:focus-visible,
-[data-z36-overlay] button:focus-visible {
+/* r3 rings a button whenever it has focus, after a click too. */
+[data-z36-control]:focus,
+[data-z36-overlay] button:focus {
   outline: 2px solid #c49b50;
   outline-offset: 2px;
 }
@@ -146,17 +147,17 @@
   min-width: 0;
   flex: 1 1 auto;
 }
-#z36-title {
+#cmp-title {
   margin: 0;
   font: 600 16px/1.3 Inter, sans-serif;
   color: #16181c;
   text-wrap: pretty;
   outline-offset: 3px;
 }
-#z36-title:focus-visible {
+#cmp-title:focus-visible {
   outline: 2px solid #c49b50;
 }
-#z36-clip {
+#cmp-clip {
   font: 500 12.5px/1.45 Inter, sans-serif;
   color: #2b2f36;
   text-wrap: pretty;
@@ -257,7 +258,7 @@
   background: #c49b50;
   color: #17120a;
 }
-[data-z36-overlay] [data-z36-choice]:focus-visible {
+[data-z36-overlay] [data-z36-choice]:focus {
   outline-color: #16181c;
 }
 [data-z36-player] {

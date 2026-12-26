@@ -11,7 +11,7 @@
         "entry": "default"
       },
       "state": "f19.flag",
-      "note": "Update available on the affected Footage card.",
+      "note": "Update available on the affected Footage card. Pending: structure is exact; the letters' edges are drawn from a different fraction of a pixel, because the card sits elsewhere on the page.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -23,7 +23,8 @@
         "state": "next-project",
         "title": "Synthetic account script",
         "selector": "[data-z36-control=\"flag\"]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "f19.z36-compare",
@@ -35,7 +36,7 @@
         "entry": "default"
       },
       "state": "f19.compare",
-      "note": "The Compare dialog. The design's clip line ends with its fixture code, F19.",
+      "note": "The whole dialog. Pending: the clip line ends \"· Research\", because the app has no code like the design's sample \"F19\"; and the rounded corners differ by a few pixels, some of them the page behind the dialog.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -47,7 +48,8 @@
         "state": "next-project",
         "title": "Synthetic account script",
         "selector": "[data-z36-dialog]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "f19.z36-revoked",
@@ -59,7 +61,7 @@
         "entry": "default"
       },
       "state": "f19.revoked",
-      "note": "Pre-choice dialog in the design’s revoked-access simulator mode; actual refusal is exercised separately.",
+      "note": "The dialog before a choice, with the design set to revoked access; the refusal itself is tested separately. Pending: the clip line ends \"· Research\", because the app has no code like the design's sample \"F19\"; and the rounded corners differ by a few pixels, some of them the page behind the dialog.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -71,7 +73,8 @@
         "state": "next-project",
         "title": "Synthetic account script",
         "selector": "[data-z36-dialog]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "f19.z36-not-confirmed",
@@ -83,7 +86,7 @@
         "entry": "default"
       },
       "state": "f19.not-confirmed",
-      "note": "Pre-choice dialog in the design’s unconfirmed-access simulator mode; actual refusal is exercised separately.",
+      "note": "The dialog before a choice, with the design set to access not confirmed; the refusal itself is tested separately. Pending: the clip line ends \"· Research\", because the app has no code like the design's sample \"F19\"; and the rounded corners differ by a few pixels, some of them the page behind the dialog.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -95,7 +98,8 @@
         "state": "next-project",
         "title": "Synthetic account script",
         "selector": "[data-z36-dialog]"
-      }
+      },
+      "alignPageY": true
     },
     {
       "id": "f19.z36-fails",
@@ -107,7 +111,7 @@
         "entry": "default"
       },
       "state": "f19.fails",
-      "note": "Pre-choice dialog in the design’s failed-preparation simulator mode; actual failed preparation is exercised separately.",
+      "note": "The dialog before a choice, with the design set to a failed update; the failure itself is tested separately. Pending: the clip line ends \"· Research\", because the app has no code like the design's sample \"F19\"; and the rounded corners differ by a few pixels, some of them the page behind the dialog.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -119,7 +123,359 @@
         "state": "next-project",
         "title": "Synthetic account script",
         "selector": "[data-z36-dialog]"
-      }
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-compare.title",
+      "kind": "region",
+      "status": "locked",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.compare",
+      "note": "The question.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-title]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "#cmp-title"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-compare.close",
+      "kind": "region",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.compare",
+      "note": "Close. Pending: structure is exact; its rounded corners round differently at 1024x768, and its symbol isn't in the bundled font.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-x]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-close]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-compare.saved",
+      "kind": "region",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.compare",
+      "note": "The saved range's whole panel. Pending: structure is exact; its rounded corners round differently at 1024x768, and the range is drawn in the computer's own monospace font, which the gate doesn't fix.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-panel=\"saved\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-panel=\"saved\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-compare.saved-name",
+      "kind": "region",
+      "status": "locked",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.compare",
+      "note": "The panel's name.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#cmp-saved-k"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "#cmp-saved-k"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-compare.changed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.compare",
+      "note": "The changed range's whole panel. Pending: structure is exact; a few pixels of its rounded corners round differently, and the range is drawn in the computer's own monospace font, which the gate doesn't fix.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-panel=\"research\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-panel=\"changed\"]"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-compare.changed-name",
+      "kind": "region",
+      "status": "locked",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "state": "f19.compare",
+      "note": "The panel's name.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#cmp-research-k"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "#cmp-research-k"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-preview.heading",
+      "kind": "region",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "note": "The line above the video: what the player is showing, and the time. Pending: screen readers hear it change, which the design doesn't do, and the time is drawn in the computer's own monospace font, which the gate doesn't fix. The video itself is the clip's own and never draws the same twice, so it isn't compared.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-player] > :first-child",
+        "window": {
+          "width": 1600,
+          "height": 1100
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280×800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024×768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Update available for this clip. Research has a changed range."
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Preview saved in this script range, 00:26–00:30"
+            },
+            "freezeAfterMs": 1
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-pv-toggle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-player] > :first-child"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-preview.label",
+      "kind": "region",
+      "status": "locked",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "note": "What the player is showing.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-pv-label] > span",
+        "window": {
+          "width": 1600,
+          "height": 1100
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280×800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024×768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Update available for this clip. Research has a changed range."
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Preview saved in this script range, 00:26–00:30"
+            },
+            "freezeAfterMs": 1
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-pv-toggle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-label] > span"
+      },
+      "alignPageY": true
+    },
+    {
+      "id": "f19.z36-preview.controls",
+      "kind": "region",
+      "status": "pending",
+      "authority": "f19-compare-r3",
+      "reference": {
+        "design": "f19-compare-r3",
+        "entry": "default"
+      },
+      "note": "Play and the progress bar. Pending: structure is exact; its rounded corners round differently at 1024x768.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmp-player] > :last-child",
+        "window": {
+          "width": 1600,
+          "height": 1100
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280×800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024×768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Update available for this clip. Research has a changed range."
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Preview saved in this script range, 00:26–00:30"
+            },
+            "freezeAfterMs": 1
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-pv-toggle]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Synthetic account script",
+        "selector": "[data-z36-player] > :last-child"
+      },
+      "alignPageY": true
     }
   ]
 }
