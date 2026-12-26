@@ -268,6 +268,7 @@ describe("EV24 Lower Third", () => {
       entity: { kind: "overlay_event", id: overlay.id, path: "lowerThird/templateRevision" },
       recoveryActionKinds: [remedy],
     }));
+    expect(compiled.manifest.events.some((event) => event.kind === "lower_third")).toBe(false);
   });
 });
 
