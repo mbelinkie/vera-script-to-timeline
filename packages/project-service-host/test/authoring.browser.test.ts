@@ -4790,6 +4790,22 @@ describe("browser authoring over the local project service", () => {
       try {
         audioEnabled = true;
         await page.setViewportSize(viewport);
+        // Keep a copy of the audio the page receives: a played body may be gone before the test can ask for it.
+        await page.addInitScript(() => {
+          const kept: Record<string, { status: number; base64: string }> = {}, original = globalThis.fetch;
+          Object.assign(globalThis, { heardAudio: kept });
+          globalThis.fetch = async (input, init) => {
+            const response = await original(input, init);
+            const kind = typeof init?.body === "string" ? /"kind":"(preview_row_audio_\w+)"/u.exec(init.body)?.[1] : undefined;
+            if (kind) {
+              const bytes = new Uint8Array(await response.clone().arrayBuffer());
+              let text = "";
+              for (const byte of bytes) text += String.fromCharCode(byte);
+              kept[kind] = { status: response.status, base64: btoa(text) };
+            }
+            return response;
+          };
+        });
         const projectId = await createProject(page, origin, "Rebuilt S17 audio placement");
         const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
         // The appended generic visual-only fixture has no source-rate descriptor.
@@ -5094,16 +5110,18 @@ describe("browser authoring over the local project service", () => {
         expect(await readCues()).toEqual(lowCues);
         await musicFace.click();
         await expect.poll(() => field("play").isEnabled(), { timeout: 30_000 }).toBe(true);
-        const isPreview = (kind: string) => (response: import("playwright").Response) =>
-          response.url().endsWith("/authoring/command") &&
-          (response.request().postDataJSON() as { command?: { kind?: string } } | null)?.command?.kind === kind;
+        const heard = async (kind: string, press: () => Promise<void>) => {
+          await press();
+          const read = () => page.evaluate(name => (globalThis as unknown as { heardAudio: Record<string, { status: number; base64: string }> }).heardAudio[name], kind);
+          await expect.poll(async () => !!await read(), slow).toBe(true);
+          const { status, base64 } = (await read())!;
+          return { status, bytes: Buffer.from(base64, "base64") };
+        };
         await field("goto-sIn").click();
         await field("step-fwd").click();
-        const [sourceResponse] = await Promise.all([
-          page.waitForResponse(isPreview("preview_row_audio_source")), field("play").click(),
-        ]);
-        expect(sourceResponse.status()).toBe(200);
-        const sourceBytes = await sourceResponse.body();
+        const source = await heard("preview_row_audio_source", () => field("play").click());
+        expect(source.status).toBe(200);
+        const sourceBytes = source.bytes;
         expect(sourceBytes.toString("ascii", 0, 4)).toBe("RIFF");
         // Full source bypasses cue fades but uses the saved compiler level.
         expect((await readMusic())?.settings.gainDb).toBe(-12);
@@ -5114,11 +5132,10 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(() => field("phlabel").innerText()).toMatch(/^0:0[0-4]:(?!00|01)\d\d$/u);
         await field("play").click();
         await field("loop").click();
-        const [rangeResponse] = await Promise.all([
-          page.waitForResponse(isPreview("preview_row_audio_range")), field("prange").click(),
-        ]);
-        expect(rangeResponse.status()).toBe(200);
-        expect((await rangeResponse.body()).length).toBeLessThan(sourceBytes.length);
+        const played = await heard("preview_row_audio_range", () => field("prange").click());
+        expect(played.status).toBe(200);
+        expect(played.bytes.toString("ascii", 0, 4)).toBe("RIFF");
+        expect(played.bytes.length).toBeLessThan(sourceBytes.length);
         await expect.poll(() => field("prange").textContent()).toContain("Stop");
         await field("prange").click();
         expect(await readCues()).toEqual(lowCues);
