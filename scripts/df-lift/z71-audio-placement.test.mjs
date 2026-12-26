@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit, modeAudioTimingEdit, pickedAudioModeEdit } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
+import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit, modeAudioTimingEdit, pickedAudioModeEdit, pickedAudioWord } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 const id = n => "11111111-2222-4333-8444-" + String(n).padStart(12, "0");
@@ -80,6 +80,21 @@ test("fixed-length conversion with an unmeasured edge requires an explicit curre
   assert.equal(edit.timing.sourceInFrame, 12);
   assert.deepEqual(edit.timing.timelineIn, timelineIn);
   assert.equal(Object.keys(edit.timing).length, 3);
+});
+test("legacy frame-pinned fixed length can collect two explicit words without an intermediate edit", () => {
+  const saved = { ...cue, timing: { timelineIn: { kind: "frame", frame: 10 }, sourceInFrame: 12, sourceOutFrame: 36 } };
+  const before = { ...doc, rowAudioSpans: [saved] };
+  const geometry = { sourceFrames: 100, sourceRange: { startFrame: 12, endFrame: 36 }, modeTimelineIn: null, modeTimelineOut: null };
+  const inTarget = { rowId: row.id, text: row.text, selection: { start: 1, end: 1 } };
+  const outTarget = { rowId: row.id, text: row.text, selection: { start: 5, end: 5 } };
+  const first = pickedAudioWord(before, "timelineIn", inTarget);
+  assert.ok(first);
+  assert.equal(modeAudioTimingEdit(before, saved, { ...geometry, modeTimelineIn: first }, "range-in"), null);
+  const edit = pickedAudioModeEdit(before, saved, { ...geometry, modeTimelineIn: first }, "range-in", "timelineOut", outTarget);
+  assert.equal(edit.timing.timelineIn.anchor.tokenId, row.tokens[0].id);
+  assert.equal(edit.timing.timelineOut.anchor.tokenId, row.tokens[1].id);
+  assert.equal(before.rowEditRevision, 0);
+  assert.equal(saved.timing.timelineIn.kind, "frame");
 });
 test("word picking keeps exactly three points and resolves current narration tokens", () => {
   const point = (token, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: token.id,

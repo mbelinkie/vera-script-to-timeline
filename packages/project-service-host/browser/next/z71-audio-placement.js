@@ -174,7 +174,7 @@ export function sourceAudioTimingEdit(document, cue, geometry, edge, frame) {
 
 /** A word pick uses the exact current narration token, never a substring search
  * or an inferred word at a gap. In fixed-length mode the other script pin floats. */
-function pickedAudioWord(document, edge, target) {
+export function pickedAudioWord(document, edge, target) {
   if (!["timelineIn", "timelineOut"].includes(edge) || !target) return null;
   const row = document?.activeDraft?.blocks.find(block => block.id === target.rowId);
   const offset = target.selection?.start;

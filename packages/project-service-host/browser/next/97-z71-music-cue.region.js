@@ -1,6 +1,6 @@
 import { savedMusicBody } from "./z71-music-model.js";
 import { createMusicBody } from "./z71-music-body.js";
-import { modeAudioTimingEdit, pickedAudioModeEdit, scriptAudioTimingEdit, sourceAudioTimingEdit } from "./z71-audio-placement.js";
+import { modeAudioTimingEdit, pickedAudioModeEdit, pickedAudioWord, scriptAudioTimingEdit, sourceAudioTimingEdit } from "./z71-audio-placement.js";
 import { readSelection } from "./z51-selection-toolbar.js";
 
 // Prepare runs once, but composition reads the current mount's saved receipt.
@@ -91,6 +91,9 @@ export default {
             if (note) note.textContent = `Choose a spoken word for Script ${label}. Escape cancels.`;
             const choose = target => {
               const edit = chooseEdit(target);
+              // An explicit two-word legacy conversion collects both pins before
+              // it submits anything. Undefined means the next pick is open.
+              if (edit === undefined) return;
               if (!edit) {
                 if (note) note.textContent = "Choose a different current spoken word. Escape cancels.";
                 return;
@@ -123,15 +126,24 @@ export default {
             const missing = fixed
               ? (geometry.modeTimelineIn ? "timelineOut" : "timelineIn")
               : "timelineIn";
+            const needsBoth = fixed && !geometry.modeTimelineIn && !geometry.modeTimelineOut;
             const canPick = script && (fixed
-              ? !!(geometry.modeTimelineIn || geometry.modeTimelineOut)
+              ? !geometry.modeTimelineIn || !geometry.modeTimelineOut
               : !geometry.modeTimelineIn && !geometry.modeTimelineOut);
             if (modeAudioTimingEdit(basis, saved, geometry, mode) || canPick) {
               enable(modeLink);
               modeLink.addEventListener("click", () => {
                 const edit = modeAudioTimingEdit(basis, saved, geometry, mode);
                 if (edit) void perform(() => ctx.edits.setAudioSettings(saved, edit));
-                else if (canPick) pickWord(modeLink, missing === "timelineIn" ? "In" : "Out",
+                else if (needsBoth && canPick) {
+                  pickWord(modeLink, "In", target => {
+                    const point = pickedAudioWord(basis, "timelineIn", target);
+                    if (!point) return null;
+                    pickWord(modeLink, "Out", next => pickedAudioModeEdit(basis, saved,
+                      { ...geometry, modeTimelineIn: point }, mode, "timelineOut", next));
+                    return undefined;
+                  });
+                } else if (canPick) pickWord(modeLink, missing === "timelineIn" ? "In" : "Out",
                   target => pickedAudioModeEdit(basis, saved, geometry, mode, missing, target));
               });
             }
@@ -164,7 +176,9 @@ export default {
                 });
                 offer.append(option);
               }
-              modeLink?.parentElement?.append(offer);
+              Object.assign(offer.style, { display: "flex", flexWrap: "wrap", gap: "6px", padding: "8px",
+                border: "1px solid #695580", borderRadius: "6px", background: "#201a2a" });
+              modeLink?.parentElement?.after(offer);
               offer.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
               return;
             }
