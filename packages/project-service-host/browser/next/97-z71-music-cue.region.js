@@ -341,5 +341,9 @@ function composeLive(ctx, root, basis, saved, model) {
   const title = find("ftitle");
   title?.setAttribute("tabindex", "-1");
   if (first) view?.setTimeout?.(() => { if (current()) title?.focus?.({ preventScroll: true }); }, 0);
-  return () => { cancelPick(); stopPlayback(); waves.abort(); };
+  return () => {
+    cancelPick(); stopPlayback(); waves.abort();
+    // A redraw keeps the writer's place. Closing the panel lets it go.
+    if (!edits.audioCueId) sessions.delete(edits);
+  };
 }

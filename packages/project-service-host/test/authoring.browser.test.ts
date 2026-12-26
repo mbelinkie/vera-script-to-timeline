@@ -4878,6 +4878,12 @@ describe("browser authoring over the local project service", () => {
           const panel = page.locator('[data-z70-audio-editable][data-z70-dark-panel="' + cue.id + '"]');
           await panel.waitFor();
           await expect.poll(() => face.getAttribute("aria-expanded")).toBe("true");
+          // Keyboard focus follows into the panel each time it opens; Escape closes it.
+          await expect.poll(() => panel.locator("h3").evaluate(node => node === document.activeElement)).toBe(true);
+          await page.keyboard.press("Escape");
+          await panel.waitFor({ state: "detached" });
+          await face.press("Enter");
+          await expect.poll(() => panel.locator("h3").evaluate(node => node === document.activeElement)).toBe(true);
           // Nothing of the status bar can be hit anywhere under the open panel.
           expect(await panel.evaluate(el => {
             const box = el.getBoundingClientRect(), misses: string[] = [];
