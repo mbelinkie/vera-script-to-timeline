@@ -212,8 +212,14 @@ it("a refused save brings the closed panel back with what was typed, and Otis do
     await save.fulfill({ status: 500, json: { error: "test" } });
     await page.locator(panel).waitFor();
     expect(await field(page, "top").inputValue()).toBe("My own line");
+    // Closing again gives up without trapping anyone, and leaves the words on the page.
+    await page.keyboard.press("Escape");
+    expect(await page.locator(panel).count()).toBe(0);
+    await expect.poll(() => page.locator("body").innerText()).toContain("My own line");
+    expect((await saved(s))[0]?.topLineOverride).toBe("“The Code”");
+    await page.locator("[data-z33-card]").click();
+    await field(page, "top").fill("My own line");
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await saved(s))[0]?.topLineOverride).toBe("My own line");
-    expect(await page.locator(panel).count()).toBe(0);
   });
 }, 60_000);
