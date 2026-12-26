@@ -183,8 +183,18 @@ function regionReceipt(project) {
           return response.ok ? await response.json() : null;
         },
         decide: choice => extraResearchNotice(document, source.id, choice),
-        rangeChoice: (choice, view) => edits.rangeChoice(choice, view,
-          { selector: '[data-xrestore=' + JSON.stringify(source.id) + ']' }),
+        async rangeChoice(choice, view) {
+          const result = await edits.rangeChoice(choice, view,
+            { selector: '[data-xrestore=' + JSON.stringify(source.id) + ']' });
+          // A live range write reaches the binding before the page's displayed
+          // revision and comments catch up. Follow the existing saved-page
+          // barrier before recapturing a Stash source or starting Sorting.
+          if (result.ok && choice === "update" && liveScript) {
+            try { await liveScript.current(); }
+            catch { return { ...result, continuation: false }; }
+          }
+          return result;
+        },
       });
     },
     async confirmSortingSources(sources) {

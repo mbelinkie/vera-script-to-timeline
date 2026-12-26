@@ -65,6 +65,8 @@ export async function resolveExtraResearch({ source, state, compare, decide, ran
     if (!result?.ok || sorting) return stopped(sorting
       ? "Sorting cannot follow this range change. The item stays in Stash. Return to the script before using the current range."
       : "The Research range could not be updated. The item stays in Stash. Choose it again.");
+    if (result.continuation === false)
+      return stopped("The range was updated, but the saved script could not be confirmed. The item stays in Stash. Choose it again.");
     const after = state();
     const next = current() && after?.document && captureExtraSource(after.document, fresh.id);
     // The trusted range write changes exactly one revision. Do not recapture
