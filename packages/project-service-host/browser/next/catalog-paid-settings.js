@@ -13,7 +13,8 @@ export function catalogPaidServicesReader() {
 function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valueKey, draw }) {
   const client = settings.catalogSettings;
   const lifetime = new AbortController(), { signal } = lifetime;
-  const request = (path, method, body) => client.settings(path, signal, method, body);
+  // A submitted save belongs to the project. Closing the card only cancels reads.
+  const request = (path, method, body) => client.settings(path, method ? undefined : signal, method, body);
   const status = h("span", "ps-note", { role: "status" });
   row.append(status);
   const focus = keepFocus(row);
@@ -36,9 +37,9 @@ function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valu
       status.textContent = "Could not read the shared setting. Reopen Project settings to retry.";
     }
   }
-  async function save(value) {
+  async function save(value, confirmed = () => {}) {
     if (!editable()) return;
-    if (current[valueKey] === value) { render(); return; }
+    if (current[valueKey] === value) { confirmed(); render(); return; }
     busy = true;
     status.textContent = "Saving…";
     render();
@@ -46,6 +47,7 @@ function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valu
       const saved = await write(request, current.version, value);
       if (saved.version !== current.version + 1 || saved[valueKey] !== value) throw new Error("Unconfirmed setting");
       current = saved;
+      confirmed();
       status.textContent = "Saved";
     } catch (error) {
       if (signal.aborted) return;
@@ -84,8 +86,10 @@ function parseDollars(text) {
 }
 
 export function mountCatalogMonthlyLimit(context, row, { capped, uncapped, amount, summary, readServices }) {
-  const save = button(context.h, "Save limit", " ps-btn-small");
-  let draft;
+  const { drafts, h } = context;
+  const save = button(h, "Save limit", " ps-btn-small");
+  const cancel = button(h, "Cancel", " ps-btn-small");
+  const actions = h("div", "ps-actions", null, save, cancel);
   const control = mountCatalogControl(context, row, {
     valueKey: "limitMicros",
     async read(request) {
@@ -97,6 +101,7 @@ export function mountCatalogMonthlyLimit(context, row, { capped, uncapped, amoun
     },
     draw(current, editable) {
       const savedCap = current?.limitMicros != null;
+      const draft = editable ? drafts.monthlyLimit?.text : undefined;
       const editingCap = draft !== undefined;
       capped.checked = savedCap || editingCap;
       uncapped.checked = !!current && !capped.checked;
@@ -105,43 +110,54 @@ export function mountCatalogMonthlyLimit(context, row, { capped, uncapped, amoun
       amount.value = draft ?? (savedCap ? dollars(current.limitMicros) : "");
       summary.textContent = !current ? "" : savedCap ?
         "The monthly limit is $" + dollars(current.limitMicros) + "." : "No monthly limit is set.";
-      show(save, editable && editingCap, row);
+      show(actions, editingCap, row);
     },
   });
   capped.addEventListener("change", () => {
     if (!control.editable()) return;
-    draft = amount.value;
+    drafts.monthlyLimit = { text: amount.value };
     control.invalid("");
     control.render();
     amount.focus();
   });
   uncapped.addEventListener("change", () => {
     if (!control.editable()) return;
-    draft = undefined;
+    delete drafts.monthlyLimit;
     control.invalid("");
     void control.save(null);
   });
   amount.addEventListener("input", () => {
     if (!control.editable()) return;
-    draft = amount.value;
+    drafts.monthlyLimit = { text: amount.value };
     control.invalid("");
-    show(save, true, row);
+    show(actions, true, row);
   });
   function commit() {
-    if (!control.editable() || draft === undefined) return;
-    const micros = parseDollars(draft);
+    const draft = drafts.monthlyLimit;
+    if (!control.editable() || !draft) return;
+    const micros = parseDollars(draft.text);
     if (micros === undefined) {
       control.invalid("Enter a non-negative dollar amount with up to six decimal places.");
       return;
     }
-    draft = undefined;
-    void control.save(micros);
+    void control.save(micros, () => {
+      if (drafts.monthlyLimit === draft) delete drafts.monthlyLimit;
+    });
   }
   save.addEventListener("click", commit);
+  cancel.addEventListener("click", () => {
+    delete drafts.monthlyLimit;
+    control.invalid("");
+    control.render();
+    (amount.disabled ? capped : amount).focus();
+  });
   amount.addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); commit(); }
   });
-  return control.release;
+  return keep => {
+    if (!keep) delete drafts.monthlyLimit;
+    control.release();
+  };
 }
 
 const servicePolicies = {

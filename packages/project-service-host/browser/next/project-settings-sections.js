@@ -153,7 +153,7 @@ function paid(context) {
     order, h("label", "ps-choice", null, settings.catalogSettings ? captions : unwired(captions, readOnly),
       "Prefer captions that come with the source"), meaning));
   if (settings.catalogSettings) release.push(mountCatalogSourceCaptions(context, transcripts, { field: captions, order, meaning }));
-  return () => { for (const dispose of release) dispose(); };
+  return keep => { for (const dispose of release) dispose(keep); };
 }
 
 const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };

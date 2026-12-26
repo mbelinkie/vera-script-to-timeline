@@ -433,13 +433,22 @@ it("#2259 saves and reloads capped and uncapped limits, validates dollars and re
     expect(await capped(page).isChecked()).toBe(true);
 
     limit.compete({ limitMicros: 0, version: 2 });
+    await amount(page).fill("25.12");
+    await amount(page).press("Enter");
+    await expect.poll(() => status(page).textContent()).toContain("changed");
+    expect(await amount(page).inputValue()).toBe("25.12");
+    expect(await page.locator('[data-sub="limit"]').innerText()).toContain("The monthly limit is $0.00.");
+    await page.locator('[data-sub="limit"]').getByRole("button", { name: "Cancel" }).click();
+    expect(await amount(page).inputValue()).toBe("0.00");
+
+    limit.compete({ limitMicros: 0, version: 3 });
     await uncapped(page).click();
     await expect.poll(() => status(page).textContent()).toContain("changed");
     expect(await amount(page).inputValue()).toBe("0.00");
     expect(await capped(page).isChecked()).toBe(true);
-    expect(limit.current()).toEqual({ limitMicros: 0, version: 2 });
+    expect(limit.current()).toEqual({ limitMicros: 0, version: 3 });
     await uncapped(page).click();
-    await expect.poll(limit.current).toEqual({ limitMicros: null, version: 3 });
+    await expect.poll(limit.current).toEqual({ limitMicros: null, version: 4 });
     await page.reload();
     await section(page, "paid");
     await expect.poll(() => uncapped(page).isEnabled()).toBe(true);
@@ -447,7 +456,7 @@ it("#2259 saves and reloads capped and uncapped limits, validates dollars and re
     expect(await amount(page).isDisabled()).toBe(true);
   } finally { await page.context().close(); }
 
-  limit.compete({ limitMicros: 12_345_678, version: 4 });
+  limit.compete({ limitMicros: 12_345_678, version: 5 });
   await checkPaidReadOnly(fake, async page => {
     await expect.poll(() => amount(page).inputValue()).toBe("12.345678");
     expect(await capped(page).isChecked()).toBe(true);
@@ -455,9 +464,9 @@ it("#2259 saves and reloads capped and uncapped limits, validates dollars and re
     expect(await uncapped(page).isDisabled()).toBe(true);
     expect(await amount(page).isDisabled()).toBe(true);
     expect(await page.getByRole("button", { name: "Save limit" }).count()).toBe(0);
-  }, "/paid-service-limit", "PUT", { limitMicros: null, expectedVersion: 4 });
-  expect(limit.current()).toEqual({ limitMicros: 12_345_678, version: 4 });
-});
+  }, "/paid-service-limit", "PUT", { limitMicros: null, expectedVersion: 5 });
+  expect(limit.current()).toEqual({ limitMicros: 12_345_678, version: 5 });
+}, 15_000);
 
 it.each([
   ["transcription", "translation", "Online transcription"],
@@ -551,20 +560,35 @@ it("#2260 saves and reloads both captions preferences and refuses stale or non-P
         "Captions that come with the source → free transcription on this computer → paid online (if allowed above)" :
         "Free transcription on this computer → paid online (if allowed above)");
     }
+    const anyKey: unknown = expect.any(String);
     expect(captions.writes).toEqual([
-      { preferred: false, expectedVersion: 1, idempotencyKey: expect.any(String) },
-      { preferred: true, expectedVersion: 2, idempotencyKey: expect.any(String) },
+      { preferred: false, expectedVersion: 1, idempotencyKey: anyKey },
+      { preferred: true, expectedVersion: 2, idempotencyKey: anyKey },
     ]);
     captions.compete({ preferred: true, version: 4 });
     await checkbox(page).click();
     await expect.poll(() => row(page).getByRole("status").textContent()).toContain("changed");
     expect(await checkbox(page).isChecked()).toBe(true);
     expect(captions.current()).toEqual({ preferred: true, version: 4 });
+
+    // Close while the save is still waiting for its session check.
+    let releaseSession!: () => void;
+    const sessionGate = new Promise<void>(resolve => { releaseSession = resolve; });
+    await page.route("**/api/session", async route => { await sessionGate; await route.fallback(); });
+    try {
+      const sessionStarted = page.waitForRequest("**/api/session");
+      await checkbox(page).click();
+      await sessionStarted;
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+    } finally { releaseSession(); }
+    await expect.poll(captions.current).toEqual({ preferred: false, version: 5 });
   } finally { await page.context().close(); }
 
   await checkPaidReadOnly(fake, async page => {
-    await expect.poll(() => checkbox(page).isChecked()).toBe(true);
+    await expect.poll(() => row(page).locator(".ps-order").innerText())
+      .toBe("Free transcription on this computer → paid online (if allowed above)");
+    expect(await checkbox(page).isChecked()).toBe(false);
     expect(await checkbox(page).isDisabled()).toBe(true);
-  }, suffix, "PATCH", { preferred: false, expectedVersion: 4, idempotencyKey: randomUUID() });
-  expect(captions.current()).toEqual({ preferred: true, version: 4 });
+  }, suffix, "PATCH", { preferred: true, expectedVersion: 5, idempotencyKey: randomUUID() });
+  expect(captions.current()).toEqual({ preferred: false, version: 5 });
 }, 15_000);
