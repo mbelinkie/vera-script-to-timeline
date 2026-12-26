@@ -38,6 +38,21 @@ export function mountCardComments({root, frame, saved}) {
     const evidence = latest && (!initial || latest.commentRevision >= initial.commentRevision) ? latest : initial;
     for (const entry of entries) {
       entry.ids = current(entry) ? cardCommentThreads(evidence, page.head, entry.anchor) : [];
+      const open = page.commentOpen;
+      const view = page.commentDiscussions?.view;
+      const thread = view?.documentRevision === page.head.revision ? view.threads?.find(item => item.id === open?.threadId) : null;
+      const anchor = open?.anchor ?? (thread?.attachment?.status === "attached" ? thread.attachment.anchor : null);
+      const active = current(entry) && anchor?.kind === "card" &&
+        anchor.blockId === entry.anchor.blockId && anchor.cardId === entry.anchor.cardId;
+      entry.node.toggleAttribute("data-z51-comment-open", active);
+      if (active && open?.anchor && !entry.newMarker) {
+        entry.newMarker = document.createElement("span");
+        entry.newMarker.setAttribute("data-z51-card-comment-chip", "");
+        entry.newMarker.setAttribute("data-z51-new-comment", "");
+        entry.newMarker.textContent = "New";
+        entry.header.insertBefore(entry.newMarker, entry.header.lastElementChild);
+      }
+      if (entry.newMarker) entry.newMarker.toggleAttribute("data-z51-comment-hidden", !(active && open?.anchor));
       const count = entry.ids.length;
       if (count && !entry.marker) entry.marker = makeButton(entry, "data-cmt-marker");
       if (entry.marker) {
@@ -83,9 +98,11 @@ export function mountCardComments({root, frame, saved}) {
   };
   root.addEventListener("click", click, true);
   frame.addEventListener("vera-comments-changed", refresh);
+  frame.addEventListener("vera-comment-opened", refresh);
   refresh();
   return () => {
     root.removeEventListener("click", click, true);
     frame.removeEventListener("vera-comments-changed", refresh);
+    frame.removeEventListener("vera-comment-opened", refresh);
   };
 }

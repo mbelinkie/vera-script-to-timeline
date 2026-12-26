@@ -39,6 +39,18 @@ export function cardAnchorPayload(document, anchor) {
   return rows?.length === 1 ? savedCard(rows[0], anchor.cardId) : undefined;
 }
 
+// Display the same saved visual in both the new and posted discussion.
+export function cardDiscussionTitle(document, anchor) {
+  const card = cardAnchorPayload(document, anchor);
+  if (!card) return null;
+  const row = document.activeDraft.blocks.find(item => item.id === anchor.blockId);
+  const owner = row.type === "visual_only" ? [row, ...(row.additionalVisuals ?? [])].find(item => item.payload === card) : null;
+  const pin = owner?.researchClip ?? card.researchClip;
+  const labels = {clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic", on_camera: "On Camera"};
+  return [card.displayName, pin?.video?.title, card.researchStill?.title, card.source?.description,
+    labels[card.pictureKind ?? card.kind]].find(nonempty)?.trim() ?? "Visual";
+}
+
 export function cardAnchorFor(document, rowId, occurrenceId, payloadId) {
   const rows = document?.activeDraft?.blocks?.filter(row => row.id === rowId);
   if (rows?.length !== 1 || !nonempty(payloadId)) return null;
@@ -119,8 +131,7 @@ export function commentTargets(view, head) {
         between_blocks: next?.index === position.index + 1 ? "Gap no longer attached" : "Rows moved apart",
         block: "Row no longer attached"}[anchor.kind];
     const target = anchor.kind === "text" ? "Words in " + quote(rowLabel(rowId)) :
-      anchor.kind === "card" ? "Visual · " + (attached && nonempty(card?.displayName) ? card.displayName.trim() :
-        attached ? "Visual" : "Removed visual") :
+      anchor.kind === "card" ? "Visual · " + (attached ? cardDiscussionTitle(head.document, anchor) : "Removed visual") :
       anchor.kind === "between_blocks" ? "Gap before " + quote(rowLabel(anchor.beforeBlockId)) :
       "Whole row · " + quote(rowName(rowId));
     targets.push({thread, key, target, attached, why, rowState, position, next,

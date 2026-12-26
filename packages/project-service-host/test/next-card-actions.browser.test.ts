@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright";
+import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -219,9 +220,15 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
   try {
     const seed = await createPresentationSeed(root);
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
+    const still = { itemId: randomUUID(), itemVersion: 1, researchProjectId: researchCandidate().projectId, title: "Harbor reference still", credit: "Synthetic fixture", topics: [] };
+    const catalog = { ...researchCatalog!, stills: async (projectId: string) => ({ stills: projectId === still.researchProjectId ? [still] : [], nextOffset: null }),
+      stillThumbnail: async (projectId: string, itemId: string, itemVersion: number) => {
+        if (projectId !== still.researchProjectId || itemId !== still.itemId || itemVersion !== still.itemVersion) throw Error("Still unavailable");
+        return { mimeType: "image/webp", bytes: new Uint8Array(Buffer.from("UklGRhwAAABXRUJQVlA4TBAAAAAvAAAAAAcQBSxg/wMR0f8A", "base64")) };
+      } };
     seed.document.activeDraft.blocks.push(narration("Choose a new picture for these words"));
     const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
-      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => researchCatalog }, seed.document);
+      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => catalog }, seed.document);
     await opened(h, async ({ rows, open }) => {
       const page = await openCard(open, "editor"), rowId = rows.at(-1)!;
       const standalone = footage(page, rows[1]!);
@@ -246,7 +253,12 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       await capture(page, "09-row-add");
       await menu.locator('[data-z51-action="pick:clip"]').click();
       await picker.waitFor();
+      await picker.getByRole("checkbox", { name: "Show used" }).check();
       const choose = page.locator("[data-z51-choose-clip]").first();
+      await choose.waitFor();
+      await picker.getByRole("searchbox").fill("no matching clip zzq");
+      await expect.poll(() => choose.count(), poll).toBe(0);
+      await picker.getByRole("searchbox").fill("");
       await choose.waitFor();
       await capture(page, "10-library-picker");
       await picker.getByRole("button", { name: "Cancel" }).click();
@@ -254,6 +266,7 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       expect(await saved(h)).toEqual(before);
       await add.click();
       await menu.locator('[data-z51-action="pick:clip"]').click();
+      await picker.getByRole("checkbox", { name: "Show used" }).check();
       await choose.waitFor();
       await choose.click();
       const waiting = async () => {
@@ -269,6 +282,64 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       await expect.poll(waiting, poll).toEqual([]);
       await reload(page);
       await expect.poll(() => footage(page, rowId).count(), poll).toBe(0);
+      await add.click();
+      await menu.locator('[data-z51-action="pick:still"]').click();
+      await picker.getByRole("button", { name: "Choose Harbor reference still" }).waitFor();
+      await capture(page, "10b-still-picker");
+      const beforeStillCancel = await saved(h);
+      await picker.getByRole("button", { name: "Cancel" }).click();
+      await picker.waitFor({ state: "detached" });
+      expect(await saved(h)).toEqual(beforeStillCancel);
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 120_000);
+
+// A bound synthetic Research clip, not an unresolved local placeholder, owns
+// the narrated menu and Stash capture. Keep the existing separate account
+// control journeys and assertions as well.
+it("#2226 verified narrated footage shows Trim, source alias and exact Stash", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-card-verified-"));
+  try {
+    const seed = await createPresentationSeed(root);
+    const { researchCatalog, ...infrastructure } = seed.infrastructure;
+    const original = seed.document.activeDraft.blocks[1];
+    if (original?.type !== "visual_only" || !original.researchClip || !original.frameBinding ||
+        !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
+    const row = narration("Here is the verified footage");
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content") throw Error("Missing base slot");
+    const range = original.visualOnlyTiming.selectedSourceRange;
+    slot.payload = { ...original.payload, researchClip: original.researchClip, frameBinding: original.frameBinding,
+      selectedSourceRange: range, sourceUsage: { sourceInFrame: range.startFrame } };
+    seed.document.activeDraft.blocks = [row, narration("A separate destination")];
+    const validation = validateScriptDocumentV2(seed.document);
+    if (!validation.valid) throw Error("Invalid narrated seed: " + JSON.stringify(validation));
+    await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => researchCatalog }, seed.document), async ({ h, rows, open }) => {
+      const rowId = rows[0]!, page = await openCard(open, "editor", "&panel=stash");
+      const card = footage(page, rowId);
+      await expect.poll(() => card.getAttribute("data-z31-media"), poll).toBe("frame");
+      await card.hover();
+      await card.locator("[data-vmore]").click();
+      const menu = page.locator("[data-menu-pop]");
+      await menu.getByRole("menuitem", { name: /Trim/ }).waitFor();
+      await capture(page, "01-verified-narrated-footage-menu");
+      await menu.locator('[data-z51-action="rename"]').click();
+      await page.locator("[data-r20renin]").fill("Harbor placement");
+      await page.locator("[data-r20rensave]").click();
+      await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Harbor placement");
+      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + original.researchClip!.video.title);
+      await capture(page, "03-verified-renamed");
+      await action(page, rowId, "stash");
+      const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
+        .find(item => item.type === "visual_only" && item.payload.payloadId === original.payload.payloadId);
+      await expect.poll(parked, poll).toMatchObject({ payload: { displayName: "Harbor placement" },
+        researchClip: original.researchClip, frameBinding: original.frameBinding, visualOnlyTiming: { selectedSourceRange: range } });
+      await page.locator(`[data-more="${(await parked())!.id}"]`).waitFor();
+      await capture(page, "04-verified-stashed");
+      await undo(page);
+      await expect.poll(parked, poll).toBeUndefined();
+      await expect.poll(() => card.count(), poll).toBe(1);
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 120_000);

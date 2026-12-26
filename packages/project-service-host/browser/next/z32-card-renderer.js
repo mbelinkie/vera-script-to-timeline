@@ -177,6 +177,16 @@ export function createZ32Card(document, card, viewport, role) {
       control.addEventListener("mousedown", event => { if (control.hasAttribute("data-z32-unwired")) event.preventDefault(); });
     }
   }
+  if (card.displayName && card.sourceTitle) {
+    const name = document.createElement("div");
+    const source = document.createElement("div");
+    name.setAttribute("data-z51-renamed-title", "");
+    source.setAttribute("data-z51-source-name", "");
+    name.textContent = card.displayName;
+    source.textContent = "Source: " + card.sourceTitle;
+    const body = root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]');
+    body?.before(name, source);
+  }
   const mediaSlot = template.variants[viewport].slots.find(slot => slot.kind === "media");
   if (mediaSlot) {
     const node = root.querySelector('[data-df-node="' + mediaSlot.key.slice(0, -6) + '"]');

@@ -77,7 +77,7 @@ export function createFootageCard(document, card, viewport, role) {
     "0:aria-label": text.label,
     "0.0.0.0.0:text": standalone ? "Footage" : card.ordinal === null ? "—" : String(card.ordinal),
     "0.1.0:aria-label": text.headline,
-    "0.1.1.0.0.0:text": text.headline,
+    "0.1.1.0.0.0:text": card.displayName && card.sourceTitle ? (standalone ? quoted(card.transcript) : card.sourceTitle) : text.headline,
     "0.1.1.1.0.0:text": text.duration,
   };
   if (!standalone) {
@@ -106,6 +106,17 @@ export function createFootageCard(document, card, viewport, role) {
   }
   // The card is a button, so its own name (footageText) says the sentence as well.
   if (card.approximateTimes) insertBeforeSpacer(element, standalone && !comments ? "0.0.1" : "0.0.2", approximateTimesMark(document));
+  if (card.displayName && card.sourceTitle) {
+    const body = [...element.children].find(node => node.getAttribute("data-df-node") === "0.1");
+    const name = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    const source = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    name.setAttribute("data-z51-renamed-title", "");
+    source.setAttribute("data-z51-source-name", "");
+    name.append(document.createTextNode(card.displayName));
+    source.append(document.createTextNode("Source: " + card.sourceTitle));
+    // The alias is above the image; keep the original transcript below it.
+    if (body) { element.insertBefore(name, body); element.insertBefore(source, body); }
+  }
   const attributes = {
     "data-z31-footage": card.key, "data-z31-row": card.rowId,
     "data-z31-placement": card.placementId, "data-z31-payload": card.payloadId,

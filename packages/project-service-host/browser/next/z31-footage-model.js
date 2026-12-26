@@ -105,7 +105,7 @@ export function footageOccurrences(document, commentCounts = new Map()) {
       ? commentCounts.get(key) : 0;
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
-      kind, cue, ordinal, cutaway, title, displayName: text(payload.displayName), transcript, selected, clipKey: clipKey(pin),
+      kind, cue, ordinal, cutaway, title, ...(text(payload.displayName) ? {sourceTitle} : {}), displayName: text(payload.displayName), transcript, selected, clipKey: clipKey(pin),
       selectedSeconds: selectedSeconds(selected, pin, binding),
       needSeconds: kind === "primary" ? needSeconds(row, id, blocks) : null,
       clipId: clipKey(pin) ? pin.clipId : null, clipVersion: clipKey(pin) ? pin.clipVersion : null,

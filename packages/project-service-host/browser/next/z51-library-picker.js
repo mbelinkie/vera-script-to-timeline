@@ -2,6 +2,10 @@
 // text selection. Navigation, searching and dismissal do not edit the script.
 import { capturePickerTarget, resolvePickerTarget, captureLibraryCard, captureStillCard } from "./z53-card-drag-model.js";
 import { tabAddress, openAddress } from "./sidebar-navigation.js";
+import { matchesQuery } from "./z40-library-filter.js";
+import { loggedDate } from "./z41-library-data.js";
+import { createLibraryMediaRead } from "./z55-library-media.js";
+import { verifiedDescription } from "./z55-library-trim-model.js";
 import { normalizeResearchStillPage } from "../research-still-panel.js";
 
 const pending = new WeakMap();
@@ -21,7 +25,10 @@ export function beginVisualPicker(ctx, media, rowId, snapshot, basis) {
   if (!edits.writable || !["clip", "still"].includes(media)) return false;
   const destination = capturePickerTarget(model, rowId, snapshot);
   if (!destination || basis && JSON.stringify(destination.target) !== JSON.stringify(basis)) return false;
-  pending.set(edits, Object.freeze({ media, destination: structuredClone(destination) }));
+  const opener = document.querySelector("[data-menu-pop]") ?? document.querySelector('[data-addvisual="' + CSS.escape(rowId) + '"]');
+  const rect = opener?.getBoundingClientRect();
+  pending.set(edits, Object.freeze({ media, destination: structuredClone(destination),
+    point: rect ? { x: rect.left, y: rect.top } : null }));
   const view = document.defaultView;
   const address = tabAddress(view.location.href, "library");
   if (address !== view.location.href) openAddress(savedProject, view, address);
@@ -34,13 +41,23 @@ export function beginVisualPicker(ctx, media, rowId, snapshot, basis) {
 export function mountVisualPicker(ctx, interior, footageList) {
   const { edits, document } = ctx;
   if (!edits) return;
-  let shown, strip, stillCatalog, generation = 0, observer, disposed = false;
-  const buttons = () => [...footageList.querySelectorAll("[data-z51-choose-clip]")];
+  let shown, strip, stillCatalog, generation = 0, disposed = false;
+  let search, used, list, catalogSeen, mediaAbort;
+  let queue = Promise.resolve();
+  const urls = new Set();
+  const thumbnails = new Map();
+  const releaseMedia = () => {
+    mediaAbort?.abort();
+    queue = Promise.resolve();
+    for (const url of urls) document.defaultView.URL.revokeObjectURL(url);
+    urls.clear(); thumbnails.clear();
+  };
   const clear = () => {
     generation++;
     strip?.remove();
     strip = undefined;
-    for (const button of buttons()) button.remove();
+    releaseMedia();
+    catalogSeen = undefined;
     shown = undefined;
     stillCatalog = undefined;
   };
@@ -68,22 +85,100 @@ export function mountVisualPicker(ctx, interior, footageList) {
       interior.prepend(notice);
     }
   }
+  function thumbnail(item, art, load) {
+    const key = shown.media + ":" + (item.clipId ?? item.itemId) + ":" + (item.clipVersion ?? item.itemVersion);
+    const previous = thumbnails.get(key);
+    const apply = url => { if (url && art.isConnected) { art.style.backgroundImage = 'url("' + url + '")'; art.textContent = ""; } };
+    if (previous) { void previous.then(apply); return; }
+    const signal = mediaAbort.signal;
+    const promise = queue.then(() => signal.aborted ? null : load(signal)).then(blob => {
+      if (signal.aborted || !blob || !["image/png", "image/jpeg", "image/webp"].includes(blob.type)) return null;
+      const url = document.defaultView.URL.createObjectURL(blob);
+      urls.add(url); return url;
+    }).catch(() => null);
+    queue = promise;
+    thumbnails.set(key, promise);
+    void promise.then(apply);
+  }
+  function row(item, label, meta, transcript, onChoose, load) {
+    const node = button("", onChoose);
+    node.setAttribute("data-z51-picker-row", "");
+    node.setAttribute("aria-label", "Choose " + label);
+    if (shown.media === "clip") node.setAttribute("data-z51-choose-clip", "");
+    else node.setAttribute("data-z51-choose-still", "");
+    const art = document.createElement("span");
+    art.setAttribute("data-z51-picker-thumb", "");
+    art.setAttribute("aria-hidden", "true");
+    art.textContent = shown.media === "clip" ? "Footage" : "Still";
+    const words = document.createElement("span");
+    words.setAttribute("data-z51-picker-words", "");
+    for (const [name, value] of [["title", label], ["transcript", transcript], ["meta", meta]]) {
+      if (!value) continue;
+      const text = document.createElement("span");
+      text.setAttribute("data-z51-picker-" + name, "");
+      text.textContent = value;
+      words.append(text);
+    }
+    node.append(art, words); list.append(node);
+    if (load && document.defaultView.IntersectionObserver) {
+      const signal = mediaAbort.signal;
+      const watch = new document.defaultView.IntersectionObserver(entries => {
+        if (!signal.aborted && art.isConnected && entries.some(entry => entry.isIntersecting)) { watch.disconnect(); thumbnail(item, art, load); }
+      }, { root: list });
+      watch.observe(art);
+      mediaAbort.signal.addEventListener("abort", () => watch.disconnect(), { once: true });
+    } else if (load) thumbnail(item, art, load);
+  }
   function clips() {
     const catalog = ctx.savedProject.libraryFootage;
-    if (catalog?.status !== "available") { message("The authorized footage catalog is unavailable."); return; }
-    for (const node of footageList.querySelectorAll("[data-z41-card]")) {
-      if (node.querySelector("[data-z51-choose-clip]")) continue;
-      const item = catalog.cards.find(card => card.clipId === node.getAttribute("data-z41-card"));
-      if (!item) continue;
-      const select = button("Choose " + item.title, () => {
-        const current = ctx.savedProject.libraryFootage;
-        const source = captureLibraryCard(edits.state()?.document, current, item);
-        void choose(source);
+    if (catalog?.status !== "available") { releaseMedia(); list.replaceChildren(); catalogSeen = undefined; message("The authorized footage catalog is unavailable."); return; }
+    if (catalogSeen === catalog) return;
+    if (catalogSeen || mediaAbort.signal.aborted) { releaseMedia(); mediaAbort = new AbortController(); }
+    catalogSeen = catalog;
+    renderRows();
+  }
+  function renderRows() {
+    if (!shown || !list) return;
+    list.replaceChildren();
+    const q = search.value;
+    const saved = ctx.savedProject;
+    if (shown.media === "clip") {
+      const catalog = saved.libraryFootage;
+      if (catalog?.status !== "available") { message("The authorized footage catalog is unavailable."); return; }
+      const items = catalog.cards.filter(item => (used.checked || !item.scriptCount) && matchesQuery([item.title, item.transcript], q));
+      for (const item of items) {
+        const meta = [item.loggedAt && "Logged " + loggedDate(item.loggedAt), item.scriptCount ? "Used " + item.scriptCount + (item.scriptCount === 1 ? " time" : " times") : null].filter(Boolean).join(" · ");
+        row(item, item.title, meta, item.transcript, () => {
+          const source = captureLibraryCard(edits.state()?.document, ctx.savedProject.libraryFootage, item);
+          void choose(source);
+        }, saved.actorId && saved.requestHeaders ? async signal => {
+          const read = createLibraryMediaRead({requestHeaders: saved.requestHeaders, actorId: saved.actorId, role: saved.headerContext?.role,
+            projectId: edits.state()?.document?.projectId, card: item});
+          const description = verifiedDescription(item, await read("describe", {}, signal));
+          return description ? read("frame", {frame: 0}, signal) : null;
+        } : null);
+      }
+      message(items.length ? "" : "No matching authorized footage.");
+    } else if (stillCatalog) {
+      const { projectId, stills: items } = stillCatalog;
+      const timelineId = edits.state()?.document?.projectId;
+      const matching = items.filter(item => matchesQuery([item.title, item.credit], q));
+      for (const item of matching) row(item, item.title, item.credit, "", () => {
+        const source = captureStillCard(edits.state()?.document, stillCatalog, {
+          researchProjectId: projectId, itemId: item.itemId, itemVersion: item.itemVersion,
+        });
+        void choose(source, stillCatalog);
+      }, async signal => {
+        const response = await document.defaultView.fetch("/authoring/research/" + timelineId + "/projects/" + projectId +
+          "/stills/" + item.itemId + "/thumbnail?version=" + item.itemVersion, {
+          headers: saved.requestHeaders, credentials: "same-origin", cache: "no-store", redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+        });
+        return response.ok ? response.blob() : null;
       });
-      select.setAttribute("data-z51-choose-clip", "");
-      node.append(select);
+      if (stillCatalog.nextOffset !== null) list.append(button("Load more stills", () => void stills(stillCatalog.nextOffset)));
+      message(matching.length ? "" : "No matching saved Research stills.");
     }
-    message(catalog.cards.length ? "Choose footage from the Library below." : "No authorized footage in this Library.");
   }
   async function stills(offset = 0) {
     const turn = generation;
@@ -99,17 +194,8 @@ export function mountVisualPicker(ctx, interior, footageList) {
       const page = normalizeResearchStillPage(await response.json());
       if (disposed || generation !== turn || currentVisualPicker(edits) !== shown) return;
       const items = offset ? [...stillCatalog.stills, ...page.stills] : page.stills;
-      stillCatalog = { status: "available", projectId, stills: items };
-      const list = strip.querySelector("[data-z51-stills]");
-      list.replaceChildren();
-      for (const item of items) list.append(button("Choose " + item.title, () => {
-        const source = captureStillCard(edits.state()?.document, stillCatalog, {
-          researchProjectId: projectId, itemId: item.itemId, itemVersion: item.itemVersion,
-        });
-        void choose(source, stillCatalog);
-      }));
-      if (page.nextOffset !== null && page.nextOffset > offset) list.append(button("Load more stills", () => void stills(page.nextOffset)));
-      message(items.length ? "Choose a saved Research still." : "No saved Research stills in this project.");
+      stillCatalog = { status: "available", projectId, stills: items, nextOffset: page.nextOffset !== null && page.nextOffset > offset ? page.nextOffset : null };
+      renderRows();
     } catch {
       if (generation === turn) message("Saved Research stills are unavailable. Cancel and try again.");
     }
@@ -125,6 +211,27 @@ export function mountVisualPicker(ctx, interior, footageList) {
     shown = pick;
     strip = document.createElement("div");
     strip.setAttribute("data-z51-library-picker", "");
+    const label = pick.media === "clip" ? "Add footage" : "Add still image";
+    strip.setAttribute("role", "dialog");
+    strip.setAttribute("aria-label", label);
+    const header = document.createElement("div");
+    header.setAttribute("data-z51-picker-header", "");
+    const title = document.createElement("strong"); title.textContent = label;
+    header.append(title);
+    if (pick.media === "clip") {
+      const control = document.createElement("label");
+      used = document.createElement("input"); used.type = "checkbox";
+      // Match the design's initial unused footage filter.
+      used.checked = false;
+      used.addEventListener("change", renderRows);
+      control.append(used, document.createTextNode("Show used")); header.append(control);
+    }
+    search = document.createElement("input");
+    search.type = "search"; search.placeholder = pick.media === "clip" ? "Search title or transcript" : "Search stills";
+    search.setAttribute("aria-label", search.placeholder);
+    search.addEventListener("input", renderRows);
+    list = document.createElement("div"); list.setAttribute("data-z51-picker-list", "");
+    mediaAbort = new AbortController();
     const status = document.createElement("div");
     status.setAttribute("role", "status");
     status.textContent = pick.media === "clip" ? "Choose footage" : "Loading saved stills…";
@@ -133,14 +240,24 @@ export function mountVisualPicker(ctx, interior, footageList) {
       cancelVisualPicker(edits, document);
       document.querySelector('[data-addvisual="' + CSS.escape(rowId) + '"]')?.focus();
     });
-    strip.append(status, cancel);
-    if (pick.media === "still") {
-      const list = document.createElement("div");
-      list.setAttribute("data-z51-stills", "");
-      strip.append(list);
-    }
+    header.append(cancel);
+    const research = document.createElement("div");
+    research.setAttribute("data-z51-picker-research", "");
+    // The rebuilt Research mode switch is not connected. Do not invent an external URL.
+    research.textContent = "Open in VERA Research";
+    const help = document.createElement("span");
+    help.textContent = "Not available yet in this view";
+    research.append(help);
+    strip.append(header, search, status, list, research);
     interior.prepend(strip);
-    cancel.focus({ preventScroll: true });
+    const view = document.defaultView;
+    const width = Math.min(360, view.innerWidth - 20);
+    const point = pick.point ?? {x: (view.innerWidth - width) / 2, y: 100};
+    strip.style.width = width + "px";
+    strip.style.left = Math.max(10, Math.min(point.x, view.innerWidth - width - 10)) + "px";
+    strip.style.top = Math.max(10, Math.min(point.y, view.innerHeight - 260)) + "px";
+    strip.style.maxHeight = Math.min(440, view.innerHeight - parseFloat(strip.style.top) - 10) + "px";
+    search.focus({ preventScroll: true });
     if (pick.media === "clip") clips();
     else void stills();
   }
@@ -150,13 +267,8 @@ export function mountVisualPicker(ctx, interior, footageList) {
   document.addEventListener("vera:visual-picker", refresh);
   document.addEventListener("keydown", escape);
   const unsubscribe = edits.subscribe?.(refresh);
-  if (document.defaultView.MutationObserver) {
-    observer = new document.defaultView.MutationObserver(() => { if (shown?.media === "clip") clips(); });
-    observer.observe(footageList, { childList: true, subtree: true });
-  }
   ctx.defer(() => {
     disposed = true;
-    observer?.disconnect();
     unsubscribe?.();
     document.removeEventListener("vera:visual-picker", refresh);
     document.removeEventListener("keydown", escape);
