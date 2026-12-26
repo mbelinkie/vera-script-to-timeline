@@ -98,6 +98,15 @@ export function mountLibraryLabels(ctx, list, owned, colors) {
     if (header) header.after(pop);
     else root.prepend(pop);
     (pop.querySelector("[data-flabpick]") ?? input).focus({ preventScroll: true });
+    // Scroll only the Library panel, never the script/page ancestors.
+    const panel = pop.closest("#next-side-panel");
+    if (panel) {
+      const top = panel.getBoundingClientRect().top + panel.clientTop;
+      const bottom = top + panel.clientHeight;
+      const rect = pop.getBoundingClientRect();
+      if (rect.height > panel.clientHeight || rect.top < top) panel.scrollTop += rect.top - top;
+      else if (rect.bottom > bottom) panel.scrollTop += rect.bottom - bottom;
+    }
   }
   function click(event) {
     const button = event.target.closest?.("[data-flabadd],[data-flabrm]");

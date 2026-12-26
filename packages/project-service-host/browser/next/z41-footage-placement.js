@@ -11,6 +11,11 @@ import { scriptUsesFor, resolveScriptUse } from "./saved-research-uses.js";
 const quote = text => "“" + text + "”";
 const sameUse = (a, b) => a.rowId === b.rowId && a.placementId === b.placementId && a.version === b.version;
 const sectionName = heading => heading?.title || "Script";
+const placementLabels = Object.freeze({
+  "library-gap": "Places 1 Footage row with no narration, using the logged range.",
+  "library-unattached": "Places footage in this row, waiting for words, using the logged range.",
+  "library-selected": "Attaches footage to the selected words, using the logged range.",
+});
 
 export function footageChoices(model, catalog, card, selection) {
   const source = captureLibraryCard(model, catalog, card);
@@ -24,7 +29,7 @@ export function footageChoices(model, catalog, card, selection) {
     const section = sectionName(byId.get(sectionId));
     const intent = Object.freeze({ kind, source, target });
     choices.push(Object.freeze({ key: JSON.stringify([kind, target]), sectionId, section, label,
-      searchable: [section, label, searchable].filter(Boolean).join(" "), intent }));
+      searchable: [section, label, searchable].filter(Boolean).join(" "), previewLabel: placementLabels[kind], intent }));
   };
   for (const gap of rowGaps(blocks)) {
     const after = byId.get(gap.afterRowId), before = byId.get(gap.beforeRowId);
@@ -36,7 +41,7 @@ export function footageChoices(model, catalog, card, selection) {
     for (const row of rows) {
       const basis = captureMoveRow(model, row.id);
       if (resolveUnattachedDrop(model, basis)) {
-        add("library-unattached", basis, sectionId, "Waiting on " + quote(rowLabel(row)), row.text);
+        add("library-unattached", basis, sectionId, "In " + quote(rowLabel(row)) + ", waiting for words", row.text);
       }
       if (selection?.row?.rowId === row.id && resolveWordDrop(model, selection)) {
         const { startOffset, endOffset } = selection.range;
@@ -45,19 +50,19 @@ export function footageChoices(model, catalog, card, selection) {
       }
     }
   }
-  const preview = Object.freeze({ allowed: choices.length > 0, label: "Places one clip. The original stays in the Library." });
-  return Object.freeze({ kind: "library-footage", source: card.title, includeEnabled: false,
+  const preview = Object.freeze({ allowed: choices.length > 0, label: "Choose where to place the footage." });
+  return Object.freeze({ kind: "library-footage", source: "Footage " + quote(card.title), includeEnabled: false,
     withChildren: preview, withoutChildren: preview, choices: Object.freeze(choices) });
 }
 
 export function footageUseChoices(model, card) {
   const uses = scriptUsesFor(model, card);
   const labels = new Map();
-  for (const { sectionId, rows } of rowSections(model?.activeDraft?.blocks)) {
-    const heading = model.activeDraft.blocks.find(row => row.id === sectionId);
-    rows.forEach((row, i) => labels.set(row.id, {
-      label: sectionName(heading) + " · row " + (i + 1), excerpt: rowLabel(row),
-    }));
+  let rowNumber = 0;
+  for (const { rows } of rowSections(model?.activeDraft?.blocks)) {
+    for (const row of rows) labels.set(row.id, {
+      label: "row " + (++rowNumber), excerpt: row.type === "visual_only" ? "Visuals-only row" : rowLabel(row),
+    });
   }
   return uses.map((use, i) => {
     const label = labels.get(use.rowId);

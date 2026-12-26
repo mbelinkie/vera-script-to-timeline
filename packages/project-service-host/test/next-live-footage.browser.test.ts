@@ -289,7 +289,7 @@ it("places Library footage at exact destinations and jumps to each saved use (#2
       }
       await undo();
     }
-    await choose(/Waiting on.*Another row/);
+    await choose(/In “Another row”, waiting for words/);
     await expect.poll(async () => (await uses()).length, { timeout: 15_000 }).toBe(2);
     expect((await uses()).find(use => use.placementId !== original.placementId)?.rowId).toBe(rows[2]);
     const waiting = (await documentNow()).activeDraft.blocks.find(row => row.id === rows[2]);
@@ -311,6 +311,112 @@ it("places Library footage at exact destinations and jumps to each saved use (#2
     expect(await viewCard.locator("[data-fpill]").count()).toBe(1);
   });
 }, 180_000);
+
+// #2227 visual verdict: only the four changed picture states and the
+// corresponding live geometry/copy, not the earlier accepted journeys.
+it("matches the five Library screenshot verdict corrections (#2227 verdict)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const candidate = researchCandidate();
+    const card = page.locator(`[data-z41-card="${candidate.id}"]`);
+    const side = page.locator("#next-side-panel");
+    const script = page.locator("#next-page-scroller");
+    const thumb = page.locator("[data-fp-thumb]");
+    const picture = card.locator("[data-fthumb]");
+    const place = card.locator("[data-fplace]");
+    const pill = card.locator("[data-fpill]");
+    const dialog = page.getByRole("dialog", { name: "Place in script" });
+    const summary = dialog.locator("[data-placecount]");
+    const gapCopy = "Places 1 Footage row with no narration, using the logged range.";
+    const menu = page.getByRole("menu", { name: /Script locations for/ });
+    const documentNow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const used = async () => indexResearchClipUsageV2(await documentNow())
+      .find(item => item.clipId === candidate.id && item.researchProjectId === candidate.projectId)!.scriptUses;
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      await page.locator(`[data-fpanel][data-df-variant="${viewport.width}x${viewport.height}"]`).waitFor();
+      await card.waitFor();
+      await thumb.press("Home");
+      for (let i = 0; i < 12; i++) await thumb.press("ArrowRight");
+      expect(await thumb.inputValue()).toBe("60");
+      const stackedGeometry = () => picture.evaluate(node => {
+        const parent = node.parentElement!;
+        const style = getComputedStyle(parent);
+        const width = parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const box = node.getBoundingClientRect();
+        return { widthError: Math.abs(box.width - width), ratioError: Math.abs(box.width / box.height - 16 / 9) };
+      });
+      await expect.poll(async () => (await stackedGeometry()).widthError).toBeLessThanOrEqual(1);
+      expect((await stackedGeometry()).ratioError).toBeLessThan(0.03);
+      await thumb.press("End");
+      expect(await thumb.inputValue()).toBe("100");
+      await expect.poll(async () => (await stackedGeometry()).widthError).toBeLessThanOrEqual(1);
+      expect((await stackedGeometry()).ratioError).toBeLessThan(0.03);
+      // evidence: thumb-100
+      await thumb.press("Home");
+      for (let i = 0; i < 8; i++) await thumb.press("ArrowRight");
+      await side.evaluate(node => { node.scrollTop = 0; });
+      await script.evaluate(node => { node.scrollTop = Math.min(80, node.scrollHeight - node.clientHeight); });
+      const scriptTop = await script.evaluate(node => node.scrollTop);
+      await card.locator("[data-flabadd]").evaluate(node => (node as HTMLElement).focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      const picker = card.locator("[data-flabpop]");
+      await picker.waitFor();
+      const clipped = () => picker.evaluate(node => {
+        const panel = node.closest("#next-side-panel")!;
+        const bounds = panel.getBoundingClientRect();
+        const top = bounds.top + panel.clientTop;
+        const rect = node.getBoundingClientRect();
+        return Math.max(top - rect.top, rect.bottom - top - panel.clientHeight, 0);
+      });
+      await expect.poll(clipped).toBeLessThanOrEqual(1);
+      expect(await script.evaluate(node => node.scrollTop)).toBe(scriptTop);
+      expect(await picker.locator("[data-flabnew]").evaluate(node => node === document.activeElement)).toBe(true);
+      // evidence: label
+      await page.keyboard.press("Escape");
+      await picker.waitFor({ state: "hidden" });
+
+      await caret(page, rows[2]!, 0, 7);
+      await place.focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      expect(await dialog.getByText("Footage “Original notes”", { exact: true }).count()).toBe(1);
+      const before = dialog.getByRole("radio", { name: /At the start, before/ });
+      await before.check();
+      expect(await summary.innerText()).toBe(gapCopy);
+      expect(await before.evaluate(node => getComputedStyle(node).accentColor)).toBe("rgb(196, 155, 80)");
+      // evidence: place
+      await dialog.getByRole("radio", { name: /After/ }).first().check();
+      expect(await summary.innerText()).toBe(gapCopy);
+      await dialog.getByRole("radio", { name: "In “Another row”, waiting for words" }).check();
+      expect(await summary.innerText()).toBe("Places footage in this row, waiting for words, using the logged range.");
+      await dialog.getByRole("radio", { name: /Attach to selected words.*Another/ }).check();
+      expect(await summary.innerText()).toBe("Attaches footage to the selected words, using the logged range.");
+      if ((await used()).length === 1) {
+        await before.check();
+        await dialog.locator("[data-placego]").click();
+        await expect.poll(async () => (await used()).length, { timeout: 15_000 }).toBe(2);
+      } else {
+        await page.keyboard.press("Escape");
+      }
+      await dialog.waitFor({ state: "hidden" });
+      await expect.poll(() => pill.innerText()).toContain("2");
+      await pill.click();
+      const blocks = (await documentNow()).activeDraft.blocks.filter(row => row.type !== "section");
+      const actualUses = await used();
+      await expect.poll(() => menu.getByRole("menuitem").count()).toBe(actualUses.length);
+      for (const [i, use] of actualUses.entries()) {
+        const rowNumber = blocks.findIndex(row => row.id === use.rowId) + 1;
+        const item = menu.locator(`[data-fuseitem="${use.placementId}"]`);
+        expect(await item.locator("span").first().innerText()).toBe(`Use ${i + 1} · row ${rowNumber}`);
+        expect(await item.locator("span").last().innerText()).toBe("Visuals-only row");
+      }
+      // evidence: uses
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+    }
+  }, quoteText, true);
+}, 120_000);
 
 it("trims footage while the other person types, shows it to them, and undoes only the trim", async () => {
   await footage(true, async ({ h, rows, open }) => {

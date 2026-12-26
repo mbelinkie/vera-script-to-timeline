@@ -133,7 +133,7 @@
 #next-side-panel [data-fpanel][data-z40-stack] [data-z41-card] > [data-df-node="0.0"] {
   flex-direction: column;
 }
-#next-side-panel [data-fpanel][data-z40-stack] [data-z41-card] [data-fthumb] {
+#next-side-panel [data-fpanel][data-z40-thumb][data-z40-stack] [data-z41-card] [data-fthumb] {
   width: 100%;
   height: auto;
   aspect-ratio: 16 / 9;
@@ -181,3 +181,6 @@
 #next-side-panel [data-flabpop] :is(button,input):focus-visible { outline: 2px solid #c49b50; outline-offset: 1px; }
 
 #next-side-panel [data-flabdot] { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; }
+
+/* The Library uses the shared Stash chooser, with r36 gold radios. */
+[data-library-footage-place] input[type="radio"] { accent-color: #c49b50; }

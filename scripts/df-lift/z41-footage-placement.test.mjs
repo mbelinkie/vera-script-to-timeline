@@ -19,6 +19,11 @@ test("picker captures first, terminal and empty-section gaps, waiting rows and e
     expectedRowVersion: 2, expectedSequenceVersion: 4, startTokenId: id(4), endTokenId: id(4) });
   const chooser = footageChoices(model, catalog, card, selected);
   assert.deepEqual(chooser.choices.map(c => c.intent.kind), ["library-gap", "library-gap", "library-gap", "library-unattached", "library-selected"]);
+  assert.equal(chooser.source, "Footage “Harbor”");
+  assert.equal(chooser.choices[0].previewLabel, "Places 1 Footage row with no narration, using the logged range.");
+  assert.equal(chooser.choices[3].label, "In “same same”, waiting for words");
+  assert.notEqual(chooser.choices[3].previewLabel, chooser.choices[0].previewLabel);
+  assert.notEqual(chooser.choices[4].previewLabel, chooser.choices[3].previewLabel);
   const [first, terminal, empty, waiting, words] = chooser.choices.map(c => c.intent);
   assert.deepEqual(resolveLibraryPlacement(model, empty), { kind: "gap", destination: { sectionId: id(6), afterRowId: null, beforeRowId: null } });
   assert.equal(resolveLibraryPlacement(model, words).startTokenId, id(4));
@@ -63,4 +68,16 @@ test("usage menu includes exact historical versions, repeated same-row uses and 
   model.activeDraft.blocks[0].primaryVisualSequence.slots.splice(1, 1);
   assert.equal(resolveScriptUse(model, choices[1].use), null);
   assert.ok(resolveScriptUse(model, choices[3].use));
+});
+
+test("usage labels count rows through section headings and name visual-only rows", () => {
+  const model = doc();
+  model.activeDraft.blocks[0].primaryVisualSequence.slots = [
+    { kind: "content", id: id(40), payload: payload(50) },
+  ];
+  model.activeDraft.blocks.push({ type: "visual_only", id: id(30), payload: payload(31), researchClip: pin() });
+  const choices = footageUseChoices(model, card);
+  assert.deepEqual(choices.map(({label, excerpt}) => [label, excerpt]), [
+    ["Use 1 · row 1", "same same"], ["Use 2 · row 2", "Visuals-only row"],
+  ]);
 });
