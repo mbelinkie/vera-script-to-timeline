@@ -7,6 +7,7 @@ import type { YoutubeTimelineCallbacks } from "./youtube-timeline.js";
 import type { TimelineKind, TimelineState } from "./youtube-timeline-model.js";
 import type { HighlightTimingAction } from "./youtube-highlight-editor-model.js";
 import type { EditorSelection } from "./youtube-presentation-model.js";
+import type { CropResolution } from "./youtube-presentation-model.js";
 
 type Anchor = { ref: PresentationWordRef; text: string; ordinal: number };
 type Pending = { kind: TimelineKind; anchor: Anchor };
@@ -34,8 +35,13 @@ type Snapshot = {
   canUndo: boolean;
   canRedo: boolean;
   preferredWidth: number;
+  cropResolution: CropResolution | null;
+  /** Explicit connector, or selected camera incoming (first camera outgoing). */
   transition: (CameraHoldPair & { fromLabel?: string; toLabel?: string; status: "active" | "inactive"; duration: number }) | null;
+  /** Authored editable edges; excludes display-only outer endpoints. */
   edgeControls: { id: string; edge: CameraHoldEdge; position: number; min: number; max: number; label?: string; word: string }[];
+  /** The page's framings; one without a crop is unavailable and says why. */
+  framings: YouTubePresentationProjection["framings"];
   selectedLabel: { label: string; status: string } | null | undefined;
   viewport: YouTubeViewportProps;
   timeline: TimelineState | null;
@@ -55,6 +61,7 @@ export function createPresentationEditorController(args: {
   timelineCallbacks: YoutubeTimelineCallbacks;
   setEdge(id: string, edge: CameraHoldEdge, position: number): void;
   setTransition(outgoing: CameraTransition): void;
+  setPreset(key: string): void;
   deleteCamera(): void;
   timingEdit(groupId: string, action: HighlightTimingAction): void;
   addBox(): void;

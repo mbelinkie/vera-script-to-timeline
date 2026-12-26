@@ -1,7 +1,11 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import type { AdmissionLease } from "./shared-admission-fence.js";
+import { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
+export { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
 
+import { agentResponseDelivery, AgentAuthenticationError } from "@vera/project-builds";
 import { MAX_PRESENTER_ANALYSIS_BODY_BYTES, MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
 
 const SAFE_HEADERS = {
@@ -89,6 +93,24 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
   response.headers.forEach((value, key) => {
     if (!HOP_HEADERS.has(key.toLowerCase())) headers.set(key, value);
   });
+  const delivery = agentResponseDelivery(response);
+  if (delivery) {
+    // Fully prepare the trusted JSON response before taking catalog locks.
+    // end() enqueues synchronously; do not await network drain while locked.
+    const bytes = Buffer.from(await response.arrayBuffer());
+    try {
+      await delivery(() => {
+        if (signal.aborted || out.destroyed) return;
+        out.writeHead(response.status, Object.fromEntries(headers));
+        out.end(bytes);
+      });
+    } catch (error) {
+      if (out.headersSent) { out.destroy(); return; }
+      if (error instanceof AgentAuthenticationError) { fail(out, 401, error.code); return; }
+      throw error;
+    }
+    return;
+  }
   out.writeHead(response.status, Object.fromEntries(headers));
   const reader = response.body?.getReader();
   if (!reader) { out.end(); return; }
@@ -105,18 +127,31 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
   if (!out.destroyed) out.end();
 }
 
+/** Who may use this listener at all, from the request line and headers alone. An
+ * admitted request's answer carries the returned headers, whatever the answer is. */
+export type ConnectionGuard = (incoming: IncomingMessage, kind: "http" | "upgrade") => Record<string, string> | undefined;
+
 /** No proxy/forwarded URL interpretation, cookies, CORS or client identity headers. */
 export function createQaHttpListener(
   expectedPort: number,
   handler: (request: Request) => Promise<Response>,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
+  drain?: HttpMaintenanceDrain,
+  /** Refuses before a lease or a body; absent, the handler alone decides. */
+  admits?: ConnectionGuard,
 ): (incoming: IncomingMessage, outgoing: ServerResponse) => void {
   // An enrolled browser can still be a viewer without a write lease. Bound
   // simultaneous enlarged buffers across sessions, through handler completion.
   const maxLargeBodies = 2;
   let largeBodies = 0;
   return (incoming, outgoing) => {
-    void (async () => {
+    if (admits) {
+      const answer = admits(incoming, "http");
+      if (!answer) { fail(outgoing, 403, "front_door_required"); return; }
+      for (const [name, value] of Object.entries(answer)) outgoing.setHeader(name, value);
+    }
+    if (drain && !drain.isAccepting) { fail(outgoing, 503, "service_unavailable"); return; }
+    const work = (async () => {
       const controller = new AbortController();
       const abort = () => controller.abort();
       const onResponseClose = () => {
@@ -124,10 +159,15 @@ export function createQaHttpListener(
       };
       incoming.once("aborted", abort);
       outgoing.once("close", onResponseClose);
+      let lease: AdmissionLease | undefined;
       let largeBodyReserved = false;
       let largeBodyBusy = false;
       try {
         if (incoming.aborted || outgoing.destroyed) return;
+        // Admission precedes even body/session authorization and spans the
+        // response delivery callback, including after a client disconnects.
+        if (drain) lease = await drain.acquire(incoming);
+        if (controller.signal.aborted || incoming.aborted || outgoing.destroyed) return;
         const hostHeaders = incoming.rawHeaders.filter((h, i) =>
           i % 2 === 0 && h.toLowerCase() === "host");
         const authHeaders = incoming.rawHeaders.filter((h, i) =>
@@ -212,8 +252,11 @@ export function createQaHttpListener(
         if (largeBodyReserved) largeBodies--;
         incoming.off("aborted", abort);
         outgoing.off("close", onResponseClose);
+        if (drain) await drain.release(lease);
       }
     })();
+    if (drain) drain.track(work);
+    else void work;
   };
 }
 
@@ -225,11 +268,13 @@ export async function listenQaHttp(
   /** Optional WebSocket upgrade handler. Without one, every upgrade is dropped. */
   onUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
+  drain?: HttpMaintenanceDrain,
+  admits?: ConnectionGuard,
 ): Promise<Server> {
   if (bindHost !== "127.0.0.1" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) {
     throw new QaHttpRefusal();
   }
-  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody));
+  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody, drain, admits));
   server.headersTimeout = 10_000;
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;
@@ -238,7 +283,11 @@ export async function listenQaHttp(
     if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   });
   server.on("upgrade", (request, socket, head) => {
-    if (onUpgrade) onUpgrade(request, socket, head);
+    if (admits && !admits(request, "upgrade")) {
+      socket.on("error", () => { socket.destroy(); });
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => { socket.destroy(); });
+    } else if (drain && !drain.isAccepting) socket.destroy();
+    else if (onUpgrade) onUpgrade(request, socket, head);
     else socket.destroy();
   });
   server.on("connect", (_request, socket) => { socket.destroy(); });

@@ -3,10 +3,13 @@
 // the script keep their original gap (section and anchor row).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URL, URLSearchParams } from "node:url";
+import { fourOrdinaryItems, polishedFewFixture, provisionZ68EmptyFixture } from "./z68-extras-fixture.mjs";
 import * as few from "../../packages/project-service-host/browser/next/z68-extras-few.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";
 import { projectZ68, extrasBreakdown, extrasCountLine, OPEN } from "../../packages/project-service-host/browser/next/z68-extras-model.js";
 import { renderZ68, viewAddress, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
+import region from "../../packages/project-service-host/browser/next/98-z68-extras.region.js";
 
 class Element {
   constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; }
@@ -28,6 +31,7 @@ class Element {
     const match = node => selector.startsWith("[") ? node.hasAttribute(selector.slice(1, -1)) : node.tag === selector;
     return this.nodes.flatMap(node => [...(match(node) ? [node] : []), ...node.querySelectorAll(selector)]);
   }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   one(selector) {
     const found = this.querySelectorAll(selector);
     assert.equal(found.length, 1, selector);
@@ -79,6 +83,61 @@ function sample() {
 const blank = role => ({ headerContext: { role }, head: { document: { schemaVersion: "script-document/v2",
   activeDraft: { blocks: [] }, stash: [{ id: "b", rows: [row("n", "A note.")] }],
   stashOutline: [{ rowId: "n", kind: "note", sectionId: null, parentRowId: null }] } } });
+
+test("Extras owns one shared Stash header, native close, arrival focus and resize cleanup", () => {
+  for (const savedProject of [sample(), blank("editor")]) {
+    const slot = new Element("div"), receipts = new Map(), navigations = [];
+    const href = "https://example.test/next/?project=p&panel=stash&stash-view=script&other=kept";
+    const view = { location: { href, assign: destination => navigations.push(destination) },
+      sessionStorage: { setItem: (key, value) => receipts.set(key, value) } };
+    const document = { ...dom, defaultView: view };
+    const params = new URL(href).searchParams;
+    let viewport = sizes[0], resize, dispose;
+    const ctx = { document, params, savedProject, viewport: () => viewport,
+      requireSlot: name => { assert.equal(name, "sidePanel"); return slot; },
+      defer: fn => { dispose = fn; }, onResize: fn => { resize = fn; } };
+    assert.equal(region.shouldLoadStyles(ctx), true);
+    assert.deepEqual(region.sharedStyles, ["z40-library-header.generated.css", "z40-library.css"]);
+    const before = globalThis.structuredClone(savedProject);
+    region.mount(ctx);
+    for (const size of sizes) {
+      viewport = size;
+      resize();
+      assert.equal(slot.nodes.length, 2);
+      const [title, body] = slot.nodes;
+      assert.equal(title.getAttribute("data-df-lift"), "z40-library-header");
+      assert.equal(title.getAttribute("data-df-variant"), size);
+      assert.match(title.textContent, /Stash/);
+      assert.equal(body.getAttribute("data-df-variant"), size);
+      const close = title.one("[data-cmt-side-close]");
+      assert.equal(close.localName, "button");
+      assert.equal(close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");
+      assert.equal(close.hasAttribute("data-z40-unwired"), false);
+      close.fire("click");
+    }
+    const destination = href.replace("panel=stash", "panel=closed");
+    assert.deepEqual(navigations, [destination, destination]);
+    assert.equal(receipts.get("vera.next.arrival-focus.stash"), destination);
+    // A busy Sorting trial must not navigate or replace the receipt.
+    params.set("z56-state", "sorting");
+    savedProject.sortTrial = { read: () => ({ busy: true }) };
+    slot.nodes[0].one("[data-cmt-side-close]").fire("click");
+    assert.equal(navigations.length, 2);
+    delete savedProject.sortTrial;
+    assert.deepEqual(savedProject, before);
+    dispose();
+    assert.equal(slot.nodes.length, 0);
+    params.set("panel", "closed");
+    assert.equal(region.shouldLoadStyles(ctx), false);
+    region.mount(ctx);
+    assert.equal(slot.nodes.length, 0);
+    params.set("panel", "stash");
+    ctx.savedProject = { ...savedProject, headerContext: { role: "viewer" } };
+    assert.equal(region.shouldLoadStyles(ctx), false);
+    region.mount(ctx);
+    assert.equal(slot.nodes.length, 0);
+  }
+});
 
 test("TL1107's OPEN, breakdown and counts come from the saved Stash", () => {
   assert.equal(OPEN("one two three four five six", 5), "one two three four five…");
@@ -268,7 +327,7 @@ test("a row stashed from the top of its section goes back before the next row", 
 test("isolated TL1107 few fixture projects real saved rows, group and nested note without changing inputs", async () => {
   const { z68FixtureDocument } = await import("./z68-extras-fixture.mjs");
   const document = z68FixtureDocument();
-  const before = structuredClone(document);
+  const before = globalThis.structuredClone(document);
   const separate = z68FixtureDocument();
   assert.notEqual(document.projectId, separate.projectId);
   assert.notEqual(document.id, separate.id);
@@ -298,7 +357,7 @@ test("isolated TL1107 few fixture projects real saved rows, group and nested not
     assert.equal(root.querySelectorAll("[data-by]").length, 0);
   }
   assert.deepEqual(document, before);
-  const invalid = structuredClone(saved);
+  const invalid = globalThis.structuredClone(saved);
   invalid.head.document.stash[1].rows[0].id = invalid.head.document.stash[0].rows[0].id;
   assert.equal(z68Template(invalid, params), null);
 });
@@ -319,17 +378,113 @@ test("isolated fixture provisioning requires a matching creation and saved head 
         return { status: 201, body: { project: { projectId: document.projectId }, documentRevision: 0, documentDigest: digest, duplicateDelivery: false } };
       }
       assert.equal(request.pathname, `/authoring/projects/${document.projectId}/document`);
-      return alter({ status: 200, body: { projectId: document.projectId, revision: 0, digest, document: structuredClone(document) } });
+      return alter({ status: 200, body: { projectId: document.projectId, revision: 0, digest, document: globalThis.structuredClone(document) } });
     } };
   };
   const page = fake();
   const result = await provisionZ68Fixture(page, { baseProjectId });
+  const emptyPage = fake();
+  const isolatedEmpty = await provisionZ68EmptyFixture(emptyPage, { baseProjectId });
+  assert.notEqual(isolatedEmpty.projectId, result.projectId);
+  assert.deepEqual(projectZ68(isolatedEmpty.saved.document).counts, { notes: 4, script: 0, all: 4 });
+  assert.deepEqual(projectZ68(result.saved.document).counts, { notes: 5, script: 6, all: 10 });
+  assert.equal(emptyPage.calls.length, 2);
   assert.equal(result.saved.document.projectId, result.projectId);
   assert.equal(page.calls.length, 2);
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, status: 403 })), { baseProjectId }));
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, digest: "wrong" } })), { baseProjectId }));
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, document: { ...response.body.document, stash: [] } } })), { baseProjectId }));
 });
+
+// #1681: the isolated measurement fixtures use the same persisted shapes as
+// these regressions, never design-only data in the product projection.
+const fixtureId = n => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+
+function assertTabs(document, expected) {
+  const saved = { headerContext: { role: "producer" }, head: { document } };
+  for (const viewport of sizes) {
+    const root = renderZ68(dom, viewport, saved, { section: "all" });
+    assert.deepEqual(root.querySelectorAll("[data-xshow-opt]").map(option => option.textContent),
+      [`Notes (${expected.notes})`, `From the script (${expected.script})`, `All (${expected.all})`]);
+    assert.equal(root.querySelectorAll("[data-by]").length, 0);
+    assert.equal(root.querySelectorAll("[data-sitem]").length, expected.script);
+  }
+}
+
+test("#1681 isolated empty: three notes and an ordinary compact clip are four saved items, not script extras", async () => {
+  const { document } = fourOrdinaryItems();
+  const before = globalThis.structuredClone(document);
+  const expected = { notes: 4, script: 0, all: 4 };
+  assert.deepEqual(projectZ68(document).counts, expected);
+  assertTabs(document, expected);
+  assert.deepEqual(document, before);
+});
+
+test("#1681 few: ordinary compact footage does not become a visual-only script row; the nested extra overlaps Notes", async () => {
+  const { document, clip } = fourOrdinaryItems({ few: true });
+  const before = globalThis.structuredClone(document);
+  const expected = { notes: 5, script: 5, all: 9 };
+  const model = projectZ68(document);
+  assert.deepEqual(model.counts, expected);
+  assert.equal(model.extras.some(item => item.id === clip.id), false);
+  assertTabs(document, expected);
+  assert.deepEqual(document, before);
+});
+
+test("#1681 frozen Research quote without a script gap remains in Notes/All, not a fabricated script extra", async () => {
+  const { document, note } = fourOrdinaryItems();
+  document.stashResearchItems = [{
+    id: fixtureId(805000), sectionId: null, noteRowId: note.id, kind: "quote",
+    quote: { researchQuoteId: fixtureId(805001), researchProjectId: fixtureId(805002),
+      researchSourceId: fixtureId(805003), researchQuoteVersion: 1,
+      displayText: "Frozen display wording", spokenText: "Original spoken wording",
+      speakerName: "Synthetic speaker", speakerTitle: "", citationText: "Synthetic citation",
+      italicSpan: null, templateRevision: "template-v1" },
+    background: null,
+  }];
+  const before = globalThis.structuredClone(document);
+  const expected = { notes: 5, script: 0, all: 5 };
+  assert.deepEqual(projectZ68(document).counts, expected);
+  assertTabs(document, expected);
+  assert.deepEqual(document, before);
+});
+
+test("#1681 note-owned footage contributes once to Notes and All, not to From the script", async () => {
+    const { document, note, clip } = fourOrdinaryItems();
+    document.stash = document.stash.filter(bundle => bundle.rows[0].id !== clip.id);
+    document.stashOutline = document.stashOutline.filter(entry => entry.rowId !== clip.id);
+    note.attachedFootage = { clip };
+    const before = globalThis.structuredClone(document);
+    const expected = { notes: 4, script: 0, all: 4 };
+    assert.deepEqual(projectZ68(document).counts, expected);
+    assertTabs(document, expected);
+    assert.deepEqual(document, before);
+  });
+
+test("#1681 a compact clip returned from a Draft row has a saved row gap, not an invented word anchor", async () => {
+    const { document, clip, ordinaryClip } = polishedFewFixture();
+    const before = globalThis.structuredClone(document);
+    const model = projectZ68(document);
+    // Four ordinary items plus the nested script row overlap in Notes; the
+    // returned compact clip has genuine row-gap provenance. Count the group once.
+    const expected = { notes: 5, script: 6, all: 10 };
+    assert.deepEqual(model.counts, expected);
+    const item = model.extras.find(candidate => candidate.id === clip.id);
+    assert.equal(item.kind, "clip");
+    assert.equal(model.extras.some(candidate => candidate.id === ordinaryClip.id), false);
+    assert.match(item.where, /^After “Down at the piling, the…/u);
+    assert.match(extrasBreakdown(model.extras), / · 1 clip\. A group counts as one item\.$/u);
+    assertTabs(document, expected);
+    for (const viewport of sizes) {
+      const root = renderZ68(dom, viewport, { headerContext: { role: "producer" }, head: { document } }, { section: "all" });
+      assert.match(root.one("[data-clipopen]").textContent, /Channel light · wake reaches the piling/u);
+      assert.match(root.one("[data-cliprange]").textContent, /0:07 · logged 0:08–0:15/u);
+      assert.equal(root.one("[data-z68-no-thumbnail]").textContent, "No thumbnail");
+      assert.equal(root.one("[data-clipopen]").querySelectorAll("img").length, 0);
+      assert.match(item.aria, /0:07, logged 0:08–0:15/u);
+    }
+    assert.deepEqual(document, before);
+  });
 
 test("Extras visual-only summaries prefer a saved placement label over the source filename", () => {
   const saved = sample();

@@ -30,6 +30,8 @@
 .yt-editor__shot { position: absolute; height: auto; max-width: none; max-height: none; display: block; }
 .yt-editor__preview-status { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 8px; }
 .yt-editor__hint { color: #b1b7c1; font-size: 12px; }
+.yt-editor__crop-warning { margin: 0; }
+.yt-editor__crop-warning:not(:empty) { margin: 8px 0; padding: 7px 9px; border-left: 3px solid #e4c792; background: #393126; color: #f0dfbd; font-size: 12px; }
 .yt-editor__details { border-top: 1px solid #41454e; padding-top: 10px; overflow-wrap: anywhere; }
 .yt-editor__details p { margin: 0 0 8px; }
 /* Reserve the source canvas before allocating timeline height. A full-width
@@ -62,6 +64,12 @@
 .yt-editor__fade-label { flex: 1; align-self: center; font-variant-numeric: tabular-nums; }
 .yt-editor__button[aria-disabled="true"] { opacity: .5; cursor: default; }
 
-.yt-editor__transition-types, .yt-editor__edge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.yt-editor__edge > span { flex-basis: 100%; }
+.yt-editor__transition { padding-bottom: 8px; }
+.yt-editor__transition p { margin: 0 0 6px; }
+.yt-editor__transition-types { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .yt-editor__transition-types button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
+
+/* Framings (#2004). White is what shows past the page, here and in the Build. */
+.yt-editor__preview:has(.yt-editor__shot:not([hidden])) { background: #fff; }
+.yt-editor__details p.yt-editor__framing { margin: 0 0 5px; font-weight: 600; }
+.yt-editor__details .yt-presets { margin-bottom: 10px; }

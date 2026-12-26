@@ -6,3 +6,5 @@ export * from "./api.js";
 export * from "./submission.js";
 export * from "./status.js";
 export * from "./http-builds.js";
+export * from "./agent-delivery.js";
+export * from "./resolve-inventory.js";

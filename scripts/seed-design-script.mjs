@@ -1054,7 +1054,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false, editor
       researchCounts = { clips: clipItems.length, videos: sourceVideos(clipItems),
         quotes: (await count("quote")).length, stills: (await count("still")).length };
     }
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("[data-row-id]").first().waitFor({ timeout: 30_000 });
     await page.waitForTimeout(2_000);
     let comments = null;
@@ -1109,7 +1109,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false, editor
       await session.request(`/authoring/projects/${projectId}/members/${host.researcher.actorId}`, "PATCH", { role: "researcher" });
       researcher = await accountStorage(browser, host.researcher);
     }
-    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account, viewer, editor, researcher,
+    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account, viewer, editor, researcher, people: host?.people,
       readSaved: () => session.request(`/authoring/projects/${projectId}/document`) });
     const documentOut = option(argv, "--document");
     if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);

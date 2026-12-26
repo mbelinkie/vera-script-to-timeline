@@ -14,6 +14,7 @@ import type {
 } from "@vera/contracts/v2";
 
 import { ProjectAuthError } from "@vera/project-authorization";
+import { videoFormatTimeline, type SettingsView } from "@vera/project-documents";
 
 import type { AuthoringResearchAccess } from "./authoring.js";
 import { presentationOwner, projectYouTubePresentation,
@@ -444,7 +445,7 @@ function describePresentationTiming(
 
 async function authorizePresentationPin(research: AuthoringResearchAccess,
   projectId: string, pin: ResearchClipSnapshotV2): Promise<void> {
-  await research.authorizeTimelineProject(projectId, "edit_document");
+  await research.authorizeTimelineProject(projectId, "work_beside_script");
   if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
     throw new ResearchReadError(403, "Research project access was refused.");
   }
@@ -534,7 +535,8 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     (head.document.rowEditRevision ?? 0) === value.expectedRowEditRevision;
   const stale = () => response(409, { error: "research_media_stale" });
   try {
-    await research.authorizeTimelineProject(config.projectId, "edit_document");
+    // Reading the page, for someone who may edit. A lock (#2046) refuses the saves, which check for themselves.
+    await research.authorizeTimelineProject(config.projectId, "work_beside_script");
     const result = await read();
     if (!result.ok) return result;
     const head = await result.json() as SavedHead;
@@ -549,6 +551,21 @@ async function handlePresentationRead(request: Request, value: Record<string, un
     const raster = pins && owner.payload.youtubePresentation?.enabled ?
       await port.readCapture?.(head.document, value.rowId, value.payloadId, pins.capture, request.signal) : undefined;
     const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster);
+    if (projection?.capture) {
+      // This advisory read uses the same project and authorization as the
+      // saved document. A missing format must not block the editor.
+      const settingsUrl = new URL(`/v1/projects/${config.projectId}/settings`, request.url);
+      const outputRaster = await projects(new Request(settingsUrl, { headers: { authorization }, signal: request.signal }))
+        .then(async (result) => {
+          if (!result.ok) return undefined;
+          const settings = await result.json() as SettingsView;
+          if (settings.projectId !== config.projectId || !settings.effective?.videoFormat) return undefined;
+          const { width, height } = videoFormatTimeline(settings.effective.videoFormat);
+          return { width, height };
+        })
+        .catch(() => undefined);
+      if (outputRaster) projection.outputRaster = outputRaster;
+    }
     // Provider reads can be slow. Recheck BOTH authorities and saved basis
     // before releasing any projection or capture bytes.
     await authorizePresentationPin(research, config.projectId, owner.researchClip);

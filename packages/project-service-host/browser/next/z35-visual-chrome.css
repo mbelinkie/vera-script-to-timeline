@@ -41,12 +41,12 @@
 }
 
 /* + Visual rests at 24% and shows in full while its row or zone is hovered
-   (hoverRow, hoverAdd) or it has keyboard focus (r34AddFoc, style-focus). */
+   (hoverRow, hoverAdd) or it has focus from pointer or keyboard (r34AddFoc, style-focus). */
 #z20-script [data-rowband]:hover [data-z35-addzone] [data-addvisual],
-#z20-script [data-z35-addzone] [data-addvisual]:focus-visible {
+#z20-script [data-z35-addzone] [data-addvisual]:focus {
   opacity: 1;
 }
-#z20-script [data-z35-addzone] [data-addvisual]:focus-visible {
+#z20-script [data-z35-addzone] [data-addvisual]:focus {
   outline: 2px solid #c49b50;
   outline-offset: 2px;
 }

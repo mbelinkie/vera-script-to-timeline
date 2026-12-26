@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from vera_timeline_agent import review_target_cli as cli
-from vera_timeline_agent.review_target_rules import Json, outbound_cards
+from vera_timeline_agent.review_target_rules import Json, outbound_cards, script_changes
 
 REPORT = {entry["id"]: entry for entry in cli.run(cli.DEFAULT_ROOT)}
 NOT_RUNNABLE = {"I07", "O01a", "O08", "O10"}
@@ -235,3 +235,29 @@ def test_unedited_sound_tracks_show_no_changes_in_either_direction() -> None:
     assert (seen["edited"], seen["music"], seen["added"]) == ({}, {}, [])
     assert seen["moved"] == seen["removed"] == []
     assert seen["starts"] == {"r1": 0, "r2": 48}
+
+
+def test_a_youtube_page_turned_on_is_a_script_change() -> None:
+    """#165: otherwise accepting Resolve's trim would drop the page unseen."""
+
+    def manifest(**extra: object) -> Json:
+        clip = {
+            "eventId": "clip",
+            "kind": "primary_visual",
+            "trackId": "v1",
+            "recordRange": {"startFrame": 0, "endFrame": 10},
+            "sourceRange": {"startFrame": 0, "endFrame": 10},
+            "provenance": {"blockId": "r1", "deliveredSourceHash": "media"},
+        }
+        return {"events": [{**clip, **extra}]}
+
+    document = {"activeDraft": {"blocks": [{"id": "r1", "type": "narration"}]}}
+    case = {
+        "baselineDocument": document,
+        "currentDocument": document,
+        "baselineManifest": manifest(),
+        "currentManifest": manifest(),
+    }
+    assert script_changes(case)["changed"] == {}
+    case["currentManifest"] = manifest(youtubePageComposite={"version": 1})
+    assert script_changes(case)["changed"] == {"r1": {"clip"}}

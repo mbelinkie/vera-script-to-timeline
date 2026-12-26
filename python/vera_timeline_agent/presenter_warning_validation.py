@@ -12,6 +12,8 @@ from collections.abc import Callable, Iterable
 from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 
+from .ordinary_pdf_package import soft_saved_pages
+
 Json = dict[str, Any]
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -39,6 +41,16 @@ TEMPORARY_PRESENTER_COMPLETION_MESSAGE = (
 TEMPORARY_PRESENTER_RECOVERY_INSTRUCTION = (
     "Replace the temporary still with an accepted presenter source when available."
 )
+NARRATION_TRIM_UNNAMED_WARNING = (
+    "The narration trim accepted from Resolve does not say which recording it was "
+    "made for, so the narration plays in full. Trim it again in Resolve to keep the "
+    "cut."
+)
+NARRATION_TRIM_OTHER_WARNING = (
+    "The narration trim accepted from Resolve was made for another recording, so the "
+    "new narration plays in full."
+)
+_SOFT_PAGE = "SAVED_PAGE_SHOT_SOFT"
 _MUSIC_WARNING_CODES = frozenset(
     {
         "MUSIC_FILE_MISSING",
@@ -406,6 +418,53 @@ def _expected_quote_background_warnings(
     return expected, research_slate_events
 
 
+def _expected_narration_trim_warnings(
+    blocks: list[Any], events: dict[str, Json]
+) -> dict[str, Json]:
+    """The warning for each row whose saved Resolve trim is not for its recording."""
+    playing = {
+        source.get("blockId"): source.get("deliveredSourceHash")
+        for event in events.values()
+        if event.get("kind") == "narration"
+        for source in [event.get("provenance") or {}]
+    }
+    expected: dict[str, Json] = {}
+    for block in blocks:
+        cut = block.get("resolveCut") or {}
+        row = block.get("id")
+        if row not in playing or not (
+            "narrationFrames" in cut or "narrationSourceStartFrame" in cut
+        ):
+            continue
+        made_for = cut.get("narrationAudioHash")
+        if made_for == playing[row]:
+            continue
+        code = "SOURCE_MAPPING_MISMATCH"
+        message = (
+            NARRATION_TRIM_OTHER_WARNING if made_for else NARRATION_TRIM_UNNAMED_WARNING
+        )
+        expected[row] = {
+            "id": _stable_compiler_id(f"{code}:block:{row}:resolveCut:{message}"),
+            "severity": "warning",
+            "code": code,
+            "message": message,
+            "entity": {"kind": "block", "id": row, "path": "resolveCut"},
+            "evidence": {"kind": "details", "message": message},
+            "recoveryActionKinds": ["none"],
+        }
+    return expected
+
+
+def narration_trim_warnings(report: Json) -> tuple[str, ...]:
+    """The rows whose saved Resolve trim this build left out, for its output."""
+    return tuple(
+        f"row {diagnostic['entity']['id']}: {diagnostic['message']}"
+        for diagnostic in report.get("diagnostics", [])
+        if diagnostic.get("code") == "SOURCE_MAPPING_MISMATCH"
+        and diagnostic.get("entity", {}).get("path") == "resolveCut"
+    )
+
+
 def _diagnostic_recovery_actions(diagnostics: list[Json], manifest: Json) -> list[Json]:
     """Derive canonical recovery rows in the compiler's global diagnostic order."""
     kinds: list[str] = []
@@ -485,9 +544,11 @@ def validate_temporary_presenter_report(
     This stdlib-only check is shared by host packaging, cached admission replay,
     and the installed native boundary. Music, transition and speech warnings
     are admitted independently. Quote background warnings require authored links
-    and concrete slates. Presenter warnings require concrete still events and
-    matching recovery and manual-completion rows. The optional slate set receives
-    exact Research Need to Find event IDs only after validation succeeds.
+    and concrete slates. A narration trim warning requires a saved trim that was
+    not made for the recording its row plays. Presenter warnings require concrete
+    still events and matching recovery and manual-completion rows. The optional
+    slate set receives exact Research Need to Find event IDs only after validation
+    succeeds.
     """
     _require(
         type(document) is dict and type(manifest) is dict and type(report) is dict,
@@ -593,10 +654,12 @@ def validate_temporary_presenter_report(
     expected_quotes, validated_research_slates = _expected_quote_background_warnings(
         blocks, events, manifest
     )
+    expected_trims = _expected_narration_trim_warnings(blocks, events)
     seen_quotes: set[str] = set()
     presenter_diagnostics = []
     warned_speech_slots: set[str] = set()
     recovery_diagnostics: list[Json] = []
+    soft_pages = soft_saved_pages(manifest)
     for diagnostic in diagnostic_values:
         if type(diagnostic) is dict and diagnostic.get("code") == "VISUAL_UNDEFINED":
             overlay_id = _identity(diagnostic.get("entity", {}).get("id"))
@@ -606,6 +669,17 @@ def validate_temporary_presenter_report(
                 "build report contains a non-canonical quote background warning",
             )
             seen_quotes.add(overlay_id)
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if (
+            type(diagnostic) is dict
+            and diagnostic.get("code") == "SOURCE_MAPPING_MISMATCH"
+        ):
+            row = _identity(diagnostic.get("entity", {}).get("id"))
+            _require(
+                diagnostic == expected_trims.pop(row, None),
+                "build report contains a non-canonical narration trim warning",
+            )
             recovery_diagnostics.append(diagnostic)
             continue
         if (
@@ -651,6 +725,31 @@ def validate_temporary_presenter_report(
             )
             recovery_diagnostics.append(diagnostic)
             continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _SOFT_PAGE:
+            payload_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = soft_pages.pop(payload_id, None)
+            _require(
+                message is not None
+                and diagnostic
+                == {
+                    "code": _SOFT_PAGE,
+                    "id": _stable_compiler_id(
+                        f"{_SOFT_PAGE}:occurrence:{payload_id}:pageFraming:{message}"
+                    ),
+                    "entity": {
+                        "kind": "occurrence",
+                        "id": payload_id,
+                        "path": "pageFraming",
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["none"],
+                },
+                "build report contains a non-canonical saved page warning",
+            )
+            recovery_diagnostics.append(diagnostic)
+            continue
         if (
             speech_cut_compiler
             and type(diagnostic) is dict
@@ -683,6 +782,7 @@ def validate_temporary_presenter_report(
             warned_speech_slots.add(slot_id)
         else:
             presenter_diagnostics.append(diagnostic)
+    _require(not soft_pages, "build report leaves out a soft saved page")
     _require(
         seen_quotes == set(expected_quotes),
         "quote background warnings do not exactly cover authored intentional slates",

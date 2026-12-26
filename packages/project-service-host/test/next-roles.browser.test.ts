@@ -36,19 +36,39 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
           await page.context().addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
             url: h.origin, httpOnly: true, sameSite: "Strict" }]);
           const unexpected: string[] = [];
+          const scripts = new Set<string>();
+          const classicViews = new Set(["/app.js", "/authoring.css", "/view.js", "/rows-editor.js",
+            "/rows-editor.css", "/comments-composer.js", "/comments-panel.js", "/comments-panel.css",
+            "/history-compare.js", "/history-compare.css", "/history-panel.js"]);
+          let noteStyles = 0;
           page.on("request", request => {
+            const url = new URL(request.url());
+            if (url.origin === h.origin && (request.resourceType() === "script" || request.resourceType() === "stylesheet")) {
+              scripts.add(url.pathname);
+            }
             if (request.method() !== "GET" && !isPresenceTicket(request, h, who)) unexpected.push(request.url());
+            if (new URL(request.url()).pathname === "/next/z60-read-only-note.generated.css") noteStyles += 1;
           });
-          const address = h.origin + "/next/?project=" + h.projectId;
+          // The note's CSS loads once per page that shows it, before the note does, and never for a writer.
+          const noteIsStyled = async (loaded = true) => {
+            expect(noteStyles).toBe(readOnly && loaded ? 1 : 0);
+            noteStyles = 0;
+            if (readOnly) expect(await page.locator("[data-r32ro-note]").evaluate(el => getComputedStyle(el).backgroundColor))
+              .toBe("rgb(247, 248, 249)");
+          };
           for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+            const address = h.origin + "/?project=" + h.projectId;
             await page.setViewportSize(size);
             await page.goto(address + (readOnly ? "&panel=stash&role=producer" : ""));
             await page.locator('#next-frame[data-state="ready"]').waitFor();
+            expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(h.projectId);
             expect(await page.locator("[data-chip]").innerText()).toBe(label);
-            expect(await page.locator("[data-prose][contenteditable]").count()).toBe(0);
+            // #1979: a signed-in Producer or Editor types here; the read-only roles still cannot.
+            expect(await page.locator("[data-prose][contenteditable]").count()).toBe(readOnly ? 0 : 1);
             const note = page.locator("#next-side-panel > :first-child[data-r32ro-note]");
             expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
             if (readOnly) expect(await note.innerText()).toContain("You can browse, preview and comment.");
+            await noteIsStyled();
             if (readOnly) {
               expect(await page.locator("[data-undo],[data-otosort],[data-cmt-stash]").count()).toBe(0);
               expect(await page.locator("[data-stash-btn]").getAttribute("data-z11-unwired")).not.toBeNull();
@@ -56,21 +76,35 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             await page.locator("[data-r32hist-btn]").click();
             const history = page.locator('[data-z62-history="available"]');
             await history.waitFor();
+            // #1982: History opens in this same page, which already has the note's CSS.
+            await noteIsStyled(false);
             expect(await history.locator('[data-z62-revision="1"]').count()).toBe(1);
             const checkpoint = history.locator(`[data-r32cp="${checkpointId}"]`);
             expect(await checkpoint.innerText()).toContain("Before review");
-            expect(await checkpoint.locator("[data-r32cp-restore]").isDisabled()).toBe(true);
-            expect(await history.locator("[data-r32cp-save]").isDisabled()).toBe(true);
+            // #896: Producer and Editor name and restore, only the Producer approves, and
+            // the design gives the read-only roles none of these.
+            const controls = [checkpoint.locator("[data-r32cp-restore]"), history.locator("#r32-cp-name"), history.locator("[data-r32cp-save]"),
+              ...(who === "owner" ? [checkpoint.locator("[data-r32cp-approve]")] : [])];
+            for (const control of controls) {
+              if (readOnly) expect(await control.count()).toBe(0);
+              else await expect.poll(() => control.isEnabled()).toBe(true);
+            }
+            expect(await history.locator("[data-r32cp-approve]").count()).toBe(who === "owner" ? 1 : 0);
             await checkpoint.locator("[data-r32cp-compare]").click();
-            await expect.poll(() => history.locator("[data-z62-comparison]").innerText()).toContain("Compare saved revision 0 with saved revision 1");
+            await expect.poll(() => history.locator("[data-z62-comparison]").innerText()).toContain("Revision 0 · Not approved → Current saved revision 1");
             await history.locator("[data-r32hist-close]").click();
             await page.goto(address + "&panel=comments");
             await page.locator('#next-frame[data-state="ready"]').waitFor();
+            await noteIsStyled();
             expect(await note.count()).toBe(readOnly ? 1 : 0);
             await page.locator(`[data-cmt-item="${threadId}"]`).click();
             expect(await note.count()).toBe(readOnly ? 1 : 0);
             expect(await page.locator("[data-cmt-msgs]").innerText()).toContain("Review note");
-            expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe(readOnly ? "true" : "false");
+            // #1278 r2: Resolve is for Producers and Editors; the read-only roles have no such button, and can still reply.
+            const resolve = page.locator("[data-cmt-resolve]");
+            expect(await resolve.count()).toBe(readOnly ? 0 : 1);
+            if (!readOnly) expect(await resolve.getAttribute("aria-disabled")).toBe("false");
+            expect(await page.locator("[data-cmt-composer]").isEditable()).toBe(true);
           }
           await page.setViewportSize({ width: 1280, height: 800 });
           // The layout switches a frame after the resize; the sidebar shows when it has.
@@ -79,6 +113,12 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             .toBe(readOnly ? 1 : 0);
           expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
           expect(unexpected).toEqual([]);
+          // Real account navigation, saved History comparisons and discussions
+          // must not load a classic view. Shared modules are ordinary assets.
+          expect([...scripts].filter(path => classicViews.has(path))).toEqual([]);
+          for (const path of ["/row-model.js", "/comment-model.js", "/history-comparison-model.js"]) {
+            expect(scripts.has(path), path).toBe(true);
+          }
         } finally { await page.context().close(); }
       }
       expect(await service.getComments(h.projectId, h.actors.owner!)).toEqual(comments);

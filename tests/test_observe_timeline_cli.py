@@ -459,3 +459,16 @@ def test_only_the_edit_report_tolerates_missing_package_media(
     cli.observe_output(output, resolve_factory=lambda: resolve)
     readback.readback_output(output, resolve_factory=lambda: resolve)
     assert tolerated == [True, False]
+
+
+@pytest.mark.parametrize("enabled", [True, False, None])
+def test_reports_whether_each_clip_is_turned_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool | None
+) -> None:
+    output, resolve, _, video, audio = _baseline(tmp_path, monkeypatch)
+    monkeypatch.setattr(video, "GetClipEnabled", lambda: True, raising=False)
+    if enabled is not None:
+        monkeypatch.setattr(audio, "GetClipEnabled", lambda: enabled, raising=False)
+    report = cli.observe_output(output, resolve_factory=lambda: resolve)
+    sound, picture = report["rows"][0]["items"]
+    assert sound["enabled"] is enabled and picture["enabled"] is True

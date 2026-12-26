@@ -1163,6 +1163,10 @@ export interface PrompterExportV1 {
   settings: {
     includeSectionNavigation: boolean;
     includeBeatNumbers: boolean;
+    /**
+     * False leaves stage directions and notes out of the text. Absent means true.
+     */
+    includeNonSpokenAnnotations?: boolean;
   };
   textSha256: string;
   beats: PrompterBeat[];
@@ -1523,6 +1527,7 @@ export interface AuthorizationDecisionRef {
   projectId: string;
   role: "producer" | "editor" | "researcher" | "viewer" | "service";
   membershipVersion?: number;
+  admissionGeneration?: string;
   decidedAt: string;
   recheckMode: "every_request" | "commit_time" | "immutable_reference";
 }

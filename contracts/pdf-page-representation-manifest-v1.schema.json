@@ -1,0 +1,410 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vera.video/contracts/pdf-page-representation-manifest-v1.schema.json",
+  "title": "PdfPageRepresentationManifestV1",
+  "description": "Separate immutable HTML capture representation. Cross-field geometry, identity and byte invariants require the shared runtime verifier.",
+  "$defs": {
+    "rect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "size": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height"
+      ],
+      "properties": {
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      }
+    },
+    "affine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scaleX",
+        "scaleY",
+        "translateX",
+        "translateY"
+      ],
+      "properties": {
+        "scaleX": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "scaleY": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "translateX": {
+          "type": "number"
+        },
+        "translateY": {
+          "type": "number"
+        }
+      }
+    },
+    "PdfPageRepresentationV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "mimeType",
+        "artifactId",
+        "digest",
+        "byteLength",
+        "pageIndex",
+        "pageBox",
+        "rotation",
+        "userUnit",
+        "logicalToRaster",
+        "logicalToPdf",
+        "playerRect"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "mimeType": {
+          "const": "application/pdf"
+        },
+        "artifactId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16777216
+        },
+        "pageIndex": {
+          "const": 1
+        },
+        "pageBox": {
+          "$ref": "#/$defs/rect"
+        },
+        "rotation": {
+          "const": 0
+        },
+        "userUnit": {
+          "const": 1
+        },
+        "logicalToRaster": {
+          "$ref": "#/$defs/affine"
+        },
+        "logicalToPdf": {
+          "$ref": "#/$defs/affine"
+        },
+        "playerRect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "sourceDigest",
+        "projectId",
+        "captureId",
+        "revisionId",
+        "raster",
+        "profile",
+        "logicalRegion",
+        "viewport",
+        "scrollOrigin",
+        "deviceScaleFactor",
+        "outcome",
+        "pdf"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vera.pdf-page-representation-manifest.v1"
+        },
+        "sourceDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "captureId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "revisionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "raster": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "artifactId",
+            "digest",
+            "byteLength",
+            "width",
+            "height"
+          ],
+          "properties": {
+            "artifactId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "byteLength": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "version",
+            "digest"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "logicalRegion": {
+          "$ref": "#/$defs/rect"
+        },
+        "viewport": {
+          "$ref": "#/$defs/size"
+        },
+        "scrollOrigin": {
+          "$ref": "#/$defs/point"
+        },
+        "deviceScaleFactor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "outcome": {
+          "const": "pdf"
+        },
+        "pdf": {
+          "$ref": "#/$defs/PdfPageRepresentationV1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "sourceDigest",
+        "projectId",
+        "captureId",
+        "revisionId",
+        "raster",
+        "profile",
+        "logicalRegion",
+        "viewport",
+        "scrollOrigin",
+        "deviceScaleFactor",
+        "outcome",
+        "reason"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vera.pdf-page-representation-manifest.v1"
+        },
+        "sourceDigest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "projectId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "captureId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "revisionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "raster": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "artifactId",
+            "digest",
+            "byteLength",
+            "width",
+            "height"
+          ],
+          "properties": {
+            "artifactId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "byteLength": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "version",
+            "digest"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "logicalRegion": {
+          "$ref": "#/$defs/rect"
+        },
+        "viewport": {
+          "$ref": "#/$defs/size"
+        },
+        "scrollOrigin": {
+          "$ref": "#/$defs/point"
+        },
+        "deviceScaleFactor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "outcome": {
+          "const": "raster_only"
+        },
+        "reason": {
+          "enum": [
+            "not_qualified",
+            "scope_unproven",
+            "layout_changed",
+            "unsupported_geometry",
+            "print_failed",
+            "resource_limit",
+            "verification_unavailable",
+            "storage_failed"
+          ]
+        }
+      }
+    }
+  ]
+}

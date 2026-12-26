@@ -149,7 +149,7 @@ export async function openClipBreakerState(page, app, state) {
     if (ready) readyReads++;
     await route.fulfill({ status: 200, json: { build: ready ? verified : running } });
   });
-  await page.goto(app.origin + "/?project=" + expected.projectId, { waitUntil: "load" });
+  await page.goto(app.origin + "/classic?project=" + expected.projectId, { waitUntil: "load" });
   await page.locator("#authoring-view").waitFor({ state: "visible", timeout: 30_000 });
   const offer = page.getByRole("button", { name: /Play while you wait/ });
   await offer.waitFor({ state: "visible", timeout: 30_000 });

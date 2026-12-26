@@ -15,6 +15,7 @@ from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import (
     LATER_FRAMING,
     SCHEMA_VERSION_V2,
+    _optional_get,
     observe_item_details,
     validate_saved_row_map,
 )
@@ -58,7 +59,10 @@ def _read_items(
     timeline: Any,
     saved_items: Mapping[str, Mapping[str, Any]],
     stamps_by_event: Mapping[str, str],
+    *,
+    allow_copies: bool = False,
 ) -> dict[str, dict[str, Any]]:
+    copied_events = {stamp: event for event, stamp in stamps_by_event.items()}
     current: dict[str, dict[str, Any]] = {}
     seen_uids: set[str] = set()
     for kind in ("video", "audio", "subtitle"):
@@ -81,8 +85,15 @@ def _read_items(
                     continue
                 before = saved_items.get(uid)
                 stamps = _vera_stamps(item)
-                if stamps and (
-                    before is None or stamps != [stamps_by_event[before["eventId"]]]
+                copy_of = None
+                if allow_copies and before is None and len(stamps) == 1:
+                    copy_of = copied_events.get(stamps[0])
+                if (
+                    stamps
+                    and copy_of is None
+                    and (
+                        before is None or stamps != [stamps_by_event[before["eventId"]]]
+                    )
                 ):
                     raise ValueError(
                         f"ambiguous VERA clip identity on {kind} {index}: "
@@ -90,6 +101,7 @@ def _read_items(
                     )
                 start = item.GetStart(False)
                 duration = item.GetDuration(False)
+                enabled = _optional_get(item, "GetClipEnabled")
                 current[uid] = {
                     "resolveItemId": uid,
                     "trackKind": kind,
@@ -99,8 +111,38 @@ def _read_items(
                         duration if type(duration) is int and duration > 0 else None
                     ),
                     **observe_item_details(item),
+                    # A clip turned off keeps its frames. None is unreadable.
+                    "enabled": enabled if type(enabled) is bool else None,
+                    **({"copyOf": copy_of} if copy_of is not None else {}),
                 }
     return current
+
+
+def _observe_transitions(timeline: Any) -> list[dict[str, Any]]:
+    """Each picture transition's span and name. ``None`` is what Resolve withheld."""
+
+    def frame(value: Any) -> int | None:
+        return value if type(value) is int and value >= 0 else None
+
+    found = []
+    for index in range(1, timeline.GetTrackCount("video") + 1):
+        for item in _read_track_items(timeline, "video", index):
+            if item.GetType() != "transition":
+                continue
+            name = _optional_get(item, "GetName")
+            comps = _optional_get(item, "GetFusionCompCount")
+            found.append(
+                {
+                    "resolveItemId": item.GetUniqueId(),
+                    "trackIndex": index,
+                    "startFrame": frame(_optional_get(item, "GetStart")),
+                    "endFrame": frame(_optional_get(item, "GetEnd")),
+                    "name": name if isinstance(name, str) and name.strip() else None,
+                    # Built-in and Fusion transitions share names (RK-40).
+                    "builtIn": comps == 0 if type(comps) is int else None,
+                }
+            )
+    return found
 
 
 def _source_length(item: Mapping[str, Any]) -> int:
@@ -114,6 +156,26 @@ def _source_length(item: Mapping[str, Any]) -> int:
     duration: int = item["durationFrames"]
     most = 2 if item["trackKind"] == "audio" else 1
     return duration if 0 < duration - length <= most else length
+
+
+def _compare_framing(
+    before: Mapping[str, Any], after: Mapping[str, Any]
+) -> tuple[bool, dict[str, Any] | None]:
+    """Compare recorded inspector values, tolerating newly recorded legacy keys."""
+    old, new = before.get("framing", {}), after.get("framing", {})
+    common = old.keys() & new.keys()
+    unreadable = bool(
+        (old.keys() ^ new.keys()) - (LATER_FRAMING - old.keys() if old else set())
+    )
+    change = (
+        {
+            "before": {key: old[key] for key in common},
+            "after": {key: new[key] for key in common},
+        }
+        if any(old[key] != new[key] for key in common)
+        else None
+    )
+    return unreadable, change
 
 
 def _item_change(
@@ -140,15 +202,13 @@ def _item_change(
         del changes["sourceEndFrame"]
     if after.get("offline"):
         result["offline"] = True
-    old, new = before.get("framing", {}), after.get("framing", {})
-    common = old.keys() & new.keys()
-    if (old.keys() ^ new.keys()) - (LATER_FRAMING - old.keys() if old else set()):
+    if "enabled" in after:
+        result["enabled"] = after["enabled"]
+    unreadable_framing, framing_change = _compare_framing(before, after)
+    if unreadable_framing:
         unknown.append("framing")
-    if any(old[key] != new[key] for key in common):
-        changes["framing"] = {
-            "before": {key: old[key] for key in common},
-            "after": {key: new[key] for key in common},
-        }
+    if framing_change is not None:
+        changes["framing"] = framing_change
     statuses = []
     if (
         "durationFrames" in changes
@@ -274,9 +334,17 @@ def observe_output(
 
 
 def observe_current(
-    resolve: Any, saved: Mapping[str, Any], view: Mapping[str, Any]
+    resolve: Any,
+    saved: Mapping[str, Any],
+    view: Mapping[str, Any],
+    *,
+    allow_copies: bool = False,
 ) -> dict[str, Any]:
-    """Compare the open timeline with a validated baseline. Caller holds the lock."""
+    """Compare the open timeline with a validated baseline. Caller holds the lock.
+
+    Cutting a clip in two gives the right half a new ID and a copy of the VERA
+    marker. ``allow_copies`` reports such a clip as added, with ``copyOf``.
+    """
     saved_items = {
         item["resolveItemId"]: item for row in saved["rows"] for item in row["items"]
     }
@@ -288,7 +356,8 @@ def observe_current(
         project_uid=saved["resolveProjectId"],
         timeline_uid=saved["timelineId"],
     )
-    current = _read_items(timeline, saved_items, stamps)
+    current = _read_items(timeline, saved_items, stamps, allow_copies=allow_copies)
+    transitions = _observe_transitions(timeline)
     _assert_readback_target(manager, project_uid, timeline_uid)
 
     rows = [
@@ -341,6 +410,7 @@ def observe_current(
             "inspector settings outside readable framing properties",
         ],
         "rows": rows,
+        "transitions": transitions,
     }
 
 

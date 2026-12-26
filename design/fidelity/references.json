@@ -308,6 +308,41 @@
       }
     },
     {
+      "id": "tl1104-shell-r3-research-848",
+      "title": "TL1104 VERA shell r3 with the VERA logo and two-color mode switch (Research #848)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-25",
+        "link": "https://github.com/mbelinkie/vera-research-video-clips/issues/848#issuecomment-8069767298",
+        "note": "The Producer approved mark A and the switch colors, as recorded in the issue text and relayed in the linked claim comment. This file copies them from the approved mockup; the Producer has not looked at it separately."
+      },
+      "authority": [
+        "Header row 1: the VERA logo that replaces the badge, and the Research | Authoring switch"
+      ],
+      "background": [
+        "Everything else in this file is r3, unchanged; r3 keeps the account menu, report, gear and tooltip"
+      ],
+      "source": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/research-issue-848",
+        "files": {
+          "TL1104 VERA shell r3 - Research 848 logo.dc.html": {
+            "size": 176994,
+            "sha256": "8b1c486a042e2d5f1a071c56099b956e941c66fba1de8aa0906a7b787cbd2eb1"
+          },
+          "support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "TL1104 VERA shell r3 - Research 848 logo.dc.html"
+      }
+    },
+    {
       "id": "f19-compare-r3",
       "title": "F19 Compare pilot r3 (S12-S14)",
       "role": "feature",
@@ -973,6 +1008,46 @@
       }
     },
     {
+      "id": "tl1278-comment-types-r2",
+      "title": "TL1278 Comment types r2 (citations and production notes, editing and deleting your own messages)",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-09",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1278#issuecomment-7542321000",
+        "quote": "Design approved by the Producer, 2026-12-09: `TL1278 Comment types r2`."
+      },
+      "authority": [
+        "Comment types in the Comments sidebar and on the script's words (#1278)",
+        "Editing your own messages, with earlier versions (#1075)",
+        "Deleting your own messages (#1351)"
+      ],
+      "background": [
+        "S03 r36 keeps ordinary comments, the rest of the Comments sidebar and the script page",
+        "The header, toolbar, Library, Stash and visual cards are inert"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1278/tl1278-comment-types-r2-approved.zip",
+        "size": 53813,
+        "sha256": "23322c644c832b5fa93c6737be81a041d2187d0e034dd96189740b4363d88240",
+        "members": {
+          "exports/TL1278-r2/TL1278 Comment types r2.dc.html": {
+            "size": 103526,
+            "sha256": "4fc3a29e2a07f115062a8366e2a9f187cd4faa79c700d7bb26ce1c635e70f12b"
+          },
+          "exports/TL1278-r2/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          }
+        }
+      },
+      "entries": {
+        "default": "exports/TL1278-r2/TL1278 Comment types r2.dc.html"
+      }
+    },
+    {
       "id": "s01-s03-v3",
       "title": "S01-S03 v3 (the #122 reference)",
       "role": "inherited",
@@ -1222,6 +1297,63 @@
       },
       "entries": {
         "default": "source/TL1106 Project settings r7.dc.html"
+      }
+    },
+    {
+      "id": "s03-r36-1934-row-menu",
+      "title": "S03 r36 with the #1934 row menu improvement",
+      "role": "feature",
+      "carries": [],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-22",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1933",
+        "note": "Standing go-ahead in #1933 for improvements that follow the rules (here: alignment). Matthew has not looked at this one separately."
+      },
+      "authority": [
+        "A script row's ⋯ menu and its items"
+      ],
+      "background": [
+        "Everything else in this file is r36, unchanged, and has no authority here"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1934/s03-r36-row-menu.zip",
+        "size": 3220949,
+        "sha256": "02d9415ce987561eb411e691f5963fd1d852c16a0e9603c32e07c1c1e255fd42",
+        "members": {
+          "source/S03 Integrated Authoring r36 - 1934 row menu.dc.html": {
+            "size": 5018642,
+            "sha256": "cff8e7f7c2bb71e1693e08d150414aa780a4cc1acc680e39f5631ebffa52b190"
+          },
+          "source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "source/r30-checks.js": {
+            "size": 37554,
+            "sha256": "33d6a1e2d90f086fc56cbfd6390327fdb384f3b4d3b86f3803ef783c71b76bc6"
+          },
+          "source/assets/scratch_article_capture.png": {
+            "size": 92241,
+            "sha256": "3a0560b46cfb242a61c22cefa2cc540f68138a641b7930e15be44c132d54636f"
+          }
+        }
+      },
+      "entries": {
+        "default": "source/S03 Integrated Authoring r36 - 1934 row menu.dc.html"
+      },
+      "supplements": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-59/r36/supplement",
+        "note": "r36 imports S03 Comment Discussion r32; the handoff zip left it out. Same file, unchanged, from the design archive (claude-design-export-2026-12-03.zip member S03 Comment Discussion r32.dc.html). #1165",
+        "files": {
+          "S03 Comment Discussion r32.dc.html": {
+            "size": 10464,
+            "sha256": "d1c0ccc1faa8da805ecae3ef331cbb34e88d5b61d34c0faf3896468ed31ed45c",
+            "stageAs": "source/S03 Comment Discussion r32.dc.html"
+          }
+        }
       }
     }
   ]

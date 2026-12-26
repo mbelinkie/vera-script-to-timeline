@@ -7,9 +7,58 @@ import { instantiate as header } from "./z70-side-header.generated.js";
 import { firstSavedMusicPanel } from "./z70-dark-panel-model.js";
 
 export function createFloatingPanel(document, viewport, cue) {
-  const root = createFloatingShell(document, viewport, cue.title);
+  const root = createFloatingShell(document, viewport, "Trim and timing · ♪ " + cue.title);
   root.setAttribute("data-z70-dark-panel", cue.id);
+  root.setAttribute("data-z70-shell-tone", "audio-trim");
+  // S17's second heading line names the source and its length. The saved cue
+  // has no file name or measured file length, so say only what was saved.
+  const source = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+  source.setAttribute("data-f", "tsrcid");
+  source.append(document.createTextNode("Audio file · " + (cue.selection ? "saved selection " + cue.selection : "length not saved")));
+  root.children[0].children[0].append(source);
+  // S17's trim transport is a separate, non-scrolling footer, not part of
+  // the Z71 body. The saved-cue preview has no playback service: expose its
+  // chrome without inventing a playhead or enabling any transport action.
+  root.append(createTrimFooter(document));
   return root;
+}
+
+function createTrimFooter(document) {
+  const element = (tag, attrs = {}, label) => {
+    const node = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (label !== undefined) node.append(document.createTextNode(label));
+    return node;
+  };
+  const footer = element("div", { "data-f": "tfoot" });
+  const group = element("div", { "data-f": "transport", role: "group", "aria-label": "Playback" });
+  const row = (kind) => element("div", { "data-z70-transport-row": kind });
+  const button = (f, label, aria, key) => {
+    const control = element("button", { type: "button", "data-f": f, "aria-label": aria,
+      "aria-pressed": "false", disabled: "", tabindex: "-1",
+      title: "Not available yet" });
+    control.append(element("span", {}, label));
+    if (key) {
+      const cap = element("span", { "aria-hidden": "true", "data-z70-key": "" });
+      cap.append(element("span", {}, key));
+      control.append(cap);
+    }
+    return control;
+  };
+  const main = row("main");
+  main.append(button("step-back", "◂ 1 f", "Back one frame (←)"),
+    button("play", "▶ Play", "Play from the playhead (Space)"),
+    button("step-fwd", "1 f ▸", "Forward one frame (→)"),
+    element("span", { "data-f": "phlabel", "aria-label": "Playhead unavailable" }));
+  main.children[3].append(element("span", {}, "—"));
+  const secondary = row("secondary");
+  secondary.append(button("prange", "Play range", "Play what will play, Source In to Out (P)"),
+    button("loop", "Loop", "Loop the range (L)"),
+    button("set-in", "Set In", "Set Source In at the playhead (I)", "I"),
+    button("set-out", "Set Out", "Set Source Out at the playhead (O)", "O"));
+  group.append(main, secondary);
+  footer.append(group);
+  return footer;
 }
 
 // The only floating-layer selector. Unknown or absent requests mount nothing.
@@ -56,7 +105,7 @@ export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
   ctx.defer(dispose);
   const renderMusic = () => {
     dispose();
-    owned = createFloatingPanel(ctx.document, ctx.viewport(), cue);
+    owned = createFloatingPanel(ctx.document, ctx.viewport(), cue); owned = ctx.composeZ71Music?.(owned, cue) ?? owned;
     ctx.frame.append(owned);
   };
   if (cue) {

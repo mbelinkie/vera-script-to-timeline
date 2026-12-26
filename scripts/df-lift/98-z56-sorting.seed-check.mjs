@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
+import { captureComposition } from "./composition-coverage.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { assertContentStress } from "./authoring-content-stress.mjs";
 import { assertNamedFocus } from "./z81-focus-order.mjs";
 import { setupPending, verifyPending, restorePending } from "./z56-pending-fixture.mjs";
 
@@ -40,11 +42,26 @@ async function assertSorting(page, viewport) {
   assert.equal(await page.locator("#next-footer").boundingBox(), null);
   assert.equal(await page.locator("#next-sort-status").evaluate(node => getComputedStyle(node).boxShadow), "none");
   assert.match(await page.locator("#next-z11-row2 [data-oback]").innerText(), /Back to script/u);
-  // r36 positions within the window, independent of its gallery origin.
+  // #1768: positions below the real header, without r36's drawn window strip.
   const top = (await page.locator("#next-frame").boundingBox()).y;
-  assert.equal((await page.locator("#next-sort-toolbar").boundingBox()).y - top, 134);
+  const nav = await page.locator("[data-product-nav]").boundingBox();
+  const toolbar = await page.locator("#next-sort-toolbar").boundingBox();
+  assert.equal((await page.locator("#next-status").boundingBox()).height, 0, "Sorting has no empty status band");
+  assert.ok(nav.y - top < 2, "no blank band above the nav");
+  assert.equal(toolbar.y, nav.y + nav.height, "toolbar starts immediately below nav");
+  assert.equal(toolbar.y - top, 104);
+  // A message keeps its own space above the toolbar, so it never covers Sorting's controls.
+  try {
+    await page.locator("#next-status").evaluate(node => { node.textContent = "Loading project…"; });
+    const message = await page.locator("#next-status").boundingBox();
+    assert.ok(message.height > 0, "a Sorting message still shows");
+    assert.ok((await page.locator("#next-sort-toolbar").boundingBox()).y >= message.y + message.height);
+  } finally {
+    await page.locator("#next-status").evaluate(node => { node.textContent = ""; });
+  }
+  assert.deepEqual(await page.locator("#next-sort-toolbar").boundingBox(), toolbar, "the message leaves no gap");
   assert.equal((await page.locator("#next-z11-row2 [data-oback]").boundingBox()).y - top,
-    viewport === "1280x800" ? 94.5 : 95.5);
+    viewport === "1280x800" ? 64.5 : 65.5);
   assert.match(await page.locator("#next-sort-toolbar").innerText(), /No changes yet/u);
   const listButtons = list.locator("button[data-ogutter], button[data-ohandle], button[data-osechandle]");
   assert.ok(await listButtons.count() > 0);
@@ -191,7 +208,7 @@ export default {
     assert.equal(await sort.getAttribute("data-z11-unwired"), null);
     assert.equal(await sort.getAttribute("data-z56-sort"), "");
   },
-  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer }) {
+  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer, readSaved, evidence }) {
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -203,7 +220,11 @@ export default {
         await ready(next, frame);
         await assertNamedFocus(next, { locator: next.locator("#next-z11-row2 [data-oback]"), role: "button",
           name: "← Back to script", outline: true }, "Sorting entry");
+        // #1856: r36 opens Sorting from the Library with Stash selected and showing.
+        assert.equal(await next.locator("#next-z11-row2 [data-stash-btn]").getAttribute("aria-pressed"), "true");
+        assert.match(await next.locator("#next-side-panel").innerText(), /^Stash\b/u);
         await assertSorting(next, viewport);
+        await captureComposition(next, "sorting", viewport, evidence);
         const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);
         await next.waitForLoadState("networkidle");
@@ -233,20 +254,25 @@ export default {
         await toggleAll();
         await assertSorting(next, viewport);
         assert.deepEqual(await excerpts(), initialExcerpts);
-        // A dismissed beforeunload must not leave Back latched or a stale
-        // focus intent. This is a transient synthetic guard, not an edit.
-        await next.evaluate(() => globalThis.addEventListener("beforeunload", event => {
-          event.preventDefault();
-          event.returnValue = "";
-        }, { once: true }));
-        const dismissed = next.waitForEvent("dialog").then(async dialog => {
-          assert.equal(dialog.type(), "beforeunload");
-          await dialog.dismiss();
+        // #1982: Back never leaves the page, so a page guarded against leaving asks nothing.
+        // (A cancelled full load releasing Back is z56-sort-bar.test.mjs.)
+        const asked = [];
+        const onDialog = dialog => { asked.push(dialog.type()); void dialog.accept(); };
+        next.on("dialog", onDialog);
+        await next.evaluate(() => {
+          globalThis.guard = event => { event.preventDefault(); event.returnValue = ""; };
+          globalThis.addEventListener("beforeunload", globalThis.guard);
         });
-        await Promise.all([dismissed, next.locator("#next-z11-row2 [data-oback]").click({ noWaitAfter: true })]);
-        assert.match(next.url(), /z56-state=sorting/u);
-        await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
+        await next.locator("#next-z11-row2 [data-oback]").click();
+        await assertScript(next, url, frame, saved);
+        await next.locator("#next-z11-row2 [data-otosort]").click();
+        await next.waitForURL(/z56-state=sorting/u);
+        await ready(next, frame);
         await assertSorting(next, viewport);
+        await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
+        await next.evaluate(() => globalThis.removeEventListener("beforeunload", globalThis.guard));
+        next.off("dialog", onDialog);
+        assert.deepEqual(asked, []);
         // Explicit keyboard Back leaves Sorting, restores the footer and focus.
         await next.locator("#next-z11-row2 [data-oback]").focus();
         await next.keyboard.press("Enter");
@@ -279,6 +305,8 @@ export default {
     // Mutating acceptance is isolated from the shared fidelity seed.
     await assertRealActions({ next, page, origin, saved, frame });
     await assertViewer({ browser, viewer, origin, projectId, saved, frame });
+    await assertRowsBeforePictures({ next, origin, projectId, frame });
+    await assertContentStress({ next, page, origin, projectId, saved, readSaved, evidence });
   },
   async denied({ denied }) {
     assert.equal(await denied.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
@@ -626,4 +654,31 @@ async function assertViewer({ browser, viewer, origin, projectId, saved, frame }
       }
     } finally { await page.close(); }
   });
+}
+
+// #1856: slow thumbnails must not hold back the list. Rows show at once, and a late
+// picture fills its own tile without rebuilding the list under the writer.
+async function assertRowsBeforePictures({ next, origin, projectId, frame }) {
+  const late = await next.context().newPage();
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const pattern = "**/authoring/research-media";
+  const hold = async route => { await held; await route.continue(); };
+  try {
+    await late.route(pattern, hold);
+    await late.goto(origin + "/next/?project=" + projectId + "&z56-state=sorting");
+    const rows = late.locator(body + " [data-orow]");
+    await rows.first().waitFor({ timeout: 30_000 });
+    assert.notEqual(await late.locator(frame).getAttribute("data-state"), "ready", "pictures are still pending");
+    assert.equal(await late.locator(body + ' [data-otile="picture"]').count(), 0);
+    const count = await rows.count(), first = await rows.first().elementHandle();
+    release();
+    await ready(late, frame);
+    assert.ok(await late.locator(body + ' [data-otile="picture"]').count() > 0, "late pictures fill their tiles");
+    assert.equal(await rows.count(), count);
+    assert.equal(await first.evaluate(node => node.isConnected), true, "the list was not rebuilt");
+  } finally {
+    release();
+    await late.close({ runBeforeUnload: false });
+  }
 }

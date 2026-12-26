@@ -33,6 +33,15 @@ const summary = row => typeof row.changeSummary === "string" && row.changeSummar
   !/[\p{Cc}\p{Cf}]/u.test(row.changeSummary.replace(/\p{RGI_Emoji_ZWJ_Sequence}/gv, ""))
   ? row.changeSummary.trim() : "Saved revision";
 
+// The opening asks for 20 rows, then either 20 more at a time or, after a quick
+// first page, everything its bound of 100 still lacks (#1821). Nothing else.
+function pageLimit(actual, loaded) {
+  const limit = Number(new URL(actual).searchParams.get("limit"));
+  assert.ok(limit === 20 || (loaded >= 20 && limit === 100 - loaded), "one actual page per cursor asks for 20 rows or the rest; got " + limit);
+  return limit;
+}
+const pageURL = (url, limit) => url.replace("limit=20", "limit=" + limit);
+
 // Independent oracle from the real HTTP response, never the product reader or
 // renderer. Reject partial/malformed receipts without inventing sample records.
 export async function historyOracle(responses, url, saved) {
@@ -43,13 +52,14 @@ export async function historyOracle(responses, url, saved) {
   const rows = [];
   let expectedRevision = saved.revision, cursor = null;
   for (const [index, res] of pages.entries()) {
-    assert.equal(res.url, url + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
+    const limit = pageLimit(res.url, rows.length);
+    assert.equal(res.url, pageURL(url, limit) + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
     if (res.status < 200 || res.status >= 300) return unavailable("History read returned HTTP " + res.status);
     let body;
     try { body = await res.response.json(); }
     catch { return unavailable("History response was not JSON"); }
     if (body?.projectId !== saved.projectId || !Array.isArray(body.revisions) ||
-        body.revisions.length > 20 || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
+        body.revisions.length > limit || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
       return unavailable("Invalid history receipt");
     }
     for (const row of body.revisions) {
@@ -72,7 +82,7 @@ export async function historyOracle(responses, url, saved) {
         detail: row.restoreOrigin ? "Restored from revision " + row.restoreOrigin.sourceRevision : summary(row) });
       expectedRevision--;
     }
-    if (body.nextBeforeRevision !== null && (body.revisions.length !== 20 ||
+    if (body.nextBeforeRevision !== null && (body.revisions.length !== limit ||
         body.nextBeforeRevision !== body.revisions.at(-1)?.revision || body.nextBeforeRevision === 0)) {
       return unavailable("Invalid history cursor");
     }
@@ -80,7 +90,7 @@ export async function historyOracle(responses, url, saved) {
     cursor = body.nextBeforeRevision;
     if (cursor === null) assert.equal(index, pages.length - 1, "one actual history response per cursor");
   }
-  assert.ok(cursor === null || pages.length === 5, "all bounded history continuation pages were read");
+  assert.ok(cursor === null || rows.length === 100, "all bounded history continuation pages were read");
   return { status: "available", rows, nextBeforeRevision: cursor };
 }
 
@@ -93,12 +103,13 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
   let previous = null;
   const seen = new Set();
   for (const [index, response] of matches.entries()) {
-    assert.equal(response.url, url + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
+    const limit = pageLimit(response.url, rows.length);
+    assert.equal(response.url, pageURL(url, limit) + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
     assert.equal(response.status, 200);
     const body = await response.response.json();
     assert.equal(body.projectId, saved.projectId);
     assert.ok(Array.isArray(body.checkpoints));
-    assert.ok(body.checkpoints.length <= 20);
+    assert.ok(body.checkpoints.length <= limit);
     assert.ok(index === 0 || body.checkpoints.length > 0, "nonempty checkpoint continuation");
     for (const row of body.checkpoints) {
       assert.match(row.checkpointId, uuid);
@@ -128,13 +139,13 @@ export async function checkpointOracle(responses, url, saved, seededReceipts) {
         approval: row.approval ? "Approved by " + name(row.approvedByDisplayName, row.approval.approvedBy) : "Not approved" });
     }
     if (body.nextBeforeCheckpointId !== null) {
-      assert.equal(body.checkpoints.length, 20);
+      assert.equal(body.checkpoints.length, limit);
       assert.equal(body.nextBeforeCheckpointId, previous?.id);
     }
     cursor = body.nextBeforeCheckpointId;
     if (cursor === null) assert.equal(index, matches.length - 1);
   }
-  assert.ok(cursor === null || matches.length === 5, "all bounded checkpoint continuation pages were read");
+  assert.ok(cursor === null || rows.length === 100, "all bounded checkpoint continuation pages were read");
   if (seededReceipts !== undefined) assert.deepEqual(receipts, seededReceipts, "actual checkpoint list matches immutable seed receipts");
   return { rows, nextBeforeCheckpointId: cursor };
 }
@@ -217,7 +228,12 @@ async function verify(next, viewport, saved, expected, writable) {
   assert.equal(await root.locator("form, a[href], [contenteditable]").count(), 0);
   assert.equal(await root.locator('[data-z62-more="checkpoints"]').count(), expected.nextBeforeCheckpointId ? 1 : 0);
   assert.equal(await root.locator('[data-z62-more="revisions"]').count(), expected.nextBeforeRevision != null ? 1 : 0);
-  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length +
+  // The enrolled account is the Producer: Approve, only where nobody has approved.
+  const unapproved = expected.checkpoints.filter(row => row.approval === "Not approved");
+  assert.deepEqual(await root.locator("[data-r32cp-approve]").evaluateAll(nodes =>
+    nodes.map(node => [node.getAttribute("data-r32cp-approve"), node.textContent, node.nextElementSibling.textContent])),
+  unapproved.map(row => [row.id, "Approve", "Restore…"]));
+  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length + unapproved.length +
     Number(!!expected.nextBeforeCheckpointId) + Number(expected.nextBeforeRevision != null));
   for (const control of await root.locator("button, input").all()) {
     const close = await control.getAttribute("data-r32hist-close") !== null;
@@ -385,7 +401,9 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), original, "checkpoint does not write script");
     const comparison = root.locator("[data-z62-comparison]");
     await card.locator("[data-r32cp-compare]").click();
-    await comparison.getByText("No changes between these saved revisions.", { exact: true }).waitFor();
+    await comparison.getByText("No supported saved Script changes between these revisions.", { exact: true }).waitFor();
+    await comparison.locator("[data-z62-compare-back]").click();
+    assert.equal(await card.locator("[data-r32cp-compare]").evaluate(el => document.activeElement === el), true);
     const prose = editor.locator('[data-prose="' + rowId + '"]');
     await prose.waitFor();
     await prose.evaluate(async el => {
@@ -419,20 +437,24 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     // The very first native Compare click leaves acknowledged prose focus.
     // It must act without a preparatory blur or another click.
     await firstHistoryClick(editor, card.locator("[data-r32cp-compare]"));
-    await comparison.getByText("After: Original later", { exact: true }).waitFor();
+    await comparison.locator(".history-visual-fact-pair").getByText("Original later", { exact: true }).waitFor();
     assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentProject().head.revision),
       original.revision, "comparison keeps the typing remount deferred while History owns focus");
     // Leaving History now permits normal script reconciliation.
+    await comparison.locator("[data-z62-compare-back]").click();
     await editor.evaluate(() => document.activeElement.blur());
     await waitForHistoryRemount(editor, later.revision);
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + later.revision + '"]').waitFor();
     assert.equal(editor.url(), target.href);
     await card.locator("[data-r32cp-compare]").click();
-    await comparison.getByText("Before: Original", { exact: true }).waitFor();
-    await comparison.getByText("After: Original later", { exact: true }).waitFor();
-    assert.match(await comparison.textContent(), new RegExp("Compare saved revision " + original.revision + " with saved revision " + later.revision));
+    await comparison.locator(".history-visual-fact-pair").getByText("Original", { exact: true }).waitFor();
+    await comparison.locator(".history-visual-fact-pair").getByText("Original later", { exact: true }).waitFor();
+    assert.match(await comparison.textContent(), new RegExp("Revision " + original.revision + " · Not approved → Current saved revision " + later.revision));
+    assert.equal(await comparison.locator("[data-z62-compare-picker]").inputValue(), cp);
+    assert.equal(await root.locator("[data-r32cp-restore], [data-r32cp-approve], [data-r32cp-save]").count(), 0);
     assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), later, "comparison does not write script");
     await editor.screenshot({ path: path.join(evidence, "z62-comparison-" + viewport + ".png") });
+    await comparison.locator("[data-z62-compare-back]").click();
     await card.locator("[data-r32cp-restore]").click();
     const confirm = root.locator("[data-z62-restore-confirm]");
     await confirm.waitFor();
@@ -653,10 +675,15 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
     const priorRoot = await root.elementHandle();
     const scroll = await root.evaluate(el => { el.scrollTop = 240; return el.scrollTop; });
     assert.ok(scroll > 0, "History has actual nonzero scroll");
+    const priorProse = await prose.elementHandle();
     await input.evaluate(el => el.blur());
     await waitForHistoryRemount(editor, first.revision);
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="125"]').waitFor();
-    assert.equal(await priorRoot.evaluate(el => el.isConnected), false, "script remount actually replaced History");
+    // An open History stays in place while the script is redrawn (#1979), and is not
+    // drawn again when nothing in it changed (#896). The script row proves the redraw.
+    assert.equal(await priorProse.evaluate(el => el.isConnected), false, "script remount actually replaced the script");
+    assert.equal(await priorRoot.evaluate(el => el.isConnected), true, "script remount leaves the open History in place");
+    await priorProse.dispose();
     await priorRoot.dispose();
     assert.equal(await input.inputValue(), unsentName, "unsent name survives a real script remount");
     assert.equal(await root.evaluate(el => el.scrollTop), scroll, "actual scroll survives a real script remount");
@@ -729,7 +756,7 @@ export default {
       }
       const start = requests.length, responseStart = responses.length;
       await next.goto(url + "&float=history");
-      // The canonical seed can require five sequential revision reads before checkpoints.
+      // The canonical seed fills the opening with revisions before its checkpoints.
       await ready(next, frame, saved, 90_000);
       const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url));
       assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),

@@ -3,6 +3,7 @@
 // left the script and kept its original gap (section and anchor row). No sample
 // content from the design is a source of anything here.
 import { projectZ44, clipPresentation } from "./z44-stash-model.js";
+import { rowHasApproximateTimes } from "./approximate-times.js";
 
 // TL1107 r4's helpers (FMT, OPEN, Q), the same words for the same input.
 const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
@@ -60,7 +61,9 @@ export function projectZ68(document) {
   const extras = [], seenGroups = new Set();
   let notes = 0, all = 0;
   for (const entry of entries) {
-    const gap = entry.kind === "row" ? gapOf.get(entry.rowId) : undefined;
+    // Attached footage is a separate Notes/All item, not an outline row.
+    if (entry.attachment) { notes++; all++; }
+    const gap = ["row", "clip"].includes(entry.kind) ? gapOf.get(entry.rowId) : undefined;
     if (!gap) { notes++; all++; continue; }
     if (entry.groupId && seenGroups.has(entry.groupId)) continue;
     const members = entry.groupId ? entries.filter(other => other.groupId === entry.groupId) : [entry];
@@ -77,7 +80,7 @@ export function projectZ68(document) {
   const items = extras.map(({ entry, members, gap, index }) => {
     const sectionId = gap.sectionId ?? null, deleted = sectionId !== null && !sectionById.has(sectionId);
     const sectionTitle = title(sectionId);
-    const group = members.length > 1, row = entry.row, visual = !group && !hasWords(row);
+    const group = members.length > 1, row = entry.row, clip = entry.kind === "clip", visual = !group && !clip && !hasWords(row);
     const anchor = script.rows.find(live => live.id === gap.afterRowId);
     const next = gap.afterRowId === null ? script.rows.find(live => live.id === gap.beforeRowId) : undefined;
     const sectionEmpty = !deleted && !script.rows.some(live => live.sectionId === sectionId);
@@ -95,24 +98,26 @@ export function projectZ68(document) {
     } else where = "Its place in the script is gone";
     const parent = entry.parentRowId !== null ? byId.get(entry.parentRowId) : null;
     if (parent) where += (where ? " · " : "") + "Under note " + Q(OPEN(parent.row.text, 5));
-    const line = visual ? visualLine(row) : null;
+    const line = visual ? visualLine(row) : clip ? clipPresentation(row) : null;
     const sum = group ? members.length + " rows, " + Q(OPEN(members[0].row.text, 4)) + " to " + Q(OPEN(members.at(-1).row.text, 4))
-      : visual ? "Visual-only row " + Q(line.title) : "Row " + Q(OPEN(row.text, 6));
+      : clip ? "Clip " + Q(line.title) : visual ? "Visual-only row " + Q(line.title) : "Row " + Q(OPEN(row.text, 6));
     const plain = deleted ? "" : where;
     return {
-      id: entry.rowId, kind: group ? "group" : "row", sectionId, sectionTitle, deleted, sectionEmpty, index,
+      id: entry.rowId, kind: group ? "group" : clip ? "clip" : "row", sectionId, sectionTitle, deleted, sectionEmpty, index,
       // Script order of its place: after its anchor, or just before its next row;
       // items with no live place sort last in their section.
       order: anchor ? liveIndex.get(anchor.id) : next ? liveIndex.get(next.id) - 0.5 : Infinity,
-      badge: group ? members.length + " ROWS" : visual ? "VISUAL ROW" : "ROW",
-      text: group ? "" : visual ? line.text : row.text,
+      badge: group ? members.length + " ROWS" : clip ? "CLIP" : visual ? "VISUAL ROW" : "ROW",
+      text: group ? "" : clip ? line.title : visual ? line.text : row.text,
+      ...(clip ? { duration: line.duration } : {}),
+      approximateTimes: clip ? line.approximateTimes : visual && rowHasApproximateTimes(row),
       first: group ? members[0].row.text ?? "" : "", last: group ? members.at(-1).row.text ?? "" : "",
       sum, where: plain,
       restore: restoreOne ? "Restore" : "Restore in Sorting…",
       restoreAria: restoreOne ? "Restore: " + plain : "Restore in Sorting. " + plain,
       why: deleted ? "Its section was deleted. Sorting opens with it at the end of the nearest section." :
         restoreOne ? "" : "Sorting opens with it waiting for a row; choose one, then its words.",
-      aria: "From " + sectionTitle + (deleted ? ", section deleted" : "") + ". " + sum + (plain ? ". " + plain : ""),
+      aria: "From " + sectionTitle + (deleted ? ", section deleted" : "") + ". " + sum + (clip ? ", " + line.duration.replace(" · ", ", ") : "") + (plain ? ". " + plain : ""),
       rows: group ? members.length : 1, visual,
     };
   });
@@ -138,14 +143,15 @@ export function projectZ68(document) {
 
 // TL1107 breakdown() for the From the script view.
 export function extrasBreakdown(extras) {
-  const c = { row: 0, vo: 0, grp: 0, inGrp: 0 };
+  const c = { row: 0, vo: 0, grp: 0, inGrp: 0, clip: 0 };
   for (const item of extras) {
-    if (item.kind === "group") { c.grp++; c.inGrp += item.rows; } else if (item.visual) c.vo++; else c.row++;
+    if (item.kind === "group") { c.grp++; c.inGrp += item.rows; } else if (item.kind === "clip") c.clip++; else if (item.visual) c.vo++; else c.row++;
   }
   const parts = [];
   if (c.row) parts.push(pl(c.row, "row", "rows"));
   if (c.vo) parts.push(pl(c.vo, "visual-only row", "visual-only rows"));
   if (c.grp) parts.push(pl(c.grp, "group", "groups") + " (" + c.inGrp + " rows inside)");
+  if (c.clip) parts.push(pl(c.clip, "clip", "clips"));
   return parts.length ? "From the script · " + pl(extras.length, "saved item", "saved items") + ": " + parts.join(" · ") +
     (c.grp ? ". A group counts as one item." : "") : "Nothing here";
 }

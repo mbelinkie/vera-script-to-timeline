@@ -81,7 +81,7 @@ test("r36 breakdown, section counts and names come from the saved Stash", () => 
   assert.equal(stashName(model.sections[1].entries.at(-1), 40), "Clip · night.mov");
   assert.equal(stashName({ kind: "note", row: { text: "  " } }, 60), "Blank note");
   assert.equal(child.completed, true);
-  assert.deepEqual(clipPresentation(parent.attachment.row), { title: "harbor-wall.mov", duration: "0:08 · logged 0:06–0:14" });
+  assert.deepEqual(clipPresentation(parent.attachment.row), { title: "harbor-wall.mov", duration: "0:08 · logged 0:06–0:14", approximateTimes: false });
   assert.equal(clipPresentation({ researchClip: {} }).duration, "Logged range unavailable");
   assert.equal(stashBreakdown(projectZ44({ schemaVersion: "script-document/v2" })), "Nothing in Stash");
   const rows = { schemaVersion: "script-document/v2",

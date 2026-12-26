@@ -26,6 +26,8 @@ type RowSlot =
   | {
       surface: "stash";
       bundleId: string;
+      /** Frozen timing order; the independently sortable outline is not timing evidence. */
+      bundleRowIds?: string[];
       bundleOriginalGap?: RowStashBundleV2["originalGap"];
       bundleOriginalFollowingSection?: RowStashBundleV2["originalFollowingSection"];
       entry: StashOutlineEntryV2;
@@ -161,6 +163,7 @@ function slotFor(document: ScriptDocumentV2, rowId: string): RowSlot | null {
   return {
     surface: "stash",
     bundleId: bundle.id,
+    bundleRowIds: bundle.rows.map((row) => row.id),
     ...(bundle.originalGap ? { bundleOriginalGap: structuredClone(bundle.originalGap) } : {}),
     ...(bundle.originalFollowingSection ? { bundleOriginalFollowingSection: structuredClone(bundle.originalFollowingSection) } : {}),
     entry: structuredClone(entry),
@@ -170,7 +173,12 @@ function slotFor(document: ScriptDocumentV2, rowId: string): RowSlot | null {
 }
 
 function sameSlot(left: RowSlot | undefined, right: RowSlot | undefined): boolean {
-  return !!left && !!right && sameJson(left, right);
+  if (!left || !right) return false;
+  if (left.surface === "stash" && right.surface === "stash") {
+    // Timing evidence is not an outline location change or a ghost dependency.
+    return sameJson({ ...left, bundleRowIds: undefined }, { ...right, bundleRowIds: undefined });
+  }
+  return sameJson(left, right);
 }
 
 function slotRecords(document: ScriptDocumentV2): Map<string, RowSlot> {
@@ -367,11 +375,24 @@ export function updateSortingProjectionV2(
       continue;
     }
     if (baselineRows.has(rowId) && !next.tombstones.some((tombstone) => tombstone.rowId === rowId)) {
-      const slot = beforeSlots.get(rowId);
+      const slot = structuredClone(beforeSlots.get(rowId));
       // A deleted saved row has no stashOrigin; freeze the actual last Stash
       // position now, while its siblings and original note parent still exist.
       const origin = beforeRows.get(rowId)?.stashOrigin ??
         (slot?.surface === "stash" ? originForSlot(slot, before) : undefined);
+      if (slot?.surface === "stash" && slot.bundleRowIds) {
+        const currentOrder = slot.bundleRowIds;
+        for (const prior of next.tombstones) {
+          if (prior.slot.surface !== "stash" || prior.slot.bundleId !== slot.bundleId) continue;
+          const frozen = prior.slot.bundleRowIds;
+          // Consecutive deletions may leave no direct timing neighbor. Reuse an
+          // earlier snapshot only if it contains the entire still-present order.
+          if (frozen && sameJson(frozen.filter((id) => currentOrder.includes(id)), currentOrder)) {
+            slot.bundleRowIds = [...frozen];
+            break;
+          }
+        }
+      }
       if (slot) next.tombstones.push({ rowId, slot: structuredClone(slot), ...(origin ? { origin: structuredClone(origin) } : {}) });
     }
   }
@@ -507,6 +528,29 @@ function removeRow(document: ScriptDocumentV2, rowId: string): Row | null {
   return row ?? null;
 }
 
+/** Insert a row using timing-bundle evidence without moving surviving rows. */
+function insertBundleRow(bundle: RowStashBundleV2, row: Row, slot: Extract<RowSlot, { surface: "stash" }>): boolean {
+  if (bundle.rows.some((item) => item.id === row.id)) return false;
+  const order = slot.bundleRowIds;
+  const at = order?.indexOf(row.id) ?? -1;
+  let left = -1;
+  let right = bundle.rows.length;
+  if (order && at >= 0) {
+    for (let index = 0; index < bundle.rows.length; index += 1) {
+      const prior = order.indexOf(bundle.rows[index]!.id);
+      if (prior < 0) continue;
+      if (prior < at) left = Math.max(left, index);
+      else if (prior > at) right = Math.min(right, index);
+    }
+    if (left >= right) return false;
+  }
+  // Without frozen timing evidence (older sidecars or synthetic birth slots),
+  // retain the previous append behavior rather than guessing from outline order.
+  const index = right < bundle.rows.length ? right : left >= 0 ? left + 1 : bundle.rows.length;
+  bundle.rows.splice(index, 0, structuredClone(row));
+  return true;
+}
+
 function addRow(document: ScriptDocumentV2, row: Row, slot: RowSlot): boolean {
   const working = structuredClone(document);
   if (slot.surface === "draft") {
@@ -517,10 +561,9 @@ function addRow(document: ScriptDocumentV2, row: Row, slot: RowSlot): boolean {
     return true;
   }
   const existing = working.stash?.find((bundle) => bundle.id === slot.bundleId);
-  if (existing?.rows.some((item) => item.id === row.id)) return false;
   if (!insertOutlineEntry(working, slot)) return false;
   if (existing) {
-    existing.rows.push(structuredClone(row));
+    if (!insertBundleRow(existing, row, slot)) return false;
   } else {
     (working.stash ??= []).push({
       id: slot.bundleId,
@@ -680,8 +723,7 @@ function restoreStashSiblingBatch(document: ScriptDocumentV2, rows: Map<string, 
     delete cleanRow.stashOrigin;
     const existing = document.stash?.find((bundle) => bundle.id === slot.bundleId);
     if (existing) {
-      if (existing.rows.some((item) => item.id === tombstone.rowId)) return false;
-      existing.rows.push(cleanRow);
+      if (!insertBundleRow(existing, cleanRow, slot)) return false;
     } else {
       (document.stash ??= []).push({
         id: slot.bundleId,

@@ -137,7 +137,7 @@ test("verified account comment action is independent of local visual writer", ()
 
 // A mounted toolbar with native-like focus transfer, including synchronous
 // focusout while removing a focused descendant (the lifecycle under test).
-function mountedToolbar({ pendingCapture } = {}) {
+function mountedToolbar({ pendingCapture, reselectOwns } = {}) {
   const listeners = new Map();
   const dispatch = (name, event) => listeners.get(name)?.(event);
   let removals = 0, leaves = 0, selections = 0;
@@ -231,7 +231,7 @@ function mountedToolbar({ pendingCapture } = {}) {
     writable: true, viewer: false, capture: async target => {
       if (pendingCapture) await pendingCapture;
       return captureSelection(model, target);
-    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; } });
+    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; }, reselectOwns });
   const key = value => {
     const event = { key: value, target: doc.activeElement, preventDefault() { this.prevented = true; },
       stopPropagation() { this.stopped = true; } };
@@ -349,5 +349,23 @@ test("ordinary Z51 menu mouseup does not refresh a surviving prose selection", a
     assert.equal(f.selectionCount(), before + 1, "unrelated popup is not excluded");
     f.dispatch("mouseup", { target: f.outside });
     assert.equal(f.selectionCount(), before + 2, "ordinary outside selection refresh remains enabled");
+  } finally { f.owner.dispose(); }
+});
+
+test("Reselect ownership suppresses pending and new ordinary selection toolbars", async () => {
+  let release, owns = false;
+  const pendingCapture = new Promise(resolve => { release = resolve; });
+  const f = mountedToolbar({ pendingCapture, reselectOwns: () => owns });
+  try {
+    const refreshing = f.owner.refresh(false);
+    owns = true;
+    release();
+    await refreshing;
+    assert.equal(f.bar(), null);
+    await f.owner.refresh(false);
+    assert.equal(f.bar(), null);
+    owns = false;
+    await f.owner.refresh(false);
+    assert.ok(f.bar(), "ordinary selection resumes after ownership ends");
   } finally { f.owner.dispose(); }
 });

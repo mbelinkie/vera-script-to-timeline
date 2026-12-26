@@ -186,7 +186,7 @@ test("rows are named as r36 names them in bed labels", () => {
   assert.equal(rowLabel("", "Visual-only row"), "Visual-only row");
 });
 
-test("two-bed measurement plan rejects a default or wrong saved receipt", async () => {
+test("music measurement plans require the matching saved receipt and unique viewport part", async () => {
   const { stateHook, isZ23AudioVisualOnly } = await import("./z23-music-brackets.measure-state.mjs");
   const { seedId } = await import("../seed-design-script.mjs");
   const region = { id: "s03.dfz-z23-music-face.audio-visual-only", state: "s03.audio-visual-only",
@@ -203,19 +203,33 @@ test("two-bed measurement plan rejects a default or wrong saved receipt", async 
   const second = savedCue("Z23-visual-only", "Pier Morning Strings", "s02", "s03");
   const blocks = [narration(row("s02"), "one two"), visual("k1"), narration(row("s03"), "three four"),
     narration(row("s16"), "five"), narration(row("s17"), "six"), narration(row("s18"), "seven")];
-  const verify = document => plan.verify({ viewport: "1280x800", page: {
+  const fakePage = (document, count = 1, variant = "1280x800") => ({
     evaluate: async () => ({ head: { document } }),
-    locator: () => ({ count: async () => 1, evaluate: async () => "1280x800" }),
-  } });
+    locator: selector => {
+      assert.equal(selector, region.app.selector);
+      return { count: async () => count, evaluate: async () => variant };
+    },
+  });
+  const verify = document => plan.verify({ viewport: "1280x800", page: fakePage(document) });
   await verify(doc([primary, second], blocks));
   await assert.rejects(verify(doc([primary], blocks)), /unexpected saved bed count/u);
   await assert.rejects(verify(doc([primary, { ...second, timing: { ...second.timing,
     timelineOut: edge(row("s02"), "end") } }], blocks)), /missing saved pins/u);
   await assert.rejects(verify(doc([primary, second], blocks.filter(block => block.id !== "k1"))), /visual-only row/u);
+  const defaultPlan = stateHook.plan({ ...region, id: "s03.dfz-z23-music-face.default", state: undefined });
+  await defaultPlan.verify({ viewport: "1280x800", page: fakePage(doc([primary], blocks)) });
+  await assert.rejects(defaultPlan.verify({ viewport: "1280x800", page: fakePage(doc([primary, second], blocks)) }),
+    /unexpected saved bed count/u);
+  for (const count of [0, 2]) {
+    await assert.rejects(plan.verify({ viewport: "1280x800", page: fakePage(doc([primary, second], blocks), count) }),
+      /expected one saved music bracket part/u);
+  }
+  await assert.rejects(plan.verify({ viewport: "1280x800", page: fakePage(doc([primary, second], blocks), 1, "1024x768") }),
+    /not drawn for 1280x800/u);
   assert.equal(stateHook.plan({ ...region, id: "s03.dfz-z23-music-face.role-viewer", state: "s03.role-viewer" }), null);
 });
 
-test("the gate measures the bed over the visuals-only row at both sizes, revealed per region", async () => {
+test("the gate measures the bed over the visuals-only row at enrolled sizes, revealed per region", async () => {
   const { loadFidelityInputs, designSideOf } = await import("../visual-fidelity.mjs");
   const { planRenderWork } = await import("../visual-fidelity-capture.mjs");
   const { isZ23AudioVisualOnly } = await import("./z23-music-brackets.measure-state.mjs");
@@ -229,7 +243,10 @@ test("the gate measures the bed over the visuals-only row at both sizes, reveale
     assert.equal(routed.length, viewportName === "1024x768" ? 5 : 6, viewportName);
     for (const group of routed) {
       const [region] = group.regions;
-      assert.equal(region.status, "pending");
+      assert.ok(["pending", "locked"].includes(region.status), region.id);
+      if (region.status === "locked") {
+        assert.deepEqual([...region.viewports].sort(), ["1024x768", "1280x800"], region.id + " locks both required viewports");
+      }
       // The state's click draws the second bed, so the region cannot be the screen waited for.
       assert.equal(group.screen, state.frame);
       assert.deepEqual(designSideOf(region, states).setup, [...state.setup, ...region.design.setup]);

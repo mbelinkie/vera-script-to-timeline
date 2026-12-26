@@ -1,3 +1,4 @@
+import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
 // carries them. Every menu is r36's one popover ([data-menu-pop], lifted: its box,
@@ -90,12 +91,12 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned, placement, trim = false, standalone = false }) {
+export function cardMenu({ kind, words, pinned, placement, reselect = false, trim = false, standalone = false }) {
   const visual = canDelete({ kind, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
   if (named) items.push(entry("Rename…", null, "this placement only; the source file keeps its name"));
-  if (named && words) items.push(entry("Reselect range", null, "select new words; the current range stays until you confirm"));
+  if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", visual && !pinned ? "type" : null));
   if (STASHABLE.includes(kind)) items.push(entry("Stash"));
@@ -174,7 +175,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect }) {
   let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -185,6 +186,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const footage = edits.openFootage && footageCardForNode(savedDocument, button.closest("[data-z31-footage]"), footageIndex ??= footageCardIndex(savedDocument));
     const trim = !!footageSelector(footage);
     let visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    if (visual && onReselect && canReselect(savedDocument, rowId, visual.slotId)) visual = { ...visual, reselect: true };
     if (visual && trim) visual = { ...visual, trim: true };
     if (!visual && trim && footage.kind === "visual_only" && footage.placementId === footage.rowId)
       visual = { rowId: footage.rowId, slotId: footage.placementId, kind: "clip", trim: true, standalone: true, pinned: true, placement: "standalone" };
@@ -239,8 +241,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         state.document.activeDraft.id !== savedDocument.activeDraft.id) return null;
     const row = state.document.activeDraft.blocks.find(block => block.id === trigger.rowId);
     if (!row || row.state === "excluded") return null;
-    const visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
+    let visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
     if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway"].some(key => visual[key] !== trigger.visual[key]))) return null;
+    if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
     return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
   };
@@ -262,6 +265,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     claimOverlay(document, close);
     if (!trigger.snapshot) onOpen?.();
     const node = renderMenu(document, viewport(), menu);
+    // Mark the selection variant before insertion and measurement: no descendant
+    // :has() query is needed to distinguish its hint geometry.
+    if (trigger.snapshot) node.setAttribute("data-z51-selection-menu", "");
     node.style.visibility = "hidden";
     frame.append(node);
     const scroller = document.getElementById("next-page-scroller")?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
@@ -278,7 +284,6 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     node.style.maxHeight = place.maxHeight + "px";
     node.style.visibility = "visible";
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "true");
-    if (trigger.snapshot) node.setAttribute("data-z51-selection-menu", "");
     const at = trigger.rect ?? trigger.button.getBoundingClientRect();
     open = { trigger, node, at: { left: at.left, top: at.top } };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
@@ -301,7 +306,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     }
     // A committed action owns a separate blur hold, even after its popover
     // closes. Navigation alone remains tied to the open menu.
-    const intent = { selected, navigation: action === "type", release: edits.holdBlurRefresh() };
+    const intent = { selected, navigation: action === "type" || action === "reselect", release: edits.holdBlurRefresh() };
     pendingPick = intent;
     try {
       await edits.settled();
@@ -316,6 +321,12 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const choices = action === "type" ? cardMenu(live.visual) : live.visual
         ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
       if (!choices.items.some(item => item.action === action)) { if (stillOpen) close(false); return; }
+      if (action === "reselect") {
+        // Acquire the new owner synchronously before either menu hold is released.
+        onReselect?.(live.rowId, live.visual.slotId, trigger.button);
+        if (stillOpen) close(false);
+        return;
+      }
       if (intent.navigation) { show(trigger, typeMenu(live.visual), keyboard); return; }
       if (action === "trim" && trigger.footage) {
         // Open before releasing the hold, so a pending blur cannot redraw over it.
