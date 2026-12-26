@@ -290,7 +290,8 @@ function renderEntry(document, viewport, entry, model) {
   }
   if (entry.kind === "row") {
     content.setAttribute("data-z44-saved-row", "1");
-    if (entry.toldApartBy) content.setAttribute("data-z44-told-apart", "");
+    // One line only for a name too long to show whole. A shorter one wraps, so no word of it is hidden.
+    if (!entry.toldApartBy && stashName(entry, 80) !== entry.label) content.setAttribute("data-z44-long-name", "");
     const provenance = sourceSection(model, entry.rowId);
     if (provenance) {
       const line = document.createElementNS("http://www.w3.org/1999/xhtml", "span");

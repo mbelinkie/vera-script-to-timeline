@@ -237,8 +237,8 @@ test("a cut saved row name keeps the words that tell it from a similar row, and 
   const saved = sample();
   const doc = saved.head.document, shared = "Environmental commissioners investigating the harbor ";
   doc.stash[0].rows.push(note("collapse", shared + "collapse"), note("closure", shared + "closure"),
-    note("tail", shared + "x".repeat(200)), note("film", "🎬".repeat(60)));
-  doc.stashOutline.push(...["collapse", "closure", "tail", "film"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+    note("tail", shared + "x".repeat(200)), note("film", "🎬".repeat(60)), note("word", "W".repeat(200)));
+  doc.stashOutline.push(...["collapse", "closure", "tail", "film", "word"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
   const [collapse, closure, tail, film] = projectZ44(doc).sections[0].entries.filter(entry => entry.kind === "row");
   assert.equal(stashName(collapse, 80), "Environmental commissioners investigating… collapse");
   assert.equal(stashName(collapse, 40), "Environmental commissioners in… collapse");
@@ -247,10 +247,11 @@ test("a cut saved row name keeps the words that tell it from a similar row, and 
   assert.equal(stashName(film, 40), "🎬".repeat(39) + "…");
   for (const viewport of sizes) {
     const root = renderZ44Shell(dom, viewport, saved, populated);
-    const toldApart = id => root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === id)
-      .one("[data-z44-saved-row]").getAttribute("data-z44-told-apart");
-    assert.deepEqual([toldApart("collapse"), toldApart("closure")], ["", ""]);
-    assert.ok(toldApart("film") == null);
+    const longName = id => root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === id)
+      .one("[data-z44-saved-row]").getAttribute("data-z44-long-name");
+    // Only a name that cannot be shown whole, and has no telling words, is held to one line.
+    assert.equal(longName("word"), "");
+    for (const id of ["collapse", "closure", "tail", "film"]) assert.ok(longName(id) == null, id);
   }
 });
 
