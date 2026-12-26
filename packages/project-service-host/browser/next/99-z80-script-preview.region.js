@@ -20,7 +20,7 @@ export default {
     let saved = ctx.savedProject, panel = null, large = false;
     // The writer's row, and where the focus goes back to: the script text it last left, or else where it was on opening.
     let ownRow = null, before = null, shrinkTo = null;
-    let shown = null;
+    let shown = null, onButton = false;
     // Where the script was before following moved it, and where following left it.
     let scroll = null;
 
@@ -102,7 +102,8 @@ export default {
       before = remember(document.activeElement);
       scroll = null;
       panel = createPreviewPanel({ document, projectId: saved.project.projectId, headers: () => saved.requestHeaders ?? {}, script,
-        settled: () => ctx.edits?.settled?.() ?? Promise.resolve(), onRow: mark, onEnlarge: enlarge, onClose: close });
+        // With other people in the script, only the saved head says that the host has these words.
+        settled: () => (ctx.edits?.live ? ctx.edits.settledHead() : ctx.edits?.settled?.()) ?? Promise.resolve(), onRow: mark, onEnlarge: enlarge, onClose: close });
       frame.querySelector(":scope > #next-footer")?.before(panel.root);
       watch();
       showToggle();
@@ -153,6 +154,7 @@ export default {
     };
     const onToggle = event => !!event.target.closest?.("[data-preview-toggle]");
     // A mouse press on ▶ Preview leaves the caret where it is.
+    listen(document, "mousedown", () => { onButton = false; }, true);
     listen(frame, "mousedown", event => { if (onToggle(event)) event.preventDefault(); });
     listen(frame, "click", event => {
       if (onToggle(event)) { if (panel) close(); else open(); return; }
@@ -164,6 +166,7 @@ export default {
       panel.choose(row);
     });
     listen(document, "focusin", event => {
+      onButton = onToggle(event);
       if (panel?.root.contains(event.target)) {
         const from = remember(event.relatedTarget);
         if (from?.rowId) before = from;
@@ -201,6 +204,8 @@ export default {
 
     const redrawn = () => {
       showToggle();
+      // The footer is drawn again with the script; whoever was on this button still is.
+      if (onButton && (!document.activeElement || document.activeElement === document.body)) toggle()?.focus({ preventScroll: true });
       if (!panel) return;
       // Sorting replaces the script and hides the footer, so there is nothing to follow or to close it with.
       if (document.getElementById("next-sort-toolbar")) { close(); return; }

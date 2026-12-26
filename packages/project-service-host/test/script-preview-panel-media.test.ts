@@ -27,18 +27,18 @@ const ready = (_body: Asked, handle: string) => ({ handle, status: "ready", vide
 
 it("asks for one file per picture, and for a new one after a save", async () => {
   const { media, asked, save } = service(ready);
-  expect(await media.picture({ picture: clip, signal })).toEqual({ url: "/h1/video", startSeconds: 1.5 });
+  expect(await media.picture({ picture: clip, signal })).toMatchObject({ url: "/h1/video", startSeconds: 1.5 });
   await media.picture({ picture: clip, signal });
   expect(asked.map(body => body.action)).toEqual(["prepare"]);
   save();
-  expect(await media.picture({ picture: clip, signal })).toEqual({ url: "/h2/video", startSeconds: 1.5 });
+  expect(await media.picture({ picture: clip, signal })).toMatchObject({ url: "/h2/video", startSeconds: 1.5 });
   await vi.waitFor(() => { expect(asked.map(body => [body.action, body.expectedRevision ?? body.handle])).toEqual([["prepare", 1], ["cancel", "h1"], ["prepare", 2]]); });
 });
 
 it("keeps a clip's sound playing when its file has been renewed", async () => {
   const { media, read } = service(ready, url => url.startsWith("/h1/") ? 409 : 206);
   const file = await media.sound({ sound, picture: clip, signal });
-  expect(file).toEqual({ url: "preview-clip-sound:clip-1", startSeconds: 1.5 });
+  expect(file).toMatchObject({ url: "preview-clip-sound:clip-1", startSeconds: 1.5 });
   expect((await media.fetchSound(file!.url, { signal, headers: { Range: "bytes=0-9" } })).status).toBe(206);
   expect(read).toEqual(["/h1/sound", "/h2/sound"]);
 });
@@ -49,7 +49,7 @@ it("plays a clip from its original while its copy is made, and waits for the sou
     let polls = 0;
     const { media } = service((body, handle) => body.action === "describe" && (polls += 1) === 2 ? ready(body, handle)
       : { handle, status: "preparing", videoUrl: "/original", photoUrl: null, audioUrl: null, startSeconds: 1.5 });
-    expect(await media.picture({ picture: clip, signal })).toEqual({ url: "/original", startSeconds: 1.5 });
+    expect(await media.picture({ picture: clip, signal })).toMatchObject({ url: "/original", startSeconds: 1.5 });
     const heard = media.sound({ sound, picture: clip, signal });
     await vi.advanceTimersByTimeAsync(4000);
     expect(await heard).toMatchObject({ url: "preview-clip-sound:clip-1" });
@@ -65,4 +65,30 @@ it("tells a clip with no sound from one that failed, and says why the service re
   expect(refused.problems).toEqual(["preview_unconfigured"]);
   await expect(refused.media.picture({ picture: clip, signal })).rejects.toThrow();
   expect(refused.asked).toHaveLength(2);
+});
+
+it("waits for the copy when the browser can't show the original, and opens a finished copy again when its address fails", async () => {
+  vi.useFakeTimers();
+  try {
+    const { media, asked } = service((body, handle) => body.action === "describe" ? ready(body, handle)
+      : { handle, status: "preparing", videoUrl: "/original", photoUrl: null, audioUrl: null, startSeconds: 1.5 });
+    expect(await media.picture({ picture: clip, attempt: 0, signal })).toMatchObject({ url: "/original" });
+    const copy = media.picture({ picture: clip, attempt: 1, signal });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await copy).toMatchObject({ url: "/h1/video" });
+    const again = media.picture({ picture: clip, attempt: 2, signal });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await again).toMatchObject({ url: "/h2/video" });
+    expect(asked.filter(body => body.action === "prepare")).toHaveLength(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("never closes a file the player holds, however many copies it makes ahead", async () => {
+  const { media, asked } = service(ready);
+  const held = await media.picture({ picture: clip, signal });
+  await media.warm(Array.from({ length: 80 }, (_, at) => ({ ...clip, payloadId: `later-${at}` })));
+  expect(asked.filter(body => body.action === "prepare")).toHaveLength(81);
+  await vi.waitFor(() => { expect(asked.filter(body => body.action === "cancel").length).toBeGreaterThanOrEqual(50); });
+  expect(asked.some(body => body.action === "cancel" && body.handle === "h1")).toBe(false);
+  held!.release!();
 });

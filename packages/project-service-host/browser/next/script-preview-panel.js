@@ -136,9 +136,11 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
         credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.any([mine.signal, AbortSignal.timeout(20_000)]) });
       if (mine !== asking || closed) return;
       if (!response.ok) {
-        problem = response.status === 404 ? messages.elsewhere : [401, 403].includes(response.status) ? messages.access : messages.failed;
-        if (response.status !== 503) pause();
-        draw();
+        if ([401, 403, 404].includes(response.status)) {
+          planned = null;
+          problem = response.status === 404 ? messages.elsewhere : messages.access;
+          pause();
+        } else failed();
         return;
       }
       const answer = await response.json();
@@ -154,12 +156,18 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
       draw();
       if ((first || fresh) && !busy()) warm();
       if (!same(planned, script())) { if ((mismatches += 1) <= MISMATCHES) ask(ASK_AGAIN_MS); }
-      else if (answer.preparing > 0) ask(ASK_AGAIN_MS);
+      else { mismatches = 0; if (answer.preparing > 0) ask(ASK_AGAIN_MS); }
     } catch {
       if (mine !== asking || closed) return;
-      problem = messages.failed;
-      draw();
+      failed();
     }
+  }
+  /** Nothing is known to be up to date any more, so Play asks again. So does the panel, a few times. */
+  function failed() {
+    planned = null;
+    problem = messages.failed;
+    if ((mismatches += 1) <= MISMATCHES) ask(ASK_AGAIN_MS * 2);
+    draw();
   }
   function warm() {
     const { frame } = player.state(), usable = plan.pictures.filter(item => item.payloadId && ["clip", "image"].includes(item.kind) && ["available", "unchecked"].includes(item.status));

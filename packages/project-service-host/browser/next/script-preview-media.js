@@ -5,7 +5,8 @@ const ROUTE = "/authoring/script-preview-media";
 const ASK_AGAIN_MS = 1500;
 /** The service keeps a file open for ten minutes. */
 const RENEW_MS = 9 * 60_000;
-const OPEN_FILES = 40;
+/** Well under the service's own limit. A file the player holds is never closed to make room. */
+const OPEN_FILES = 60, WARM_FILES = 30;
 /** Stands for a clip's sound whichever file it is in, so a save or a renewal never interrupts the player. */
 const CLIP_SOUND = "preview-clip-sound:";
 const stopped = () => new DOMException("Stopped", "AbortError");
@@ -41,12 +42,11 @@ export function createPreviewMedia({ projectId, headers, head, distance = () => 
     // The first answer sets the cookie the others need.
     const answer = first ? first.then(prepare) : prepare();
     first ??= answer.catch(() => { first = null; });
-    file = { payloadId: picture.payloadId, basis, renewAt: Date.now() + RENEW_MS, answer };
+    file = { payloadId: picture.payloadId, basis, renewAt: Date.now() + RENEW_MS, users: 0, answer };
     files.set(picture.payloadId, file);
     // A failed file is forgotten, so the player's next try asks again.
     answer.catch(() => { if (files.get(file.payloadId) === file) files.delete(file.payloadId); });
-    const oldest = files.values().next().value;
-    if (files.size > OPEN_FILES) drop(oldest);
+    if (files.size > OPEN_FILES) { const spare = [...files.values()].find(item => item !== file && !item.users); if (spare) drop(spare); }
     return file;
   }
   /** Asks again until `enough(answer)`, or until the copy is finished. */
@@ -55,26 +55,41 @@ export function createPreviewMedia({ projectId, headers, head, distance = () => 
     while (!enough(answer) && answer.status === "preparing") {
       await new Promise(done => { setTimeout(done, ASK_AGAIN_MS); });
       if (signal.aborted || closing.signal.aborted) throw stopped();
-      answer = await command({ action: "describe", handle: answer.handle }, signal);
+      try { answer = await command({ action: "describe", handle: answer.handle }, signal); }
+      catch (error) { if (!signal.aborted) drop(file); throw error; }
       file.answer = Promise.resolve(answer);
     }
     if (signal.aborted) throw stopped();
     return answer;
   }
 
+  /** After a failed try: a finished copy's address no longer works, so open it again. */
+  async function reopen(picture) {
+    const file = open(picture), answer = await file.answer;
+    if (answer.status !== "preparing") drop(file);
+  }
+  const hold = file => {
+    file.users += 1;
+    let held = true;
+    return () => { if (held) { held = false; file.users -= 1; } };
+  };
+
   return {
-    async picture({ picture, signal }) {
+    async picture({ picture, attempt = 0, signal }) {
       if (!picture.payloadId) return null;
       const url = answer => picture.kind === "clip" ? answer.videoUrl : answer.photoUrl;
-      // Until its small copy is ready, a picture is shown from the original.
-      const answer = await wait(open(picture), url, signal);
-      return url(answer) ? { url: url(answer), ...(picture.kind === "clip" && Number.isFinite(answer.startSeconds) ? { startSeconds: answer.startSeconds } : {}) } : null;
+      if (attempt) await reopen(picture);
+      const file = open(picture);
+      // Until its small copy is ready, a picture is shown from the original, unless this browser could not show that.
+      const answer = await wait(file, item => !attempt && url(item), signal);
+      return url(answer) ? { url: url(answer), release: hold(file), ...(picture.kind === "clip" && Number.isFinite(answer.startSeconds) ? { startSeconds: answer.startSeconds } : {}) } : null;
     },
-    async sound({ sound, picture, signal }) {
+    async sound({ sound, picture, attempt = 0, signal }) {
       if (sound.kind === "narration") return { url: `/authoring/projects/${projectId}/preview-narration/${sound.voice}/${sound.audioId}` };
       if (!picture?.payloadId) return null;
-      const answer = await wait(open(picture), item => item.audioUrl, signal);
-      if (answer.audioUrl) return { url: CLIP_SOUND + picture.payloadId, startSeconds: answer.startSeconds ?? 0 };
+      if (attempt) await reopen(picture);
+      const file = open(picture), answer = await wait(file, item => item.audioUrl, signal);
+      if (answer.audioUrl) return { url: CLIP_SOUND + picture.payloadId, startSeconds: answer.startSeconds ?? 0, release: hold(file) };
       if (answer.status === "ready") noSound.add(picture.id);
       return null;
     },
@@ -97,7 +112,12 @@ export function createPreviewMedia({ projectId, headers, head, distance = () => 
       const turn = ++warming;
       for (const picture of pictures) {
         if (turn !== warming || closing.signal.aborted) return;
-        try { await wait(open(picture), () => turn !== warming, closing.signal); } catch { /* Its card says so when it is reached. */ }
+        try {
+          const file = open(picture);
+          await wait(file, () => turn !== warming, closing.signal);
+          // The nearest stay open and ready; a later one only had to be made.
+          if (files.size > WARM_FILES && !file.users && files.get(file.payloadId) === file) drop(file);
+        } catch { /* Its card says so when it is reached. */ }
       }
     },
     close() {
