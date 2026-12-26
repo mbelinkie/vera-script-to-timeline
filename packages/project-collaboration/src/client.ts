@@ -84,6 +84,8 @@ export class CollaborationClient {
 
   private readonly origin = {};
   private readonly carryOrigin = {};
+  /** Edits from an earlier visit: sent like new ones, but not this session's to undo. */
+  private readonly earlierOrigin = {};
   private readonly listeners = new Set<() => void>();
   private shared: ReturnType<CollaborationClient["createDocument"]>;
   private readonly drafts: RetainedRestoreDraft[] = [];
@@ -250,6 +252,24 @@ export class CollaborationClient {
   /** This person's changes so far, and how many of them the server has stored. */
   get changeCount(): number { return this.localSeq; }
   get storedChangeCount(): number { return this.ackedSeq; }
+
+  /** Everything changed here that the server has not stored, for `adopt` on a later visit. */
+  unsentUpdate(): { update: Uint8Array; restoreRevision: number } | undefined {
+    if (!this.hasUnsyncedChanges || !this.isDocumentReady) return undefined;
+    return { restoreRevision: this.restoreRevision, update: Y.encodeStateAsUpdate(this.doc,
+      this.status && (this.status.restoreRevision ?? 0) === this.restoreRevision ? base64ToBytes(this.status.stateVector) : undefined) };
+  }
+
+  /**
+   * Take back what `unsentUpdate` kept. It merges and is sent as an edit made while disconnected
+   * would be; taking it twice, or after the server stored it, changes nothing. False if a
+   * checkpoint was restored since: those edits have no place in this document.
+   */
+  adopt({ update, restoreRevision }: { update: Uint8Array; restoreRevision: number }): boolean {
+    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision) return false;
+    Y.applyUpdate(this.doc, update, this.earlierOrigin);
+    return true;
+  }
 
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
