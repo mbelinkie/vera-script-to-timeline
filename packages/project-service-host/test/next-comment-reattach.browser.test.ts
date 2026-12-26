@@ -133,6 +133,7 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       expect(await panel.locator("[data-cmt-loc]").count()).toBe(0);
       expect(await f.read()).toEqual(after);
       const wordsId = f.threads.t11!;
+      await panel.locator("[data-cmt-close]").click();
       panel = await openThread(page,wordsId);
       await panel.getByRole("button",{name:"Reattach…"}).click();
       await selectText(page,page.locator(`[data-prose="${row.id}"]`),word.startOffset,word.endOffset);
