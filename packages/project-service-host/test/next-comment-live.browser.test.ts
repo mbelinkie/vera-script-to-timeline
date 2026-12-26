@@ -46,6 +46,37 @@ const marked = (page: Page, rowId: string) => prose(page, rowId).locator("[data-
   [nodes.map(node => node.textContent).join(""), nodes.length ? getComputedStyle(nodes[0]!).backgroundColor : ""]);
 const citation = { wash: "rgb(230, 231, 240)", open: "rgb(211, 214, 229)" };
 
+it("warns before reloading with an unsent comment and keeps it private when staying", async () => {
+  await studio(["hello wide world"], async ({ h, rows, open }) => {
+    const a = await open("owner", "&panel=comments");
+    const b = await open("editor", "&panel=comments");
+    await caret(a, rows[0]!, 6, 10);
+    await prose(a, rows[0]!).dispatchEvent("mouseup");
+    await a.locator('[data-cmt-selbtn="comment"]').click();
+    await composer(a).click();
+    await a.keyboard.type("Private unsent note");
+    expect(await a.locator("#next-frame").getAttribute("data-save")).toBe("saved");
+    expect(await status(a)).toBe("");
+    expect(await a.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(false);
+
+    // A real reload must ask, and choosing Stay keeps the draft.
+    const warned = a.waitForEvent("dialog", { timeout: 5_000 });
+    await a.evaluate(() => { setTimeout(() => location.reload(), 0); });
+    const dialog = await warned;
+    expect(dialog.type()).toBe("beforeunload");
+    await dialog.dismiss();
+    expect(await composer(a).inputValue()).toBe("Private unsent note");
+    expect(await b.locator("body").innerText()).not.toContain("Private unsent note");
+    expect((await saved(h)).threads).toEqual([]);
+
+    // After posting, an ordinary reload no longer warns.
+    await a.locator("[data-cmt-post]").click();
+    await expect.poll(async () => (await saved(h)).threads[0]?.messages[0]?.body).toBe("Private unsent note");
+    await expect.poll(() => composer(a).inputValue()).toBe("");
+    expect(await a.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true })))).toBe(true);
+  });
+}, 90_000);
+
 it("keeps the chosen type of an unsent comment, and its words' look, through both people's edits", async () => {
   await studio(["hello wide world", "second row"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner", "&panel=comments"), open("editor", "&panel=comments")]);
