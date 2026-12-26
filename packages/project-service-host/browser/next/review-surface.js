@@ -9,6 +9,7 @@ import { instantiate as body } from "./dfz-doc-body-shell.generated.js";
 import { mountMarks, mountOverlayMarks, reviewSides } from "./review-marks.js";
 import { CHOICES, reviewStatus, reviewTotals, VERSION } from "./review-wording.js";
 import { addBadge, createReviewRows, reviewWindow } from "./review-rows.js";
+import { transitionWording } from "./review-transitions.js";
 
 // The parts of the script page that draw rows. No header, Library, menus or editing.
 export const ROW_REGIONS = ["z20-rows", "z21-narration", "z22-annotations", "z23-music-brackets", "z30-on-camera",
@@ -49,10 +50,11 @@ const elements = document => (tag, name, text, attributes = {}) => {
 
 // One change: its panel and its rows. With several on one screen each keeps its rows in its own
 // shadow root, because the script page's code draws one script per page.
-async function createChange({ document, host, direction, change, index, count, el, afterRows, onAnswer, onAction }) {
+async function createChange({ document, host, direction, change: given, index, count, el, afterRows, onAnswer, onAction }) {
   const rules = DIRECTIONS[direction], newer = rules.surfaces[0], sealed = count > 1, suffix = sealed ? "-" + index : "";
+  const { sides, focus } = reviewSides(given, direction);
+  const change = transitionWording(direction, given, sides);
   const version = change.version ?? VERSION, frozen = !!(change.blocked || change.result);
-  const { sides, focus } = reviewSides(change, direction);
   const state = { surface: newer, answer: direction === "outbound" ? !frozen : null, before: false, after: false };
 
   const section = el("section", "change", "", { "aria-label": `${rules.noun} ${index + 1}: ${change.summary ?? change.name}` });
@@ -335,7 +337,9 @@ export async function mountReview({ document, host, direction, change, changes =
     if (primary.getAttribute("aria-disabled") === "false") announce("vera-review-submit", { answers: decided().map(item => ({ id: item.change.id, ...item.status() })) });
   });
   const bulk = el("div", "bulk");
-  if (direction === "outbound" && changes.some(one => !one.plain && !one.result && !one.blocked)) {
+  // Only once every change is known: a transition can block one that arrived without saying so.
+  const offerBulk = () => {
+    if (direction !== "outbound" || !decided().some(item => !item.change.result && !item.change.blocked)) return;
     bulk.setAttribute("role", "group");
     bulk.setAttribute("aria-label", "Bulk selection");
     for (const [text, value] of [["Select all safe", true], ["Clear all", false]]) {
@@ -343,7 +347,7 @@ export async function mountReview({ document, host, direction, change, changes =
       button.addEventListener("click", () => { for (const item of decided()) item.answer(value, false); });
       bulk.append(button);
     }
-  }
+  };
   const middle = el("div", "place"), notes = [note, rules.note].filter(Boolean).map(text => el("span", "note", text));
   let at = 0;
   const steps = el("div", "steps"), list = el("div", "all", "", { role: "menu", "aria-label": `All ${rules.noun.toLowerCase()}s`, hidden: "" });
@@ -412,6 +416,7 @@ export async function mountReview({ document, host, direction, change, changes =
     items.push(item);
     scroller.append(item.section);
   }
+  offerBulk();
   paint();
   for (const item of items) await item.open();
   host.dataset.state = "ready";

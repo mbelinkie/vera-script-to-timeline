@@ -12,6 +12,7 @@ import { c09 } from "./c09.js";
 import { examples } from "./examples.js";
 import { id } from "./harbor.js";
 import { r14Source, states, wording } from "./r14.js";
+import { T_KEYS, transitionDirections, transitionReview, transitionStates } from "./transitions.js";
 
 type Change = Record<string, unknown>;
 const first: Record<string, () => Change> = { C05: c05, C07: c07, C09: c09 };
@@ -60,6 +61,7 @@ function message(key: string, lines: string[], state: string) {
 
 /** Everything the review screen needs for one address. */
 export function review(key: string, direction: string, state?: string): { direction: string; changes: Change[]; panel?: object[]; note?: string; extra?: string } {
+  if (T_KEYS.includes(key)) return transitionReview(key, transitionDirections(key).includes(direction) ? direction : "outbound", state);
   if (!directionsOf(key).includes(direction)) direction = directionsOf(key)[0]!;
   if (key === "CR-I") return { direction, changes: ["C01", "C03a", "C08", "C17a", "I01", "I08"].map(item => one(item, direction)) };
   const combined = () => [one("C09", direction), one("C05", direction), one("C01", direction), one("C16", direction, "Audio offline")];
@@ -164,7 +166,7 @@ export async function startReviewPilot(port = 0): Promise<{ origin: string; serv
 function contents() {
   const link = (key: string, direction: string, state: string) => `<a href="/?${new URLSearchParams({ example: key, direction, ...(state ? { state } : {}) }).toString()}">${direction === "inbound" ? "Resolve to script" : "Script to Resolve"}${state ? ` · ${state}` : ""}</a>`;
   return `<!doctype html><meta charset="utf-8"><title>Review examples</title><style>body{font:14px/1.7 system-ui;margin:24px}a{margin-right:14px}</style><h1>Review examples</h1>`
-    + KEYS.map(key => { const all = states(key); return `<p><strong>${key}</strong> ${directionsOf(key).flatMap(direction => (all.length > 1 ? all : [""]).map(state => link(key, direction, state))).join(" ")}</p>`; }).join("");
+    + [...KEYS, ...T_KEYS].map(key => { const own = T_KEYS.includes(key), all = own ? transitionStates(key) : states(key); return `<p><strong>${key}</strong> ${(own ? transitionDirections(key) : directionsOf(key)).flatMap(direction => (all.length > 1 ? all : [""]).map(state => link(key, direction, state))).join(" ")}</p>`; }).join("");
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

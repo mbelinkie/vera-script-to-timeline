@@ -141,3 +141,19 @@
   .review-now strong { font-size: 12.5px; }
   .review-all { width: 380px; }
 }
+
+/* Transitions, at the divider between two rows. The label is S18's; it sits on the column line and moves no row.
+   Only where rows moved or went does it take a line of its own, because those places already have headers. */
+.review-divider { position: relative; z-index: 6; height: 0; display: flex; align-items: center; justify-content: center; gap: 8px; pointer-events: none; }
+.review-divider[data-review-flow] { height: auto; padding: 7px 0; border-top: 1px solid #edeff1; background: #f7f8f9; }
+.review-transition { position: relative; flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border: 1px solid #c49b50; border-radius: 999px; background: #fff7e6; color: #5a4313; font: 600 11.5px/1 Inter, sans-serif; white-space: pre; }
+.review-transition[data-review-transition="cut"] { border-color: #c9cdd3; background: #fff; color: #3f4650; }
+.review-transition[data-review-transition="new"] { outline: 2px solid #2d6a45; outline-offset: 0; }
+.review-transition[data-review-transition="removed"] { outline: 2px solid #a3261d; outline-offset: 0; color: #6b2a24; }
+.review-transition[data-review-transition="removed"] > .review-transition-label { text-decoration: line-through 1.5px #a3261d; }
+.review-transition[data-review-long] { border-color: #c98a82; background: #fbf1f0; color: #8a2f28; }
+.review-transition-value { margin-inline: 1px; padding: 1px 3px; outline: 2px solid #2d6a45; outline-offset: 0; border-radius: 3px; background: #fff7e6; }
+.review-transition-tag { display: inline-block; margin-left: 8px; padding: 2px 5px; border-radius: 3px; background: #2d6a45; color: #fff; font: 700 9.5px/1 Inter, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+.review-transition[data-review-transition="removed"] > .review-transition-tag { background: #a3261d; }
+/* The compact rows end closer to their last line of words than they start, so the label sits a little lower. */
+@media (max-width: 1024px) { .review-divider:not([data-review-flow]) { top: 3px; } }

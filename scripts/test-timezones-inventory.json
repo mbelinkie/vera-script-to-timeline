@@ -376,6 +376,7 @@
       "test/review-examples.browser.test.ts",
       "test/review-pilot.browser.test.ts",
       "test/review-rows.browser.test.ts",
+      "test/review-transitions.browser.test.ts",
       "test/youtube-presentation-camera.browser.test.ts",
       "test/youtube-presentation-editor-model.test.ts",
       "test/youtube-presentation-seed-fixture.test.ts",

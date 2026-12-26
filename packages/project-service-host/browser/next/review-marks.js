@@ -8,6 +8,7 @@ import { fullCameraCards } from "./z30-on-camera-data.js";
 import { wordElement } from "./narration-region.js";
 import { bracketEndpoints } from "./z22-data.js";
 import { savedMusicBrackets } from "./z23-music-model.js";
+import { transitionMarks, transitionsOf } from "./review-transitions.js";
 
 const content = row => (row?.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content");
 
@@ -78,6 +79,7 @@ export function mountMarks(root, marks, { overlays = false } = {}) {
   const dispose = () => { while (undo.length) undo.pop()(); };
   try {
     for (const item of marks) {
+      if (item.kind === "transition") continue; // Drawn between the rows, by review-transitions.
       if (item.kind === "music") {
         if (!overlays) mountMusic(root, item, { mark, tag, undo });
         continue;
@@ -568,7 +570,7 @@ function musicMarks(older, newer) {
 
 // Everything the review marks between two script documents, and the newer document as the
 // review draws it. Throws when a row differs in a way none of the marks cover.
-export function reviewChange(older, newer, { moved = null } = {}) {
+export function reviewChange(older, newer, { moved = null, unreadable = {} } = {}) {
   const structure = rowStructure(older, newer, moved);
   const before = new Map(older.activeDraft.blocks.map(row => [row.id, row]));
   const cutaways = new Map(cutawayMarks(older, newer).map(mark => [mark.rowId, mark]));
@@ -578,7 +580,7 @@ export function reviewChange(older, newer, { moved = null } = {}) {
     return [...(cutaway ? [cutaway] : []), ...rowMarks((joined ? structure.rowIds : [row.id]).map(id => before.get(id)), row, older, newer, cutaway)];
   });
   const music = musicMarks(older, newer);
-  return { marks: [...inside, ...sectionMarks(older, newer, structure), ...music.marks], structure,
+  return { marks: [...inside, ...sectionMarks(older, newer, structure), ...music.marks, ...transitionMarks(older, newer, unreadable)], structure,
     document: music.spans.length ? { ...newer, rowAudioSpans: music.spans } : newer };
 }
 
@@ -587,16 +589,24 @@ export function reviewChange(older, newer, { moved = null } = {}) {
 export function reviewSides(change, direction) {
   const [first, second] = direction === "inbound" ? ["RESOLVE", "SCRIPT"] : ["SCRIPT", "RESOLVE"];
   const plain = (document, structure = null) => ({ document, marks: [], structure, older: null });
+  // Each side also says what plays at its dividers, and which of them the change turned into or from a cut.
+  // Only Resolve can hold a transition VERA can't read.
+  const unreadable = change.transitions?.unreadable ?? [];
+  const divided = (sides, focus) => {
+    const cuts = new Set(focus.filter(mark => mark.kind === "transition" && !(mark.before && mark.after)).map(mark => mark.boundary));
+    return { focus, sides: Object.fromEntries(Object.entries(sides).map(([surface, side]) =>
+      [surface, side.document ? { ...side, transitions: transitionsOf(side.document, surface === "RESOLVE" ? unreadable : []), cuts } : side])) };
+  };
   if (change.base) {
     const sides = { SCRIPT: change.script, RESOLVE: change.resolve };
-    const marked = Object.fromEntries(Object.entries(sides).map(([surface, document]) => [surface, { ...reviewChange(change.base, document), older: change.base }]));
+    const marked = Object.fromEntries(Object.entries(sides).map(([surface, document]) => [surface, { ...reviewChange(change.base, document, surface === "RESOLVE" ? { unreadable: { newer: unreadable } } : {}), older: change.base }]));
     const focus = Object.values(marked).flatMap(side => side.marks);
     if (direction === "outbound") marked.RESOLVE = plain(change.resolve);
-    return { sides: { ...marked, ...(change.combined ? { RESULT: plain(change.combined) } : {}) }, focus };
+    return divided({ ...marked, ...(change.combined ? { RESULT: plain(change.combined) } : {}) }, focus);
   }
-  if (!change.older || !change.newer) return { sides: { [first]: plain(change.newer ?? null), [second]: plain(change.older ?? null) }, focus: [] };
-  const found = reviewChange(change.older, change.newer, change);
-  return { sides: { [first]: { ...found, older: change.older },
+  if (!change.older || !change.newer) return divided({ [first]: plain(change.newer ?? null), [second]: plain(change.older ?? null) }, []);
+  const found = reviewChange(change.older, change.newer, { moved: change.moved, unreadable: { [direction === "inbound" ? "newer" : "older"]: unreadable } });
+  return divided({ [first]: { ...found, older: change.older },
     // Once an update is verified in the new timeline, Resolve shows the same rows as the script.
-    [second]: change.applied ? plain(change.newer) : plain(change.older, found.structure) }, focus: found.marks };
+    [second]: change.applied ? plain(change.newer) : plain(change.older, found.structure) }, found.marks);
 }

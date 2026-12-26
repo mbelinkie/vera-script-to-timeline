@@ -132,6 +132,7 @@
   "test/review-examples.browser.test.ts": 108.9,
   "test/review-pilot.browser.test.ts": 8.1,
   "test/review-rows.browser.test.ts": 21.3,
+  "test/review-transitions.browser.test.ts": 40.0,
   "test/role-write-denial.test.ts": 6.6,
   "test/saved-page-selection.test.ts": 0.0,
   "test/saved-page-viewer.browser.test.ts": 4.9,
