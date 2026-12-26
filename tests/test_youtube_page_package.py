@@ -47,6 +47,8 @@ def _case(
     revision: str = FIRST,
     *,
     enabled: bool = True,
+    player: Json | None = None,
+    raster: tuple[int, int] = (1920, 4320),
     hide_bars: bool = False,
 ) -> PackageCase:
     """The ordinary clip fixture, compiled by the real compiler inside a page."""
@@ -91,10 +93,14 @@ def _case(
             "projectRevisionId": "revision_" + "a" * 24,
             "packageDigest": "sha256:" + "b" * 64,
         },
-        "player": {"measured": {"revisionId": revision, **PLAYER}},
+        "player": {"measured": {"revisionId": revision, **PLAYER}}
+        if player is None
+        else player,
         "frames": [],
         "groups": [],
     }
+    if player == {}:
+        del row["payload"]["youtubePresentation"]["player"]
     del document["liveContentHash"]
     document["liveContentHash"] = _compiler_hash(document)
     dependencies["document"]["contentHash"] = document["liveContentHash"]
@@ -105,7 +111,7 @@ def _case(
             {
                 "payloadId": row["payload"]["payloadId"],
                 "capture": capture,
-                "raster": {"width": 1920, "height": 4320},
+                "raster": {"width": raster[0], "height": raster[1]},
                 "clip": {"width": 1920, "height": 1080},
                 "framing": {"x": 0, "y": 0, "width": 1280},
             }
@@ -242,6 +248,51 @@ def test_wrong_or_missing_parts_write_no_package(tmp_path: Path) -> None:
         lambda e: e["youtubePageComposite"]["framing"].update(width=640),
         "different page",
     )
+    # The writer's own rectangle can't be swapped for another saved one.
+    refused(
+        lambda e: e["youtubePageComposite"]["player"].update(
+            y=112, origin="template", reviewRequired=True
+        ),
+        "warning|unconfirmed|somewhere the",
+    )
+    refused(lambda e: e["youtubePageComposite"].update(beyondPage="#FFFFFF"), "framed")
+    assert not case.project_root.exists()
+
+
+OLD = {"revisionId": SECOND, "x": 100, "y": 200.1, "width": 800, "height": 450}
+
+
+@pytest.mark.parametrize(
+    ("player", "origin"),
+    [
+        ({}, "template"),
+        ({"correction": OLD}, "correction"),
+        ({"correction": OLD, "measured": {"revisionId": FIRST, **PLAYER}}, "measured"),
+    ],
+)
+def test_a_player_that_needs_a_look_still_packages_with_its_warning(
+    tmp_path: Path, player: Json, origin: str
+) -> None:
+    case = _case(tmp_path, player=player)
+    case.build()
+    report = json.loads(case.report_path.read_text())
+    (warning,) = report["diagnostics"]
+    assert warning["code"] == "YOUTUBE_PLAYER_REVIEW_REQUIRED"
+    (event,) = (
+        e for e in _view(case.project_root)["events"] if e["kind"] == "primary_visual"
+    )
+    assert event["v2Event"]["youtubePageComposite"]["player"]["origin"] == origin
+
+
+def test_a_position_otio_reads_back_differently_still_packages(tmp_path: Path) -> None:
+    rect = {"revisionId": FIRST, **PLAYER, "y": 112.33333333333333}
+    _case(tmp_path, player={"measured": rect}).build()
+
+
+def test_a_page_picture_of_another_size_is_refused(tmp_path: Path) -> None:
+    case = _case(tmp_path, raster=(1280, 2880))
+    with pytest.raises(V2PackageError, match="not the size"):
+        case.build()
     assert not case.project_root.exists()
 
 

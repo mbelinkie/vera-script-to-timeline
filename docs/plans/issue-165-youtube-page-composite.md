@@ -100,7 +100,8 @@ start a frame early after reopening, so the Mac check must test a nonzero In.
 - **Output:** `Media/Page/<name>-page.png` and `Media/Page/<name>-page.comp`, beside the clip's ordinary files. The composition
   leaves two tokens open, because only the Mac knows them: the picture's absolute path and Resolve's own source node.
 - **Checked when written and when read:** the event, saved presentation and prepared page agree on capture, picture size,
-  template, player, clip and framing. Both files are derived again and compared.
+  template, player choice, clip and framing. The picture's real size is read from its bytes. Both files are derived again
+  and compared. A player that needs a look packages with its warning.
 - **Refused:** a missing, changed or extra page; an overlay clip; a page clip in a picture transition; a delivered clip whose
   shape changed; a timeline that isn't 16:9.
 - **Status:** `awaiting_resolve_check`. `load_verified_package_v2` refuses these packages, so nothing can attest, deliver or

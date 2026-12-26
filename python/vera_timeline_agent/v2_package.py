@@ -95,6 +95,7 @@ from vera_timeline_agent.transition_delivery_v2 import (
 from vera_timeline_agent.youtube_page_package import (
     PagePackageError,
     check_page_events,
+    check_page_size,
     is_page_event,
     page_composition,
     page_digest,
@@ -3197,6 +3198,14 @@ def _pdf_artifact(event: JsonObject) -> _InputArtifact:
     )
 
 
+def _check_page_size(event: JsonObject, picture: Path) -> None:
+    try:
+        with picture.open("rb") as stream:
+            check_page_size(event, stream.read(24))
+    except (PagePackageError, OSError) as error:
+        raise _error(f"YouTube page refused: {error}") from error
+
+
 def _page_composition_artifact(
     event: JsonObject, prepared: Mapping[str, _Preparation], timeline: JsonObject
 ) -> _InputArtifact:
@@ -3454,6 +3463,7 @@ def _media_artifacts(
             # Two cuts of one clip each carry the page, as each needs its own name.
             for event in page_events:
                 if page_key(event) == key:
+                    _check_page_size(event, source_path)
                     relative = page_paths(event)[0]
                     artifacts[f"{key}:{event['eventId']}"] = _InputArtifact(
                         key, source_path, relative, actual, kind
@@ -4621,6 +4631,15 @@ def _plain_otio(value: Any) -> Any:
     return value
 
 
+def _as_otio_reads(event: JsonObject) -> JsonObject:
+    """OTIO's own parser can change the last digit of a page position."""
+    if not is_page_event(event):
+        return event
+    held = otio.schema.Gap(metadata={"event": event})
+    read = otio.adapters.read_from_string(held.to_json_string(), "otio_json")
+    return cast(JsonObject, _plain_otio(read.metadata["event"]))
+
+
 def _time_frames(value: Any, rate: Fraction, label: str) -> int:
     try:
         frames = value.rescaled_to(_otio_rate(rate)).to_frames()
@@ -5555,7 +5574,7 @@ def _verify_otio(
                 or vera.get("source_range") != source_range
                 or vera.get("gain_db") != expected["gainDb"]
                 or vera.get("picture_treatment") != expected["pictureTreatment"]
-                or vera.get("v2_event") != expected["v2Event"]
+                or vera.get("v2_event") != _as_otio_reads(expected["v2Event"])
                 or vera.get("music_treatment") != expected.get("musicTreatment")
             ):
                 raise _error(f"OTIO event {event_id} differs from delivery view")
@@ -6037,6 +6056,8 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         packaged_pages[composition.relative_path] = composition.content_hash
     if any(files_hashes.get(path) != digest for path, digest in packaged_pages.items()):
         raise _error("packaged YouTube page or its composition differs")
+    for event in filter(is_page_event, manifest["events"]):
+        _check_page_size(event, project_root / page_paths(event)[0])
     replaced = replaced_source_ids(manifest)
     manifest_sources = _unique_by_id(manifest.get("sources"), "manifest source")
     for source_id, source in manifest_sources.items():

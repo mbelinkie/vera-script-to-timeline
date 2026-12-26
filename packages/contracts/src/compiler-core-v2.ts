@@ -2904,8 +2904,8 @@ function makeReport(diagnostics: BuildDiagnosticV2[], manifest: TimelineManifest
     const validBinding = !!binding && sameSource && items.every((item, index) => item.sourceSufficiency === "sufficient"
       && validPreparedBinding(descriptors[index]!, binding, manifest.timeline.frameRate, item.requestedRange)
       && backgroundBindingMatches(binding, item.stillIntent, manifest.timeline));
-    // How a saved page is framed says nothing about its prepared file.
-    const diagnosticIds = sorted.filter((item) => item.code !== "SAVED_PAGE_SHOT_SOFT")
+    // How a page is framed, or where a clip sits on it, says nothing about its prepared file.
+    const diagnosticIds = sorted.filter((item) => item.code !== "SAVED_PAGE_SHOT_SOFT" && item.code !== "YOUTUBE_PLAYER_REVIEW_REQUIRED")
       .filter((diagnostic) => items.some((item) => diagnostic.entity.id === item.payloadId || diagnostic.entity.id === item.mediaReferenceId))
       .map((diagnostic) => diagnostic.id);
     return {

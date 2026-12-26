@@ -7,6 +7,7 @@ composition derived from the compiled rectangles.
 
 from __future__ import annotations
 
+import struct
 from collections.abc import Mapping
 from typing import Any
 
@@ -26,6 +27,29 @@ class PagePackageError(ValueError):
 
 def is_page_event(event: Mapping[str, Any]) -> bool:
     return "youtubePageComposite" in event
+
+
+def _chosen_player(state: Mapping[str, Any]) -> tuple[str, Mapping[str, Any], bool]:
+    """resolveYouTubePlayer: which saved rectangle wins, and whether to check it."""
+    saved = state.get("player") or {}
+    measured, correction = saved.get("measured"), saved.get("correction")
+    current = state["capture"]["revisionId"]
+    if correction and correction["revisionId"] == current:
+        return "correction", correction, False
+    if measured and measured["revisionId"] == current:
+        return "measured", measured, correction is not None
+    if correction:
+        return "correction", correction, True
+    return "template", _TEMPLATE_PLAYER, True
+
+
+def _inside_page(rect: Mapping[str, Any]) -> bool:
+    return bool(
+        rect["x"] >= 0
+        and rect["y"] >= 0
+        and rect["x"] + rect["width"] <= PAGE_WIDTH
+        and rect["y"] + rect["height"] <= PAGE_HEIGHT
+    )
 
 
 def _same(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
@@ -86,14 +110,19 @@ def check_page_events(
             and composite["framing"] == page.get("framing"),
             f"{label} shows a different page, template or framing",
         )
-        saved_player = (
-            _TEMPLATE_PLAYER
-            if player["origin"] == "template"
-            else (state.get("player") or {}).get(player["origin"])
-        )
+        framing = composite["framing"]
+        saved_crops = [frame["crop"] for frame in state["frames"]]
+        beyond = not _inside_page({**framing, "height": framing["width"] * 9 / 16})
         require(
-            saved_player is not None
-            and _same(player, saved_player)
+            framing in [{"x": 0, "y": 0, "width": PAGE_WIDTH}, *saved_crops]
+            and composite.get("beyondPage") == ("#FFFFFF" if beyond else None),
+            f"{label} is framed in a way the script did not save",
+        )
+        origin, rect, review = _chosen_player(state)
+        require(
+            (player["origin"], player["reviewRequired"]) == (origin, review)
+            and _inside_page(player)
+            and _same(player, rect)
             and _same(composite["clip"], _fitted(player, page["clip"])),
             f"{label} puts the clip somewhere the script did not",
         )
@@ -117,6 +146,15 @@ def page_key(event: Mapping[str, Any]) -> str:
 def page_digest(event: Mapping[str, Any]) -> str:
     digest: str = event["youtubePageComposite"]["page"]["capture"]["rasterDigest"]
     return digest
+
+
+def check_page_size(event: Mapping[str, Any], header: bytes) -> None:
+    """The picture's own size, from the first 24 bytes of its PNG."""
+    raster = event["youtubePageComposite"]["page"]["raster"]
+    if header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" or struct.unpack(
+        ">II", header[16:24]
+    ) != (raster["width"], raster["height"]):
+        raise PagePackageError("the page picture is not the size it was prepared at")
 
 
 def page_paths(event: Mapping[str, Any]) -> tuple[str, str]:
