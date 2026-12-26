@@ -27,6 +27,7 @@ from vera_timeline_agent.youtube_page_package import (
     PAGE_TOKEN,
     SOURCE_TOKEN,
     PagePackageError,
+    check_page_events,
     page_composition,
 )
 
@@ -294,6 +295,26 @@ def test_a_page_picture_of_another_size_is_refused(tmp_path: Path) -> None:
     with pytest.raises(V2PackageError, match="not the size"):
         case.build()
     assert not case.project_root.exists()
+
+
+@pytest.mark.parametrize("side", ["outgoingEventId", "incomingEventId"])
+def test_a_page_clip_cannot_take_part_in_an_applied_transition(
+    tmp_path: Path, side: str
+) -> None:
+    case = _case(tmp_path)
+    document, dependencies, manifest = (
+        json.loads(path.read_text())
+        for path in (case.document_path, case.dependencies_path, case.manifest_path)
+    )
+    payload = document["activeDraft"]["blocks"][0]["payload"]
+    payloads = {payload["payloadId"]: payload}
+    (event,) = (e for e in manifest["events"] if "youtubePageComposite" in e)
+    transition = {side: event["eventId"], "disposition": "cut_insufficient_handles"}
+    manifest["transitions"] = [transition]
+    check_page_events(payloads, dependencies, manifest)  # A plain cut is fine.
+    transition["disposition"] = "apply"
+    with pytest.raises(PagePackageError, match="cannot take part in a transition yet"):
+        check_page_events(payloads, dependencies, manifest)
 
 
 def test_a_changed_package_is_refused_even_when_signed_again(tmp_path: Path) -> None:

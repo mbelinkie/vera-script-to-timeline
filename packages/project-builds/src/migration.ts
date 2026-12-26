@@ -59,6 +59,13 @@ const PRODUCTION_NOTES_SQL = readFileSync(
 export const PRODUCTION_NOTES_MIGRATION_DIGEST =
   createHash("sha256").update(PRODUCTION_NOTES_SQL).digest("hex");
 
+export const BUILD_REQUESTS_MIGRATION = "stt_project_builds_010_build_requests";
+const BUILD_REQUESTS_SQL = readFileSync(
+  new URL("../migrations/010_build_requests.sql", import.meta.url), "utf8",
+);
+export const BUILD_REQUESTS_MIGRATION_DIGEST =
+  createHash("sha256").update(BUILD_REQUESTS_SQL).digest("hex");
+
 /** Apply *after* authorization, project-documents and project-history migrations on one DB. */
 export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -81,6 +88,8 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: RESOLVE_INVENTORY_MIGRATION_DIGEST },
       { name: PRODUCTION_NOTES_MIGRATION, sql: PRODUCTION_NOTES_SQL,
         digest: PRODUCTION_NOTES_MIGRATION_DIGEST },
+      { name: BUILD_REQUESTS_MIGRATION, sql: BUILD_REQUESTS_SQL,
+        digest: BUILD_REQUESTS_MIGRATION_DIGEST },
     ]) {
       const previous = await db.query<{ checksum: string; schema_version: number }>(
         "SELECT encode(checksum,'hex') AS checksum,schema_version " +

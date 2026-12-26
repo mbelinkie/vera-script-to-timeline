@@ -1,10 +1,12 @@
 import {
   ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort,
 } from "@vera/project-authorization";
+import { ProjectDocumentError } from "@vera/project-documents";
 
 import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { guardedAgentResponse } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
+import type { ProjectBuildRequestService } from "./requests.js";
 import { MAX_RESOLVE_INVENTORY_BYTES, ResolveInventoryError, type ProjectResolveInventoryService } from "./resolve-inventory.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "./submission.js";
 import { type ProjectBuildStatusService, type StageProgress } from "./status.js";
@@ -60,6 +62,7 @@ export interface BuildHttpDependencies {
   readonly identity: SuiteIdentityPort;
   readonly authorization: ProjectAuthorizationService;
   readonly submissions: ProjectBuildSubmissionService;
+  readonly requests?: ProjectBuildRequestService;
   readonly status: ProjectBuildStatusService;
   readonly agents?: ProjectAgentAuthenticationService;
   readonly resolveInventory: ProjectResolveInventoryService;
@@ -82,11 +85,36 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
       const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
       const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume)?$/u.exec(path);
+      const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review))?)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
       const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results)$/u.exec(path);
       const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
+      if (requests && deps.requests) {
+        const principal = await deps.authorization.authenticateRequest(request, deps.identity);
+        const [, projectId, id, command] = requests;
+        if (request.method === "GET" && !command && request.body === null) {
+          return reply(200, { request: await deps.requests.read(projectId!, principal, id) });
+        }
+        if (request.method === "POST") {
+          if (!id) return reply(201, await deps.requests.send(projectId!, principal, object(await body(request),
+            ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest"])));
+          if (command === "start" || command === "start-new") {
+            return reply(202, await deps.submissions.submit(projectId!, principal, await body(request),
+              { id, buildNewTimeline: command === "start-new" }));
+          }
+          if (command === "deliver" || command === "review") {
+            const field = command === "deliver" ? "videoUrl" : "outcome";
+            return reply(200, await deps.requests.change(projectId!, principal, id, command,
+              object(await body(request), [field])[field]));
+          }
+          if ((command === "take-back" || command === "seen" || command === "reuse") && request.body === null) {
+            return reply(200, await deps.requests.change(projectId!, principal, id, command));
+          }
+        }
+        return reply(404, { error: "not_found" });
+      }
       if (inventory) {
         if (request.method !== "GET" || request.body !== null) return reply(404, { error: "not_found" });
         const principal = await deps.authorization.authenticateRequest(request, deps.identity);
@@ -169,7 +197,8 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       return reply(404, { error: "not_found" });
     } catch (error) {
       if (error instanceof ProjectAuthError || error instanceof AgentAuthenticationError ||
-          error instanceof BuildServiceError || error instanceof ResolveInventoryError || error instanceof BuildInputRefusal) {
+          error instanceof BuildServiceError || error instanceof ResolveInventoryError ||
+          error instanceof BuildInputRefusal || error instanceof ProjectDocumentError) {
         return reply(error.status, { error: error instanceof BuildInputRefusal ? "invalid_build_intent" :
           error instanceof ProjectAuthError ? error.code : error instanceof BuildServiceError ? error.code :
             error.code });

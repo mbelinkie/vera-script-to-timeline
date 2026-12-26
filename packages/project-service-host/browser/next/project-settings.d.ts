@@ -8,6 +8,8 @@ export const stillKind: SettingKind<number>;
 export const motionKind: SettingKind<ImageMotion>;
 export const barsKind: SettingKind<boolean>;
 export const jumpCutsKind: SettingKind<boolean>;
+export const lowAudioKind: SettingKind<number>;
+export function lowAudioLabel(value: number | null): string;
 export const titleKind: SettingKind<string, { expectedProjectVersion: number; clientMutationId: string; title: string }>;
 export const catalogNameLimit: number;
 export const catalogTitleKind: typeof titleKind;
@@ -19,7 +21,7 @@ export function createProjectSettings(options: SettingOptions & {
   onClosed?: (left: { kind: "archived" | "deleted"; name: string }) => void;
 }): {
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
-  motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>;
+  motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>; lowAudio: SettingController<number>;
   readonly role: string | null; readonly writable: boolean; readonly archived: boolean; readonly canManageMembers: boolean;
   sharedCatalog: boolean; closure: ProjectClosure | null;
   readonly nameDraft: string | undefined;

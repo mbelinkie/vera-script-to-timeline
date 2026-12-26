@@ -144,6 +144,13 @@ so new defaults never look like script edits.
 The package check recomputes both the fades and the exact set of warned cues.
 The levels and ducking rules from the same decision are not part of this input.
 
+### Fades that no longer fit
+
+New words or a shorter source can leave a saved fade longer than half the cue.
+The Build refuses it. The rebuilt panel still opens the cue, names the limit and
+holds a new value to it. A timing edit that would cause this is refused until the
+fades are shorter, so a fade is never changed silently (#1124).
+
 ## Overlap and acknowledgment
 
 Provenance is read, never invented (`rowAudioOverlapProvenanceV2`), and only
@@ -182,9 +189,7 @@ Scripts without an overlap therefore build exactly as before.
 - Resolve delivery of A6–A8, which every overlap needs, is admitted only for a new 24 fps project on Studio
   21.2.0 build 6, and is not yet proven there (RK-42, #646 check A). Other rates,
   existing projects, other builds and in-place updates are refused by name.
-- DF-71 (#1124) owns Library placement, cue editing, preview, Undo, and the
-  preference control in the rebuilt browser. #692 owns integrated design
-  verification.
+- The panel's Transcript view: logged clips have no word timings here (#1124).
 
 ## Downstream work packages
 
