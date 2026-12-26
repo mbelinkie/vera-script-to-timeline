@@ -634,6 +634,17 @@ describe("saved prompter export HTTP boundary", () => {
     expect(projects).toHaveBeenCalledTimes(3);
   });
 
+  it("accepts the approved optional annotation setting through the existing saved export", async () => {
+    const projects = vi.fn(() => Promise.resolve(Response.json(view)));
+    const { authorized } = await authoringRequests(projects);
+    const response = await authorized(path, { ...body, settings: { ...settings, includeNonSpokenAnnotations: false } });
+    expect(response.status).toBe(200);
+    const pair = await response.json() as { sidecarJson: string };
+    const sidecar: unknown = JSON.parse(pair.sidecarJson);
+    expect(sidecar).toHaveProperty("settings", { ...settings, includeNonSpokenAnnotations: false });
+    expect(projects).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses missing enrollment, other origins/sites, wrong paths and forged input before any saved read", async () => {
     const { request, authorized, projects, sessionProof, host } = await authoringRequests();
     for (const response of [
@@ -654,6 +665,7 @@ describe("saved prompter export HTTP boundary", () => {
       { ...body, settings: null }, { ...body, settings: {} },
       { ...body, settings: { ...settings, extra: 1 } },
       { ...body, settings: { ...settings, includeBeatNumbers: "false" } },
+      { ...body, settings: { ...settings, includeNonSpokenAnnotations: "false" } },
       { ...body, settings: { includeBeatNumbers: true } },
     ];
     for (const invalid of bad) {
