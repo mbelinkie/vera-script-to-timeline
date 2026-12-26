@@ -24,12 +24,15 @@ function bindings(model) {
   text("0.1.0.1.0.0", "Saved range");
   for (const [i, key, label, value] of [[0, "tIn", "In", model.start], [1, "tOut", "Out", model.end]]) {
     const p = "0.1.1." + i;
-    put(p, { "data-f": "pt-" + key, "data-pinned": value !== null, "aria-label": "Script " + label + ": " + (value ?? unset) });
+    const endpoint = i === 0 ? "timelineIn" : "timelineOut";
+    const pinned = model.pins[endpoint];
+    const derived = model.derived === endpoint;
+    put(p, { "data-f": "pt-" + key, "data-pinned": pinned, "aria-label": "Script " + label + ": " + (value ?? unset) });
     text(p + ".0.0.0.0", label);
-    put(p + ".0.2", { title: value === null ? unset : "Pinned" });
-    text(p + ".0.2.0.0", value === null ? "—" : "◆");
+    put(p + ".0.2", { title: pinned ? "Pinned" : derived ? "Calculated" : unset });
+    text(p + ".0.2.0.0", pinned ? "◆" : "—");
     text(p + ".1.0.0", value ?? unset);
-    text(p + ".2.0.0.0", value === null ? unset : "Saved endpoint");
+    text(p + ".2.0.0.0", pinned ? "Saved endpoint" : derived ? "Calculated · timing unavailable" : value === null ? unset : "Saved row boundary");
     field(p + ".2.1", "pick-" + key);
     text(p + ".2.1.0.0", "Pick word");
   }
@@ -53,12 +56,14 @@ function bindings(model) {
   }
   for (const [i, key, label, value] of [[0, "sIn", "In", model.sourceInFrame], [1, "sOut", "Out", model.sourceOutFrame]]) {
     const p = "0.1.4." + i;
-    put(p, { "data-f": "pt-" + key, "data-pinned": value !== null, "aria-label": "Source " + label + ": " + frames(value) });
+    const derived = model.derived === (i === 0 ? "sourceInFrame" : "sourceOutFrame");
+    put(p, { "data-f": "pt-" + key, "data-pinned": value !== null,
+      "aria-label": "Source " + label + ": " + (derived ? "Calculated · timing unavailable" : frames(value)) });
     text(p + ".0.0.0.0", label + (i === 0 ? " · I" : " · O"));
     put(p + ".0.2", { "data-f": "sw-" + key, "aria-label": "Pin Source " + label });
     text(p + ".0.2.0", "Pin");
     text(p + ".1.0.0", frames(value));
-    text(p + ".2.0.0.0", value === null ? "No saved frame" : "Saved frame");
+    text(p + ".2.0.0.0", derived ? "Calculated · timing unavailable" : value === null ? "No saved frame" : "Saved frame");
     field(p + ".2.1", "goto-" + key);
     text(p + ".2.1.0.0", "Go to");
   }

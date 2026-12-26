@@ -10,6 +10,7 @@ import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
 import { caret, narration, opened, prose, savedTexts, status, texts, type Fixture, type Studio } from "./next-live-studio.js";
+import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
 import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
 
 // #1979: footage edits checked by the host, with two signed-in people on /next/ and
@@ -232,6 +233,37 @@ it("trims footage while the other person types, shows it to them, and undoes onl
     expect(await status(a)).toBe("");
   });
 }, 120_000);
+
+it("says why a trim, a YouTube presentation and a binding over the usage limit were refused, and changes nothing", async () => {
+  await footage(true, async ({ h, open }) => {
+    const a = await open("owner"), before = (await saved(h)).visualOnlyTiming;
+    await refuseOverTheLimit(a, "**/authoring/research-trim");
+    await openFootage(a);
+    await a.locator("[data-occurrence-toggle]").click();
+    await expect.poll(() => a.locator("#occurrence-out").isEnabled(), { timeout: 20_000 }).toBe(true);
+    await a.locator("#occurrence-out").focus();
+    await a.keyboard.press("ArrowRight");
+    await a.keyboard.press("Tab");
+    await expect.poll(() => status(a), { timeout: 15_000 }).toBe(overTheLimit);
+    expect((await saved(h)).visualOnlyTiming).toEqual(before);
+    const b = await open("editor");
+    await refuseOverTheLimit(b, "**/authoring/youtube-presentation");
+    await openFootage(b);
+    const toggle = panel(b).getByLabel("Present on YouTube page");
+    await expect.poll(() => toggle.isEnabled(), { timeout: 20_000 }).toBe(true);
+    await toggle.click();
+    await expect.poll(() => status(b), { timeout: 15_000 }).toBe(overTheLimit);
+    expect((await saved(h)).payload.youtubePresentation).toBeUndefined();
+  });
+  await footage(false, async ({ h, open }) => {
+    const a = await open("owner");
+    await refuseOverTheLimit(a, "**/authoring/research-media", ({ action }) => action === "bind");
+    await openFootage(a);
+    await a.locator("[data-occurrence-bind]").click({ timeout: 20_000 });
+    await expect.poll(() => status(a), { timeout: 15_000 }).toBe(overTheLimit);
+    expect((await saved(h)).frameBinding).toBeUndefined();
+  });
+}, 180_000);
 
 it("binds verified footage for both people", async () => {
   await footage(false, async ({ h, open }) => {
