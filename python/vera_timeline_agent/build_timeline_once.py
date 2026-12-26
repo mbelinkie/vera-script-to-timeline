@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypedDict, TypeVar, cast
 
 from . import studio_spike
 from .build_compiler_bridge import BlockedBuildReport, BridgeOutput, invoke_bridge
@@ -55,6 +55,10 @@ from .workflow_v2_cli import attest_package_v2
 
 T = TypeVar("T")
 Bridge = Callable[[Literal["needs", "compile"], Path, Path], BridgeOutput]
+
+
+class _AssemblyRecoveryKwargs(TypedDict, total=False):
+    assembly_recovery: Mapping[str, Any]
 
 
 @dataclass(frozen=True)
@@ -791,11 +795,11 @@ def deliver_compiled(
     recover_assembly: Path | None = None,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
-    recovery: dict[str, Any] | None = None
+    recovery_kwargs: _AssemblyRecoveryKwargs = {}
     if recover_assembly is not None:
         if existing_project is None:
             raise NeedsAction("assembly recovery requires an existing project")
-        recovery = _read_json(recover_assembly)
+        recovery_kwargs["assembly_recovery"] = _read_json(recover_assembly)
     checked, attestation, digest = package_compiled(
         compiled, timings=timings, package_cache=package_cache
     )
@@ -817,7 +821,7 @@ def deliver_compiled(
                 qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
-                **({"assembly_recovery": recovery} if recovery is not None else {}),
+                **recovery_kwargs,
             ),
         )
         _require_workflow_status(
@@ -837,7 +841,7 @@ def deliver_compiled(
             stage_observer=lambda label, elapsed, passed: timings.record(
                 label, elapsed, passed=passed
             ),
-            **({"assembly_recovery": recovery} if recovery is not None else {}),
+            **recovery_kwargs,
         )
         receipt = native.get("failedAssemblyRecovery")
         if (

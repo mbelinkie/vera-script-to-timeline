@@ -7,6 +7,7 @@ import json
 import os
 import wave
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1282,8 +1283,7 @@ def test_named_existing_project_is_used_only_by_explicit_opt_in(
 def test_failed_existing_build_publishes_receipt_and_explicit_retry_passes_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    compiled = SimpleNamespace(output=tmp_path / "failed")
-    compiled.output.mkdir()
+    compiled = _package_inputs(tmp_path)
     monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
     monkeypatch.setattr(
         build_timeline_once,
@@ -1317,7 +1317,7 @@ def test_failed_existing_build_publishes_receipt_and_explicit_retry_passes_it(
     receipt_path = compiled.output / "failed-assembly-recovery.json"
     assert json.loads(receipt_path.read_text()) == receipt
     assert calls == [("preflight", None), ("build", None)]
-    compiled.output = tmp_path / "retry"
+    compiled = replace(compiled, output=tmp_path / "retry")
     compiled.output.mkdir()
     with pytest.raises(UncertainResult, match="named existing project retained"):
         deliver_compiled(
