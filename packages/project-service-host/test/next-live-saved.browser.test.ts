@@ -546,8 +546,10 @@ it("#2229 changed Research in Stash offers Use, Keep and Cancel before Restore, 
     const after = await f.head();
     expect(after.document.activeDraft.blocks.find(block => block.id === f.otherId))
       .toEqual(parked.document.activeDraft.blocks.find(block => block.id === f.otherId));
-    await a.reload();
-    await a.locator('#next-frame[data-state="ready"]').waitFor();
+    // The app's ready marker, not unrelated assets' load event, proves that
+    // the restored document was read and rendered from the saved head.
+    await a.reload({ waitUntil: "commit", timeout: 30_000 });
+    await a.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
     await prose(a, id).waitFor();
     expect(await savedPin()).toEqual([false, 4]);
     expect(await f.head()).toEqual(after);
