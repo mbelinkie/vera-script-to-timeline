@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { CROSS_DISSOLVE_MENU_ID } from "@vera/contracts/transition-menu-v2";
 import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -88,6 +89,36 @@ describe("authorized per-setting storage", () => {
       expect(row.content_digest).toBe(sha256(row.settings_json));
     }
     await expect(db.query("DELETE FROM stt_settings_revisions WHERE project_id=$1", [projectId])).rejects.toThrow();
+  });
+
+  it("lets a Producer change transition settings during an Editor write session and refuses removal of defaults", async () => {
+    const { service, auth, projectId, owner, editor } = await setup();
+    await auth.changeMembership(projectId, owner, editor.principalId, "editor");
+    const head = await service.getDocument(projectId, editor);
+    const writeSessionId = await auth.openWriteSession(projectId, editor);
+    const entries = [{ id: CROSS_DISSOLVE_MENU_ID, startingDurationFrames: 16 }];
+    const defaults = { presenterToBroll: CROSS_DISSOLVE_MENU_ID, brollToPresenter: null, brollToBroll: CROSS_DISSOLVE_MENU_ID };
+    const save = patch(0, "transitions", { entries, defaults });
+    await expect(service.patchSetting(projectId, editor, save)).rejects.toMatchObject({ status: 403 });
+    const saved = await service.patchSetting(projectId, owner, save);
+    expect(saved.value).toEqual({ entries, defaults });
+    expect(await service.getDocument(projectId, editor)).toEqual(head);
+    await expect(service.putDocument(projectId, editor, {
+      clientMutationId: randomUUID(), expectedRevision: head.revision, writeSessionId,
+      document: { ...head.document, title: "Still editing" },
+    })).resolves.toMatchObject({ revision: head.revision + 1 });
+    const noDefaults = { presenterToBroll: null, brollToPresenter: null, brollToBroll: null };
+    await expect(service.patchSetting(projectId, owner, patch(saved.settingsRevision, "transitions", {
+      entries: [], defaults: noDefaults,
+    }))).rejects.toMatchObject({ status: 409, metadata: {
+      operationCode: "TRANSITION_IS_DEFAULT", defaults: "Presenter to B-roll, B-roll to B-roll",
+    } });
+    const cleared = await service.patchSetting(projectId, owner, patch(saved.settingsRevision, "transitions", {
+      entries, defaults: noDefaults,
+    }));
+    await expect(service.patchSetting(projectId, owner, patch(cleared.settingsRevision, "transitions", {
+      entries: [], defaults: noDefaults,
+    }))).resolves.toMatchObject({ value: { entries: [], defaults: noDefaults } });
   });
 
   it("merges stale disjoint edits, rejects changed selected values, replays historical receipts and allows A-B-A", async () => {

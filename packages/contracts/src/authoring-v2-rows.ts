@@ -227,6 +227,7 @@ export type TransitionMenuCommandV2 = {
     actions: ({ transitionId: string; kind: "cut" } | ({ transitionId: string; kind: "replace" } & TransitionChoiceV2))[] }[];
 };
 export type TrustedTransitionMenuV2 = {
+  menuIds?: readonly string[];
   target?: TransitionBuildTargetV2;
   validateCandidate: (original: ScriptDocumentV2, candidate: ScriptDocumentV2,
     choices: readonly { transitionId: string; choice: TransitionChoiceV2 }[]) =>
@@ -2647,7 +2648,7 @@ export function applyRowEditV2(
       }
       if (command.kind === "add_row_transition" && command.choice) {
         const descriptor = transitionMenuDescriptorV2(command.choice.menuId);
-        if (!descriptor || !transitionMenuIdsV2(document.scriptSettings).includes(command.choice.menuId)) {
+        if (!descriptor || !(trustedTransitionMenu?.menuIds ?? transitionMenuIdsV2(document.scriptSettings)).includes(command.choice.menuId)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose a verified effect in the current menu.");
         }
         const availability = transitionMenuRequestAvailabilityV2(command.choice.menuId, trustedTransitionMenu?.target, {
@@ -2661,7 +2662,7 @@ export function applyRowEditV2(
         const resolved = trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
         if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? "Qualified transition evidence is unavailable.");
       } else {
-        if (command.kind === "add_row_transition" && document.scriptSettings?.transitionMenu !== undefined) {
+        if (command.kind === "add_row_transition" && (trustedTransitionMenu?.menuIds !== undefined || document.scriptSettings?.transitionMenu !== undefined)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose an explicit verified effect from the saved menu.");
         }
         const requested = command.kind === "edit_row_transition" ? command.settings : undefined;

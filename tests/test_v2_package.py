@@ -1282,6 +1282,29 @@ def test_issue817_split_pair_requires_review_before_draft_accounting() -> None:
     assert validate_signed_transitions(document, deps, draft, report) == ()
 
 
+def test_issue1318_omits_a_transition_only_with_missing_inventory_and_warning() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    pair = document["rowTransitions"][0]
+    deps["missingResolveTransitions"] = ["Cross Dissolve"]
+    manifest.pop("transitions")
+    report["diagnostics"] = [
+        {
+            "code": "ROW_TRANSITION_CUT_MISSING_EFFECT",
+            "severity": "warning",
+            "entity": {"id": pair["id"]},
+            "message": (
+                f"Cross Dissolve ({pair['fromRowId']} -> {pair['toRowId']}): "
+                "missing from this computer's last Resolve check. Built as Cut."
+            ),
+        }
+    ]
+    assert validate_signed_transitions(document, deps, manifest, report) == ()
+    with pytest.raises(TransitionRefusal):
+        validate_signed_transitions(document, {}, manifest, report)
+    with pytest.raises(TransitionRefusal):
+        validate_signed_transitions(document, deps, manifest, {"diagnostics": []})
+
+
 def test_issue88_signed_package_binds_exact_authored_pair_and_delivered_handles() -> (
     None
 ):
