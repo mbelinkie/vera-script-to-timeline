@@ -630,6 +630,33 @@ test("Stash menu capture owns a single replay and uses the shared saved fixture 
   }
 });
 
+test("saved-row fixture provisions in a new enrolled context and closes it on failure", async () => {
+  const { provisionSavedRow } = await import("./z57-stash-actions.measure-state.mjs");
+  const seed = { document: { projectId: "base", title: "Seed", activeDraft: { blocks: [
+    { id: "section", type: "section", title: "First" },
+    { id: "6935a008-6127-5892-81f6-f49e614efb86", type: "narration" },
+  ] } } };
+  let copy, closed = false, opened = false;
+  const storageState = { cookies: [], origins: [] };
+  const expected = new Error("fixture page failed");
+  const browser = { async newContext(options) {
+    assert.deepEqual(options.storageState, storageState);
+    return { async newPage() { opened = true; throw expected; }, async close() { closed = true; } };
+  } };
+  const page = {
+    url: () => "http://localhost:1234/",
+    context: () => ({ browser: () => browser, storageState: async () => storageState,
+      async newPage() { throw new Error("Please use browser.newContext()"); } }),
+    async evaluate(_fn, { pathname, method, body }) {
+      if (method === "POST") { copy = body.document; return { status: 201, body: {} }; }
+      return { status: 200, body: pathname.endsWith("/base/document") ? seed : { document: copy } };
+    },
+  };
+  await assert.rejects(provisionSavedRow(page, { baseProjectId: "base" }), error => error === expected);
+  assert.equal(opened, true);
+  assert.equal(closed, true);
+});
+
 test("pending Extras regions select their own saved fixtures at both sizes", async () => {
   const { regions } = (await loadFidelityInputs()).regions;
   const hooks = await discoverStateHooks();

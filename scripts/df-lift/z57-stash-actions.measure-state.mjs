@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { assertUnique, verifyTemplate } from "./measure-region.mjs";
+import { enrolledContext } from "./measure-seed.mjs";
 import { createSavedCopy, fixture, savedAfter } from "./99-z57-stash-actions.seed-check.mjs";
 
 const prefix = "s03.dfz-z57-stash.";
@@ -48,8 +49,15 @@ export async function prepareSavedRow({ page, context, origin, saved, viewport }
 // preparation is independent of the viewport subsequently being measured.
 export async function provisionSavedRow(page, { baseProjectId }) {
   const saved = await fixture(page, "/authoring/projects/" + baseProjectId + "/document");
-  return prepareSavedRow({ page, context: page.context(), origin: new URL(page.url()).origin, saved,
-    viewport: { width: 1280, height: 800 } });
+  // The seed page can be browser.newPage(), whose context only owns that page.
+  // Copy its enrollment into a separately owned context for the real Stash action.
+  const browser = page.context().browser();
+  assert.ok(browser, "saved-row fixture requires a browser");
+  const context = await enrolledContext(browser, page);
+  try {
+    return await prepareSavedRow({ page, context, origin: new URL(page.url()).origin, saved,
+      viewport: { width: 1280, height: 800 } });
+  } finally { await context.close(); }
 }
 
 export const stateHook = {
