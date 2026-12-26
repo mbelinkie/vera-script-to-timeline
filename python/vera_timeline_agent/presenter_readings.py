@@ -23,7 +23,7 @@ import math
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
 from pathlib import Path
@@ -782,11 +782,15 @@ def find_readings(
     out: Path,
     *,
     separate_audio: Path | None = None,
+    offset_s: float | None = None,
     frame_rate: str | None = None,
     shot_on: str | None = None,
     shot_at: str | None = None,
+    engine_timeout_s: float | None = None,
     progress: Progress = lambda event: None,
 ) -> PresenterAnalysisSubmissionV1:
+    """`offset_s` is where the recording starts in the separate audio, when that
+    has already been measured or a person has set it. It is then used as given."""
     stages = [
         "reading_files",
         *(["lining_up_sound"] if separate_audio else []),
@@ -805,11 +809,15 @@ def find_readings(
             }
         )
 
+    if offset_s is not None and separate_audio is None:
+        raise TakesError("An offset needs separate sound.")
     if shot_at is not None and shot_on is None:
         raise TakesError("--shot-at needs --shot-on.")
     step("reading_files")
     script = read_vera_script(script_path)
     config = EngineConfig.from_env()
+    if engine_timeout_s is not None:
+        config = replace(config, timeout_s=engine_timeout_s)
     dictionary_text = load_dictionary(config)
     probed = probe_media(media, frame_rate)
     if separate_audio is not None and probed.size is None:
@@ -829,7 +837,8 @@ def find_readings(
     if separate_audio is not None:
         step("lining_up_sound")
         separate = decode_audio(separate_audio)
-        offset_s = find_offset(sound, separate, RATE).offset_s
+        if offset_s is None:
+            offset_s = find_offset(sound, separate, RATE).offset_s
         sound, _ = shift_to_video(separate, offset_s, sound)
         sync = {"state": "paired", "offsetMs": _ms(offset_s)}
     duration_s = min(media_s, len(sound) / RATE)

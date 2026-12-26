@@ -24,6 +24,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_P
 
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
 import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
@@ -119,6 +120,8 @@ export interface QaHostInfrastructure {
   historySize?: { diskPath: string; write: (line: string) => void };
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
+  /** Presenter recordings on this Mac. Left out, nothing local can be started. */
+  presenterImport?: Omit<PresenterImportConfig, "root"> & { root?: string };
   /** The computer voice for rows without current narration; absent keeps those rows silent in the preview. */
   previewVoice?: PreviewVoice | null;
   /** Add a file from this Mac (#85). Absent everywhere but the Mac install. */
@@ -193,7 +196,7 @@ export async function startQaServer(
 
 /** Only an explicitly integrated front door can start shared mode. No CLI,
  * local token or automatic migration path exposes this seam. */
-export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "presenterImport"> {
   /** #287: the private file with the secret Research signs each request with. */
   readonly frontDoorSecretFile?: string;
   /** Explicit opt-in once Research serves the private credential and catalog contract. */
@@ -259,6 +262,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let server: Server | undefined;
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
+  let imports: PresenterImport | undefined;
   let previewNarration: PreviewNarration | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
@@ -277,6 +281,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let closePreview: (() => void) | undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
+      // First, so nothing new starts here while open connections are waited for.
+      // The current step runs again on the next start.
+      const importsClosed = imports?.close().catch(() => undefined);
       drain?.stopAccepting();
       closePreview?.();
       if (shared) hub?.beginDrain();
@@ -295,6 +302,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           }
         });
       }
+      await importsClosed;
       // Disconnect live editors and write any pending merged text before the pool closes.
       try {
         try { await drain?.settled(); }
@@ -420,13 +428,30 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const pageInfrastructure = accountResearch
       ? { ...infrastructure.pageAuthoring, researchFor: accountResearch.researchFor } : infrastructure.pageAuthoring;
     const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure ? createPageAuthoringPort(pageInfrastructure) : undefined);
+    const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
+    // It publishes from its own background job, which holds no maintenance lease.
+    if (infrastructure.presenterImport && config.deploymentMode === "development-qa") {
+      try {
+        const root = infrastructure.presenterImport.root ??
+          resolve(dirname(realpathSync(config.identityFile)), "presenter-imports-" + config.databaseName);
+        if (infrastructure.presenterImport.root === undefined) mkdirSync(root, { recursive: true, mode: 0o700 });
+        imports = new PresenterImport({ ...infrastructure.presenterImport, root }, { auth, documents, recordings,
+          readScript: async (projectId, principal) => {
+            if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
+            return await documents.getDocument(projectId, principal);
+          } }, checkoutRoots);
+      } catch {
+        // An unplugged import disk must not prevent writing; the routes say it is unavailable.
+      }
+    }
+    const presenterImport = createPresenterImportHandler(auth, identity, imports);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
-      presenterRecordings: new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability),
+      presenterRecordings: recordings,
       scriptLock: live,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
@@ -435,6 +460,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const path = new URL(request.url).pathname;
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
+      const presenterImportResponse = await presenterImport(request);
+      if (presenterImportResponse) return presenterImportResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||
@@ -568,6 +595,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         return frontDoor.admits(incoming, kind, isPublicAssetRequest(incoming.method, path)) ? frontDoor.answer(incoming) : undefined;
       }));
     if (idleFailed) throw new QaStartupRefusal();
+    imports?.resume();
     historyWatch?.check();
     started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
@@ -670,6 +698,8 @@ export async function serveQaFromEnvironment(
       researchMedia = { projectId, mediaRoot, python, cwd: REPOSITORY_ROOT,
         ...(exportRoot ? { exportRoot } : {}), ...(preparedInputs ? { preparedInputs } : {}) };
     }
+    const presenterRoot = env.VERA_PRESENTER_IMPORT_ROOT;
+    if (presenterRoot !== undefined && !isAbsolute(presenterRoot)) throw new QaStartupRefusal();
     const cacheRoot = env.VERA_SCRIPT_PREVIEW_CACHE_ROOT;
     if (cacheRoot !== undefined && (!researchMedia || !isAbsolute(cacheRoot))) throw new QaStartupRefusal();
     const localFiles = researchCatalog &&
@@ -677,6 +707,9 @@ export async function serveQaFromEnvironment(
     return await startQaServer({ ...config, authoringToken }, {
       ...(localFiles ? { localFiles } : {}),
       problemReports,
+      presenterImport: { python: resolve(REPOSITORY_ROOT, ".venv/bin/python"), cwd: REPOSITORY_ROOT,
+        ...(presenterRoot !== undefined && { root: presenterRoot }),
+        ...(process.platform === "darwin" && { chooseFiles: chooseFilesOnMac }) },
       previewVoice: systemPreviewVoice(),
       ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       historySize,
