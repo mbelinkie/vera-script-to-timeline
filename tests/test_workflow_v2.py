@@ -780,7 +780,7 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             items = [
                 SimpleNamespace(
                     GetClipProperty=lambda _key, path=path: path,
-                    GetMediaId=lambda i=i: f"media-{self.bin_creates}-{i}",
+                    GetMediaId=lambda i=i, n=self.bin_creates: f"media-{n}-{i}",
                 )
                 for i, path in enumerate(paths)
             ]
@@ -1057,14 +1057,24 @@ def test_failed_existing_build_can_explicitly_recover_its_assembly_bin(
         native.manager = manager
         fake = _FakeAdapter()
         for name in (
-            "connected_facts", "probe", "configure_tracks", "place_event",
-            "add_v2_marker", "verify", "reopened_row_observation",
+            "connected_facts",
+            "probe",
+            "configure_tracks",
+            "place_event",
+            "add_v2_marker",
+            "verify",
+            "reopened_row_observation",
         ):
             setattr(native, name, getattr(fake, name))
         return workflow_v2.run_workflow_delivery_v2(
-            object(), attestation, digest, action="build",
-            authorize_new_nonproduction=True, external_scripting="Local",
-            existing_project="Review Project", adapter_factory=lambda _: native,
+            object(),
+            attestation,
+            digest,
+            action="build",
+            authorize_new_nonproduction=True,
+            external_scripting="Local",
+            existing_project="Review Project",
+            adapter_factory=lambda _: native,
             **kwargs,
         )
 
@@ -1079,15 +1089,34 @@ def test_failed_existing_build_can_explicitly_recover_its_assembly_bin(
     receipt = failed["failedAssemblyRecovery"]
     assert receipt["assemblyBinId"] == retained.GetUniqueId()
     assert retained.children[0].clips
+    # A forged/stale receipt must not grant permission to touch a same-name bin.
+    for key in ("projectId", "rootBinId", "assemblyBinId", "packageBinId"):
+        refused = build(assembly_recovery={**receipt, key: "wrong-id"})
+        assert refused["status"] == "stopped_safely"
+        assert refused["refusal"] == "failed assembly recovery is not safely verified"
+        assert project.pool.moves == 0
+    package = retained.children[0]
+    package.clips.append(SimpleNamespace(GetMediaId=lambda: "unrelated-media"))
+    refused = build(assembly_recovery=receipt)
+    assert refused["status"] == "stopped_safely"
+    assert project.pool.moves == 0
+    package.clips.pop()
+    assert unrelated in project.pool.root.children
+    assert retained in project.pool.root.children
     project.pool.fail_import = False
     repaired = build(assembly_recovery=receipt)
-    assert repaired["status"] == "verified", repaired
+    assert repaired["status"] == "verified", (
+        repaired.get("failureStage"),
+        repaired.get("failureType"),
+        repaired.get("refusal"),
+    )
     assert project.pool.moves == 1
     assert unrelated in project.pool.root.children
     assert retained not in project.pool.root.children
     assert retained.children[0].clips
     assert adapter._timeline_inventory(project) == (
-        *old, ("new-1", details["timelineName"]),
+        *old,
+        ("new-1", details["timelineName"]),
     )
 
 

@@ -4589,6 +4589,7 @@ def run_workflow_delivery_v2(
     existing_project: str | None = None,
     qualified_route: object | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
+    assembly_recovery: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Preflight/build one new target, optionally in the named open project."""
     result: dict[str, Any] = {
@@ -4618,6 +4619,8 @@ def run_workflow_delivery_v2(
         observed_at = now
 
     try:
+        if assembly_recovery is not None and existing_project is None:
+            raise WorkflowV2Error("assembly recovery requires an existing project")
         if action not in {"preflight", "build"}:
             raise WorkflowV2Error("action must be preflight or build")
         if action == "build" and (
@@ -4955,7 +4958,14 @@ def run_workflow_delivery_v2(
             adapter.check_project_name_available(attestation["projectName"])
         else:
             adapter.preflight_existing_project(
-                existing_project, settings, attestation["timelineName"]
+                existing_project,
+                settings,
+                attestation["timelineName"],
+                **(
+                    {"assembly_recovery": assembly_recovery}
+                    if assembly_recovery is not None
+                    else {}
+                ),
             )
             result["projectName"] = existing_project
             if has_bar_removal_candidate and bar_removal_runtime_reason is None:
@@ -5126,6 +5136,10 @@ def run_workflow_delivery_v2(
             ):
                 raise WorkflowV2Error("native OTIO changed during one-shot import")
         else:
+            if assembly_recovery is not None:
+                mutate(
+                    adapter.recover_failed_assembly, label="recover failed assembly bin"
+                )
             mutate(
                 adapter.create_bin,
                 "VERA Studio Assembly"
@@ -5224,6 +5238,10 @@ def run_workflow_delivery_v2(
                 "new timeline name collides with an existing timeline",
                 "existing project has no available media pool",
                 "new VERA media bin name already exists",
+                "failed assembly recovery is not safely verified",
+                "media bin identity is unavailable",
+                "media bin inventory is unavailable",
+                "media bin clip identities are unavailable",
                 "current project changed; refusing native mutation",
                 "existing project timeline inventory changed",
                 "whole-timeline native OTIO is unsafe inside an existing project",
@@ -5233,6 +5251,15 @@ def run_workflow_delivery_v2(
                 result["refusal"] = str(error)
         if not mutation_started and str(error) in _FIXED_GUARD_REFUSALS:
             result.setdefault("refusal", str(error))
+        if existing_project is not None and stage == "import package media":
+            try:
+                recovery = adapter.failed_assembly_receipt()
+                if recovery is not None:
+                    result["failedAssemblyRecovery"] = recovery
+            except Exception:
+                # Unknown identity or changed inventory: retain the partial
+                # target, but do not authorize a later recovery.
+                pass
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
         result["failureType"] = type(error).__name__

@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import stat
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -68,6 +69,7 @@ class BuildOptions:
     # A Build uses the sound defaults frozen by Prep Media. An Update passes those
     # of the finished build instead, or None if it had none.
     row_audio_treatment: Mapping[str, Any] | Literal["prepared"] | None = "prepared"
+    recover_assembly: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -786,8 +788,14 @@ def deliver_compiled(
     package_cache: Path | None = None,
     resolve_app: Path | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
+    recover_assembly: Path | None = None,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
+    recovery: dict[str, Any] | None = None
+    if recover_assembly is not None:
+        if existing_project is None:
+            raise NeedsAction("assembly recovery requires an existing project")
+        recovery = _read_json(recover_assembly)
     checked, attestation, digest = package_compiled(
         compiled, timings=timings, package_cache=package_cache
     )
@@ -809,6 +817,7 @@ def deliver_compiled(
                 qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
+                **({"assembly_recovery": recovery} if recovery is not None else {}),
             ),
         )
         _require_workflow_status(
@@ -828,7 +837,34 @@ def deliver_compiled(
             stage_observer=lambda label, elapsed, passed: timings.record(
                 label, elapsed, passed=passed
             ),
+            **({"assembly_recovery": recovery} if recovery is not None else {}),
         )
+        receipt = native.get("failedAssemblyRecovery")
+        if (
+            existing_project is not None
+            and native.get("status") == "mutation_failed"
+            and native.get("partialTargetRetained") is True
+            and isinstance(receipt, dict)
+        ):
+            receipt_path = compiled.output / "failed-assembly-recovery.json"
+            try:
+                publish_immutable_output(
+                    receipt_path,
+                    (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode(
+                        "utf-8"
+                    ),
+                )
+            except (OSError, BuildJobError, ValueError) as error:
+                raise UncertainResult(
+                    "Resolve failed build retained; recovery receipt could not "
+                    "be saved; "
+                    "inspect the target before another attempt"
+                ) from error
+            raise UncertainResult(
+                "Resolve failed before creating the timeline; partial media retained. "
+                "Inspect the named project, then explicitly retry with a fresh output "
+                "directory and --recover-assembly " + shlex.quote(str(receipt_path))
+            )
         _require_workflow_status(
             native, "verified", existing_project=existing_project is not None
         )
@@ -911,4 +947,5 @@ def build_once(options: BuildOptions, *, timings: StageTimings) -> DeliveryResul
         package_cache=options.package_cache or default_cache_root(),
         resolve_app=options.resolve_app,
         quote_template_registry=options.quote_template_registry,
+        recover_assembly=options.recover_assembly,
     )

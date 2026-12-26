@@ -32,6 +32,11 @@ def parser() -> argparse.ArgumentParser:
         "--existing-project", help="add a new timeline to this named project"
     )
     command.add_argument(
+        "--recover-assembly",
+        type=Path,
+        help="explicitly recover a failed existing-project build using its receipt",
+    )
+    command.add_argument(
         "--resolve-app",
         type=Path,
         metavar="BUNDLE.app",
@@ -55,7 +60,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = parser()
     args = command.parse_args(argv)
     if args.publish_report is not None:
-        if args.script is not None or args.output is not None:
+        if (
+            args.script is not None
+            or args.output is not None
+            or args.recover_assembly is not None
+        ):
             command.error(
                 "--publish-report cannot be combined with --script or --output"
             )
@@ -75,6 +84,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         print("Build refused: invalid existing project name", file=sys.stderr)
         return 2
+    if args.recover_assembly is not None and args.existing_project is None:
+        command.error("--recover-assembly requires --existing-project")
     options = BuildOptions(
         script=args.script,
         inputs=args.inputs,
@@ -82,6 +93,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         existing_project=args.existing_project,
         package_cache=args.package_cache,
         resolve_app=args.resolve_app,
+        recover_assembly=args.recover_assembly,
     )
     timings = StageTimings(package_detail=args.package_timings)
     try:

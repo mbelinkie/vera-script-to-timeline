@@ -1279,6 +1279,57 @@ def test_named_existing_project_is_used_only_by_explicit_opt_in(
     assert calls == [("preflight", "Review Project"), ("build", "Review Project")]
 
 
+def test_failed_existing_build_publishes_receipt_and_explicit_retry_passes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compiled = SimpleNamespace(output=tmp_path / "failed")
+    compiled.output.mkdir()
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
+    monkeypatch.setattr(
+        build_timeline_once,
+        "package_compiled",
+        lambda *_args, **_kwargs: (None, tmp_path / "attestation.json", "digest"),
+    )
+    receipt = {"assemblyBinId": "created-bin"}
+    calls: list[tuple[str, Any]] = []
+
+    def fake_workflow(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(
+            (kwargs.get("action", "preflight"), kwargs.get("assembly_recovery"))
+        )
+        if kwargs.get("action") == "build":
+            if kwargs.get("assembly_recovery") is not None:
+                return {"status": "mutation_failed", "partialTargetRetained": True}
+            return {
+                "status": "mutation_failed",
+                "partialTargetRetained": True,
+                "failedAssemblyRecovery": receipt,
+            }
+        return {"status": "preflight_passed"}
+
+    monkeypatch.setattr(build_timeline_once, "run_workflow_delivery_v2", fake_workflow)
+    with pytest.raises(UncertainResult, match="--recover-assembly"):
+        deliver_compiled(
+            compiled,
+            timings=StageTimings(emit=lambda _: None),
+            existing_project="Review Project",
+        )
+    receipt_path = compiled.output / "failed-assembly-recovery.json"
+    assert json.loads(receipt_path.read_text()) == receipt
+    assert calls == [("preflight", None), ("build", None)]
+    compiled.output = tmp_path / "retry"
+    compiled.output.mkdir()
+    with pytest.raises(UncertainResult, match="named existing project retained"):
+        deliver_compiled(
+            compiled,
+            timings=StageTimings(emit=lambda _: None),
+            existing_project="Review Project",
+            recover_assembly=receipt_path,
+        )
+    assert calls[-2:] == [("preflight", receipt), ("build", receipt)]
+    assert not (compiled.output / receipt_path.name).exists()
+
+
 def test_cli_existing_project_output_and_bad_name(
     tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1299,11 +1350,27 @@ def test_cli_existing_project_output_and_bad_name(
     assert "New timeline in named Studio project" in output.out
     assert "PASS: 250 frames" in output.out
     assert observed[0].existing_project == "Review Project"
+    receipt = tmp_path / "failed-assembly-recovery.json"
+    assert (
+        build_timeline_cli.main(
+            [
+                *arguments,
+                "--existing-project",
+                "Review Project",
+                "--recover-assembly",
+                str(receipt),
+            ]
+        )
+        == 0
+    )
+    assert observed[1].recover_assembly == receipt
+    with pytest.raises(SystemExit):
+        build_timeline_cli.main([*arguments, "--recover-assembly", str(receipt)])
     assert (
         build_timeline_cli.main([*arguments, "--existing-project", " Review Project "])
         == 2
     )
-    assert len(observed) == 1
+    assert len(observed) == 2
     assert "invalid existing project name" in capsys.readouterr().err
 
 
