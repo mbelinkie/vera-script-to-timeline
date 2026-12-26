@@ -149,6 +149,10 @@ test("#1194 every saved sound is drawn alike, whatever its label", () => {
   const [once] = savedMusicBrackets(doc([cue("once", "a", "a", { role: "effects",
     timing: { sourceInFrame: 0, sourceOutFrame: 12, timelineIn: word("a", 0, "before", "one") } })]));
   assert.deepEqual([once.startToken, once.endToken, once.calculatedEnd], ["a-t0", "a-t1", true]);
+  // Pinned at its end instead (S17 r11 3b), it starts that much earlier.
+  const [late] = savedMusicBrackets(doc([cue("late", "b", "b", { role: "dialogue",
+    timing: { sourceInFrame: 24, sourceOutFrame: 36, timelineOut: word("b", 1, "after", "five") } })]));
+  assert.deepEqual([late.startToken, late.endToken, late.calculatedStart, late.calculatedEnd], ["b-t0", "b-t1", true, undefined]);
 });
 
 test("#1194 r11 rails: overlapping sounds take the next rail, touching ones share it", () => {
@@ -253,4 +257,13 @@ test("the gate measures the bed over the visuals-only row at enrolled sizes, rev
       assert.deepEqual(group.side.setup, designSideOf(region, states).setup);
     }
   }
+});
+
+test("each saved audio role has an occurrence-owned bracket and shared cue identity", () => {
+  const spans = ["music", "effects", "ambience", "dialogue"].map(role => cue(role, "a", "b", { role,
+    timing: { timelineIn: word("a", 1, "before", "two"), timelineOut: word("b", 0, "after", "four"), sourceInFrame: 0 } }));
+  const before = structuredClone(spans);
+  assert.deepEqual(savedMusicBrackets(doc(spans)).map(bed => [bed.id, bed.startToken, bed.endToken]),
+    spans.map(span => [span.id, "a-t1", "b-t0"]));
+  assert.deepEqual(spans, before);
 });

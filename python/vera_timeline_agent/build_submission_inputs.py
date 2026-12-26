@@ -261,6 +261,11 @@ def checked_compiler_dependencies(
             "framingProfile", DEFAULT_PRESENTER_FRAMING
         )
         projected = {**raw, "authoringDefaults": defaults}
+        # The frozen project setting owns Low, not supplied compiler metadata.
+        if "rowAudioLowAttenuationDb" in settings:
+            projected["rowAudioLowAttenuationDb"] = settings["rowAudioLowAttenuationDb"]
+        else:
+            projected.pop("rowAudioLowAttenuationDb", None)
         # Only the lease-scoped inventory projection can attest absence.
         projected.pop("missingResolveTransitions", None)
         if "missingResolveTransitions" in manifest:

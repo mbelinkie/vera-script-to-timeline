@@ -6,13 +6,19 @@ import { variants } from "../../packages/project-service-host/browser/next/z71-m
 import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
 import z70 from "../../packages/project-service-host/browser/next/96-z70-dark-panel.region.js";
 import z71 from "../../packages/project-service-host/browser/next/97-z71-music-cue.region.js";
+import { createFloatingPanel } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";
 
 const walk = el => [el, ...(el.children ?? []).flatMap(walk)];
 const text = el => el.text ?? el.children.map(text).join("");
 function element(tagName) {
-  return { tagName, attrs: {}, children: [], parent: null,
+  return { tagName, attrs: {}, children: [], parent: null, style: {}, events: new Map(),
+    get isConnected() { return this.tagName === "main" || !!this.parent?.isConnected; },
+    get textContent() { return text(this); },
+    set textContent(value) { this.children = [{ text: value, parent: this }]; },
     setAttribute(k, v) { this.attrs[k] = String(v); },
     getAttribute(k) { return this.attrs[k] ?? null; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    addEventListener(k, fn) { this.events.set(k, fn); },
     append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } },
     remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; } },
     replaceWith(node) { const parent = this.parent; parent.children[parent.children.indexOf(this)] = node; node.parent = parent; this.parent = null; },
@@ -26,7 +32,54 @@ function element(tagName) {
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
   };
 }
-const document = { createElementNS: (_ns, tag) => element(tag), createTextNode: value => ({ text: value }) };
+
+test("verified live panel binds calculated source pin and refuses duplicate or detached gestures at both sizes", async () => {
+  for (const viewport of Object.keys(variants)) {
+    const savedProject = receipt();
+    const doc = savedProject.head.document;
+    for (const row of doc.activeDraft.blocks) {
+      row.state = "active"; row.version = 1;
+      row.tokens = [{ id: row.id + "-word", value: row.text.split(" ")[0], spoken: true }];
+    }
+    const cue = doc.rowAudioSpans[0];
+    const point = (row, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: row.tokens[0].id,
+      quotedWord: row.tokens[0].value, anchorVersion: 1, affinity } });
+    cue.timing = { timelineIn: point(doc.activeDraft.blocks[0], "before"), timelineOut: point(doc.activeDraft.blocks[1], "after"), sourceInFrame: 24 };
+    const frame = element("main"), calls = [];
+    let release;
+    const waiting = new Promise(resolve => { release = resolve; });
+    const ctx = { document, savedProject, frame, slots: new Map(), viewport: () => viewport,
+      edits: { writable: true, audioCueId: cue.id, readAudioGeometry: async () => ({ frameRate: { numerator: 24, denominator: 1 },
+        sourceFrames: 240, sourceDurationMs: 10000, sourceRange: { startFrame: 24, endFrame: 96 }, fadeInFrames: 0,
+        recordRange: { startFrame: 0, endFrame: 72 }, scriptRange: { startFrame: 0, endFrame: 72 }, programEndFrame: 96,
+        modeTimelineIn: cue.timing.timelineIn, modeTimelineOut: cue.timing.timelineOut, displayFilename: "tide.wav", shortfall: null,
+        fadeOutFrames: 30, maxFadeMs: 1500 }),
+      setAudioSettings: async (saved, edit) => { calls.push({ saved, edit }); await waiting; } } };
+    z71.prepare(ctx);
+    const panel = ctx.composeZ71Music(createFloatingPanel(document, viewport, { id: cue.id, title: "Music" }), cue);
+    frame.append(panel);
+    await new Promise(resolve => setImmediate(resolve));
+    const body = panel.children[1];
+    const button = find(body, "sw-sOut");
+    assert.equal(button.disabled, false);
+    // S17 r11 writes source points as m:ss:ff and never shows a raw frame count.
+    assert.match(text(find(body, "pt-sOut")), /0:04:00.*VERA · calculated/u);
+    assert.match(text(find(body, "pt-sIn")), /0:01:00.*Pinned/u);
+    assert.equal(find(body, "hOut").style.left, "calc(40.000% - 9px)");
+    assert.equal(text(find(panel, "tsrcid")), "Audio file · tide.wav · 0:10:00");
+    button.events.get("click")();
+    button.events.get("click")();
+    assert.equal(calls.length, 1);
+    assert.equal(button.disabled, true);
+    assert.deepEqual(calls[0], { saved: cue, edit: { kind: "timing", timing: {
+      timelineIn: cue.timing.timelineIn, timelineOut: cue.timing.timelineOut, sourceOutFrame: 96 } } });
+    ctx.disposeZ71Music(panel); panel.remove(); release();
+    await Promise.resolve(); await Promise.resolve();
+    button.events.get("click")();
+    assert.equal(calls.length, 1);
+  }
+});
+const document = { createElement: element, createElementNS: (_ns, tag) => element(tag), createTextNode: value => ({ text: value }) };
 const find = (root, f) => root.querySelector('[data-f="' + f + '"]');
 function receipt(end = "b", sourceInFrame = 0, fadeOutMs = 1250) {
   return { head: { document: { activeDraft: { blocks: [
@@ -94,7 +147,7 @@ test("real region runtime composes into Z70 once, replaces on resize and reads n
     mount(ctx) { ctx.slots.set("sidePanel", side); },
   }, z70, z71]);
   const styles = runtime.prepare();
-  assert.equal(styles.at(-1), "z71-music-body.generated.css");
+  assert.deepEqual(styles.slice(-2), ["z71-music-body.generated.css", "z71-trim-live.css"]);
   assert.equal(z71.styleOrder, 171);
   await runtime.mount(receipt());
   const panel = () => frame.querySelector('[data-f="float"]');
@@ -124,12 +177,34 @@ test("real region runtime composes into Z70 once, replaces on resize and reads n
   const duplicate = receipt();
   duplicate.head.document.rowAudioSpans.push(structuredClone(duplicate.head.document.rowAudioSpans[0]));
   await runtime.mount(duplicate);
-  assert.equal(body().attrs["data-z71-music-body"], undefined, "ambiguous cue must not expose another body's data");
+  assert.equal(panel(), null, "ambiguous cue must not expose any panel or body");
   runtime.dispose();
   for (const query of ["", "unknown", "lower-third"]) {
     params.set("float", query);
     await runtime.mount(receipt());
     assert.equal(frame.children.length, 0);
     runtime.dispose();
+  }
+});
+
+test("#1124 three-pin controls do not misrepresent a calculated fourth edge as a saved pin", () => {
+  for (const viewport of Object.keys(variants)) {
+    for (const [omitted, control] of [["timelineIn", "pt-tIn"], ["timelineOut", "pt-tOut"],
+      ["sourceInFrame", "pt-sIn"], ["sourceOutFrame", "pt-sOut"]]) {
+      const doc = receipt().head.document;
+      const timing = doc.rowAudioSpans[0].timing;
+      timing.sourceOutFrame = 96;
+      delete timing[omitted];
+      const model = savedMusicBody(doc, "cue");
+      const root = createMusicBody(document, viewport, model);
+      const point = find(root, control);
+      assert.equal(point.attrs["data-pinned"], "false", omitted);
+      assert.match(text(point), /Calculated.*timing unavailable/u, omitted);
+      assert.match(point.attrs["aria-label"], /Calculated/u, omitted);
+      for (const other of ["pt-tIn", "pt-tOut", "pt-sIn", "pt-sOut"].filter(f => f !== control)) {
+        assert.equal(find(root, other).attrs["data-pinned"], "true", other);
+      }
+      if (omitted.startsWith("timeline")) assert.match(text(find(root, "tsentence")), /Calculated/u);
+    }
   }
 });

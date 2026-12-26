@@ -6,6 +6,7 @@ import copy
 import hashlib
 import io
 import json
+import struct
 import wave
 from pathlib import Path
 from typing import Any
@@ -32,12 +33,107 @@ from vera_timeline_agent.build_timeline_once import (
 )
 from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.prep_media import prepare_project
+from vera_timeline_agent.research_authoring_media import (
+    saved_audio_peaks,
+    saved_audio_range_preview,
+    saved_clip_audio_duration,
+)
 from vera_timeline_agent.research_music import (
+    _artifact_path,
+    _logged_clip_source_pin,
     locate_research_music,
     prepare_clip_audio,
     prepare_selection,
 )
 from vera_timeline_agent.v2_package import _compiler_hash
+
+
+def test_saved_clip_audio_duration_without_frozen_binding(tmp_path: Path) -> None:
+    project_id = "20000000-0000-4000-8000-000000000001"
+    cue_id = "20000000-0000-4000-8000-000000000002"
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportStartMs"] = 1000
+    snapshot["loggedSelection"]["exportEndMs"] = 2000
+    evidence = {"snapshot": snapshot, "firstSample": 48000, "endSample": 96000}
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(b"\0\0" * 48000)
+    data = stream.getvalue()
+    source = _logged_clip_source_pin(
+        project_id, evidence, "sha256:" + hashlib.sha256(data).hexdigest()
+    )
+    path = _artifact_path(tmp_path, project_id, source["artifactId"])
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    cue = {"id": cue_id, "role": "dialogue", "source": source, "settings": {}}
+    document = {"id": project_id, "projectId": project_id, "rowAudioSpans": [cue]}
+    request = {"document": document, "cueId": cue_id}
+    assert saved_clip_audio_duration(tmp_path, request) == {"durationSamples": 48000}
+    assert document["rowAudioSpans"] == [cue]
+    path.unlink()
+    with pytest.raises(BuildJobError, match="missing"):
+        saved_clip_audio_duration(tmp_path, request)
+
+
+def test_saved_audio_preview_uses_delivered_range_gain_and_fades(
+    tmp_path: Path,
+) -> None:
+    project_id = "20000000-0000-4000-8000-000000000001"
+    cue_id = "20000000-0000-4000-8000-000000000002"
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportStartMs"] = 1000
+    snapshot["loggedSelection"]["exportEndMs"] = 2000
+    evidence = {"snapshot": snapshot, "firstSample": 48000, "endSample": 96000}
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(
+            struct.pack("<h", 1000) * 12000 + struct.pack("<h", 10000) * 36000
+        )
+    data = stream.getvalue()
+    source = _logged_clip_source_pin(
+        project_id, evidence, "sha256:" + hashlib.sha256(data).hexdigest()
+    )
+    path = _artifact_path(tmp_path, project_id, source["artifactId"])
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    (tmp_path / "media-paths.json").write_text("{}")
+    cue = {"id": cue_id, "role": "dialogue", "source": source, "settings": {}}
+    document = {"id": project_id, "projectId": project_id, "rowAudioSpans": [cue]}
+    request = {
+        "document": document,
+        "cueId": cue_id,
+        "preparedInputs": str(tmp_path),
+        "geometry": {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "sourceRange": {"startFrame": 6, "endFrame": 18},
+            "fadeInFrames": 2,
+            "fadeOutFrames": 2,
+            "gainDb": -20,
+        },
+    }
+    output = saved_audio_range_preview(tmp_path, request)
+    with wave.open(io.BytesIO(output), "rb") as wav:
+        assert wav.getnframes() == 24000
+        samples = struct.unpack("<24000h", wav.readframes(24000))
+    assert samples[0] == samples[-1] == 0
+    assert samples[2000] == 500
+    assert samples[12000] == 1000
+    assert samples[21999] == 500
+    # The waveform is the file itself, without this cue's gain and fades.
+    peaks = struct.unpack("<960b", saved_audio_peaks(tmp_path, request))
+    assert set(peaks[:240]) == {4}
+    assert set(peaks[240:]) == {39}
+    path.write_bytes(data[:-2] + b"\x00\x00")
+    with pytest.raises(BuildJobError, match="bytes changed"):
+        saved_audio_range_preview(tmp_path, request)
+    with pytest.raises(BuildJobError, match="bytes changed"):
+        saved_audio_peaks(tmp_path, request)
 
 
 @pytest.mark.slow

@@ -125,7 +125,7 @@ export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSetti
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
   "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
-  "allowJumpCuts", "transitions",
+  "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -172,6 +172,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   highlightAppearance: DEFAULT_HIGHLIGHT_APPEARANCE,
   wallOfTextCountdown: null,
   allowJumpCuts: false,
+  rowAudioLowAttenuationDb: -15,
   framingProfile: Object.freeze({
     wide: Object.freeze({ zoomPercent: 100, centerX: 0.5, centerY: 0.5 }),
     tight: Object.freeze({ zoomPercent: 240, centerX: 0.48, centerY: 0.27 }),
@@ -179,7 +180,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
 });
 
 export type EffectiveProjectSettings = Required<Pick<V2,
-  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance" | "allowJumpCuts">> & {
+  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance" | "allowJumpCuts" | "rowAudioLowAttenuationDb">> & {
   wallOfTextCountdown: NonNullable<V2["wallOfTextCountdown"]> | null;
   framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
 };
@@ -207,6 +208,7 @@ export function effectiveSettings(doc: ProjectSettings | null): EffectiveProject
     highlightAppearance: resolveHighlightAppearance(v2?.highlightAppearance),
     wallOfTextCountdown: v2?.wallOfTextCountdown ?? null,
     allowJumpCuts: v2?.allowJumpCuts ?? PROJECT_SETTINGS_DEFAULTS.allowJumpCuts,
+    rowAudioLowAttenuationDb: v2?.rowAudioLowAttenuationDb ?? PROJECT_SETTINGS_DEFAULTS.rowAudioLowAttenuationDb,
     framingProfile: v2?.framingProfile ?? {
       ...PROJECT_SETTINGS_DEFAULTS.framingProfile,
       ...(v2?.presenterStill ? { stillContentHash: v2.presenterStill.contentHash } : {}),

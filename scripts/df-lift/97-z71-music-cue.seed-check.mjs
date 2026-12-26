@@ -30,8 +30,14 @@ export function expectedSavedRange(document, cueId) {
       text.slice(0, 3).join(" ").replace(/[,;:.]+$/u, "") + "… " + text.slice(-5).join(" ");
     return ((pin?.edge ?? edge) === "start" ? "Start of " : "End of ") + (label || row.id);
   };
-  return endpoint(cue.timing?.timelineIn, cue.startRowId, "start") + " → " +
-    endpoint(cue.timing?.timelineOut, cue.endRowId, "end");
+  const timing = cue.timing ?? {};
+  const exactThree = ["timelineIn", "timelineOut", "sourceInFrame", "sourceOutFrame"]
+    .filter(key => timing[key] !== undefined).length === 3;
+  const start = exactThree && timing.timelineIn === undefined ? "Calculated"
+    : endpoint(timing.timelineIn, cue.startRowId, "start");
+  const end = exactThree && timing.timelineOut === undefined ? "Calculated"
+    : endpoint(timing.timelineOut, cue.endRowId, "end");
+  return start + " → " + end;
 }
 
 export async function assertSavedRange(next, document, cueId) {

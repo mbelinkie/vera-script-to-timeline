@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { barsKind, createProjectSettings, jumpCutsKind, motionKind, paceInUse, paceKind, stillKind, titleKind } from "../browser/next/project-settings.js";
+import { barsKind, createProjectSettings, jumpCutsKind, lowAudioKind, motionKind, paceInUse, paceKind, stillKind, titleKind } from "../browser/next/project-settings.js";
 import { createSettingController, type SettingKind } from "../browser/next/setting-controller.js";
 
 const projectId = randomUUID();
@@ -23,6 +23,7 @@ describe("project settings kinds", () => {
     for (const wpm of [59, 261, 150.5]) expect(() => paceKind.patch(0, { source: "manual", manualWordsPerMinute: wpm }, id)).toThrow();
     for (const ms of [0, -1, 1.5]) expect(() => stillKind.patch(0, ms, id)).toThrow();
     expect(() => barsKind.patch(0, "on", id)).toThrow();
+    for (const value of [-60.1, 0.1, NaN, Infinity]) expect(() => lowAudioKind.patch(0, value, id)).toThrow();
     for (const title of ["", " padded ", "x".repeat(301)]) expect(() => titleKind.patch(1, title, id)).toThrow();
     // Our default must agree with the server's.
     expect(() => paceKind.read(view(0, null, { narrationPace: { source: "manual", manualWordsPerMinute: 160 } }), projectId)).toThrow();
@@ -38,6 +39,7 @@ const cases: [string, SettingKind<never>, unknown, unknown][] = [
   ["imageMotionDefault", motionKind as never, { mode: "none" }, { mode: "automatic" }],
   ["hideEncodedBars", barsKind as never, true, false],
   ["allowJumpCuts", jumpCutsKind as never, true, false],
+  ["rowAudioLowAttenuationDb", lowAudioKind as never, -7.5, -15],
   ["narrationPace", paceKind as never, { source: "manual", manualWordsPerMinute: 172 }, { source: "manual", manualWordsPerMinute: 150 }],
 ];
 describe.each(cases)("%s", (key, kind, next, unset) => {

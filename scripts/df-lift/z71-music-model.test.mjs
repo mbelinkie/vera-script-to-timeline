@@ -34,7 +34,9 @@ test("selected saved range follows changed pins and saved trim/fade without muta
   cue.timing.sourceOutFrame = 48;
   cue.settings.fadeOutMs = 0;
   const changed = savedMusicBody(doc, "music");
-  assert.equal(changed.range, "Start of First words → End of Last words");
+  assert.equal(changed.range, "Calculated → End of Last words");
+  assert.equal(changed.pins.timelineIn, false);
+  assert.equal(changed.derived, "timelineIn");
   assert.equal(changed.sourceInFrame, 12);
   assert.equal(changed.sourceOutFrame, 48);
   assert.equal(changed.fadeOutMs, 0);
@@ -65,10 +67,22 @@ test("word pins validate current token and quote, frame pins preserve units", ()
   assert.equal(savedMusicBody(doc, "music").range, null);
 });
 
-test("nonmusic, missing and duplicate identities fail closed", () => {
+test("unknown-role, missing and duplicate identities fail closed", () => {
   const doc = fixture();
+  assert.equal(savedMusicBody(doc, "other").id, "other");
+  doc.rowAudioSpans[0].role = "unknown";
   assert.equal(savedMusicBody(doc, "other"), null);
   assert.equal(savedMusicBody(doc, "missing"), null);
   doc.rowAudioSpans.push({ id: "music", role: "effects" });
   assert.equal(savedMusicBody(doc, "music"), null);
+});
+
+test("all four roles expose the same exact saved timing and level", () => {
+  const doc = fixture();
+  const cue = doc.rowAudioSpans[1];
+  const expected = savedMusicBody(doc, "music");
+  for (const role of ["music", "effects", "ambience", "dialogue"]) {
+    cue.role = role;
+    assert.deepEqual(savedMusicBody(doc, "music"), expected);
+  }
 });

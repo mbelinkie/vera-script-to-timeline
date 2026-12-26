@@ -3478,6 +3478,10 @@ export interface AuthoringProjectSettingsV2 {
    * Do not flag or suggest against jump cuts between on-camera takes; absent means jump cuts are not allowed. Every join is still reported.
    */
   allowJumpCuts?: boolean;
+  /**
+   * Relative Low audio cue attenuation in dB; absent means -15 dB.
+   */
+  rowAudioLowAttenuationDb?: number;
   narrationPace?: SettingsNarrationPaceV2;
   narratorVoice?: SettingsNarratorVoiceV2;
   videoFormat?: SettingsVideoFormatV2;

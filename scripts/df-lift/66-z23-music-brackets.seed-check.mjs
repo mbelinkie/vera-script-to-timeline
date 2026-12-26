@@ -7,7 +7,7 @@ import { enrolledContext, recordNextRequests, withSeed } from "./measure-seed.mj
 // The saved bed's rows, independently of the renderer: the seed report's row
 // identities and the saved cue's own pins (the seed moves timelineOut to s18's end).
 export function oracle(saved, report, audioVisualOnly = false) {
-  const cues = (saved.document.rowAudioSpans ?? []).filter(span => (span.role ?? "music") === "music");
+  const cues = (saved.document.rowAudioSpans ?? []).filter(span => ["music", "effects", "ambience", "dialogue"].includes(span.role ?? "music"));
   assert.equal(cues.length, audioVisualOnly ? 2 : 1, "exact saved music bed count");
   const specs = [{ key: "M1", title: "Harbor Tide Bed", rows: ["s16", "s17", "s18"] }];
   if (audioVisualOnly) specs.push({ key: "Z23-visual-only", title: "Pier Morning Strings", rows: ["s02", "k1", "s03"] });
@@ -106,7 +106,7 @@ async function verify(next, viewport, bed) {
     [{ id: bed.id, cell: bed.rows[0], text: "♪" + bed.title + bed.duration, beforeProse: true }]);
   assert.equal(seen.faces[0].label, bed.faceLabel);
   assert.equal(seen.faces[0].expanded, "false");
-  assert.equal(seen.faces[0].unwired, true);
+  assert.equal(seen.faces[0].unwired, false);
   assert.deepEqual(seen.caps.map(({ edge, bed: id, row, word, glyph, tag }) => ({ edge, id, row, word, glyph, tag })), [
     { edge: "s", id: bed.id, row: bed.rows[0], word: bed.startToken, glyph: JSON.stringify("⌈♪⁠"), tag: "SPAN" },
     { edge: "e", id: bed.id, row: bed.rows[2], word: bed.endToken, glyph: JSON.stringify("⁠♪⌋"), tag: "SPAN" },
@@ -142,19 +142,6 @@ export default {
   async afterLoad({ next, viewport }, bed) {
     await verify(next, viewport, bed);
     await verifyCounts(next, 1);
-    // The face looks as designed and is not wired: "Not available yet" only on hover or focus.
-    const face = next.locator('[data-z23-face="' + bed.id + '"] button');
-    const note = () => face.evaluate(el => getComputedStyle(el, "::after").display);
-    assert.equal(await note(), "none");
-    await face.hover();
-    assert.equal(await note(), "block");
-    assert.equal(await face.evaluate(el => getComputedStyle(el, "::after").content), JSON.stringify("Not available yet"));
-    await face.click();
-    await next.mouse.move(0, 0);
-    await face.focus();
-    await next.keyboard.press("Enter");
-    assert.equal(await face.getAttribute("aria-expanded"), "false");
-    await face.blur();
     console.log("Z23 saved music bed:", bed.title, bed.rows.length, "rows", viewport);
   },
   async beforeResize({ next }) { return next.locator("[data-z23-face]").elementHandle(); },
@@ -209,17 +196,27 @@ export default {
           assert.deepEqual(receipt.head, saved);
           await verifyCounts(next, 2);
           for (const bed of beds) await verify(next, viewport, bed);
-          const second = next.locator('[data-z23-face="' + beds[1].id + '"] button');
-          await second.hover();
-          assert.equal(await second.evaluate(el => getComputedStyle(el, "::after").content), JSON.stringify("Not available yet"));
-          await second.click();
-          await second.focus();
-          await next.keyboard.press("Enter");
-          assert.equal(await second.getAttribute("aria-expanded"), "false");
-          await second.blur();
+          assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin), "loading only reads");
+          // DF-71: a saved sound's face opens its own S17 panel, by mouse and by keyboard.
+          const panel = next.locator("[data-z70-audio-editable]");
+          for (const { id } of beds) {
+            const face = next.locator('[data-z23-face="' + id + '"] button');
+            for (const open of [() => face.click(), async () => { await face.focus(); await next.keyboard.press("Enter"); }]) {
+              await open();
+              await panel.waitFor();
+              assert.equal(await panel.getAttribute("data-z70-dark-panel"), id);
+              assert.equal(await face.getAttribute("aria-expanded"), "true");
+              await panel.locator('[data-f="fclose"]').click();
+              await panel.waitFor({ state: "detached" });
+            }
+            await face.blur();
+          }
           await next.mouse.move(0, 0);
           assert.deepEqual(await readSaved(), saved, "variant remains read-only");
-          assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
+          // Opening the panel asks the host for verified timing, which is a POST that saves nothing.
+          assert.ok(requests.every(req => new URL(req.url).origin === origin &&
+            (req.method === "GET" || req.method === "POST" && new URL(req.url).pathname === "/authoring/command")));
+          requests.length = 0;
           console.log("Z23 separate saved audio-visual-only fixture:", variantId, viewport);
         }
       } finally { await context.close(); }

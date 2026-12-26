@@ -46,6 +46,12 @@
       "type": "boolean",
       "description": "Do not flag or suggest against jump cuts between on-camera takes; absent means jump cuts are not allowed. Every join is still reported."
     },
+    "rowAudioLowAttenuationDb": {
+      "type": "number",
+      "minimum": -60,
+      "maximum": 0,
+      "description": "Relative Low audio cue attenuation in dB; absent means -15 dB."
+    },
     "narrationPace": {
       "$ref": "#/$defs/SettingsNarrationPaceV2"
     },

@@ -1,4 +1,5 @@
 import { rowLabel } from "./z23-music-model.js";
+import { isSavedAudioRole } from "./z70-dark-panel-model.js";
 
 const frame = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const ms = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -34,20 +35,31 @@ export function savedMusicBody(document, cueId) {
   const matches = spans.filter(span => span?.id === cueId);
   if (matches.length !== 1) return null;
   const cue = matches[0];
-  if ((cue.role ?? "music") !== "music") return null;
+  if (!isSavedAudioRole(cue.role)) return null;
   const timing = cue.timing ?? {}, settings = cue.settings ?? {};
   const selection = cue.source?.researchSelection;
   const startMs = ms(selection?.startMs), endMs = ms(selection?.endMs);
   const start = endpoint(document, timing.timelineIn, cue.startRowId, "start");
   const end = endpoint(document, timing.timelineOut, cue.endRowId, "end");
   const sourceInFrame = frame(timing.sourceInFrame), sourceOutFrame = frame(timing.sourceOutFrame);
+  const pins = {
+    timelineIn: timing.timelineIn != null && start !== null,
+    timelineOut: timing.timelineOut != null && end !== null,
+    sourceInFrame: sourceInFrame !== null,
+    sourceOutFrame: sourceOutFrame !== null,
+  };
+  const derived = Object.values(pins).filter(Boolean).length === 3
+    ? Object.keys(pins).find(key => timing[key] === undefined) ?? null : null;
+  const startLabel = derived === "timelineIn" ? "Calculated" : start;
+  const endLabel = derived === "timelineOut" ? "Calculated" : end;
   return {
     id: cue.id,
     startRowId: cue.startRowId ?? null,
     endRowId: cue.endRowId ?? null,
     timelineIn: structuredClone(timing.timelineIn ?? null),
     timelineOut: structuredClone(timing.timelineOut ?? null),
-    start, end, range: start !== null && end !== null ? start + " → " + end : null,
+    start: startLabel, end: endLabel, pins, derived,
+    range: startLabel !== null && endLabel !== null ? startLabel + " → " + endLabel : null,
     sourceInFrame, sourceOutFrame,
     fixedSourceFrames: sourceInFrame !== null && sourceOutFrame !== null && sourceOutFrame > sourceInFrame
       ? sourceOutFrame - sourceInFrame : null,
