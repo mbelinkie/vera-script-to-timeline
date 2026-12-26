@@ -1,26 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
-<<<<<<< HEAD
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-=======
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PNG } from "pngjs";
->>>>>>> origin/main
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import type { SavedPage } from "@vera/contracts/saved-page";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
-<<<<<<< HEAD
-=======
-import type { LeaseAssignment, LeaseProof, PrincipalRef, PublicPageCaptureProvenanceV1, StagedObjectDescriptor } from "@vera/contracts";
->>>>>>> origin/main
+import type { PrincipalRef } from "@vera/contracts";
 import type { DocumentView, PageForwardCommand } from "@vera/project-documents";
 import { applyPublicCaptureMigration, CAPTURE_PROFILE_V2, CapabilitySigner, CaptureService,
   CaptureServiceError, MemoryImmutableObjectStore,
@@ -76,7 +66,10 @@ it("ordinary QA launcher forwards trusted disposable Page capture infrastructure
     await seed.complete(job.jobId);
     const preview = await post("preview", { kind: "preview", jobId: job.jobId });
     expect(preview.status).toBe(200);
-    expect(await preview.json()).toMatchObject({ state: "committed_ready", identity: { revisionId: expect.any(String) }, rasterBase64: expect.any(String) });
+    const ready = await preview.json() as { state: string; identity: { revisionId: unknown }; rasterBase64: unknown };
+    expect(ready.state).toBe("committed_ready");
+    expect(typeof ready.identity.revisionId).toBe("string");
+    expect(typeof ready.rasterBase64).toBe("string");
     expect(await h.documents.getDocument(h.projectId, h.actors.editor!)).toEqual(head);
   } finally {
     try { await host?.stop(); }
