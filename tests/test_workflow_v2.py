@@ -724,22 +724,35 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             return 0
 
     class Folder:
-        def __init__(self) -> None:
-            self.names: list[str] = []
+        def __init__(self, name: str = "Root", uid: str = "root-bin") -> None:
+            self.name, self.uid = name, uid
+            self.children: list[Any] = []
+            self.clips: list[Any] = []
+
+        @property
+        def names(self) -> list[str]:
+            return [child.GetName() for child in self.children]
+
+        def GetName(self) -> str:
+            return self.name
 
         def GetUniqueId(self) -> str:
-            return "root-bin"
+            return self.uid
 
         def GetSubFolderList(self) -> list[Any]:
-            return [
-                SimpleNamespace(GetName=lambda name=name: name) for name in self.names
-            ]
+            return list(self.children)
+
+        def GetClipList(self) -> list[Any]:
+            return list(self.clips)
 
     class Pool:
         def __init__(self) -> None:
             self.creates = 0
+            self.bin_creates = 0
+            self.moves = 0
             self.root = Folder()
             self.current_folder: Any = self.root
+            self.fail_import = True
 
         def GetRootFolder(self) -> Folder:
             return self.root
@@ -752,9 +765,30 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             return True
 
         def AddSubFolder(self, parent: Any, name: str) -> Any:
-            if parent is self.root:
-                self.root.names.append(name)
-            return SimpleNamespace(GetName=lambda: name, GetUniqueId=lambda: name)
+            self.bin_creates += 1
+            folder = Folder(name, f"bin-{self.bin_creates}")
+            parent.children.append(folder)
+            return folder
+
+        def MoveFolders(self, folders: list[Any], destination: Any) -> bool:
+            self.moves += 1
+            for folder in folders:
+                self.root.children.remove(folder)
+                destination.children.append(folder)
+            return True
+
+        def ImportMedia(self, paths: list[str]) -> list[Any]:
+            items = [
+                SimpleNamespace(
+                    GetClipProperty=lambda _key, path=path: path,
+                    GetMediaId=lambda i=i, n=self.bin_creates: f"media-{n}-{i}",
+                )
+                for i, path in enumerate(paths)
+            ]
+            self.current_folder.clips.extend(items[:1] if self.fail_import else items)
+            if self.fail_import:
+                raise RuntimeError("fake media import failed after a partial import")
+            return items
 
         def CreateEmptyTimeline(self, name: str) -> Timeline:
             self.creates += 1
@@ -905,7 +939,7 @@ def test_existing_preflight_refuses_without_native_writes(failure: str) -> None:
     if failure == "name":
         target_name = "Prior A"
     if failure == "bin":
-        project.pool.root.names.append("VERA VERA New")
+        project.pool.AddSubFolder(project.pool.root, "VERA VERA New")
     if failure == "switched":
         project.GetName = lambda: "Another Project"
     with pytest.raises(ValueError):
@@ -1009,6 +1043,211 @@ def test_existing_workflow_never_creates_project_or_changes_its_settings(
     assert "existing_preflight" in adapter.calls
     assert adapter.calls.index("existing_preflight") < adapter.calls.index("create_bin")
     assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+
+
+def test_failed_existing_build_can_explicitly_recover_its_assembly_bin(
+    tmp_path: Path,
+) -> None:
+    attestation, digest, details = _make_package(tmp_path)
+    adapter, project, manager = _existing_project_fixture()
+    unrelated = project.pool.AddSubFolder(project.pool.root, "Keep me")
+    old = adapter._timeline_inventory(project)
+
+    def build(**kwargs: Any) -> dict[str, Any]:
+        native = workflow_v2.PublicResolveAdapter(object())
+        native.manager = manager
+        fake = _FakeAdapter()
+        for name in (
+            "connected_facts",
+            "probe",
+            "configure_tracks",
+            "place_event",
+            "add_v2_marker",
+            "verify",
+            "reopened_row_observation",
+        ):
+            setattr(native, name, getattr(fake, name))
+        return workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            digest,
+            action="build",
+            authorize_new_nonproduction=True,
+            external_scripting="Local",
+            existing_project="Review Project",
+            adapter_factory=lambda _: native,
+            **kwargs,
+        )
+
+    failed = build()
+    assert failed["status"] == "mutation_failed"
+    assert failed["failureStage"] == "import package media"
+    assert adapter._timeline_inventory(project) == old
+    blocked = build()
+    assert blocked["refusal"] == "new VERA media bin name already exists"
+    assert project.pool.moves == 0
+    retained = project.pool.root.children[-1]
+    receipt = failed["failedAssemblyRecovery"]
+    assert receipt["assemblyBinId"] == retained.GetUniqueId()
+    assert retained.children[0].clips
+    # A forged/stale receipt must not grant permission to touch a same-name bin.
+    for key in ("projectId", "rootBinId", "assemblyBinId", "packageBinId"):
+        refused = build(assembly_recovery={**receipt, key: "wrong-id"})
+        assert refused["status"] == "stopped_safely"
+        assert refused["refusal"] == "failed assembly recovery is not safely verified"
+        assert project.pool.moves == 0
+    package = retained.children[0]
+    package.clips.append(SimpleNamespace(GetMediaId=lambda: "unrelated-media"))
+    refused = build(assembly_recovery=receipt)
+    assert refused["status"] == "stopped_safely"
+    assert project.pool.moves == 0
+    package.clips.pop()
+    assert unrelated in project.pool.root.children
+    assert retained in project.pool.root.children
+    project.pool.fail_import = False
+    repaired = build(assembly_recovery=receipt)
+    assert repaired["status"] == "verified", (
+        repaired.get("failureStage"),
+        repaired.get("failureType"),
+        repaired.get("refusal"),
+    )
+    assert project.pool.moves == 1
+    assert unrelated in project.pool.root.children
+    assert retained not in project.pool.root.children
+    assert retained.children[0].clips
+    assert adapter._timeline_inventory(project) == (
+        *old,
+        ("new-1", details["timelineName"]),
+    )
+
+
+def _failed_assembly_fixture(tmp_path: Path) -> tuple[Any, Any, Any, dict[str, Any]]:
+    adapter, project, manager = _existing_project_fixture()
+    adapter.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New"
+    )
+    adapter.create_bin("VERA VERA New")
+    adapter.create_bin("Package Media")
+    with pytest.raises(RuntimeError, match="fake media import failed"):
+        adapter.import_media([("source", tmp_path / "media.mov")])
+    receipt = adapter.failed_assembly_receipt()
+    assert receipt is not None
+    retry = workflow_v2.PublicResolveAdapter(object())
+    retry.manager = manager
+    return retry, project, adapter, receipt
+
+
+@pytest.mark.parametrize(
+    "changed", ["timeline", "extra-folder", "extra-media", "replaced-bin"]
+)
+def test_failed_assembly_recovery_refuses_changed_inventory(
+    tmp_path: Path, changed: str
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    assembly = project.pool.root.children[0]
+    if changed == "timeline":
+        project.timelines[0].name = "Renamed old timeline"
+    elif changed == "extra-folder":
+        project.pool.AddSubFolder(assembly, "Unrelated")
+    elif changed == "extra-media":
+        assembly.children[0].clips.append(SimpleNamespace(GetMediaId=lambda: "other"))
+    else:
+        assembly.uid = "replacement"
+    before = project.pool.bin_creates
+    with pytest.raises(ValueError, match="not safely verified"):
+        retry.preflight_existing_project(
+            "Review Project",
+            _existing_settings(),
+            "VERA New",
+            assembly_recovery=receipt,
+        )
+    assert project.pool.bin_creates == before
+    assert project.pool.moves == 0
+
+
+def test_failed_assembly_rechecks_source_after_creating_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    assembly = project.pool.root.children[0]
+    add = project.pool.AddSubFolder
+
+    def add_and_change(parent: Any, name: str) -> Any:
+        destination = add(parent, name)
+        assembly.children[0].clips.append(SimpleNamespace(GetMediaId=lambda: "other"))
+        return destination
+
+    monkeypatch.setattr(project.pool, "AddSubFolder", add_and_change)
+    with pytest.raises(ValueError, match="not safely verified"):
+        retry.recover_failed_assembly()
+    assert project.pool.moves == 0
+    assert assembly in project.pool.root.children
+
+
+@pytest.mark.parametrize("bad_move", ["no-op", "copied-not-moved", "lost-media"])
+def test_failed_assembly_requires_move_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_move: str
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    move = project.pool.MoveFolders
+
+    def incorrect_move(folders: list[Any], destination: Any) -> bool:
+        if bad_move == "no-op":
+            return True
+        if bad_move == "copied-not-moved":
+            destination.children.extend(folders)
+            return True
+        move(folders, destination)
+        folders[0].children[0].clips.clear()
+        return True
+
+    monkeypatch.setattr(project.pool, "MoveFolders", incorrect_move)
+    with pytest.raises(ValueError, match=r"still occupies|move could not be verified"):
+        retry.recover_failed_assembly()
+    assert project.pool.creates == 0
+
+
+def test_failed_assembly_receipt_refuses_unknown_import_content(tmp_path: Path) -> None:
+    _, project, adapter, _ = _failed_assembly_fixture(tmp_path)
+    project.pool.root.children[0].children[0].clips.append(
+        SimpleNamespace(
+            GetMediaId=lambda: "unexpected",
+            GetClipProperty=lambda _: str(tmp_path / "other.mov"),
+        )
+    )
+    assert adapter.failed_assembly_receipt() is None
+
+
+def test_failed_assembly_receipt_refuses_replaced_created_bin(tmp_path: Path) -> None:
+    _, project, adapter, _ = _failed_assembly_fixture(tmp_path)
+    project.pool.root.children[0].uid = "replacement"
+    assert adapter.failed_assembly_receipt() is None
+
+
+def test_failed_assembly_recovery_refuses_existing_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    existing = project.pool.AddSubFolder(project.pool.root, "Unrelated")
+
+    def reused_destination(parent: Any, name: str) -> Any:
+        existing.name = name
+        return existing
+
+    monkeypatch.setattr(project.pool, "AddSubFolder", reused_destination)
+    with pytest.raises(ValueError, match=r"destination|identity is uncertain"):
+        retry.recover_failed_assembly()
+    assert project.pool.moves == 0
+    assert existing.children == []
 
 
 def test_existing_native_whole_otio_refuses_before_adapter_or_write(
