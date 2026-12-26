@@ -2,6 +2,7 @@
 // Both shared pure modules are already served at the root by authoring.ts's
 // explicit asset allowlist; these relative imports work in Node and /next/.
 import { scriptUsesFor } from "./saved-research-uses.js";
+import { projectReturnCards } from "./z35-data.js";
 import { rowGaps } from "../row-model.js";
 import { visualOnlyIds, planVisualOnlyReorder } from "../visual-only-actions.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
@@ -192,8 +193,22 @@ export function preparedLibraryUse(before, next, identity, placement) {
   if (uses.length !== old.length + 1 || !old.every(prior => uses.some(use => equal(use, prior))) ||
       added.length !== 1 || added[0].version !== identity.clipVersion) return null;
   const use = added[0];
-  if (placement.kind !== "gap") return use.rowId === placement.rowId ? use : null;
   const row = rowOf(next, use.rowId);
+  if (placement.kind !== "gap") {
+    if (use.rowId !== placement.rowId || row?.type !== "narration") return null;
+    if (placement.kind === "unattached") {
+      return (row.unattachedVisuals ?? []).filter(slot => slot.slotId === use.placementId && slot.payload?.kind === "visual").length === 1 ? use : null;
+    }
+    if (placement.kind !== "selected_words" || !Array.isArray(row.tokens)) return null;
+    const spoken = row.tokens.filter(token => token.spoken !== false);
+    const start = spoken.findIndex(token => token.id === placement.startTokenId);
+    const end = spoken.findIndex(token => token.id === placement.endTokenId);
+    if (start < 0 || end < start) return null;
+    const projection = projectReturnCards(row, next.activeDraft.blocks);
+    const appearances = projection.cards.filter(card => card.slotId === use.placementId);
+    return projection.renderable && appearances.length === 1 && appearances[0].kind === "visual" &&
+      !appearances[0].compact && appearances[0].startTokenIndex === start && appearances[0].endTokenIndexExclusive === end + 1 ? use : null;
+  }
   const { sectionId, afterRowId, beforeRowId } = placement.destination;
   const gaps = rowGaps(next.activeDraft.blocks);
   return row?.type === "visual_only" && !rowOf(before, row.id) && use.placementId === row.id &&

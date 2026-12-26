@@ -50,6 +50,30 @@ test("gap preparation proves the exact new occurrence and refuses another gap or
   newRow.researchClip = pin(card.projectId, 4);
   assert.equal(preparedLibraryUse(model, next, identity, destination), null);
 });
+test("preparation proves selected word coverage rather than merely the correct row", () => {
+  const before = doc(), identity = { researchProjectId: card.projectId, clipId: card.clipId, clipVersion: card.clipVersion };
+  const selected = { kind: "selected_words", rowId: row.id, startTokenId: id(4), endTokenId: id(4) };
+  const waiting = { kind: "unattached", rowId: row.id };
+  const next = doc(); next.rowEditRevision++;
+  const target = next.activeDraft.blocks[0];
+  target.unattachedVisuals = [{ slotId: id(40), payload: payload(50) }];
+  assert.equal(preparedLibraryUse(before, next, identity, waiting)?.placementId, id(40));
+  assert.equal(preparedLibraryUse(before, next, identity, selected), null);
+  delete target.unattachedVisuals;
+  target.overlayEvents = [{ id: id(40), payload: payload(50) }];
+  assert.equal(preparedLibraryUse(before, next, identity, waiting), null);
+  assert.equal(preparedLibraryUse(before, next, identity, selected), null);
+  delete target.overlayEvents;
+  const base = { kind: "content", id: id(41), relation: { kind: "base" }, boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval", payload: { kind: "on_camera" } };
+  const visual = { kind: "content", id: id(40), relation: { kind: "sequential" }, boundaryBefore: { kind: "spoken_word", anchor: { blockId: row.id, tokenId: id(4), affinity: "before", quotedWord: "same" } }, playoutPolicy: "match_structural_interval", payload: payload(50) };
+  target.primaryVisualSequence.slots = [base, visual];
+  assert.equal(preparedLibraryUse(before, next, identity, selected)?.placementId, id(40));
+  assert.equal(preparedLibraryUse(before, next, identity, waiting), null);
+  assert.equal(preparedLibraryUse(before, next, identity, { ...selected, startTokenId: id(3) }), null);
+  target.primaryVisualSequence.slots = [{ ...visual, relation: { kind: "base" }, boundaryBefore: { kind: "row_start" } }];
+  assert.equal(preparedLibraryUse(before, next, identity, selected), null);
+  assert.equal(preparedLibraryUse(before, next, identity, { ...selected, startTokenId: id(3), endTokenId: id(3) }), null);
+});
 test("usage menu includes exact historical versions, repeated same-row uses and audio; no foreign or stash use", () => {
   const model = doc();
   model.activeDraft.blocks[0].primaryVisualSequence.slots = [

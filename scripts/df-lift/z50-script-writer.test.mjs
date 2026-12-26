@@ -245,7 +245,7 @@ const dragId = n => "aaaaaaaa-bbbb-4ccc-8ddd-" + String(n).padStart(12, "0");
 const dragPicture = n => ({ kind: "visual", payloadId: dragId(n), pictureKind: "footage",
   source: { kind: "test", name: "real picture" }, selectedSourceRange: { startFrame: 12, endFrame: 45 } });
 const dragRow = n => ({ id: dragId(n), type: "narration", state: "active", version: 4, text: "alpha alpha",
-  tokens: [{ id: dragId(n + 10), startOffset: 0, endOffset: 5 }, { id: dragId(n + 20), startOffset: 6, endOffset: 11 }],
+  tokens: [{ id: dragId(n + 10), value: "alpha", startOffset: 0, endOffset: 5 }, { id: dragId(n + 20), value: "alpha", startOffset: 6, endOffset: 11 }],
   primaryVisualSequence: { id: dragId(n + 30), version: 7, slots: [] } });
 function dragFixture() {
   const a = dragRow(1), b = dragRow(2);
@@ -390,8 +390,12 @@ test("DF-53 selected and waiting Library copies send only exact authorized ident
     const { w, calls } = dragWriter(f, (body, path) => {
       assert.equal(path, "/authoring/research-insert");
       const next = structuredClone(body.document), b = next.activeDraft.blocks[1];
-      b.unattachedVisuals = [{ slotId: dragId(120), payload: { ...dragPicture(121),
-        researchClip: { researchProjectId: body.researchProjectId, clipId: body.clipId, clipVersion: body.clipVersion } } }];
+      const payload = { ...dragPicture(121), researchClip: { researchProjectId: body.researchProjectId, clipId: body.clipId, clipVersion: body.clipVersion } };
+      if (kind === "unattached") b.unattachedVisuals = [{ slotId: dragId(120), payload }];
+      else b.primaryVisualSequence.slots = [
+        { id: dragId(122), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval", payload: { kind: "on_camera" } },
+        { id: dragId(120), kind: "content", relation: { kind: "sequential" }, boundaryBefore: { kind: "spoken_word", anchor: { blockId: b.id, tokenId: dragId(22), affinity: "before", quotedWord: "alpha" } }, playoutPolicy: "match_structural_interval", payload },
+      ];
       b.version++; next.rowEditRevision++;
       return success(next);
     });
