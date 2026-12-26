@@ -791,7 +791,7 @@ export function createResearchClient(options: {
       return describeResearchQuote(quote, await source(projectId, quote.sourceId, signal));
     },
 
-    async setQuoteDisplayText(projectId: string, quoteId: string, expectedVersion: number, latestDisplayText: string) {
+    async setQuoteDisplayText(this: void, projectId: string, quoteId: string, expectedVersion: number, latestDisplayText: string) {
       if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
           typeof latestDisplayText !== "string" || latestDisplayText.length > 20_000 ||
           /[\0\p{Surrogate}]/u.test(latestDisplayText)) {

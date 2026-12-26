@@ -49,7 +49,7 @@ export function sharedResearchSettings(env: NodeJS.ProcessEnv, cwd: string) {
   const media = new Map<string, ResearchMediaConfig>();
   return {
     privateResearchOrigin,
-    accountResearchMedia(projectId: string) {
+    accountResearchMedia(this: void, projectId: string) {
       const existing = media.get(projectId);
       if (existing) return existing;
       const config: ResearchMediaConfig = { projectId, mediaRoot, python, cwd,
