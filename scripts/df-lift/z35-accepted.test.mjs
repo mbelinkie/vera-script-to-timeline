@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
 
 const APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071";
-const VIEWER_APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1559";
+const VIEWER_APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1559#issuecomment-7937712680";
 const RETURN = "s03.dfz-z35-return.default";
 const VIEWER_RETURN = "s03.dfz-z35-return.role-viewer";
 const inputs = await loadFidelityInputs();
