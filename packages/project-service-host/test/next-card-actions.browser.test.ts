@@ -153,7 +153,10 @@ it("#2226 Comment posts on the exact card and its marker opens that discussion a
     await page.locator("[data-cmt-composer]").fill("Check this exact picture");
     await capture(page, "05-comment-composer");
     await page.locator("[data-cmt-post]").click();
-    const threads = async () => (await (await h.request(`/authoring/projects/${h.projectId}/comments`)).json()).threads;
+    const threads = async () => {
+      const body = await (await h.request(`/authoring/projects/${h.projectId}/comments`)).json() as { threads: unknown };
+      return body.threads;
+    };
     await expect.poll(threads, poll).toMatchObject([{ attachment: { status: "attached",
       anchor: { kind: "card", blockId: rowId, cardId: original.id } },
       messages: [{ body: "Check this exact picture" }] }]);
@@ -222,10 +225,10 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
     const seed = await createPresentationSeed(root);
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
     const still = { itemId: randomUUID(), itemVersion: 1, researchProjectId: researchCandidate().projectId, title: "Harbor reference still", credit: "Synthetic fixture", topics: [] };
-    const catalog = { ...researchCatalog!, members: async (projectId: string) => projectId === researchCandidate().projectId ? [{ userId: researchCandidate().createdBy!, displayName: "Synthetic Researcher" }] : [], stills: async (projectId: string) => ({ stills: projectId === still.researchProjectId ? [still] : [], nextOffset: null }),
-      stillThumbnail: async (projectId: string, itemId: string, itemVersion: number) => {
-        if (projectId !== still.researchProjectId || itemId !== still.itemId || itemVersion !== still.itemVersion) throw Error("Still unavailable");
-        return { mimeType: "image/webp" as const, bytes: new Uint8Array(Buffer.from("UklGRhwAAABXRUJQVlA4TBAAAAAvAAAAAAcQBSxg/wMR0f8A", "base64")) };
+    const catalog = { ...researchCatalog!, members: (projectId: string) => Promise.resolve(projectId === researchCandidate().projectId ? [{ userId: researchCandidate().createdBy!, displayName: "Synthetic Researcher" }] : []), stills: (projectId: string) => Promise.resolve({ stills: projectId === still.researchProjectId ? [still] : [], nextOffset: null }),
+      stillThumbnail: (projectId: string, itemId: string, itemVersion: number) => {
+        if (projectId !== still.researchProjectId || itemId !== still.itemId || itemVersion !== still.itemVersion) return Promise.reject(Error("Still unavailable"));
+        return Promise.resolve({ mimeType: "image/webp" as const, bytes: new Uint8Array(Buffer.from("UklGRhwAAABXRUJQVlA4TBAAAAAvAAAAAAcQBSxg/wMR0f8A", "base64")) });
       } };
     seed.document.activeDraft.blocks.push(narration("Choose a new picture for these words"));
     const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
@@ -278,7 +281,7 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       await expect.poll(async () => (await waiting()).length, poll).toBe(1);
       const placed = (await waiting())[0]!;
       expect(placed.payload.kind).toBe("visual");
-      expect(placed.payload).toMatchObject({ researchClip: expect.objectContaining({ clipId: researchCandidate().id }) });
+      expect(placed.payload).toMatchObject({ researchClip: { clipId: researchCandidate().id } });
       await expect.poll(() => footage(page, rowId).count(), poll).toBe(1);
       await undo(page);
       await expect.poll(waiting, poll).toEqual([]);
@@ -305,13 +308,13 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     const seed = await createPresentationSeed(root);
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
     const original = seed.document.activeDraft.blocks[1];
-    if (original?.type !== "visual_only" || !original.researchClip || !original.frameBinding ||
+    if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !original.researchClip || !original.frameBinding ||
         !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
     const row = { ...narration("Here is the verified footage"), id: original.id };
     const slot = row.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw Error("Missing base slot");
     const range = original.visualOnlyTiming.selectedSourceRange;
-    slot.payload = { ...original.payload, audioPolicy: "mute", researchClip: original.researchClip, frameBinding: original.frameBinding,
+    slot.payload = { ...original.payload, pictureKind: "clip", source: original.payload.source, audioPolicy: "mute", researchClip: original.researchClip, frameBinding: original.frameBinding,
       selectedSourceRange: range, sourceUsage: { sourceInFrame: range.startFrame } };
     seed.document.activeDraft.blocks = [row, narration("A separate destination")];
     const validation = validateScriptDocumentV2(seed.document);

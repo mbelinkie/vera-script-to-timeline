@@ -244,10 +244,12 @@ it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer 
       .toEqual(["synced", "current"]);
     // The Editor collaboration socket holds a legitimate write session. Capture
     // that baseline so creating a comment must not create or alter any session.
-    const readLeases = async () => (await h.db.query(
+    const readLeases = async () => (await h.db.query<{ id: string; actor_id: string }>(
       "SELECT id,actor_id FROM vera_project_write_sessions WHERE project_id=$1 ORDER BY id", [h.projectId])).rows;
     const leases = await readLeases();
-    expect(leases).toEqual([{ id: expect.any(String), actor_id: h.actors.editor!.principalId }]);
+    expect(leases).toHaveLength(1);
+    expect(leases[0]?.id).toEqual(expect.any(String));
+    expect(leases[0]?.actor_id).toBe(h.actors.editor!.principalId);
     const { document } = client.read() as unknown as { document: ScriptDocumentV2 };
     const row = document.activeDraft.blocks[0];
     if (row?.type !== "narration") throw new Error("Expected a narration row");
