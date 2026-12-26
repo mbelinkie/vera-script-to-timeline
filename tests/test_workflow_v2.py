@@ -1120,6 +1120,135 @@ def test_failed_existing_build_can_explicitly_recover_its_assembly_bin(
     )
 
 
+def _failed_assembly_fixture(tmp_path: Path) -> tuple[Any, Any, Any, dict[str, Any]]:
+    adapter, project, manager = _existing_project_fixture()
+    adapter.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New"
+    )
+    adapter.create_bin("VERA VERA New")
+    adapter.create_bin("Package Media")
+    with pytest.raises(RuntimeError, match="fake media import failed"):
+        adapter.import_media([("source", tmp_path / "media.mov")])
+    receipt = adapter.failed_assembly_receipt()
+    assert receipt is not None
+    retry = workflow_v2.PublicResolveAdapter(object())
+    retry.manager = manager
+    return retry, project, adapter, receipt
+
+
+@pytest.mark.parametrize(
+    "changed", ["timeline", "extra-folder", "extra-media", "replaced-bin"]
+)
+def test_failed_assembly_recovery_refuses_changed_inventory(
+    tmp_path: Path, changed: str
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    assembly = project.pool.root.children[0]
+    if changed == "timeline":
+        project.timelines[0].name = "Renamed old timeline"
+    elif changed == "extra-folder":
+        project.pool.AddSubFolder(assembly, "Unrelated")
+    elif changed == "extra-media":
+        assembly.children[0].clips.append(SimpleNamespace(GetMediaId=lambda: "other"))
+    else:
+        assembly.uid = "replacement"
+    before = project.pool.bin_creates
+    with pytest.raises(ValueError, match="not safely verified"):
+        retry.preflight_existing_project(
+            "Review Project",
+            _existing_settings(),
+            "VERA New",
+            assembly_recovery=receipt,
+        )
+    assert project.pool.bin_creates == before
+    assert project.pool.moves == 0
+
+
+def test_failed_assembly_rechecks_source_after_creating_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    assembly = project.pool.root.children[0]
+    add = project.pool.AddSubFolder
+
+    def add_and_change(parent: Any, name: str) -> Any:
+        destination = add(parent, name)
+        assembly.children[0].clips.append(SimpleNamespace(GetMediaId=lambda: "other"))
+        return destination
+
+    monkeypatch.setattr(project.pool, "AddSubFolder", add_and_change)
+    with pytest.raises(ValueError, match="not safely verified"):
+        retry.recover_failed_assembly()
+    assert project.pool.moves == 0
+    assert assembly in project.pool.root.children
+
+
+@pytest.mark.parametrize("bad_move", ["no-op", "copied-not-moved", "lost-media"])
+def test_failed_assembly_requires_move_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_move: str
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    move = project.pool.MoveFolders
+
+    def incorrect_move(folders: list[Any], destination: Any) -> bool:
+        if bad_move == "no-op":
+            return True
+        if bad_move == "copied-not-moved":
+            destination.children.extend(folders)
+            return True
+        move(folders, destination)
+        folders[0].children[0].clips.clear()
+        return True
+
+    monkeypatch.setattr(project.pool, "MoveFolders", incorrect_move)
+    with pytest.raises(ValueError, match=r"still occupies|move could not be verified"):
+        retry.recover_failed_assembly()
+    assert project.pool.creates == 0
+
+
+def test_failed_assembly_receipt_refuses_unknown_import_content(tmp_path: Path) -> None:
+    _, project, adapter, _ = _failed_assembly_fixture(tmp_path)
+    project.pool.root.children[0].children[0].clips.append(
+        SimpleNamespace(
+            GetMediaId=lambda: "unexpected",
+            GetClipProperty=lambda _: str(tmp_path / "other.mov"),
+        )
+    )
+    assert adapter.failed_assembly_receipt() is None
+
+
+def test_failed_assembly_receipt_refuses_replaced_created_bin(tmp_path: Path) -> None:
+    _, project, adapter, _ = _failed_assembly_fixture(tmp_path)
+    project.pool.root.children[0].uid = "replacement"
+    assert adapter.failed_assembly_receipt() is None
+
+
+def test_failed_assembly_recovery_refuses_existing_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    existing = project.pool.AddSubFolder(project.pool.root, "Unrelated")
+
+    def reused_destination(parent: Any, name: str) -> Any:
+        existing.name = name
+        return existing
+
+    monkeypatch.setattr(project.pool, "AddSubFolder", reused_destination)
+    with pytest.raises(ValueError, match=r"destination|identity is uncertain"):
+        retry.recover_failed_assembly()
+    assert project.pool.moves == 0
+    assert existing.children == []
+
+
 def test_existing_native_whole_otio_refuses_before_adapter_or_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
