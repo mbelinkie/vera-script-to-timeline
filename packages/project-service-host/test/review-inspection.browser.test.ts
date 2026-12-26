@@ -181,6 +181,19 @@ describe("the frame around the rows", () => {
   }, 120_000);
 });
 
+describe("what each review offers", () => {
+  it.concurrent("shows SCRIPT and RESOLVE only, and keeps the other review's controls out", async () => {
+    for (const [example, direction, order, changes] of [["C17a", "outbound", ["SCRIPT", "RESOLVE"], 1], ["CR-O", "outbound", ["SCRIPT", "RESOLVE"], 4], ["C17a", "inbound", ["RESOLVE", "SCRIPT"], 1], ["CR-I", "inbound", ["RESOLVE", "SCRIPT"], 6]] as const) {
+      const page = await open(example, direction);
+      expect(await page.getByRole("tab").allInnerTexts()).toEqual(Array.from({ length: changes }, () => order).flat());
+      const outcomes = await page.getByRole("button", { name: /^(Accept Resolve|Keep current script|Combine both changes|Defer|Reconcile script)$/u }).count();
+      const includes = await page.getByRole("checkbox").count() + await page.getByRole("button", { name: /^(Update timeline|Select all safe|Clear all)$/u }).count();
+      expect(direction === "outbound" ? [outcomes, includes > 0] : [outcomes > 0, includes], `${example} ${direction}`).toEqual(direction === "outbound" ? [0, true] : [true, 0]);
+      await page.close();
+    }
+  }, 60_000);
+});
+
 describe("an update that left out a newer script version (O03)", () => {
   it.concurrent.each([["Built", 0], ["Rendered", 1]] as const)("%s: says so in r14's words", async (state, index) => {
     for (const size of ["1280", "1024"] as const) {
