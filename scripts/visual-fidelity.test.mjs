@@ -327,7 +327,8 @@ test("page-Y alignment is opt-in and requires paired selectors", async () => {
   const inputs = await loadFidelityInputs();
   const optedIn = inputs.regions.regions.filter((region) => region.alignPageY === true).map((region) => region.id).sort();
   assert.deepEqual(optedIn, ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default",
-    "s03.dfz-z33-graphic.default", "s03.dfz-z33-graphic.role-viewer", "s03.dfz-z35-return.default"]);
+    "s03.dfz-z33-graphic.default", "s03.dfz-z33-graphic.role-viewer", "s03.dfz-z35-return.default",
+    "s17.dfz-z70-floating-base.trim-play", "s17.dfz-z70-floating-base.trim-secondary"]);
   const invalid = JSON.parse(JSON.stringify(inputs.regions));
   invalid.regions.find((region) => region.id === optedIn[0]).app.selector = undefined;
   assert.throws(() => validateRegionMap(invalid, inputs.references, inputs.states), /alignPageY needs design and app selectors/);
@@ -475,6 +476,26 @@ test("every exception needs the Producer's recorded approval, linked", () => {
   assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: "1280x80" }] }, map),
     /exception x1 \(region s03\.row\): viewport "1280x80" is not an allowed size \(1280x800, 1024x768\)/);
   assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: "" }] }, map), /not an allowed size/);
+  for (const viewport of [["1280x800"], ["1024x768"], null, 1280, {}, true]) {
+    assert.throws(
+      () => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport }] }, map),
+      /exception x1 \(region s03\.row\): viewport .* is not an allowed size \(1280x800, 1024x768\)/u,
+      `reject non-string viewport ${JSON.stringify(viewport)}`,
+    );
+  }
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const list = validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport }] }, map);
+    const other = viewport === "1280x800" ? "1024x768" : "1280x800";
+    assert.deepEqual(exceptionsFor(list, "s03.row", viewport).ids, ["x1"]);
+    assert.deepEqual(exceptionsFor(list, "s03.row", viewport).rectangles, exception.pixels.rectangles);
+    assert.deepEqual(exceptionsFor(list, "s03.row", other).ids, []);
+    assert.deepEqual(exceptionsFor(list, "s03.row", other).rectangles, []);
+  }
+  const allSizes = validateExceptions({ schemaVersion: 1, exceptions: [exception] }, map);
+  for (const viewport of ["1280x800", "1024x768"]) {
+    assert.deepEqual(exceptionsFor(allSizes, "s03.row", viewport).ids, ["x1"]);
+    assert.deepEqual(exceptionsFor(allSizes, "s03.row", viewport).rectangles, exception.pixels.rectangles);
+  }
   assert.deepEqual(exceptionsFor({ exceptions: [exception] }, "s03.row", "1280x800"),
     { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], ignoreProperties: [], sizes: [], ids: ["x1"], limits: [] });
   const limited = { ...exception, pixels: { ...exception.pixels, limit: { changedPixels: 21, maxChannelDelta: 9 } } };

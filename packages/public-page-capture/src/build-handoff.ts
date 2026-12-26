@@ -15,14 +15,14 @@ export async function withdrawPageCaptureHandoff(inputDirectory: string): Promis
 }
 
 /**
- * Every pinned Page is reauthorized and reread at its exact saved revision; there
+ * Every legacy capture pin is reauthorized and reread at its exact saved revision; there
  * is no latest-revision fallback. Each entry pins the visual's saved source, so
  * Prep Media refuses it after the script or that visual's selection changes.
  * Supplied pictures keep their own path and are not accepted here.
  */
 export async function writePageCaptureHandoff(
   document: ScriptDocumentV2,
-  options: Omit<WebpagePrepMediaOptions, "suppliedPictures">,
+  options: Omit<WebpagePrepMediaOptions, "suppliedPictures" | "researchPdf" | "ordinaryPdf" | "savedPages">,
   inputDirectory: string,
 ): Promise<readonly WebpageCaptureResult[]> {
   if (!isAbsolute(inputDirectory) || !(await lstat(inputDirectory)).isDirectory()) {
@@ -30,7 +30,7 @@ export async function writePageCaptureHandoff(
   }
   const target = join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE);
   await withdrawPageCaptureHandoff(inputDirectory);
-  const { captures } = await preparePublicWebpageVisuals(document, options);
+  const { captures } = await preparePublicWebpageVisuals(document, options, "capture_handoff");
   const handoff = {
     schemaVersion: "page-capture-handoff/v1",
     projectId: document.projectId,

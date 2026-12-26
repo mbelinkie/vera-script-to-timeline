@@ -131,7 +131,7 @@ test("runtime waits for exactly the deltas its live mounts will render", async (
 const receipt = headerContext => ({ project: { title: "Saved" }, headerContext });
 
 test("each region names the template its live mount renders, with that state's delta file", () => {
-  for (const [role, name] of [["producer", "z10-header-authoring-producer"], ["viewer", "z10-header-authoring-viewer"], ["editor", "z10-header-authoring-editor"], [undefined, "z10-header-authoring-viewer"], ["researcher", "z10-header-authoring-viewer"]]) {
+  for (const [role, name] of [["producer", "z10-header-authoring-producer"], ["viewer", "z10-header-authoring-viewer"], ["editor", "z10-header-authoring-editor"], [undefined, "z10-header-authoring-viewer"], ["researcher", "z10-header-authoring-researcher"]]) {
     const [selected] = headerStyleStates(receipt({ mode: "local", role }));
     assert.equal(selected.name, name);
     assert.equal(selected.family, "z10-header");
@@ -147,7 +147,7 @@ test("each region names the template its live mount renders, with that state's d
     "exactly the regions with a family base choose a state delta");
   const z22 = regions.find(region => region.id === "z22-annotations");
   const capFamilies = ["z22-cap-open", "z22-cap-close", "z22-clip-cap-open", "z22-clip-cap-close"];
-  for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "viewer"], [undefined, "default"]]) {
+  for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "viewer"], ["researcher", "viewer"], [undefined, "viewer"], ["unknown", "viewer"]]) {
     const selected = z22.styleStates({ savedProject: receipt({ role }) });
     assert.deepEqual(selected.map(template => template.family), capFamilies);
     for (const template of selected) {
@@ -157,7 +157,7 @@ test("each region names the template its live mount renders, with that state's d
     }
   }
   const camera = regions.find(region => region.id === "z30-on-camera");
-  for (const [role, prefix] of [["editor", "z30-oc-"], ["viewer", "z30-oc-viewer-"]]) {
+  for (const [role, prefix] of [["editor", "z30-oc-"], ["viewer", "z30-oc-viewer-"], ["researcher", "z30-oc-viewer-"]]) {
     assert.deepEqual(camera.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams("z30-state=role-viewer") })
       .map(template => template.name), [prefix + "wide", prefix + "tight"]);
   }
@@ -167,6 +167,7 @@ test("each region names the template its live mount renders, with that state's d
     // The old preview query no longer switches chrome; only the real role does.
     ["producer", "z33-state=role-viewer", "z33-graphic-default"],
     ["viewer", "", "z33-graphic-viewer"],
+    ["researcher", "", "z33-graphic-viewer"],
     ["viewer", "z33-state=default", "z33-graphic-viewer"],
   ]) {
     const [selected] = z33.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams(query) });
@@ -176,7 +177,7 @@ test("each region names the template its live mount renders, with that state's d
     assert.equal(selected.styleFiles.delta, name + ".generated.css");
   }
   const z34 = regions.find(region => region.id === "z34-connectors");
-  for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "role-viewer"], [undefined, "default"]]) {
+  for (const [role, state] of [["editor", "default"], ["producer", "default"], ["viewer", "role-viewer"], ["researcher", "role-viewer"], [undefined, "role-viewer"], ["unknown", "role-viewer"]]) {
     const selected = z34.styleStates({ savedProject: receipt({ role }) });
     assert.equal(selected.length, 2);
     for (const [i, edge] of ["open", "close"].entries()) {
@@ -193,6 +194,7 @@ test("each region names the template its live mount renders, with that state's d
     ["producer", "z35-state=add-visual&z35-row=row1", ["z35-return-default", "z35-addzone-default"]],
     ["editor", "z35-state=viewer", ["z35-return-default", "z35-addzone-default"]],
     ["viewer", "z35-state=add-visual&z35-row=row1", ["z35-return-viewer", "z35-addzone-viewer"]],
+    ["researcher", "", ["z35-return-viewer", "z35-addzone-viewer"]],
     [undefined, "", ["z35-return-viewer", "z35-addzone-viewer"]],
   ]) {
     assert.deepEqual(z35.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams(query) }).map(template => template.name), names);

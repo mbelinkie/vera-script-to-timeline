@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { URLSearchParams } from "node:url";
-import { savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
+import { graphicTitle, savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
 import { cardLabel, graphicTemplate, mountGraphics } from "../../packages/project-service-host/browser/next/z33-graphics.js";
 import region from "../../packages/project-service-host/browser/next/83-z33-graphics.region.js";
 import { loadRegions } from "./region-index.mjs";
@@ -52,7 +52,7 @@ test("saved graphics preserve distinct occurrence, payload, revision, timing and
   const saved = deepFreeze(doc(row, wordless()));
   const cards = savedGraphics(saved);
   assert.deepEqual(cards.map(c => [c.id, c.payloadId, c.number, c.kind, c.title]), [
-    ["event-id", "payload-id", 2, "overlay", "Lower third"],
+    ["event-id", "payload-id", 2, "overlay", "Lower third · Saved name"],
     ["primary-graphic", "primary-payload", 3, "primary", "Primary graphic"],
     ["other-event", "payload-id", 4, "overlay", "Other placement"],
     ["unresolved-event", "unresolved-payload", 5, "overlay", "Graphic"],
@@ -83,7 +83,7 @@ test("r36 card labels: primary full-frame note, unattached without a range note,
   ]);
   const empty = narration();
   empty.text = "";
-  assert.ok(cardLabel(savedGraphics(doc(empty))[0]).startsWith("Graphic, Lower third. Transparent"));
+  assert.ok(cardLabel(savedGraphics(doc(empty))[0]).startsWith("Graphic, Lower third · Saved name. Transparent"));
 });
 
 test("rejects duplicate graphic occurrence and saved row IDs, missing payload and event identities", () => {
@@ -170,10 +170,10 @@ test("whole lifted default graphic card mounts in matching right cell; resize an
   assert.equal(card.getAttribute("data-z33-revision"), "pinned-revision");
   assert.equal(card.getAttribute("data-z33-template-revision"), "EV24-revision");
   assert.equal(card.getAttribute("data-df-lift"), "z33-graphic-default");
-  assert.equal(card.textContent, "2Graphic⋯Lower thirdLower third");
+  assert.equal(card.textContent, "2Graphic⋯Saved nameLower third · Saved name");
   assert.equal(card.querySelector("[data-vmore]").getAttribute("data-vmore"), "event-id");
   // r36's labels (cardAria, vmAria in S03 Integrated Authoring r36), from the saved row's words.
-  assert.equal(card.getAttribute("aria-label"), "“Saved narration”, visual 2, Graphic, Lower third. " +
+  assert.equal(card.getAttribute("aria-label"), "“Saved narration”, visual 2, Graphic, Lower third · Saved name. " +
     "Transparent Graphic layer. The base visual stays visible beneath this independently timed range; " +
     "it has no parent clip and creates no return. — activate for details.");
   const menu = card.querySelector("[data-vmore]");
@@ -213,7 +213,10 @@ test("viewer variant omits menu and follows only the real role", () => {
   const viewer = graphicTemplate({ headerContext: { role: "viewer" } });
   assert.equal(viewer.name, "z33-graphic-viewer");
   assert.equal(graphicTemplate({ headerContext: { role: "producer" } }).name, "z33-graphic-default");
-  assert.equal(graphicTemplate(undefined).name, "z33-graphic-default");
+  for (const role of ["researcher", "viewer", "unknown", null, undefined]) {
+    assert.equal(graphicTemplate({ headerContext: { role } }), viewer);
+  }
+  assert.equal(graphicTemplate(undefined), viewer);
   const f = fixture(), before = JSON.stringify(f.saved);
   const mounted = mount(f, viewer);
   const card = f.first.right.children[2];
@@ -235,8 +238,8 @@ test("viewer variant omits menu and follows only the real role", () => {
         assert.ok(!["button", "link", "menuitem"].includes(child.getAttribute("role")));
       }
     }
-    assert.equal(card.textContent, "2GraphicLower thirdLower third");
-    assert.ok(card.getAttribute("aria-label").startsWith("“Saved narration”, visual 2, Graphic, Lower third. Transparent"));
+    assert.equal(card.textContent, "2GraphicSaved nameLower third · Saved name");
+    assert.ok(card.getAttribute("aria-label").startsWith("“Saved narration”, visual 2, Graphic, Lower third · Saved name. Transparent"));
     for (const [key, value] of Object.entries({ card: "event-id", payload: "payload-id",
       kind: "overlay", graphic: "shared-graphic", revision: "pinned-revision", "template-revision": "EV24-revision" }))
       assert.equal(card.getAttribute("data-z33-" + key), value);
@@ -305,7 +308,7 @@ test("registered region uses ordered styles and runtime cleanup/resize hooks", (
   assert.ok(orderedStyles(regions).includes("z33-graphic-base.generated.css"));
   const f = fixture(), cleanups = [], resizes = [];
   let viewport = "1280x800";
-  const ctx = { params: new URLSearchParams(), savedProject: { head: { document: f.saved } },
+  const ctx = { params: new URLSearchParams(), savedProject: { head: { document: f.saved }, headerContext: { role: "producer" } },
     requireSlot(name) { assert.equal(name, "z20Root"); return f.root; },
     viewport: () => viewport, defer: fn => cleanups.push(fn), onResize: fn => resizes.push(fn) };
   assert.equal(region.styleStates(ctx)[0].name, "z33-graphic-default");
@@ -315,4 +318,31 @@ test("registered region uses ordered styles and runtime cleanup/resize hooks", (
   assert.equal(f.first.right.children[2].getAttribute("data-df-variant"), viewport);
   cleanups[0]();
   assert.equal(f.root.querySelector("[data-z33-card]"), null);
+});
+
+// Approved on #138, 2026-12-22: the name is the graphic's own saved text, and is never made up.
+test("a graphic is named by its saved text, or stays generic", () => {
+  const plain = graphic("p"), values = { country: "north-macedonia", year: 2019, topLineOverride: null, bottomLineOverride: null };
+  assert.equal(graphicTitle(plain, { lowerThird: { values: { ...values, topLineOverride: " Wren  Alvarez ", bottomLineOverride: "Harbor Reporter" } } }),
+    "Lower third · Wren Alvarez · Harbor Reporter");
+  assert.equal(graphicTitle(plain, { lowerThird: { values } }), "Lower third · North Macedonia 2019");
+  assert.equal(graphicTitle(plain, { lowerThird: { values: { ...values, country: "bosnia-and-herzegovina" } } }), "Lower third · Bosnia and Herzegovina 2019");
+  assert.equal(graphicTitle(plain, { lowerThird: {} }), "Lower third");
+  assert.equal(graphicTitle(plain, { table: { values: { title: "Station comparison" } } }), "Table · Station comparison");
+  assert.equal(graphicTitle(plain, { table: { values: { title: " " } } }), "Table");
+  assert.equal(graphicTitle(plain, { quoteBox: { displayText: "slow, then sudden", speakerName: "Keeper" } }), "Quote · “slow, then sudden”");
+  assert.equal(graphicTitle(plain, { quoteBox: { displayText: "", speakerName: "Keeper" } }), "Quote · Keeper");
+  assert.equal(graphicTitle(plain, { quoteBox: { displayText: "word ".repeat(40) } }).endsWith("word…”"), true);
+  assert.equal(graphicTitle(plain), "Graphic");
+  assert.equal(graphicTitle(graphic("p", "Named"), { table: { values: { title: "Other" } } }), "Named");
+});
+
+test("a long quote's small picture keeps its closing mark", () => {
+  const row = narration(), event = row.overlayEvents[0];
+  delete event.lowerThird;
+  delete event.payload.displayName;
+  event.quoteBox = { displayText: "word ".repeat(40), speakerName: "Keeper" };
+  const [card] = savedGraphics(doc(row));
+  assert.match(card.title, /^Quote · “word .*…”$/u);
+  assert.equal(card.pictureText, card.title.slice("Quote · ".length));
 });

@@ -10,6 +10,8 @@ Every example becomes the existing formats, unchanged:
   keys of ``tests/data/three_way_compare/example.json`` (baselineDocument,
   baselineManifest, baselineMap, currentDocument, currentManifest,
   observation).
+  C02 also has ``baselineWordTiming``: when each narrated word is spoken, as
+  the build's own package records it.
 * ``outbound.delivery.json``: the #104 delivery views (baselineView,
   currentView) and take counts that ``timeline_update.plan_rows`` reads.
 * ``design.json``: what the hand-decided #137 design shows for the example.
@@ -908,6 +910,13 @@ def resolve_I03(cur: dict[str, Json], view: Json) -> None:
     )
 
 
+def resolve_I09(cur: dict[str, Json], view: Json) -> None:
+    """C04's gap, with a second clip stacked on V2 over the first one."""
+    s = row_start(view, "r5")
+    resolve_C04(cur, view)
+    cur["res-editor-salt"] = new_clip("salt-crystal-cu_0915", "v2", s + 60, 168)
+
+
 # --------------------------------------------------------------------------
 # Writing one example.
 
@@ -1033,10 +1042,11 @@ def define() -> None:
             [script_C02],
             [resolve_C02],
             {
+                "cutWords": "beneath the surface.",
                 "notExpressible": [
                     "Visual offline and unverified-audio Blocked states: "
                     "media availability is not in the #101 read-back."
-                ]
+                ],
             },
         ),
         "C03a": ("Footage 1 ends earlier", ["r6"], [script_C03a], [resolve_C03a], {}),
@@ -1047,14 +1057,14 @@ def define() -> None:
             ["r11", "r12", "r13"],
             [script_C05],
             [resolve_C05],
-            {},
+            {"cards": [["r11", "r12", "r13"]]},
         ),
         "C06": (
             "Three-row passage moved",
             ["r11", "r12", "r13"],
             [script_C06],
             [resolve_C06],
-            {},
+            {"cards": [["r11", "r12", "r13"]]},
         ),
         "C07": (
             "Row moved plus Footage cut point, one decision",
@@ -1091,7 +1101,7 @@ def define() -> None:
             ["r6", "r7"],
             [script_C13],
             [resolve_C13],
-            {},
+            {"cards": [["r6", "r7"]]},
         ),
         "C14": (
             "Voice Over to On Camera; two Footage removed",
@@ -1149,10 +1159,16 @@ def define() -> None:
                 m["music"]["M1"] = base_model()["music"]["M1"]
 
             outbound_script = [add_m1]
+        # Rows one decision covers, so two cards for one change can't pass.
+        together = {"cards": extra["cards"]} if "cards" in extra else {}
         design = _design(
             story,
-            inbound=in_row(rows),
-            outbound=out_rows(rows),
+            inbound=in_row(
+                rows,
+                **together,
+                **({"cutWords": extra["cutWords"]} if "cutWords" in extra else {}),
+            ),
+            outbound=out_rows(rows, **together),
             not_expressible=extra.get("notExpressible"),
             note=extra.get("inboundNote"),
         )
@@ -1209,6 +1225,7 @@ def define() -> None:
                 ["r9", "r10"],
                 blocked=True,
                 reason="One script visual cannot cross a section heading.",
+                cards=[["r9", "r10"]],
             ),
         ),
     )
@@ -1247,6 +1264,16 @@ def define() -> None:
             inbound=in_row(["r13"], carriedOver=True),
         ),
     )
+    example(
+        "I09",
+        inbound=([], [resolve_I09]),
+        design=_design(
+            "Two clips stacked on V1 and V2 in one gap, one new row",
+            inbound=in_row(["r4b"], summary="1 to decide"),
+            note="Added after r14 from the Producer's decision on TL#1895 "
+            "(Dec 21, 2026); the design has no screen for it.",
+        ),
+    )
 
     example(
         "O01a",
@@ -1270,7 +1297,9 @@ def define() -> None:
         outbound=([script_C03b, script_C01], []),
         design=_design(
             "Second update after C03b was skipped; C01 is new; both Selected",
-            outbound=out_rows(["r13", "r18"]),
+            outbound=out_rows(
+                ["r13", "r18"], rowFlags={"r13": {"skippedLastUpdate": True}}
+            ),
         ),
     )
     example(
@@ -1314,6 +1343,7 @@ def define() -> None:
             "Frozen CR-O run: partial failure and Retry",
             outbound={
                 "rows": ["r5", "r11", "r12", "r13", "r18", "r19"],
+                "cards": [["r11", "r12", "r13"]],
                 "disposition": "mixed",
                 "perRow": {
                     "r5": "selected",
@@ -1350,6 +1380,7 @@ def define() -> None:
             "Combined inbound review: C01, C03a, C08, C17a, I01 (Blocked), I08",
             inbound={
                 "rows": ["r18", "r6", "r3", "r15", "r9", "r10", "r13"],
+                "cards": [["r9", "r10"]],
                 "perRow": {
                     "r18": "decide",
                     "r6": "decide",
@@ -1384,6 +1415,7 @@ def define() -> None:
             "Combined outbound review: C09, C05, C01, C16 (Blocked)",
             outbound={
                 "rows": ["r5", "r11", "r12", "r13", "r18", "r19"],
+                "cards": [["r11", "r12", "r13"]],
                 "disposition": "mixed",
                 "perRow": {
                     "r5": "selected",
@@ -1418,7 +1450,9 @@ KEEPER = "res-r18-v1-oc-keeper"
 FUTURE: dict[str, Json] = {
     "C01": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
     "CR-I": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
+    "C14": {"presenter": {"media-oc-report": True}},
     "CR-O": {"offline": ["src-harbor-lights-theme"]},
+    "O02": {"skipped": ["r13"]},
     "O09": {"offline": ["src-harbor-lights-theme"]},
 }
 
@@ -1441,6 +1475,8 @@ def main() -> None:
         if spec["inbound"]:
             script, resolve = spec["inbound"]
             fixture, _ = three_way(script, resolve, base_hook=hook)
+            if eid == "C02":
+                fixture["baselineWordTiming"] = {"r8": r8_words(fixture)}
             write(folder / "inbound.json", fixture)
         if spec["outbound"]:
             script, resolve = spec["outbound"]
@@ -1462,6 +1498,25 @@ def main() -> None:
         if eid in FUTURE:
             write(folder / "future.json", FUTURE[eid])
     write(HERE / "index.json", index)
+
+
+def r8_words(fixture: Json) -> Json:
+    """r8's words as recorded: the last three start where C02 cuts, frame 267."""
+    blocks = fixture["baselineDocument"]["activeDraft"]["blocks"]
+    words = next(b["text"] for b in blocks if b["id"] == "r8").split()
+    kept = len(words) - 3
+    starts = [i * 267 // kept for i in range(kept)] + [267, 278, 289]
+    return {
+        "blockId": "r8",
+        "tokens": [
+            {
+                "tokenId": f"r8-word-{i}",
+                "quotedText": word,
+                "startTime": {"numerator": start, "denominator": 24},
+            }
+            for i, (word, start) in enumerate(zip(words, starts, strict=True), 1)
+        ],
+    }
 
 
 def write(path: Path, value: Any) -> None:

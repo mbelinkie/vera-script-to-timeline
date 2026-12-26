@@ -160,16 +160,23 @@ export function renderLibraryControls(document, viewport, template, filters = in
   return element;
 }
 
-export function renderLibraryHeader(document, viewport, template) {
+export function renderSidePanelHeader(document, viewport, template, title) {
   const root = template.variants[viewport].tree;
   const values = {};
   const close = marker(values, root, "data-cmt-side-close");
   attr(values, close, "aria-label", "Close the sidebar. Drafts are kept.");
   text(values, close, "✕");
-  text(values, one(children(root).filter(node => node.tag === "span"), "title"), "Library");
+  text(values, one(children(root).filter(node => node.tag === "span"), "title"), title);
   const element = template.instantiate(document, viewport, values);
-  unwire(element.querySelector("button"));
+  // Library and Stash share the Z40 header lift; Comments retains its own paint.
+  if (title === "Library" || title === "Stash") {
+    element.querySelectorAll("button")[0].setAttribute("data-z40-side-close", "1");
+  }
   return element;
+}
+
+export function renderLibraryHeader(document, viewport, template) {
+  return renderSidePanelHeader(document, viewport, template, "Library");
 }
 
 export function renderLibraryList(document, viewport, template, label) {

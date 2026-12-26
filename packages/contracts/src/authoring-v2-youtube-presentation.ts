@@ -3,7 +3,7 @@ import type {
   YouTubePresentationWordV2,
 } from "./generated/contracts-v2.js";
 import {
-  evaluateYouTubePresentation, PAGE_HEIGHT, PAGE_WIDTH,
+  evaluateYouTubePresentation, PAGE_HEIGHT, PAGE_WIDTH, validCameraCrop,
   type EvaluationInput, type ResolvedFrame, type ResolvedHighlight, type TrimProjection,
 } from "./youtube-presentation-evaluator.js";
 import type {
@@ -64,9 +64,8 @@ export function youtubePresentationStaticProblemsV2(
     checkWord(frame.first, `${path}/first`);
     checkWord(frame.last, `${path}/last`);
     if (frame.first.ordinal > frame.last.ordinal) report(path, "Camera hold words must be in source order.");
-    const { x, y, width } = frame.crop;
-    if (width < 160 || !validRect(x, y, width, width * 9 / 16)) {
-      report(`${path}/crop`, "Camera crop must be at least 160 page units wide and inside the page.");
+    if (!validCameraCrop(frame.crop)) {
+      report(`${path}/crop`, "Camera crop must be 160 to 2560 page units wide and show some of the page.");
     }
     return { start: frame.first.ordinal, end: frame.last.ordinal, path };
   }).sort((a, b) => a.start - b.start);
@@ -75,6 +74,19 @@ export function youtubePresentationStaticProblemsV2(
     // First and last are inclusive; sharing a word overlaps a hold.
     if (hold.start <= lastEnd) report(hold.path, "Camera holds must not overlap.");
     lastEnd = Math.max(lastEnd, hold.end);
+  }
+
+  for (const kind of ["measured", "correction"] as const) {
+    const player = state.player?.[kind];
+    if (player && !validRect(player.x, player.y, player.width, player.height)) {
+      report(`/player/${kind}`, "Player rectangle must be inside the page.");
+    }
+  }
+
+  const comment = state.topComment;
+  if (comment && (!validRect(comment.x, comment.y, comment.width, comment.height) ||
+      comment.textRight !== undefined && comment.textRight <= comment.x)) {
+    report("/topComment", "Top comment measurement must be inside the page.");
   }
 
   let boxCount = 0;

@@ -97,7 +97,7 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
     assert.equal(title.attrs["data-df-variant"], viewport);
     assert.match(content(title), /Library/);
     assert.equal(title.querySelector("button").attrs["aria-label"], "Close the sidebar. Drafts are kept.");
-    assert.equal(title.querySelector("button").attrs["data-z40-unwired"], "");
+    assert.equal(title.querySelector("button").attrs["data-z40-unwired"], undefined);
     assert.equal(title.querySelector("button").attrs.disabled, undefined);
     for (const [template, label] of [[quotes, "Quotes"], [footage, "Project footage"]]) {
       const list = renderLibraryList(document, viewport, template, label);
@@ -105,6 +105,18 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
       assert.equal(list.children.length, 0);
     }
   }
+});
+
+test("the two truthful header lifts share one binding factory and identical normalized artifacts", () => {
+  const read = name => readFileSync(new URL("../../packages/project-service-host/browser/next/" + name, import.meta.url), "utf8");
+  for (const ext of ["js", "css"]) {
+    const normalized = name => read(name + ".generated." + ext).replaceAll(name, "side-panel-header");
+    assert.equal(normalized("z40-library-header"), normalized("z45-comments-header"));
+  }
+  assert.match(read("z40-library-controls.js"), /return renderSidePanelHeader\(document, viewport, template, "Library"\)/);
+  assert.match(read("z40-library.js"), /renderLibraryHeader\(ctx.document, viewport, header\)/);
+  assert.match(read("z45-comments.js"), /renderSidePanelHeader\(document, viewport, header, "Comments"\)/);
+  assert.match(read("98-z44-stash.region.js"), /renderSidePanelHeader\(ctx.document, viewport, header, "Stash"\)/);
 });
 
 test("Z40 binds the chosen kind's tree and the filters' search, sort and usage", () => {
@@ -137,7 +149,10 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
   const quote = slots.get("libraryQuotes"), footageList = slots.get("libraryFootage");
   const futureCard = element("article");
   quote.append(futureCard);
+  assert.equal(panel.querySelectorAll("[data-z40-side-close]").length, 1);
   assert.equal(panel.querySelectorAll("[data-cmt-side-close]").length, 1);
+  assert.equal(panel.querySelector("[data-cmt-side-close]"), panel.querySelector("[data-z40-side-close]"));
+  assert.equal(panel.querySelector("[data-cmt-side-close]").attrs["data-z40-unwired"], "");
   // A close inside a future list belongs to that list, not to the panel owner.
   futureCard.setAttribute("data-cmt-side-close", "1");
   const resize = size => {
@@ -153,7 +168,8 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
     assert.equal(quote.children[0], futureCard);
     assert.equal(sibling.parentNode, panel);
     for (const node of [interior, quote, footageList]) assert.equal(node.attrs["data-df-variant"], size);
-    assert.equal(panel.children.filter(node => node.querySelector("[data-cmt-side-close]") && node !== interior).length, 1);
+    assert.equal(panel.children.filter(node => node !== interior &&
+      (node.querySelector("[data-z40-side-close]") || node.querySelector("[data-cmt-side-close]"))).length, 1);
   };
   resize("1024x768");
   // A subsequently supplied shared header replaces only the Z40 fallback.
@@ -768,6 +784,49 @@ test("Z40 real catalog recovery stays loading and publishes the full count witho
   assert.equal(f.count(), "2 quotes · " + clipCount);
   assert.deepEqual(list.querySelectorAll("[data-z42-card]"), nodes);
   assert.equal(f.calls.length, 8);
+  f.dispose();
+});
+
+test("Z40 mounted no-match message and Clear track settlement, input, filters and resize", async () => {
+  const f = mountedCatalog([200]);
+  const { pending } = f.mount();
+  const root = f.panel;
+  const notice = root.querySelector("[data-fp-none]");
+  const clear = notice.querySelector("[data-fp-clear]");
+  const hidden = () => notice.hasAttribute("data-z40-hidden");
+  const input = value => {
+    const target = root.querySelector("[data-fp-q]");
+    target.value = value;
+    let owner = target;
+    while (owner && !owner.listeners.has("input")) owner = owner.parentElement;
+    owner.listeners.get("input")({ target });
+  };
+  const clickClear = () => clear.listeners.get("click")({ target: clear });
+  input("zzzz");
+  assert.equal(hidden(), true, "pending quotes are not a zero-result catalog");
+  await pending;
+  f.update();
+  assert.equal(hidden(), false);
+  assert.equal(notice.children[0].textContent, "Nothing in the Library matches “zzzz”. Search looks at clip titles and transcripts, quote text, speakers and source titles.");
+  assert.equal(root.querySelector("[data-z41-card]").hasAttribute("data-z40-hidden"), true);
+  f.resize();
+  assert.equal(root.querySelector("[data-fp-none]"), notice);
+  assert.equal(hidden(), false);
+  clickClear();
+  assert.equal(root.querySelector("[data-fp-q]").value, "");
+  assert.equal(hidden(), true);
+  assert.equal(root.querySelector("[data-z41-card]").hasAttribute("data-z40-hidden"), false);
+  f.select("quotes");
+  const used = root.querySelector('[data-fp-use="used"]');
+  let owner = used;
+  while (owner && !owner.listeners.has("click")) owner = owner.parentElement;
+  owner.listeners.get("click")({ target: used });
+  assert.equal(hidden(), false);
+  assert.equal(notice.children[0].textContent, "Nothing matches these filters.");
+  clickClear();
+  assert.equal(hidden(), true);
+  assert.equal(root.querySelector('[data-fp-use="all"]').getAttribute("aria-checked"), "true");
+  assert.equal(root.querySelector('[data-q30kind="quotes"]').getAttribute("aria-checked"), "true");
   f.dispose();
 });
 

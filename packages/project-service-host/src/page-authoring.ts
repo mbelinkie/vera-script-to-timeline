@@ -1,12 +1,15 @@
 import type { PrincipalRef, CaptureJobView } from "@vera/contracts";
 import { pageSource, ResearchReadError, type createResearchClient } from "@vera/contracts/research-clip-client";
+import { SavedPageMismatchError } from "@vera/contracts/saved-page";
 import { ProjectDocumentError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
-  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, withdrawPageCaptureHandoff, writePageCaptureHandoff,
+  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, SavedPagePicture, savedPageSource,
+  withdrawPageCaptureHandoff, writePageCaptureHandoff,
   type AuthoringReferencePort, type CaptureService } from "@vera/public-page-capture";
 
-type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster">;
+type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster"> &
+  Partial<Pick<ReturnType<typeof createResearchClient>, "exactSavedPage" | "exactSavedPageWords" | "exactSavedPageStrip">>;
 export interface PageAuthoringInfrastructure {
   /** Must resolve a fresh credential for the supplied authenticated actor, never a shared host bearer. */
   researchFor?: (principal: PrincipalRef) => Promise<ResearchClient>;
@@ -36,6 +39,8 @@ async function checked<T>(work: () => Promise<T>): Promise<T> {
   try { return await work(); }
   catch (error) {
     if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
+    if (error instanceof SavedPageMismatchError)
+      throw new ProjectDocumentError("version_conflict", 409, { operationCode: "saved_page_mismatch" });
     if (error instanceof ResearchReadError || error instanceof CaptureServiceError) {
       const code = error instanceof CaptureServiceError ? error.code : "research_read_refused";
       if (error.status === 401 || error.status === 403) throw new ProjectAuthError("action_not_allowed", 403);
@@ -96,6 +101,23 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
           latest.revision !== key.revision || latest.revisionHash !== key.revisionHash)
         throw new ProjectDocumentError("version_conflict", 409);
       return (await readPinnedResearchPage(client, pageSource(key.researchProjectId, latest))).revision;
+    }),
+    readSavedPage: (principal, pin, strip) => checked(async () => {
+      const client = await infra.researchFor?.(principal);
+      if (!client?.exactSavedPageWords || !client.exactSavedPageStrip) throw new Error("No saved page authority.");
+      if (strip === undefined) {
+        const { page, text } = await client.exactSavedPageWords(pin);
+        return { page, text };
+      }
+      const picture = await client.exactSavedPageStrip(pin, strip);
+      return { mimeType: picture.strip.mimeType, base64: picture.bytes.toString("base64") };
+    }),
+    savedPageSource: (principal, pin) => checked(async () => {
+      const client = await infra.researchFor?.(principal);
+      if (!client?.exactSavedPage || !client.exactSavedPageStrip) throw new Error("No saved page authority.");
+      const { exactSavedPage, exactSavedPageStrip } = client;
+      return savedPageSource(pin, new SavedPagePicture(await exactSavedPage(pin),
+        async index => (await exactSavedPageStrip(pin, index)).bytes));
     }),
     verifyLocal: (principal, reference, identity) => checked(async () => {
       if (!infra.capture) throw new Error("No capture authority.");

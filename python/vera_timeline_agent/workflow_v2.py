@@ -26,6 +26,18 @@ from time import perf_counter
 from typing import Any, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
+from .ordinary_pdf_package import (
+    NATIVE_REFUSAL,
+    PICTURES_KIND,
+    PdfPackageError,
+    check_pdf_events,
+    fill_paths,
+    is_pdf_event,
+    pdf_files,
+    pictures_bytes,
+    pictures_path,
+    shows_pdf_pictures,
+)
 from .presenter_still_crop import crop_transform, valid_crop
 from .quote_template_registry import (
     QuoteRegistryError,
@@ -466,8 +478,15 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     return value, root
 
 
-def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackageV2:
-    """Load a closed v2 handoff after independently rehashing all package bytes."""
+def load_verified_package_v2(
+    path: Path, expected_sha256: str, *, allow_missing_media: bool = False
+) -> VerifiedPackageV2:
+    """Load a closed v2 handoff after independently rehashing all package bytes.
+
+    Reporting an edit never reads media bytes, so it may pass
+    ``allow_missing_media`` to tolerate attested files absent from ``Media/``.
+    Changed, extra or other missing files are always refused.
+    """
     attestation_path = Path(path)
     attestation, root = _load_attestation(attestation_path, expected_sha256)
     build_id = cast(str, attestation["buildId"])
@@ -485,9 +504,19 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
         _raw_hash(digest, "attested package file hash")
 
     inventory = _inventory(root)
-    if attestation["packageFiles"] != inventory:
+    attested = attestation["packageFiles"]
+    expected_inventory = attested
+    if allow_missing_media and isinstance(attested, list):
+        present = {entry["path"] for entry in inventory}
+        expected_inventory = [
+            entry
+            for entry in attested
+            if entry["path"] in present or not entry["path"].startswith("Media/")
+        ]
+    if expected_inventory != inventory:
         raise WorkflowV2Error("package inventory changed after verification")
-    inventory_by_path = {entry["path"]: entry for entry in inventory}
+    # A missing file keeps its attested hash, which the receipt must also match.
+    inventory_by_path = {entry["path"]: entry for entry in attested}
     receipt_rel = f"{build_relative}/package-verification.json"
     for filename in expected_file_map:
         relative = f"{build_relative}/{filename}"
@@ -561,6 +590,10 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
         raise WorkflowV2Error(
             "delivery view does not preserve manifest settings and topology"
         )
+    try:
+        check_pdf_events(manifest, dependencies)
+    except (PdfPackageError, KeyError, TypeError) as error:
+        raise WorkflowV2Error(f"ordinary PDF pictures refused: {error}") from error
     _validate_view(view, manifest, root, inventory_by_path, bar_evidence)
     _validate_receipt(receipt, manifest, view, inventory_by_path, receipt_rel)
 
@@ -767,6 +800,11 @@ def _validate_view(
         ):
             renamed_still_source_ids.add(cast(str, provenance["sourceId"]))
 
+    pdf_events = {
+        event.get("eventId"): event
+        for event in cast(list[Any], manifest_events_value)
+        if isinstance(event, Mapping) and is_pdf_event(event)
+    }
     source_by_id: dict[str, Mapping[str, Any]] = {}
     for source_value in cast(list[Any], sources_value):
         source = _closed(
@@ -776,6 +814,10 @@ def _validate_view(
         if not isinstance(source_id, str) or not source_id or source_id in source_by_id:
             raise WorkflowV2Error("delivery source identities are invalid or repeated")
         kind = source["kind"]
+        if source_id in pdf_events:
+            _validate_pdf_source(source, pdf_events[source_id], inventory_by_path)
+            source_by_id[source_id] = source
+            continue
         if kind not in {"video", "audio", "still"}:
             raise WorkflowV2Error("delivery source kind is unsupported")
         relative = _safe_relative(source["path"], "delivery source path")
@@ -783,7 +825,7 @@ def _validate_view(
         expected_area = "Narration" if kind == "audio" else "Resolved"
         source_basename = PurePosixPath(parts[2]).name if len(parts) == 3 else ""
         # Preserve the attested legacy names. Newly derived stills with motion
-        # or a solid background use an alphabet-only UUID stem, since Resolve
+        # or a baked background use an alphabet-only UUID stem, since Resolve
         # treats ANY decimal run in a PNG filename as a numbered sequence.
         safe_name = source_basename.startswith(source_id + ".") or (
             (
@@ -1147,6 +1189,14 @@ def _validate_view(
                     raise WorkflowV2Error(
                         f"{event_kind} identity or values are invalid"
                     )
+            elif is_pdf_event(original):
+                if source_id != event_id or _frame_range(
+                    event["sourceRange"], "PDF source range"
+                ) != (
+                    0,
+                    record_duration,
+                ):
+                    raise WorkflowV2Error("PDF pictures do not cover their own event")
             elif provenance_source is not None:
                 if (
                     source_id != provenance_source
@@ -1295,7 +1345,41 @@ def _validate_view(
     _validate_composition(manifest, view, track_by_id)
 
 
+def _validate_pdf_source(
+    source: Mapping[str, Any],
+    event: Mapping[str, Any],
+    inventory_by_path: Mapping[str, Mapping[str, Any]],
+) -> None:
+    """The picture list is this event's own, and every file it names is attested."""
+
+    def attested(path: str) -> str:
+        item = inventory_by_path.get(path)
+        if item is None:
+            raise WorkflowV2Error("a PDF picture or mask is missing from the package")
+        return "sha256:" + cast(str, item["sha256"])
+
+    try:
+        files = pdf_files(event)
+        fills = [attested(path) for path in fill_paths(event)]
+        path = pictures_path(event)
+        listed = pictures_bytes(event, fills[0] if fills else "")
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise WorkflowV2Error("PDF event pictures are malformed") from error
+    content_hash = "sha256:" + _digest(listed)
+    if (
+        source["kind"] != PICTURES_KIND
+        or source["path"] != path
+        or source["contentHash"] != content_hash
+        or attested(path) != content_hash
+        or len(set(fills)) > 1
+        or any(attested(relative) != digest for digest, relative in files.values())
+    ):
+        raise WorkflowV2Error("PDF event pictures differ from its frozen delivery")
+
+
 def _picture_supported(event_kind: object, picture: object, source_kind: str) -> bool:
+    if source_kind == PICTURES_KIND:
+        return event_kind in {"primary_visual", "overlay_visual"}
     if picture is None:
         return event_kind != "placeholder" and (
             source_kind in {"video", "audio"}
@@ -1341,6 +1425,8 @@ def _native_treatment_supported(
     event: Mapping[str, Any], source: Mapping[str, Any]
 ) -> bool:
     """Whether the current Resolve writer can realize this treatment."""
+    if source.get("kind") == PICTURES_KIND:
+        return False
     picture = event.get("pictureTreatment")
     if not isinstance(picture, Mapping):
         return True
@@ -1573,6 +1659,12 @@ def _otio_start(value: object, label: str) -> int:
     return round(number)
 
 
+def _refuse_pdf_pictures(view: Mapping[str, Any]) -> None:
+    """One PDF shot is several clips. No native route has measured that yet."""
+    if shows_pdf_pictures(view):
+        raise WorkflowV2Error(NATIVE_REFUSAL)
+
+
 def _verify_native_otio_plan(package: VerifiedPackageV2) -> Path:
     """Reject surprising tracks, effects, sources or gaps before touching Resolve.
 
@@ -1581,6 +1673,7 @@ def _verify_native_otio_plan(package: VerifiedPackageV2) -> Path:
     or substituted timeline. A failed import is not retried with Append.
     """
     manifest, view, root = package.manifest, package.view, package.root
+    _refuse_pdf_pictures(view)
     path = _package_path(
         root, f"Builds/{manifest['buildId']}/timeline.otio", "native OTIO"
     )
@@ -2210,6 +2303,7 @@ def observe_current_timeline_v2(
     VERA event stamp, not time order or media name (both can be ambiguous).
     This is a structural check; it is not the full build-time media verifier.
     """
+    _refuse_pdf_pictures(view)
     manager, timeline, actual_project_uid, actual_timeline_uid = (
         _current_readback_target(
             resolve,
@@ -4529,6 +4623,9 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        if action == "build" and shows_pdf_pictures(view):
+            result["refusal"] = NATIVE_REFUSAL
+            raise WorkflowV2Error(NATIVE_REFUSAL)
         if action == "build" and any(
             event.get("kind") == "row_audio" for event in view["events"]
         ):

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import sys
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -17,12 +18,26 @@ from .build_compiler_bridge import BridgeOutput, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction
 from .build_stage_receipt import canonical_json
 from .inbound_write import reconcile_script
+from .music_input import match_row_audio_treatment
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
+from .review_corrections import corrected_rows, current_corrections
 from .review_memory import last_review, memory_path, remember_review
-from .review_target_rules import inbound_review, outbound_resolve_rows
+from .review_narration import older_read
+from .review_recheck import CHANGED_AGAIN, NOT_CHECKED, changed_again
+from .review_target_rules import (
+    inbound_review,
+    outbound_refused_rows,
+    outbound_resolve_rows,
+)
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
-from .timeline_baseline import load_baseline, read_record
+from .timeline_baseline import (
+    Baseline,
+    finished_row_audio_treatment,
+    load_baseline,
+    read_record,
+    word_timing,
+)
 from .v2_package import _compiler_hash
 from .workflow_v2 import _read_regular, _regular_absolute, _strict_object
 
@@ -126,12 +141,14 @@ def compare_offline(
     reconciled_script: Path | None = None,
     outbound: bool = False,
     offline_sources: Sequence[str] = (),
+    latest_observation: Path | None = None,
+    presenter: Mapping[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Classify without acquiring any native lock or contacting Resolve."""
     root = _regular_absolute(baseline_output, "verified build output", directory=True)
     if read_record(root) is not None:
         # An in-place update folder (#104) composes its baseline.
-        baseline = load_baseline(root)
+        baseline = load_baseline(root, allow_missing_media=True)
         saved = baseline.saved
         baseline_manifest: dict[str, Any] = baseline.manifest
         baseline_document = baseline.document
@@ -144,11 +161,10 @@ def compare_offline(
         ):
             raise ValueError("a verified v2 row-timeline-map.json baseline is required")
         saved = loaded
-        package = _load_readback_package(root)
+        package = _load_readback_package(root, allow_missing_media=True)
         validate_saved_row_map(package.manifest, package.view, saved)
-        if saved.get("timelineName") != package.attestation.get(
-            "timelineName"
-        ) or saved.get("projectName") != package.attestation.get("projectName"):
+        # --existing-project saves the user's project name, not the attested one.
+        if saved.get("timelineName") != package.attestation.get("timelineName"):
             raise ValueError("baseline target differs from attested delivery")
         baseline_manifest = package.manifest
         baseline_document = _json_file(
@@ -157,6 +173,15 @@ def compare_offline(
             / package.manifest["buildId"]
             / "script-document.json",
             "attested original script",
+        )
+        baseline = Baseline(
+            root,
+            baseline_manifest,
+            package.view,
+            saved,
+            baseline_document,
+            False,
+            package,
         )
     observed = _json_file(observation, "saved #101 observation")
     if "status" in observed or observed.get("rows") is None:
@@ -183,10 +208,21 @@ def compare_offline(
         "timelineId"
     ) != saved.get("timelineId"):
         raise ValueError("observation is for a different build or original timeline")
-    result = bridge("compile", current_path, dependencies_path)
+    compiled_bytes = dep_bytes
+    if current.get("rowAudioSpans"):
+        frozen = finished_row_audio_treatment(root)
+        if prepared.get("rowAudioTreatment") != frozen:
+            match_row_audio_treatment(prepared, frozen)
+            compiled_bytes = canonical_json(prepared)
+    with tempfile.TemporaryDirectory(prefix="vera-compare-") as scratch:
+        compiled_path = dependencies_path
+        if compiled_bytes is not dep_bytes:
+            compiled_path = Path(scratch).resolve() / "compiler-dependencies.json"
+            compiled_path.write_bytes(compiled_bytes)
+        result = bridge("compile", current_path, compiled_path)
     if (
         result.document_sha256 != hashlib.sha256(current_bytes).hexdigest()
-        or result.dependencies_sha256 != hashlib.sha256(dep_bytes).hexdigest()
+        or result.dependencies_sha256 != hashlib.sha256(compiled_bytes).hexdigest()
     ):
         raise ValueError("compiler did not pin the supplied current inputs")
     if (
@@ -220,11 +256,27 @@ def compare_offline(
         "currentManifest": manifest,
         "currentDocument": current,
     }
-    review = {**snapshots, "baselineMap": saved, "observation": observed}
+    review = {
+        **snapshots,
+        "baselineMap": saved,
+        "observation": older_read(observed),
+        "baselineWordTiming": word_timing(baseline),
+    }
+    memory = memory_path(current, saved)
+    history = last_review(memory)
+    history["presenter"] = {**history["presenter"], **(presenter or {})}
     if inbound:
-        memory = memory_path(current, saved)
-        history = last_review(memory)
         inbound_result = inbound_review(review, history, answers)
+        recheck = NOT_CHECKED
+        if latest_observation and not latest_observation.samefile(observation):
+            recheck = changed_again(
+                observed, _json_file(latest_observation, "later #101 observation")
+            )
+        comparison["resolveRecheck"] = recheck
+        if recheck["status"] == "changed":
+            inbound_result["canReconcile"] = False
+            if reconciled_script is not None:
+                raise ValueError(CHANGED_AGAIN)
         comparison["inboundReview"] = inbound_result
         if reconciled_script is not None:
             replacement = reconcile_script(
@@ -232,18 +284,33 @@ def compare_offline(
             )
             with reconciled_script.open("xb") as target:
                 target.write(replacement)
-            remember_review(memory, inbound_result)
-    if outbound:
+            remember_review(memory, inbound_result, review, history)
+    if inbound and outbound and comparison["inboundReview"]["cannotTell"]:
+        # Keep the inbound cards, but never offer an update over an unplaced clip.
+        comparison["outboundReviewBlocked"] = (
+            "VERA can't bound the conflict. Reconcile Resolve changes before "
+            "updating the timeline. Resolve could not read the timing of a clip."
+        )
+    elif outbound:
         comparison["outboundReviewInput"] = outbound_review_input(
-            review, offline_sources
+            review,
+            offline_sources,
+            {**last_review(memory), "presenter": history["presenter"]},
         )
     return comparison
 
 
 def outbound_review_input(
-    review: dict[str, Any], offline_sources: Sequence[str] = ()
+    review: dict[str, Any],
+    offline_sources: Sequence[str] = (),
+    history: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Supply S05 with editorial conflicts and missing media by source identity."""
+    """Supply S05 with editorial conflicts and missing media by source identity.
+
+    A row answered Keep current script is no longer a conflict: it goes back to
+    the script. If Resolve changed it again since, it is a conflict once more.
+    """
+    corrections, stale = current_corrections(review, history or {})
     missing = {
         item["resolveItemId"]
         for row in review["observation"]["rows"]
@@ -267,7 +334,12 @@ def outbound_review_input(
         "baselineManifest": review["baselineManifest"],
         "currentDocument": review["currentDocument"],
         "currentManifest": review["currentManifest"],
-        "resolveChangedRows": sorted(outbound_resolve_rows(review)),
+        "resolveChangedRows": sorted(
+            outbound_resolve_rows(review) - corrected_rows(corrections)
+        ),
+        "cannotUpdateRows": outbound_refused_rows(review),
+        "resolveCorrections": corrections,
+        "staleCorrections": sorted(corrected_rows(stale)),
         "offlineSourceIds": sorted(sources),
     }
 
@@ -327,6 +399,25 @@ def parser() -> argparse.ArgumentParser:
         "--outbound", action="store_true", help="include S05 review input"
     )
     command.add_argument(
+        "--latest-observation",
+        type=Path,
+        help="a read-back made just before reconciling, to notice later edits",
+    )
+    command.add_argument(
+        "--presenter-visible",
+        action="append",
+        default=[],
+        metavar="MEDIA_ID",
+        help="Resolve media somebody checked and saw the presenter in, repeatable",
+    )
+    command.add_argument(
+        "--presenter-not-visible",
+        action="append",
+        default=[],
+        metavar="MEDIA_ID",
+        help="Resolve media somebody checked without the presenter, repeatable",
+    )
+    command.add_argument(
         "--offline-source",
         action="append",
         default=[],
@@ -344,6 +435,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.error(
             "--answers requires --inbound and --reconciled-script requires --answers"
         )
+    if (
+        args.latest_observation or args.presenter_visible or args.presenter_not_visible
+    ) and not args.inbound:
+        command.error("--latest-observation and --presenter-* require --inbound")
+    if set(args.presenter_visible) & set(args.presenter_not_visible):
+        command.error("the same media can't both show and not show the presenter")
     if args.offline_source and not args.outbound:
         command.error("--offline-source requires --outbound")
     inputs = (args.baseline_output, args.observation, args.script, args.dependencies)
@@ -365,6 +462,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 reconciled_script=args.reconciled_script,
                 outbound=args.outbound,
                 offline_sources=args.offline_source,
+                latest_observation=args.latest_observation,
+                presenter={
+                    **dict.fromkeys(args.presenter_visible, True),
+                    **dict.fromkeys(args.presenter_not_visible, False),
+                },
             )
         )
         sys.stdout.buffer.write(canonical_json(output))

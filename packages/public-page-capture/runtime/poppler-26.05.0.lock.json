@@ -1,0 +1,288 @@
+{
+  "poppler": "26.05.0",
+  "upstreamSource": {
+    "url": "https://poppler.freedesktop.org/poppler-26.05.0.tar.xz",
+    "sha256": "6fef27ff04f37db43054c86bcdff6128c9fb1f6af4ef3c8b369a7e9abd68d0bb"
+  },
+  "runtimeDigest": "sha256:8fad2730c526619a3ffb1a6d60da4d1a826e65928647fa09cbe8ff24b812f76a",
+  "packages": [
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/fontconfig-2.18.4-h4db4eae_0.conda",
+      "sha256": "0bc4c652727b3f9002d6a04c58823a3afc48ecd8c09b1ce5b2760bb5978d192e",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libfontconfig.so.1": "lib/libfontconfig.so.1.17.0"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/icu-79.1-py314hb486520_0.conda",
+      "sha256": "9a339bedff62e63bb949383edc656956abef1f23663c879f7fcb66a004a18ef9",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libicudata.so.79": "lib/libicudata.so.79.1",
+        "usr/lib/libicuuc.so.79": "lib/libicuuc.so.79.1"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/keyutils-1.6.3-hebe6cf0_2.conda",
+      "sha256": "924dd82710e33c07decb8e767a6ff6c2aaad812c350c8b933def7d90dc5d3e36",
+      "license": "LGPL-2.1-or-later",
+      "files": {
+        "usr/lib/libkeyutils.so.1": "lib/libkeyutils.so.1.10"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/krb5-1.22.5-h60a1d8a_1.conda",
+      "sha256": "88d3bdc12db7b95dfd5eff2cbe100b46e570633c222b6223e377320c62422a6d",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libcom_err.so.3": "lib/libcom_err.so.3.0",
+        "usr/lib/libgssapi_krb5.so.2": "lib/libgssapi_krb5.so.2.2",
+        "usr/lib/libk5crypto.so.3": "lib/libk5crypto.so.3.1",
+        "usr/lib/libkrb5.so.3": "lib/libkrb5.so.3.3",
+        "usr/lib/libkrb5support.so.0": "lib/libkrb5support.so.0.1"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/lcms2-2.20-h9073bf1_0.conda",
+      "sha256": "f19bd0697093c5ba8b459f02dd3d21c5d953dc49db185fdf7a159153f7e3b7fd",
+      "license": "MIT",
+      "files": {
+        "usr/lib/liblcms2.so.2": "lib/liblcms2.so.2.0.20"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/lerc-4.3.0-he78707d_0.conda",
+      "sha256": "467aa52e9ba7a438f17944909e1904399eab863778ab501cf271e30cfa4bc6f3",
+      "license": "Apache-2.0",
+      "files": {
+        "usr/lib/libLerc.so.4": "lib/libLerc.so.4"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libbrotlicommon-1.2.1-h39a168f_1.conda",
+      "sha256": "c8e66e6987a9c604e4677cb044331039296b4824b0bab566d3ad0b6932eb613e",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libbrotlicommon.so.1": "lib/libbrotlicommon.so.1.2.1"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libbrotlidec-1.2.1-ha411449_1.conda",
+      "sha256": "1c405e036e77b5ebdb5aec61cc3b36741fee0c96fe4d12509df255302d3d5c68",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libbrotlidec.so.1": "lib/libbrotlidec.so.1.2.1"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libcurl-8.24.0-h4c5f8ca_0.conda",
+      "sha256": "17b711741def9240527ec039955382e4207363a6b6a94d1169ac770ed8dffd0a",
+      "license": "curl",
+      "files": {
+        "usr/lib/libcurl.so.4": "lib/libcurl.so.4.8.0"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libdeflate-1.27-h3e2fecd_0.conda",
+      "sha256": "2763640874e9a6b17ab691c079aef9a1e2ad12a22b3239b8e9c16f84675d5575",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libdeflate.so.0": "lib/libdeflate.so.0"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libexpat-2.11.0-hd2095e1_0.conda",
+      "sha256": "f81a13d80aa62aa6cba1ab54cce5262eea4f2a05979a0c35d0fe979f0ea94600",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libexpat.so.1": "lib/libexpat.so.1.14.0"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libfreetype6-2.15.0-h2c64f3f_2.conda",
+      "sha256": "27c6844f290e6ebf3db8ddc0844401b97465235e6fa55fec56eaccd9571d6394",
+      "license": "GPL-2.0-only OR FTL",
+      "files": {
+        "usr/lib/libfreetype.so.6": "lib/libfreetype.so.6.20.7"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_10.conda",
+      "sha256": "33ebbb8512f7df4586553b20f8b3639cb7c317eff04f77157a24d5c5d9b7f108",
+      "license": "GPL-3.0-only WITH GCC-exception-3.1",
+      "files": {
+        "usr/lib/libgcc_s.so.1": "lib/libgcc_s.so.1"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libjpeg-turbo-3.2.2-hebe6cf0_2.conda",
+      "sha256": "544b3fecd378ac7396c45b0dd29f58de5607b2c081f3171b2f9bb8ab3df6366a",
+      "license": "IJG AND BSD-3-Clause AND Zlib",
+      "files": {
+        "usr/lib/libjpeg.so.8": "lib/libjpeg.so.8.3.2"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/liblzma-5.8.5-h7cc23a3_0.conda",
+      "sha256": "1c8eed71afb44eb91bb021853327bf9ae32d42087cb099a2af129000b1cebabb",
+      "license": "0BSD",
+      "files": {
+        "usr/lib/liblzma.so.5": "lib/liblzma.so.5"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libnghttp2-1.72.0-hc5e5977_0.conda",
+      "sha256": "86ecf53b336ab32800724bfd8c989b35460d2262e1017cbe34b969762909d325",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libnghttp2.so.14": "lib/libnghttp2.so.14.31.0"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libpng-1.6.59-h922cc85_0.conda",
+      "sha256": "c7381be8ef713501f6cd2f5ad473e401f2edeaec3c46788296b8dbf0de165e15",
+      "license": "zlib-acknowledgement",
+      "files": {
+        "usr/lib/libpng16.so.16": "lib/libpng16.so.16.59.0"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libpsl-0.23.3-h7fe8442_0.conda",
+      "sha256": "705bb5a6ecdbcf79f2d093e90c36377a04a216f481abe9dc40c287a3f8048121",
+      "license": "MIT",
+      "files": {
+        "usr/lib/libpsl.so.5": "lib/libpsl.so.5.3.8"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libssh2-1.11.1-h1814cea_3.conda",
+      "sha256": "b797f345ab2f93a79650d3ff867564aec7ee1b2b68fe694e07d893aa15f330f1",
+      "license": "BSD-3-Clause",
+      "files": {
+        "usr/lib/libssh2.so.1": "lib/libssh2.so.1.0.1"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_10.conda",
+      "sha256": "e1f2d7ab4cbb175629a609b0386d20db4ef0b7da3dcf2775c130fd0a994ddb44",
+      "license": "GPL-3.0-only WITH GCC-exception-3.1",
+      "files": {
+        "usr/lib/libstdc++.so.6": "lib/libstdc++.so.6.0.36"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libtiff-4.7.2-h57b6509_4.conda",
+      "sha256": "8f75380893a07377126dd6577e9623036971b5876200a8e7ffb431cbb3966667",
+      "license": "HPND",
+      "files": {
+        "usr/lib/libtiff.so.6": "lib/libtiff.so.6.3.0"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libwebp-base-1.6.0-hd42ef1d_1.conda",
+      "sha256": "8415001414f488c85b72b9d8cc2071dfb3981a47bc3c8eb56ef91a57d12eae7f",
+      "license": "BSD-3-Clause",
+      "files": {
+        "usr/lib/libsharpyuv.so.0": "lib/libsharpyuv.so.0.1.2",
+        "usr/lib/libwebp.so.7": "lib/libwebp.so.7.2.0"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda",
+      "sha256": "0b0ff174da9faea7d76cbb844cc6bc566a1bb2ab7a03d1d4d2959ea984d247c3",
+      "license": "Zlib",
+      "files": {
+        "usr/lib/libz.so.1": "lib/libz.so.1.3.2"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/nspr-4.41-h76ac25a_0.conda",
+      "sha256": "9085c9e707eea30f28652802b1126e05f393f8d2674cf5a1289ae318d64f2ceb",
+      "license": "MPL-2.0",
+      "files": {
+        "usr/lib/libnspr4.so": "lib/libnspr4.so",
+        "usr/lib/libplc4.so": "lib/libplc4.so",
+        "usr/lib/libplds4.so": "lib/libplds4.so"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/nss-3.118-h445c969_0.conda",
+      "sha256": "44dd98ffeac859d84a6dcba79a2096193a42fc10b29b28a5115687a680dd6aea",
+      "license": "MPL-2.0",
+      "files": {
+        "usr/lib/libnss3.so": "lib/libnss3.so",
+        "usr/lib/libnssutil3.so": "lib/libnssutil3.so",
+        "usr/lib/libsmime3.so": "lib/libsmime3.so"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/openjpeg-2.5.4-heb1ab33_2.conda",
+      "sha256": "131688a88bea8da92fe418c4558c5073435e2848911bc4c836c3a9dd5994b4aa",
+      "license": "BSD-2-Clause",
+      "files": {
+        "usr/lib/libopenjp2.so.7": "lib/libopenjp2.so.2.5.4"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/openssl-3.6.5-h781a0a9_0.conda",
+      "sha256": "9c1533f1cf784f0e250919c0c9762d0b0e6bc727a79290ffb7cea1ceca1d038c",
+      "license": "Apache-2.0",
+      "files": {
+        "usr/lib/libcrypto.so.3": "lib/libcrypto.so.3",
+        "usr/lib/libssl.so.3": "lib/libssl.so.3"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/poppler-26.05.0-hfdef1ce_3.conda",
+      "sha256": "a5737f253f6301dac019dc9b9cfaefae40d1ee6f846410d43eed56ff7588cbd3",
+      "license": "GPL-2.0-or-later",
+      "files": {
+        "usr/lib/libpoppler.so.160": "lib/libpoppler.so.160.0.0",
+        "usr/bin/pdfinfo": "bin/pdfinfo",
+        "usr/bin/pdftoppm": "bin/pdftoppm"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/noarch/r-fontliberation-0.1.0-r46hacb3a79_1008.conda",
+      "sha256": "8acb8d403afb83ae206925b1bf1fdda53fe31fcf458730253bf0bbe4f53d6a8e",
+      "license": "OFL-1.1",
+      "files": {
+        "usr/share/fonts/LiberationMono-Bold.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationMono-Bold.ttf",
+        "usr/share/fonts/LiberationMono-BoldItalic.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationMono-BoldItalic.ttf",
+        "usr/share/fonts/LiberationMono-Italic.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationMono-Italic.ttf",
+        "usr/share/fonts/LiberationMono-Regular.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationMono-Regular.ttf",
+        "usr/share/fonts/LiberationSans-Bold.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationSans-Bold.ttf",
+        "usr/share/fonts/LiberationSans-BoldItalic.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationSans-BoldItalic.ttf",
+        "usr/share/fonts/LiberationSans-Italic.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationSans-Italic.ttf",
+        "usr/share/fonts/LiberationSans-Regular.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationSans-Regular.ttf",
+        "usr/share/fonts/LiberationSerif-Bold.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationSerif-Bold.ttf",
+        "usr/share/fonts/LiberationSerif-BoldItalic.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationSerif-BoldItalic.ttf",
+        "usr/share/fonts/LiberationSerif-Italic.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationSerif-Italic.ttf",
+        "usr/share/fonts/LiberationSerif-Regular.ttf": "lib/R/library/fontLiberation/fonts/liberation-fonts/LiberationSerif-Regular.ttf"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/noarch/sysroot_linux-64-2.34-he3f20f0_3.conda",
+      "sha256": "d8793b0fab035d128c29a990db0d0e6a96bf6baf4ded4d55a201f614f3d9cd6a",
+      "license": "LGPL-2.0-or-later AND LGPL-2.0-or-later WITH exceptions AND GPL-2.0-or-later",
+      "files": {
+        "lib64/ld-linux-x86-64.so.2": "x86_64-conda-linux-gnu/sysroot/lib64/ld-linux-x86-64.so.2",
+        "lib64/libc.so.6": "x86_64-conda-linux-gnu/sysroot/lib64/libc.so.6",
+        "lib64/libdl.so.2": "x86_64-conda-linux-gnu/sysroot/lib64/libdl.so.2",
+        "lib64/libm.so.6": "x86_64-conda-linux-gnu/sysroot/lib64/libm.so.6",
+        "lib64/libpthread.so.0": "x86_64-conda-linux-gnu/sysroot/lib64/libpthread.so.0",
+        "lib64/libresolv.so.2": "x86_64-conda-linux-gnu/sysroot/lib64/libresolv.so.2",
+        "lib64/librt.so.1": "x86_64-conda-linux-gnu/sysroot/lib64/librt.so.1"
+      }
+    },
+    {
+      "url": "https://conda.anaconda.org/conda-forge/linux-64/zstd-1.6.0-h5c3369b_0.conda",
+      "sha256": "9be09472e95d66a2785b4cea74e7705b3da1e31202d5fcf6127aaa4d8557eb61",
+      "license": "BSD-3-Clause",
+      "files": {
+        "usr/lib/libzstd.so.1": "lib/libzstd.so.1.6.0"
+      }
+    }
+  ]
+}

@@ -19,15 +19,21 @@ const names = [...ALLOWED_TABLES].sort();
 // Objects the migrations create, scanned from the same SQL files the service applies.
 const migrationSql = [
   "project-authorization/migrations/001_identity_membership.sql",
+  "project-authorization/migrations/002_researcher_role.sql",
+  "project-authorization/migrations/005_script_lock.sql",
   "project-documents/migrations/001_stt_projects_documents.sql",
   "project-documents/migrations/002_stt_project_comments.sql",
   "project-documents/migrations/003_stt_project_history.sql",
   "project-documents/migrations/002_stt_ideas.sql",
   "project-documents/migrations/005_stt_subtitle_copies.sql",
+  "project-documents/migrations/006_stt_contribution_review.sql",
+  "project-documents/migrations/007_stt_presenter_recordings.sql",
+  "project-documents/migrations/008_stt_project_dictionary.sql",
   "project-builds/migrations/001_project_builds.sql",
   "project-builds/migrations/002_preflight_refusals.sql",
   "project-builds/migrations/003_latest_music_warnings.sql",
   "project-builds/migrations/004_build_bar_results.sql",
+  "project-builds/migrations/008_resolve_inventory.sql",
   "project-collaboration/migrations/001_stt_live_collaboration.sql",
   "project-collaboration/migrations/002_document_basis.sql",
 ].map((file) => readFileSync(join(root, "packages", file), "utf8")).join("\n");
@@ -126,6 +132,9 @@ case "$sql" in
       if [[ "$db" == *rogue* ]]; then unlisted=$((unlisted + 1)); fi
       echo "$unlisted"
     else echo 0; fi;;
+  *'pg_database_size'*) echo 1500000000;;
+  *'pg_total_relation_size'*)
+    if [[ "$db" == *unsized* ]]; then exit 1; elif [[ "$db" == *large* ]]; then echo 50000000000; else echo 1200000000; fi;;
   *) exit 9;;
 esac
 `;
@@ -180,8 +189,21 @@ touch '${join(scratch, "restored")}'`;
     }
   }, testTimeout);
 
-  it("fails restore verification when the archive is missing rows of any covered table", () => {
-    writeFileSync(join(fakeTools, "pg_dump"), fakeDump("stt_live_updates"), { mode: 0o700 });
+  it("ends a finished backup with the size of saved history, and never fails because of it", () => {
+    const size = (name: string) => {
+      const result = run("backup", { VERA_STT_QA_ARCHIVE_DIR: join(scratch, name),
+        VERA_STT_QA_DATABASE_URL: `postgres://qaowner:synthetic-only@127.0.0.1:5432/vera_stt_qa_${name}` });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.split("\n").slice(1, -1);
+    };
+    expect(size("ordinary")).toEqual(["Saved history: 1.2 GB"]);
+    expect(size("large")).toEqual(["Saved history: 50 GB",
+      "WARNING: Saved history has grown large: 50 GB. For the details, run: npm run history:size"]);
+    expect(size("unsized")).toEqual(["The size of saved history could not be checked"]);
+  }, testTimeout);
+
+  it.each(["stt_live_updates", "stt_project_dictionary_words"])("fails restore verification when archive omits rows from %s", (table) => {
+    writeFileSync(join(fakeTools, "pg_dump"), fakeDump(table), { mode: 0o700 });
     expect(run("backup").status).toBe(0);
     expect(run("restore").status).not.toBe(0);
   }, testTimeout);

@@ -1,8 +1,12 @@
 /* global structuredClone, URLSearchParams, setImmediate, Response, Event, EventTarget */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
-import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
+import { URL } from "node:url";
+import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, closeExtrasAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import { mountRow2, renderRow2, row2StyleStates } from "../../packages/project-service-host/browser/next/z11-row2.js";
+import { addressParams, sidebarClosed, shouldMountLibrary } from "../../packages/project-service-host/browser/next/sidebar-navigation.js";
+import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
+import { sortingAddress } from "../../packages/project-service-host/browser/next/z56-sorting.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
 import { startHiddenLibraryBadgeRead } from "../../packages/project-service-host/browser/next/library-badge-read.js";
 
@@ -20,13 +24,14 @@ const marker = (node, name) => walk(node).find((item) => item.attrs?.[name] === 
 const fakeDocument = {
   createTextNode: (text) => ({ text }),
   createElementNS: (_namespace, tag) => ({
-    tag, attrs: {}, children: [],
+    tag, attrs: {}, children: [], style: {},
     setAttribute(name, value) { this.attrs[name] = value; },
     removeAttribute(name) { delete this.attrs[name]; },
     hasAttribute(name) { return Object.hasOwn(this.attrs, name); },
     getAttribute(name) { return this.attrs[name] ?? null; },
     append(child) { child.parent = this; this.children.push(child); },
     remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
+    focus() { fakeDocument.focusedNode = this; },
     querySelectorAll(selector) {
       const attribute = /^\[([a-z0-9-]+)\]$/u.exec(selector)?.[1];
       return walk(this).filter((node) => attribute ? node.attrs?.[attribute] !== undefined : node.tag === selector);
@@ -128,6 +133,60 @@ test("Z11 a tab opens the same project with that tab's state", () => {
   assert.deepEqual(row2States.map(row2Tab), ["library", "library", "library", "stash", "comments"]);
 });
 
+test("Z11 explicit Extras closure is distinct from Library and Sorting defaults, and is role-gated", () => {
+  const extras = "https://local.example/next/?project=p&panel=stash&stash-view=script&other=1#row";
+  const closed = closeExtrasAddress(extras);
+  assert.equal(closed, extras.replace("panel=stash", "panel=closed"));
+  assert.equal(tabAddress(closed, "stash"), extras);
+  assert.equal(tabAddress(closed, "library"), extras.replace("&panel=stash", ""));
+  assert.equal(tabAddress(closed, "comments"), extras.replace("panel=stash", "panel=comments"));
+  assert.equal(sortingAddress(closed), sortingAddress(extras));
+  assert.equal(row2State("closed"), "closed");
+  assert.equal(row2Tab("closed"), null);
+  assert.equal(sidebarPanel(new URLSearchParams()), "library");
+  assert.equal(sidebarPanel(new URLSearchParams("z56-state=sorting")), "stash");
+  for (const suffix of ["", "&z56-state=sorting"]) {
+    const params = new URLSearchParams("panel=closed&stash-view=script" + suffix);
+    assert.equal(sidebarPanel(params), "closed");
+    for (const role of ["producer", "editor", "viewer", "researcher", "unknown", undefined]) {
+      const editable = role === "producer" || role === "editor";
+      const ctx = { savedProject: { headerContext: { role } }, params };
+      assert.equal(row2Selected(role, sidebarPanel(params)), editable ? "closed" : "role-viewer");
+      assert.equal(sidebarClosed(role, params), editable);
+      assert.equal(shouldMountLibrary(ctx), !editable);
+    }
+    assert.equal(shouldMountLibrary({ params }), false);
+  }
+});
+
+test("Z11 closed toolbar keeps all tabs inactive and actionable; Z12 keeps both hidden shell slots", () => {
+  assert.deepEqual(row2StyleStates("closed"), row2StyleStates("stash"));
+  for (const viewport of viewports) {
+    const root = renderRow2(fakeDocument, viewport, "closed", known);
+    assert.equal(root.attrs["data-df-variant"], viewport);
+    assert.ok(root.hasAttribute("data-z11-sidebar-closed"));
+    for (const [key, tab] of Object.entries(tabOf)) {
+      const button = marker(root, key);
+      assert.equal(button.attrs["aria-pressed"], "false");
+      assert.equal(button.attrs["data-z11-tab"], tab);
+      assert.equal(button.hasAttribute("data-z11-unwired"), false);
+      assert.match(button.attrs["aria-label"], /\. Opens /u);
+    }
+    assert.equal(content(marker(root, "data-foot-btn")), "Library14");
+    assert.equal(content(marker(root, "data-stash-btn")), "Stash8");
+    assert.equal(content(marker(root, "data-cmt-view-btn")), "Comments8");
+    for (const isClosed of [false, true]) {
+      const { splitter, panel } = createBodyRow(fakeDocument, viewport, isClosed);
+      for (const node of [splitter, panel]) {
+        assert.equal(node.hasAttribute("hidden"), isClosed);
+        assert.equal(node.style.display, isClosed ? "none" : undefined);
+      }
+      assert.equal(panel.attrs.id, "next-side-panel");
+    }
+    assert.equal(renderRow2(fakeDocument, viewport, "stash", known).hasAttribute("data-z11-sidebar-closed"), false);
+  }
+});
+
 test("Z11 History replaces the exclusive float, preserves the full address and does not reload an open History", () => {
   const base = "https://local.example/next/?project=p&panel=stash&stash-view=script&other=1";
   for (const float of ["", "&float=music", "&float=lower-third", "&float=unknown&float=music"]) {
@@ -191,6 +250,24 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
   assert.equal(row2State("administrator"), "default");
 });
 
+test("Z11 Viewer Comments and Library expose the actual selected tab at both sizes", () => {
+  for (const viewport of viewports) {
+    for (const state of ["viewer-comments", "role-viewer"]) {
+      const root = renderRow2(fakeDocument, viewport, state, known);
+      const comments = state === "viewer-comments";
+      assert.equal(root.attrs["data-df-lift"], "z11-row2-role-viewer");
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.equal(marker(root, "data-cmt-view-btn").attrs["aria-pressed"], String(comments));
+      assert.equal(marker(root, "data-foot-btn").attrs["aria-pressed"], String(!comments));
+      assert.equal(marker(root, "data-stash-btn").attrs["aria-pressed"], "false");
+      assert.equal(marker(root, "data-foot-btn").attrs["data-z11-tab"], comments ? "library" : undefined);
+      assert.equal(marker(root, "data-stash-btn").attrs["data-z11-tab"], undefined);
+      assert.equal(marker(root, "data-undo"), undefined);
+      assert.equal(marker(root, "data-otosort"), undefined);
+    }
+  }
+});
+
 test("Z11 mount re-renders on breakpoint and count changes, opens tabs and releases listeners", () => {
   const listeners = new Set();
   const media = {
@@ -241,6 +318,16 @@ test("Z11 mount re-renders on breakpoint and count changes, opens tabs and relea
     mounted.stop();
   }
   assert.deepEqual(opened.slice(3), row2States);
+  const closed = mountRow2(host, "closed", known, media, tab => opened.push(tab), () => assert.fail("not History"));
+  for (const key of Object.keys(tabOf)) click(marker(host.children[0], key));
+  assert.deepEqual(opened.slice(-3), ["library", "stash", "comments"]);
+  // Sorting removes Library from the toolbar; late hidden counts must not
+  // throw or replace the toolbar, including in this newly closed state.
+  const closedRoot = host.children[0];
+  marker(closedRoot, "data-foot-btn").remove();
+  closed.updateLibrary({ quotes: 1, clips: 2 });
+  assert.equal(host.children[0], closedRoot);
+  closed.stop();
   assert.equal(host.children.length, 0);
   assert.equal(listeners.size, 0);
   assert.equal(clicks.size, 0);
@@ -255,6 +342,13 @@ test("Z11 reads only real panel addresses, not role queries or invalid panel val
     ["role=administrator&panel=stash", "stash"], ["panel=administrator", "library"],
   ]) assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
   assert.equal(sidebarPanel(undefined), "library");
+  // r36's srtStart: Sorting replaces an open Library with Stash and keeps Stash or Comments.
+  for (const [query, panel] of [["z56-state=sorting", "stash"], ["z56-state=sorting&panel=stash", "stash"],
+    ["z56-state=sorting&panel=comments", "comments"], ["z56-state=other", "library"]]) {
+    assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
+  }
+  assert.equal(row2Selected("viewer", sidebarPanel(new URLSearchParams("z56-state=sorting"))), "role-viewer",
+    "the Sorting address opens no Stash for a Viewer");
   const href = "https://local.example/next/?project=p&role=producer#row";
   for (const tab of ["stash", "comments", "library"]) {
     const address = new URL(tabAddress(href, tab));
@@ -269,33 +363,43 @@ test("Z11 reads only real panel addresses, not role queries or invalid panel val
 });
 
 test("Z11 panel selection cannot override the real role or select a hidden panel without an editing role", () => {
-  for (const role of ["producer", "editor", "viewer", undefined, "unknown"]) {
-    const library = role === "producer" ? "role-producer" : role === "viewer" ? "role-viewer" : "default";
+  for (const role of ["producer", "editor", "viewer", "researcher", undefined, null, "unknown", "owner", "administrator"]) {
+    const library = role === "producer" ? "role-producer" : role === "editor" ? "default" : "role-viewer";
     for (const value of [null, "", "library", "default", "role-viewer", "role-producer", "bogus"]) {
       assert.equal(row2Selected(role, value), library, `${role}: ${value}`);
     }
     for (const panel of ["stash", "comments"]) {
-      const expected = ["producer", "editor"].includes(role) ? panel : role === "viewer" && panel === "comments" ? "viewer-comments" : library;
+      const expected = ["producer", "editor"].includes(role) ? panel : ["viewer", "researcher"].includes(role) && panel === "comments" ? "viewer-comments" : library;
       assert.equal(row2Selected(role, panel), expected);
     }
   }
 });
 
 test("Z11 a Viewer can open Comments but never the Stash", () => {
-  assert.equal(row2Selected("viewer", "comments"), "viewer-comments");
-  assert.equal(row2Tab(row2Selected("viewer", "comments")), "comments");
-  assert.equal(row2Selected("viewer", "stash"), "role-viewer");
+  for (const role of ["viewer", "researcher"]) {
+    assert.equal(row2Selected(role, "comments"), "viewer-comments");
+    assert.equal(row2Tab(row2Selected(role, "comments")), "comments");
+    assert.equal(row2Selected(role, "stash"), "role-viewer");
+    for (const size of ["1280x800", "1024x768"]) {
+      const root = renderRow2(fakeDocument, size, row2Selected(role, "stash"), { library: null, comments: null });
+      for (const key of ["data-otosort", "data-undo"]) assert.equal(marker(root, key), undefined);
+      const stash = marker(root, "data-stash-btn");
+      assert.equal(stash.attrs["data-z11-tab"], undefined);
+      assert.equal(stash.attrs["data-z11-unwired"], "");
+      assert.ok(marker(root, "data-r32hist-btn"));
+    }
+  }
   assert.equal(row2Selected("producer", "viewer-comments"), "role-producer");
 });
 
-test("Z11 Stash and Comments start only the count task; Viewer defaults to Library but can open Comments", async () => {
+test("Z11 hidden Library starts only the count task; Viewer defaults to Library but can open Comments", async () => {
   const makeSaved = (role = "producer") => ({
     project: { projectId: "00000000-0000-4000-8000-000000000005" },
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
     headerContext: { role },
   });
   assert.equal(row2Region.read, undefined, "the count is no longer an ordered pre-read");
-  for (const [role, state] of [["producer", "stash"], ["producer", "comments"], ["viewer", "comments"]]) {
+  for (const [role, state] of [["producer", "stash"], ["producer", "comments"], ["producer", "closed"], ["editor", "closed"], ["viewer", "comments"], ["researcher", "comments"]]) {
     const savedProject = makeSaved(role);
     const paths = [];
     let release;
@@ -317,7 +421,7 @@ test("Z11 Stash and Comments start only the count task; Viewer defaults to Libra
   }
   assert.equal(startHiddenLibraryBadgeRead(makeSaved(), new URLSearchParams("panel=stash"), undefined), undefined,
     "an invalidated authorized GET cannot be reused for a fresh hidden load");
-  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null]]) {
+  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null], ["viewer", "closed"], ["researcher", "stash"], ["researcher", null], ["researcher", "closed"], ["unknown", "stash"], ["unknown", "closed"]]) {
     const task = startHiddenLibraryBadgeRead(makeSaved(role), new URLSearchParams(state ? "panel=" + state : ""),
       () => assert.fail("visible Library must keep its catalog path"));
     assert.equal(task, undefined);
@@ -422,6 +526,8 @@ test("Z11 hidden mount and remount do not await counts; only the live badge chan
   frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.match(marker(host.children[0], "data-cmt-view-btn").attrs["aria-label"], /1 active/);
   assert.equal(content(marker(host.children[0], "data-fpcount")), "0");
+  assert.equal(fakeDocument.focusedNode, marker(host.children[0], "data-foot-btn"),
+    "a late Comments count redraws the row and returns focus to the same control");
   compact.matches = true;
   compact.dispatchEvent(new Event("change"));
   assert.equal(content(marker(host.children[0], "data-fpcount")), "0", "resize retains settled count");
@@ -540,4 +646,18 @@ test("Z11 Viewer capture enrolls only its exact state and verifies real account 
     }
   });
   assert.equal(closed, 10);
+});
+
+
+test("DF-65 project-bearing root preserves project identity across existing panel links", () => {
+  const id = "c7120289-0914-5a17-a07c-00c5e7ce3dff";
+  const root = "http://synthetic/?project=" + id.toUpperCase();
+  assert.equal(addressParams(root).get("project"), id);
+  const comments = tabAddress(root, "comments");
+  assert.equal(new URL(comments).pathname, "/");
+  assert.equal(addressParams(comments).get("project"), id);
+  assert.equal(addressParams(comments).get("panel"), "comments");
+  assert.equal(addressParams("http://synthetic/next/?project=" + id).get("project"), id);
+  assert.equal(addressParams("http://synthetic/p/" + id + "/authoring?project=other").get("project"), id);
+  assert.equal(addressParams("http://synthetic/?open=" + id).has("project"), false);
 });

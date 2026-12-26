@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { z32CardData } from "../../packages/project-service-host/browser/next/z32-card-model.js";
+import { z32CardData, z32Rows } from "../../packages/project-service-host/browser/next/z32-card-model.js";
 import { createZ32Card, z32Bindings, z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
+import { cardMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 
 const baseURI = "http://localhost:4312/next/";
 // Non-enumerable, so a root still serializes.
@@ -209,4 +210,44 @@ test("a Viewer gets no editing control on any card shape; a saved hold and type 
       }
     }
   }
+});
+
+test("#1591: a Still Image's ⋯ names exactly its menu's items in every state that opens the menu", () => {
+  const still = (id, extra = {}) => ({ ...picked, payloadId: id, ...extra });
+  const row = (id, text, tokens, slots, unattachedVisuals = []) => ({ type: "narration", id, text, tokens,
+    primaryVisualSequence: { slots: slots.map(([slotId, payload, relation]) =>
+      ({ kind: "content", id: slotId, payload, relation: relation ?? { kind: "base" } })) }, unattachedVisuals });
+  const saved = { activeDraft: { blocks: [
+    row("words", "Fog rolls in.", [{ value: "Fog" }], [["picked", still("p1")], ["unpicked", { ...unpicked, payloadId: "p2" }],
+      ["cutaway", still("p3"), { kind: "cutaway" }],
+      ["pinned", still("p4", { researchClip: { researchProjectId: "rp", clipId: "c" } })]],
+      [{ slotId: "waiting", payload: still("p5") }]),
+    row("blank", "", [], [["no-words", still("p6")]]),
+    row("directions", "[pause]", [{ value: "[pause]", spoken: false }], [["unspoken", still("p7")]]),
+    { type: "visual_only", id: "hold", payload: still("p8") },
+  ] } };
+  const reselect = "Visual actions: Rename, Reselect range, Change type, Stash, Comment, Delete";
+  const plain = "Visual actions: Rename, Change type, Stash, Comment, Delete";
+  const expected = { picked: reselect, unpicked: reselect, cutaway: reselect, pinned: reselect,
+    waiting: plain, "no-words": plain, unspoken: plain };
+  const seen = [];
+  for (const model of z32Rows(saved).flatMap(item => item.cards)) {
+    const menu = cardMenu(visualOf(saved, model.rowId, model.occurrenceId));
+    for (const role of ["producer", "editor"]) {
+      for (const size of ["1280x800", "1024x768"]) {
+        const name = elements(createZ32Card(mockDocument, model, size, role))
+          .find(node => node.attrs["aria-haspopup"] === "menu").attrs["aria-label"];
+        if (model.placement === "standalone") {
+          // Nothing in its menu works yet, so the ⋯ is disabled and opens no menu (mountVisualMenus).
+          assert.ok(menu.items.every(item => !item.action));
+          assert.equal(name, "Visual actions: Trim, Change type, Stash, Comment, Delete");
+          continue;
+        }
+        assert.equal(name, "Visual actions: " + menu.items.map(item => item.label.replace("…", "")).join(", "), model.occurrenceId);
+        assert.equal(name, expected[model.occurrenceId], model.occurrenceId);
+      }
+    }
+    if (model.placement !== "standalone") seen.push(model.occurrenceId);
+  }
+  assert.deepEqual(seen.sort(), Object.keys(expected).sort());
 });

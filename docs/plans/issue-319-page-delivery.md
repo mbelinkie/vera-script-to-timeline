@@ -1,10 +1,12 @@
 # Webpage captures to Resolve (#319)
 
-This connects a saved webpage visual to the ordinary still route: Prep Media,
-compiler, package, native OTIO import. It adds no capture engine and no Resolve code.
+This connects a pinned webpage capture to the ordinary still route through Prep
+Media, the compiler, packaging and native OTIO import. Pages saved in Research
+use the picture-strip delivery path (#2141). A verified PDF or picture-strip
+delivery takes precedence over the raster handoff for that occurrence.
 
 1. The trusted host calls `preparePageBuildInputs` with the exact saved revision it
-   is building. Every pinned Page is reauthorized and reread at its saved revision,
+   is building. Each legacy capture is reauthorized and reread at its saved revision,
    and `page-captures.json` is written beside `compiler-dependencies.json`. A refused
    read removes any earlier file.
 2. Prep Media (`prep_media_pages.py`) refuses a file for another script, or a capture
@@ -13,7 +15,7 @@ compiler, package, native OTIO import. It adds no capture engine and no Resolve 
 3. Pending, failed and review-required page addresses become labelled slates, listed
    under `pageCaptures` in `prep-media.json`. A pinned Page never becomes a slate; it
    refuses.
-4. The package refuses a selected Page whose framing or cues weren't resolved.
+4. The package refuses a single-raster Page whose framing or cues weren't resolved.
 
 ## Supported motion
 

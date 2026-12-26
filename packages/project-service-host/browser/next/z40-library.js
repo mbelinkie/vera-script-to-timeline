@@ -9,7 +9,7 @@ import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
 import { shouldMountLibrary } from "./sidebar-navigation.js";
 export { shouldMountLibrary } from "./sidebar-navigation.js";
 import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
-import { initialFilters, KINDS, planLibrary, radioKey, SORT_KEY, SORTS, USES } from "./z40-library-filter.js";
+import { clearMatchFilters, initialFilters, KINDS, noMatch, noneText, planLibrary, radioKey, SORT_KEY, SORTS, USES } from "./z40-library-filter.js";
 
 // The Show kind picks the lifted control tree: r30 styles the chosen kind.
 export const controlTemplates = Object.freeze({ all: controlsAll, footage: controlsFootage, quotes: controlsQuotes });
@@ -43,7 +43,7 @@ function toggle(node, hidden) {
 
 export function mountLibrary(ctx) {
   if (!shouldMountLibrary(ctx)) return;
-  let interior, title, filterBlock, quoteList, footageList, observer;
+  let interior, title, filterBlock, quoteList, footageList, none, observer;
   const slots = [["libraryQuotes", () => quoteList], ["libraryFootage", () => footageList]];
   for (const [name] of slots) {
     if (ctx.slots.has(name)) throw new Error("Duplicate Library slot: " + name);
@@ -91,6 +91,15 @@ export function mountLibrary(ctx) {
     // The line goes in the lifted text span, which the design's structure has.
     const target = count.firstElementChild ?? count;
     if (target.textContent !== line) target.textContent = line;
+    // Wait for Z41's mounted inventory as well as the authorized read.
+    const knownClips = catalog?.status === "available" && clips.length === catalog.cards.length ? clips : null;
+    const showNone = !empty && noMatch(filters, plan, knownClips, quoteCards);
+    toggle(none, !showNone);
+    if (showNone) {
+      const message = none.firstElementChild ?? none.children[0];
+      const text = noneText(filters);
+      if (message.textContent !== text) message.textContent = text;
+    }
   }
 
   function focusIn(selector) {
@@ -110,6 +119,10 @@ export function mountLibrary(ctx) {
         button.setAttribute("aria-checked", String(on));
         button.tabIndex = on ? 0 : -1;
       }
+    }
+    if (patch.query !== undefined) {
+      const search = filterBlock.querySelector("[data-fp-q]");
+      if (search.value !== filters.query) search.value = filters.query;
     }
     apply();
     if (focus) focusIn(focus);
@@ -164,7 +177,7 @@ export function mountLibrary(ctx) {
     const next = renderLibraryControls(ctx.document, ctx.viewport(), controlTemplates[filters.kind], filters);
     if (next.addEventListener) wire(next);
     if (filterBlock) filterBlock.replaceWith(next);
-    else interior.append(next, quoteList, footageList);
+    else interior.append(next, none, quoteList, footageList);
     filterBlock = next;
   }
 
@@ -175,6 +188,23 @@ export function mountLibrary(ctx) {
       interior = shell.instantiate(ctx.document, viewport, { "0:data-fpanel": "1" });
       quoteList = renderLibraryList(ctx.document, viewport, quotes, "Quotes");
       footageList = renderLibraryList(ctx.document, viewport, footage, "Project footage");
+      // S03 r30/r36 fpNone: a sibling of the filter block, not a Library-wide
+      // empty card. Keep the real card slots mounted and use native button activation.
+      const element = tag => ctx.document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+      none = element("div");
+      none.setAttribute("data-fp-none", "1");
+      const message = element("span");
+      message.setAttribute("role", "status");
+      const clear = element("button");
+      clear.setAttribute("type", "button");
+      clear.setAttribute("data-fp-clear", "1");
+      clear.append(ctx.document.createTextNode("Clear search and filters"));
+      clear.addEventListener("click", () => {
+        const { clips, quoteCards } = listed(ctx.savedProject?.libraryFootage, footageList, quoteList);
+        setFilters(clearMatchFilters(filters, clips, quoteCards), "[data-fp-q]");
+      });
+      none.append(message, clear);
+      toggle(none, true);
       for (const [name, element] of slots) ctx.slots.set(name, element());
     }
     // Z12 transfers children to a new panel when the breakpoint changes.
@@ -193,6 +223,7 @@ export function mountLibrary(ctx) {
       title = undefined;
     } else {
       const nextTitle = renderLibraryHeader(ctx.document, viewport, header);
+      nextTitle.querySelector("button").setAttribute("data-z40-unwired", "");
       if (title) title.replaceWith(nextTitle);
       else panel.insertBefore(nextTitle, interior.parentNode === panel ? interior : null);
       title = nextTitle;

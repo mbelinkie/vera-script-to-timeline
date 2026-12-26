@@ -1,11 +1,20 @@
+import { createHash } from "node:crypto";
+
 import type { PrincipalRef } from "@vera/contracts";
 import {
   applyCommentOperationV2,
+  commentOperationCountV2,
+  commentStatePartsV2,
+  compactCommentStateV2,
   createCommentStateV2,
   deserializeCommentStateV2,
+  isRedactedCommentOperationV2,
+  redactCommentOperationV2,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
   type CommentOperationV2,
+  type CommentRecordV2,
+  type CommentMessageV2,
   type CommentStateV2,
   type CommentThreadV2,
 } from "@vera/contracts/authoring-v2";
@@ -31,6 +40,8 @@ import {
 } from "./model.js";
 
 export const MAX_COMMENT_OPERATIONS = 5_000;
+/** Deletions do not count towards the limit, so deleting always stays possible: at most one for each message. */
+export const MAX_SAVED_COMMENT_OPERATIONS = 2 * MAX_COMMENT_OPERATIONS;
 const MAX_STATE_BYTES = 8 * 1024 * 1024;
 
 interface DocumentRow {
@@ -76,7 +87,17 @@ export interface CommentView {
 }
 
 type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId">;
-type CommentThreadView = CommentThreadV2 & { history: CommentHistoryEntry[] };
+/** Times are when the server saved each text. They come from its events, so they are never client-supplied. */
+export interface CommentVersionView { body: string; postedAt?: string }
+export type CommentMessageView = Omit<CommentMessageV2, "versions"> & {
+  postedAt?: string;
+  editedAt?: string;
+  /** Earlier texts, newest first, for everyone who can see the thread. */
+  versions?: CommentVersionView[];
+};
+export type CommentThreadView = Omit<CommentThreadV2, "messages"> & {
+  messages: CommentMessageView[]; history: CommentHistoryEntry[];
+};
 export interface CommentMutationInput {
   expectedCommentRevision: number;
   clientMutationId: string;
@@ -98,6 +119,11 @@ const anchorConflict = (): ProjectDocumentError =>
   new ProjectDocumentError("version_conflict", 409, { commentAnchor: "selection_changed" });
 const reused = (): ProjectDocumentError => new ProjectDocumentError("idempotency_conflict", 409);
 
+/** Shared catalog only: an edit adds these mentions, and their membership was not locked with the author's. */
+class UncheckedMentions extends Error {
+  constructor(readonly actorIds: readonly string[]) { super("Comment mentions are not checked yet."); }
+}
+
 function safeInt(value: string): number {
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < 0) throw unavailable();
@@ -114,7 +140,8 @@ async function retry<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
     } catch (error) {
-      if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
+      if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError ||
+          error instanceof UncheckedMentions) throw error;
       if (error instanceof ProjectSerializationConflictError ||
           pgCode(error) === "40001" || pgCode(error) === "40P01") {
         if (attempt < 2) continue;
@@ -123,6 +150,20 @@ async function retry<T>(work: () => Promise<T>): Promise<T> {
     }
   }
   throw unavailable();
+}
+
+// Open pages read comments every few seconds, and a replay costs more the longer the history. The
+// digest names the exact saved bytes, so an unchanged state is replayed once per process. Applying an
+// operation never changes the state it is given. One entry per project: a newer state replaces it.
+const replayed = new Map<string, { digest: string; state: CommentStateV2 }>();
+const MAX_REPLAYED_PROJECTS = 32;
+function replay(projectId: string, row: CommentRow): CommentStateV2 {
+  const known = replayed.get(projectId);
+  replayed.delete(projectId);
+  const entry = known?.digest === row.state_digest ? known : { digest: row.state_digest, state: deserializeCommentStateV2(row.state_json) };
+  replayed.set(projectId, entry);
+  if (replayed.size > MAX_REPLAYED_PROJECTS) replayed.delete(replayed.keys().next().value!);
+  return entry.state;
 }
 
 /** The caller must hold the document row lock before accessing a comment head. */
@@ -142,31 +183,86 @@ async function readCommentState(
       sha256(row.state_json) !== row.state_digest) throw unavailable();
   let state: CommentStateV2;
   try {
-    state = deserializeCommentStateV2(row.state_json);
+    state = replay(projectId, row);
   } catch {
     throw unavailable();
   }
-  if (safeInt(row.comment_revision) !== state.revision || state.history.length > MAX_COMMENT_OPERATIONS ||
+  if (safeInt(row.comment_revision) !== state.revision || commentOperationCountV2(state) > MAX_COMMENT_OPERATIONS ||
       state.document.projectId !== projectId || state.document.id !== document.id ||
       fingerprint(state.document) !== fingerprint(document)) throw unavailable();
   return { state, row };
 }
 
-async function persistCommentState(
-  db: SqlClient, projectId: string, documentId: string, documentRevision: number,
-  previous: CommentRow | undefined, state: CommentStateV2, actorId: string,
-): Promise<string> {
-  if (state.history.length > MAX_COMMENT_OPERATIONS) {
-    throw new ProjectDocumentInputError("Comment history limit exceeded.");
-  }
-  let json: string;
+/** Folded comment operations keep the revision they made; the rest follow on from the fold. */
+function savedOperations(state: CommentStateV2): { revision: number; operation: CommentRecordV2 }[] {
+  return [...state.compacted?.operations ?? [],
+    ...state.history.map((operation, index) => ({ operation, revision: (state.compacted?.revision ?? 0) + index + 1 }))];
+}
+
+/** The digest of the state each comment operation in `history` was saved in, by revision. */
+function receiptDigests(state: CommentStateV2): Map<number, string> {
+  const { head, operations, tail } = commentStatePartsV2(state);
+  const digests = new Map<number, string>();
+  const hash = createHash("sha256").update(head);
+  const before = state.compacted?.revision ?? 0;
+  operations.forEach((json, i) => {
+    hash.update((i ? "," : "") + json);
+    if ("threadId" in state.history[i]!) {
+      digests.set(before + i + 1, "sha256:" + hash.copy().update(tail).digest("hex"));
+    }
+  });
+  return digests;
+}
+
+/** The same digest for a first answer and for every replay of it. */
+function receiptDigest(state: CommentStateV2, revision: number): string {
+  const digest = state.compacted?.operations.find((entry) => entry.revision === revision)?.digest ??
+    receiptDigests({ ...state, history: state.history.slice(0, revision - (state.compacted?.revision ?? 0)) }).get(revision);
+  if (!digest) throw unavailable();
+  return digest;
+}
+
+function overLimit(state: CommentStateV2): string | null {
+  if (commentOperationCountV2(state) > MAX_COMMENT_OPERATIONS) return "Comment history limit exceeded.";
+  const { head, operations, tail } = commentStatePartsV2(state);
+  const json = [head, ...operations, tail];
+  const bytes = json.reduce((sum, part) => sum + Buffer.byteLength(part, "utf8"), Math.max(0, operations.length - 1));
+  return bytes > MAX_STATE_BYTES ? "Comment state size limit exceeded." : null;
+}
+
+/**
+ * The state as it will be stored. Each document save adds a whole copy of the script, so a
+ * long script reaches the limits after a few saves (#2033). The older copies are folded away
+ * then; if that is not enough, the latest edit is too, which only ends its comment Undo.
+ */
+function storableState(state: CommentStateV2): CommentStateV2 {
+  if (!overLimit(state)) return state;
+  let folded: CommentStateV2;
   try {
-    json = serializeCommentStateV2(state);
+    const digests = receiptDigests(state);
+    // A comment already answered must keep its receipt's digest, so it is never left outside the fold.
+    const edit = state.history.findLastIndex((op) => op.kind === "replace_document");
+    const answered = state.history.slice(edit + 1, -1).some((op) => "threadId" in op);
+    folded = compactCommentStateV2(state, !answered, digests);
+    if (overLimit(folded)) folded = compactCommentStateV2(state, false, digests);
   } catch {
     throw unavailable();
   }
-  if (Buffer.byteLength(json, "utf8") > MAX_STATE_BYTES) {
-    throw new ProjectDocumentInputError("Comment state size limit exceeded.");
+  const refusal = overLimit(folded);
+  if (refusal) throw new ProjectDocumentInputError(refusal);
+  return folded;
+}
+
+async function persistCommentState(
+  db: SqlClient, projectId: string, documentId: string, documentRevision: number,
+  previous: CommentRow | undefined, state: CommentStateV2, actorId: string,
+): Promise<CommentStateV2> {
+  const stored = storableState(state);
+  let json: string;
+  try {
+    json = serializeCommentStateV2(stored);
+  } catch {
+    throw unavailable();
   }
   const digest = sha256(json);
   if (previous) {
@@ -185,7 +281,7 @@ async function persistCommentState(
       [projectId, documentId, documentRevision, state.revision, json, digest, actorId],
     );
   }
-  return digest;
+  return stored;
 }
 
 /** Called within the document PUT's authorized transaction, with its document head locked.
@@ -279,6 +375,20 @@ async function verifySelection(
   }
 }
 
+/** Save times by comment revision: the operation at history index n was saved as revision n + 1. */
+async function eventTimes(db: SqlClient, projectId: string): Promise<Map<number, string>> {
+  const { rows } = await db.query<{ comment_revision: string; created_at: Date | string }>(
+    "SELECT comment_revision::text,created_at FROM stt_comment_events WHERE project_id=$1", [projectId]);
+  return new Map(rows.map(row => [safeInt(row.comment_revision), new Date(row.created_at).toISOString()]));
+}
+
+function messageView({ versions, ...message }: CommentMessageV2, times: (string | undefined)[]): CommentMessageView {
+  if (message.deleted) return message;
+  const at = (key: "postedAt" | "editedAt", value: string | undefined) => value === undefined ? {} : { [key]: value };
+  return { ...message, ...at("postedAt", times[0]), ...(versions && { ...at("editedAt", times[versions.length]),
+    versions: versions.map(({ body }, index) => ({ body, ...at("postedAt", times[index]) })).reverse() }) };
+}
+
 /** Authenticated, SERIALIZABLE comment reads and mutations; no build-visible state. */
 export class ProjectCommentService {
   constructor(
@@ -295,12 +405,25 @@ export class ProjectCommentService {
           const live = await this.resolveAnchors?.(db, projectId) ?? null;
           const head = await checkedDocumentHead(db, projectId, "FOR SHARE");
           const { state } = await readCommentState(db, projectId, head.document, head.revision, "FOR SHARE");
-          const threads: CommentThreadView[] = structuredClone(state.threads)
-            .map(thread => ({ ...thread, history: [] }));
+          const savedAt = await eventTimes(db, projectId);
+          // Each message's save times in order: posted, then every edit.
+          const times = new Map<string, (string | undefined)[]>();
+          const saved = savedOperations(state);
+          for (const { operation, revision } of saved) {
+            if (!("messageId" in operation)) continue;
+            const list = times.get(operation.messageId) ?? [];
+            list.push(savedAt.get(revision));
+            times.set(operation.messageId, list);
+          }
+          const threads: CommentThreadView[] = structuredClone(state.threads).map(thread => ({ ...thread, history: [],
+            messages: thread.messages.map(message => messageView(message, times.get(message.id) ?? [])) }));
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
-          for (const operation of state.history) {
-            if ("threadId" in operation) {
+          const present = new Set(threads.flatMap(thread => thread.messages.map(({ id }) => id)));
+          for (const { operation } of saved) {
+            // An edit is shown with its message, as its earlier versions. A deleted reply leaves no trace.
+            if ("threadId" in operation && operation.kind !== "edit" && operation.kind !== "delete" &&
+                !(operation.kind === "reply" && !present.has(operation.messageId))) {
               historyByThread.get(operation.threadId)?.push({ kind: operation.kind, actorId: operation.actorId });
             }
           }
@@ -333,12 +456,7 @@ export class ProjectCommentService {
     const after = input.afterActorId === undefined ? null : requireUuid(input.afterActorId);
     return await retry(async () => await this.auth.withAuthorizedMutation(
       projectId, principal, "view_comments", async (db) => {
-        const { rows } = await db.query<{ actor_id: string }>(
-          "SELECT m.actor_id FROM vera_project_members m JOIN vera_identity_actors a ON a.id=m.actor_id " +
-            "WHERE m.project_id=$1 AND m.active=true AND a.disabled_at IS NULL " +
-            "AND ($2::uuid IS NULL OR m.actor_id>$2) ORDER BY m.actor_id LIMIT $3",
-          [projectId, after, limit + 1],
-        );
+        const rows = await this.auth.mentionTargetRows(db, projectId, after, limit + 1);
         const targets = rows.slice(0, limit).map(({ actor_id }) => ({ actorId: actor_id }));
         return { targets, nextAfterActorId: rows.length > limit ? targets.at(-1)!.actorId : null };
       },
@@ -354,14 +472,17 @@ export class ProjectCommentService {
     if (principal.principalKind !== "user") throw new ProjectDocumentInputError("Expected suite user actor.");
     // Snapshot the normalized input before selecting the permission and awaiting the transaction.
     const parsed = trustedCommentOperation(principal.principalId, mutationId, input.operation);
-    const discussion = parsed.kind === "create" || parsed.kind === "reply";
+    // Every role may write and change its own words. Whose words they are is checked below, under the lock.
+    const discussion = ["create", "reply", "edit", "delete"].includes(parsed.kind);
     if (!discussion && this.resolveAnchors && input.writeSessionId === undefined) {
       throw new ProjectAuthError("action_not_allowed", 403);
     }
     const sessionId = discussion ? undefined : input.writeSessionId;
+    let checkedMentions: readonly string[] = parsed.kind === "create" || parsed.kind === "reply" ? parsed.mentionActorIds : [];
     // Stamp the actor from the authorization callback within the committing transaction.
-    return await retry(async () => await this.auth.withAuthorizedMutation(
-      projectId, principal, discussion ? "comment" : "edit_document", async (db, actor) => {
+    const attempt = async () => await retry(async () => await this.auth.withAuthorizedMutation(
+      // Commenting goes on while a script is locked, and so does resolving a comment (#2046).
+      projectId, principal, discussion ? "comment" : "work_beside_script", async (db, actor) => {
         const operation = { ...parsed, actorId: requireUuid(actor) };
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
         try {
@@ -381,18 +502,23 @@ export class ProjectCommentService {
           if (event) {
             if (event.request_digest !== requestDigest) throw reused();
             const revision = safeInt(event.comment_revision);
-            const original = state.history[revision - 1];
+            const folded = state.compacted?.operations.find(entry => entry.revision === revision);
+            const original = folded?.operation ?? state.history[revision - (state.compacted?.revision ?? 0) - 1];
             if (revision === 0 || safeInt(event.expected_comment_revision) !== expected ||
                 safeInt(event.document_revision) > doc.revision ||
-                JSON.stringify(original) !== event.operation_json ||
-                JSON.stringify(original) !== JSON.stringify(operation)) throw unavailable();
+                JSON.stringify(original) !== event.operation_json || JSON.stringify(original) !== JSON.stringify(
+                original && isRedactedCommentOperationV2(original) && "body" in operation
+                  ? redactCommentOperationV2(operation) : operation)) throw unavailable();
             // Reconstitute the exact original saved-state digest, not the
-            // possibly newer comment head digest.
-            const historicJson = JSON.stringify({ schemaVersion: "authoring-comments/v1",
-              initialDocument: state.initialDocument, operations: state.history.slice(0, revision) });
+            // possibly newer comment head digest. Deleting a message changes
+            // the digest of what follows it, except where history is folded.
             return { projectId, clientMutationId: mutationId, commentRevision: revision,
-              digest: sha256(historicJson), duplicateDelivery: true };
+              digest: receiptDigest(state, revision), duplicateDelivery: true };
           }
+          const own = operation.kind === "edit" || operation.kind === "delete" ? state.threads.find(({ id }) => id === operation.threadId)
+            ?.messages.find(({ id }) => id === operation.messageId) : undefined;
+          // No role, Producer included, changes someone else's words.
+          if (own && own.actorId !== actor) throw new ProjectAuthError("action_not_allowed", 403);
           if (state.revision !== expected) {
             throw new ProjectDocumentError("version_conflict", 409, { currentCommentRevision: state.revision });
           }
@@ -416,14 +542,32 @@ export class ProjectCommentService {
               throw new ProjectDocumentInputError("Only stale threads can be reattached.");
             }
           }
-          if (operation.kind === "create" || operation.kind === "reply") {
+          if (!this.auth.sharedCatalog && (operation.kind === "create" || operation.kind === "reply")) {
             await verifyMentions(db, projectId, operation.mentionActorIds);
+          }
+          if (operation.kind === "edit") {
+            // Someone already mentioned may have left since; only a newly added mention must be a member.
+            const added = operation.mentionActorIds.filter(id => !own?.mentionActorIds.includes(id));
+            if (!this.auth.sharedCatalog) await verifyMentions(db, projectId, added);
+            // The catalog locks everyone involved in one step, before the saved message can be read.
+            else if (added.some(id => !checkedMentions.includes(id))) throw new UncheckedMentions(added);
           }
           const result = applyCommentOperationV2(state, expected, operation);
           if (!result.ok) throw new ProjectDocumentInputError(result.error);
-          const digest = await persistCommentState(
+          const stored = await persistCommentState(
             db, projectId, doc.document.id, doc.revision, row, result.state, actor,
           );
+          if (operation.kind === "delete") {
+            // The log holds its own copy of every text: remove it in the same transaction as the state's.
+            const before = new Map(savedOperations(state).map(({ revision, operation }) => [revision, operation]));
+            for (const { revision, operation: record } of savedOperations(result.state)) {
+              if (record === before.get(revision) || !isRedactedCommentOperationV2(record)) continue;
+              const erased = await db.query<{ project_id: string }>(
+                "UPDATE stt_comment_events SET operation_json=$3 WHERE project_id=$1 AND comment_revision=$2 RETURNING project_id",
+                [projectId, revision, JSON.stringify(record)]);
+              if (!erased.rows[0]) throw unavailable();
+            }
+          }
           await db.query(
             "INSERT INTO stt_comment_events(project_id,comment_revision,expected_comment_revision," +
               "document_revision,actor_id,client_mutation_id,request_digest,operation_json) " +
@@ -432,16 +576,24 @@ export class ProjectCommentService {
               requestDigest, JSON.stringify(operation)],
           );
           return { projectId, clientMutationId: mutationId, commentRevision: result.state.revision,
-            digest, duplicateDelivery: false };
+            digest: receiptDigest(stored, result.state.revision), duplicateDelivery: false };
         } catch (error) {
-          if (error instanceof ProjectDocumentError) throw error;
+          if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError ||
+              error instanceof UncheckedMentions) throw error;
           // Never swallow PostgreSQL's serialization/deadlock signal here:
           // the bounded retry must obtain a fresh authorized snapshot.
           if (error instanceof ProjectSerializationConflictError ||
               pgCode(error) === "40001" || pgCode(error) === "40P01") throw error;
           throw unavailable();
         }
-      }, sessionId,
+      }, sessionId, checkedMentions,
     ));
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof UncheckedMentions)) throw error;
+      checkedMentions = error.actorIds;
+      return await attempt();
+    }
   }
 }

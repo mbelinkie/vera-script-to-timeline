@@ -79,6 +79,11 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
                             },
                         )
                 for overlay in block.get("overlayEvents", []):
+                    if any(
+                        overlay.get(key) is not None
+                        for key in ("quoteBox", "lowerThird", "table")
+                    ):
+                        continue
                     yield (
                         overlay["payload"],
                         {
@@ -301,11 +306,16 @@ def prepare_page_captures(
     the caller must rehash the projected document.
     """
     occurrences = page_occurrences(document)
+    # Keep the verified delivery and descriptor for the PDF/picture-strip route.
+    delivered = {
+        item["payloadId"] for item in dependencies.get("ordinaryPdfDeliveries", [])
+    }
     if handoff_path is None:
         entries: dict[str, Json] = {}
     else:
         entries = _entries(read_json_object(handoff_path), document)
-        if set(entries) != {payload["payloadId"] for payload, _ in occurrences}:
+        expected = {payload["payloadId"] for payload, _ in occurrences}
+        if not (expected - delivered <= entries.keys() <= expected):
             raise ValueError(f"{HANDOFF_FILE} doesn't match the script's page visuals")
     bound = {
         row["payloadId"]: row
@@ -317,6 +327,8 @@ def prepare_page_captures(
     report: list[Json] = []
     for payload, owner in occurrences:
         payload_id, page = payload["payloadId"], selected_page(payload)
+        if payload_id in delivered:
+            continue
         entry = entries.get(payload_id)
         if entry is None:
             # A host may already have bound this exact saved selection itself.

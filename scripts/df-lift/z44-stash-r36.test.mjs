@@ -81,7 +81,7 @@ test("r36 breakdown, section counts and names come from the saved Stash", () => 
   assert.equal(stashName(model.sections[1].entries.at(-1), 40), "Clip · night.mov");
   assert.equal(stashName({ kind: "note", row: { text: "  " } }, 60), "Blank note");
   assert.equal(child.completed, true);
-  assert.deepEqual(clipPresentation(parent.attachment.row), { title: "harbor-wall.mov", duration: "0:08 · logged 0:06–0:14" });
+  assert.deepEqual(clipPresentation(parent.attachment.row), { title: "harbor-wall.mov", duration: "0:08 · logged 0:06–0:14", approximateTimes: false });
   assert.equal(clipPresentation({ researchClip: {} }).duration, "Logged range unavailable");
   assert.equal(stashBreakdown(projectZ44({ schemaVersion: "script-document/v2" })), "Nothing in Stash");
   const rows = { schemaVersion: "script-document/v2",
@@ -296,6 +296,16 @@ function mountContext(savedProject, query = "panel=stash") {
   return { ctx, slot, resize: size => { viewport = size; resize(); }, dispose: () => defer() };
 }
 
+function mountedBody(slot) {
+  assert.equal(slot.nodes.length, 2, "Stash owns exactly two sibling nodes");
+  const [title, body] = slot.nodes;
+  assert.equal(title.getAttribute("data-df-lift"), "z40-library-header");
+  assert.match(title.textContent, /Stash/);
+  assert.equal(title.one("[data-cmt-side-close]").getAttribute("data-z40-unwired"), "");
+  assert.equal(body.getAttribute("data-df-lift"), "z44-stash-populated");
+  return body;
+}
+
 test("region mounts immediately, deduplicates pins, paints the current viewport without replacing menu or clip buttons", async () => {
   const saved = pictureSample(), calls = [], pending = new Map();
   saved.pictures = { loadClipPicture: url => {
@@ -305,10 +315,10 @@ test("region mounts immediately, deduplicates pins, paints the current viewport 
   const h = mountContext(saved);
   const settled = region.mount(h.ctx);
   assert.deepEqual(calls, [path + "2", path + "3"]);
-  const initial = h.slot.nodes[0];
+  const initial = mountedBody(h.slot);
   assert.ok(initial.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
   h.resize(sizes[1]);
-  const current = h.slot.nodes[0];
+  const current = mountedBody(h.slot);
   assert.notEqual(current, initial);
   const items = current.querySelectorAll("[data-sitem]");
   const more = items[2].one("[data-more]");
@@ -316,7 +326,7 @@ test("region mounts immediately, deduplicates pins, paints the current viewport 
   const button = items[5].one("[data-clipopen]");
   pending.get(path + "2")(picture);
   await Promise.resolve();
-  assert.equal(h.slot.nodes[0], current);
+  assert.equal(mountedBody(h.slot), current);
   current.querySelectorAll("[data-sitem]").forEach((item, index) => assert.equal(item, items[index]));
   assert.equal(items[2].one("[data-more]"), more);
   assert.equal(more.getAttribute("aria-expanded"), "true");
@@ -328,8 +338,8 @@ test("region mounts immediately, deduplicates pins, paints the current viewport 
   await settled;
   assert.equal(rowThumb(current, "root-clip").style.backgroundImage, undefined);
   h.resize(sizes[0]);
-  assert.equal(h.slot.nodes[0].one("[data-footthumb]").style.backgroundImage, 'url("' + picture + '")');
-  assert.equal(rowThumb(h.slot.nodes[0], "nested-clip").style.backgroundImage, 'url("' + picture + '")');
+  assert.equal(mountedBody(h.slot).one("[data-footthumb]").style.backgroundImage, 'url("' + picture + '")');
+  assert.equal(rowThumb(mountedBody(h.slot), "nested-clip").style.backgroundImage, 'url("' + picture + '")');
   assert.deepEqual(calls, [path + "2", path + "3"]);
   h.dispose();
   assert.equal(h.slot.nodes.length, 0);
@@ -338,16 +348,16 @@ test("region mounts immediately, deduplicates pins, paints the current viewport 
 test("disposed region ignores late responses and resize; remount with a different receipt is untouched", async () => {
   const saved = pictureSample(), pending = [];
   saved.pictures = { loadClipPicture: () => new Promise(resolve => pending.push(resolve)) };
-  const h = mountContext(saved), first = region.mount(h.ctx), old = h.slot.nodes[0];
+  const h = mountContext(saved), first = region.mount(h.ctx), old = mountedBody(h.slot);
   h.dispose();
   const next = pictureSample();
   next.pictures = { loadClipPicture: async () => null };
   h.ctx.savedProject = next;
   await region.mount(h.ctx);
-  const current = h.slot.nodes[0];
+  const current = mountedBody(h.slot);
   for (const resolve of pending) resolve(picture);
   await first;
-  assert.equal(h.slot.nodes[0], current);
+  assert.equal(mountedBody(h.slot), current);
   assert.ok(current.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
   assert.ok(old.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
   h.dispose();
@@ -369,12 +379,12 @@ test("a script remount never waits for a newly pinned picture", async () => {
   next.head.document.stash[0].rows[2].attachedFootage.clip.researchClip.clipVersion = 4;
   h.ctx.savedProject = next;
   assert.equal(region.mount(h.ctx), undefined, "remount is not gated on picture settlement");
-  const root = h.slot.nodes[0];
+  const root = mountedBody(h.slot);
   assert.ok(root.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
   assert.equal(pending.size, 1);
   pending.get(path + "4")(picture);
   await Promise.resolve();
-  assert.equal(h.slot.nodes[0], root);
+  assert.equal(mountedBody(h.slot), root);
   assert.equal(root.one("[data-footthumb]").style.backgroundImage, 'url("' + picture + '")');
   h.dispose();
 });
@@ -397,7 +407,7 @@ test("region makes no picture reads for denied/non-Stash/empty/invalid receipts 
   }
   const h = mountContext(pictureSample());
   await region.mount(h.ctx);
-  assert.ok(h.slot.nodes[0].one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
+  assert.ok(mountedBody(h.slot).one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
 });
 
 test("a rejected picture read does not suppress another authorized picture", async () => {
@@ -408,7 +418,7 @@ test("a rejected picture read does not suppress another authorized picture", asy
   } };
   const h = mountContext(saved);
   await region.mount(h.ctx);
-  const root = h.slot.nodes[0];
+  const root = mountedBody(h.slot);
   assert.ok(root.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
   assert.equal(rowThumb(root, "nested-clip").style.backgroundImage, undefined);
   assert.equal(rowThumb(root, "root-clip").style.backgroundImage, 'url("' + picture + '")');

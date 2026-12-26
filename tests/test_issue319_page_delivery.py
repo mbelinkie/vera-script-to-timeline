@@ -32,7 +32,11 @@ from vera_timeline_agent.build_timeline_once import (
 from vera_timeline_agent.media_preparation import MediaTools
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.native_image_motion import DEFAULT_IMAGE_MOTION
-from vera_timeline_agent.prep_media_pages import page_occurrences, resolve_page_motion
+from vera_timeline_agent.prep_media_pages import (
+    page_occurrences,
+    prepare_page_captures,
+    resolve_page_motion,
+)
 
 _FIXTURE = (
     Path(__file__).parent / "data/authoring_v2/issue_173/compiler/"
@@ -367,6 +371,35 @@ def test_missing_or_altered_capture_bytes_are_refused(case: _Case) -> None:
     raster.unlink()
     with pytest.raises(NeedsAction, match="missing"):
         case.prepare()
+
+
+def test_a_verified_pdf_delivery_takes_precedence_over_a_capture_handoff(
+    case: _Case,
+) -> None:
+    selection = case.capture(1)
+    case.dependencies["ordinaryPdfDeliveries"] = [{"payloadId": case.payload_id}]
+    case.dependencies["occurrenceResolutions"] = [
+        {"payloadId": case.payload_id, "selectedPage": selection}
+    ]
+    # This stage runs after the PDF artifacts have been verified. The competing
+    # single-raster path must neither read its file nor change the PDF inputs.
+    Path(case.entry["rasterPath"]).unlink()
+    handoff = case.inputs / "page-captures.json"
+    handoff.write_bytes(canonical_json_bytes(case.handoff()))
+    before = copy.deepcopy((case.document, case.dependencies))
+    media_paths: dict[str, Any] = {}
+
+    rows = prepare_page_captures(
+        case.document,
+        case.dependencies,
+        media_paths,
+        case.project / "Media",
+        handoff,
+        tools=MediaTools(),
+    )
+    assert rows == []
+    assert (case.document, case.dependencies) == before
+    assert media_paths == {}
 
 
 def test_a_page_without_its_verified_capture_is_refused(case: _Case) -> None:

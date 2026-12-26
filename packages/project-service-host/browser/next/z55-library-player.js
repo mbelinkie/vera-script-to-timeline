@@ -1,5 +1,6 @@
 import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
+import { APPROXIMATE_TIMES } from "./approximate-times.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
 
@@ -9,11 +10,20 @@ export function previewTarget(target, root, keyboard = false) {
   return !target.closest("button, input, select, textarea, a, [role=button]:not([data-z41-card]), [data-flab], [data-fpill], [data-fplace]");
 }
 
+// The opener is the keyboard card stop or the existing pointer preview title.
+export function previewOpener(root, keyboard) {
+  return keyboard ? root : root.querySelector("[data-ftitle]");
+}
+
+// The same logged clip at the same range, however often the script now uses it.
+const sameClip = (a, b) => !!a && a.clipId === b.clipId && a.projectId === b.projectId &&
+  a.clipVersion === b.clipVersion && a.startMs === b.startMs && a.endMs === b.endMs;
+
 // One player per mounted Library. Actual card objects, not DOM identity strings,
 // select the exact authenticated catalog request.
 export function mountLibraryPlayer(ctx) {
   const list = ctx.slots.get("libraryFootage");
-  const saved = ctx.savedProject;
+  let saved = ctx.savedProject;
   if (!list || !saved?.actorId || !saved.requestHeaders) return;
   const doc = ctx.document, view = doc.defaultView;
   const projectId = saved.project.projectId;
@@ -62,7 +72,7 @@ export function mountLibraryPlayer(ctx) {
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Clip player");
     panel.tabIndex = -1;
-    const state = { panel, root, opener: root.querySelector("[data-ftitle]"), abort: new AbortController(), card };
+    const state = { panel, root, opener: previewOpener(root, event.type === "keydown"), abort: new AbortController(), card };
     current = state;
     const read = createLibraryMediaRead({ requestHeaders: saved.requestHeaders, actorId: saved.actorId, role: saved.headerContext?.role, projectId, card });
     const alive = () => current === state && !state.abort.signal.aborted;
@@ -84,6 +94,13 @@ export function mountLibraryPlayer(ctx) {
     node("span", "", card.title, header);
     button("✕", header, () => close(), "Close the clip player");
     node("span", "z55-muted", "Library · Logged clip");
+    if (card.approximateTimes) {
+      const approximate = node("div", "z55-approximate");
+      node("span", "", "⚠\uFE0E", approximate).setAttribute("aria-hidden", "true");
+      node("span", "", APPROXIMATE_TIMES, approximate).id = "z55-approximate";
+      // Opening moves focus to the dialog, which then reads the sentence out.
+      panel.setAttribute("aria-describedby", "z55-approximate");
+    }
     const stage = node("div", "z55-stage");
     const media = node("div", "z55-media", undefined, stage);
     const stamp = node("span", "z55-time", "—", stage);
@@ -290,7 +307,9 @@ export function mountLibraryPlayer(ctx) {
       const frameHeight = Math.max(120, bottom - top);
       // Match the locked expanded crop at the default sizes without forcing
       // short content taller or constraining a wider/custom or taller panel.
-      const trimHeight = 543 + Math.max(0, view.innerHeight - 800);
+      // The approximate-times notice adds its own height rather than pushing the trim controls out.
+      const notice = panel.querySelector(".z55-approximate");
+      const trimHeight = 543 + Math.max(0, view.innerHeight - 800) + (notice ? notice.offsetHeight + 8 : 0);
       panel.style.maxHeight = Math.min(frameHeight,
         expanded && state.model && !customWidth ? trimHeight : frameHeight) + "px";
       panel.style.width = width + "px";
@@ -358,16 +377,20 @@ export function mountLibraryPlayer(ctx) {
   list.addEventListener("keydown", activate);
   // A resize can replace card nodes but not their catalog owner. A hidden or
   // removed clip closes and cancels; never resurrect the old player.
-  const observer = new view.MutationObserver(() => {
+  const follow = () => {
     if (!current) return;
     if (!current.root.isConnected) {
-      const replacement = [...list.querySelectorAll("[data-z55-preview]")].find(root => ownedLibraryCard(root) === current.card);
+      const replacement = [...list.querySelectorAll("[data-z55-preview]")].find(root => sameClip(ownedLibraryCard(root), current.card));
       if (!replacement) { close(false); return; }
+      const keyboardOpener = current.opener === current.root;
       current.root = replacement;
-      current.opener = replacement.querySelector("[data-ftitle]");
+      current.opener = previewOpener(replacement, keyboardOpener);
     }
     if (current.root.closest("[data-z40-hidden], [hidden]")) close(false);
-  });
+  };
+  // A script redraw takes the cards away and draws them again with their new use counts.
+  const observer = new view.MutationObserver(() => { if (!ctx.scriptRemountToken) follow(); });
+  ctx.onScriptRedraw?.(() => { saved = ctx.savedProject; follow(); });
   observer.observe(ctx.frame, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-z40-hidden", "hidden"] });
   ctx.onResize(() => current?.clamp());
   ctx.defer(() => { observer.disconnect(); list.removeEventListener("click", activate); list.removeEventListener("keydown", activate); close(false); });

@@ -63,7 +63,7 @@ export interface StashSectionView {
 export type StashEditorQueue = (command: (document: ScriptDocumentV2) => RowEditCommandV2,
   label: string, options: { structural: true; selectedStashDrop?: SelectedDropSnapshot }) => Promise<boolean>;
 export type StashExtrasQueue = (command: (document: ScriptDocumentV2) => RowEditCommandV2,
-  label: string) => Promise<boolean>;
+  label: string) => Promise<boolean | string>;
 export interface StashOutlineDestination {
   sectionId: string | null;
   parentRowId: string | null;
@@ -113,7 +113,8 @@ export function createStashActions(queue: StashEditorQueue, getDocument: () => S
       expectedModel?: ScriptDocumentV2) => Promise<boolean>;
     deleteResearch: (itemId: string, expectedModel?: ScriptDocumentV2) => Promise<boolean>;
     stashRow: (rowId: string) => Promise<boolean>;
-    placeSaved: (intent: SavedPlacementIntent) => Promise<boolean>;
+    /** A sentence instead of true: saved, and the person should read this about it. */
+    placeSaved: (intent: SavedPlacementIntent) => Promise<boolean | string>;
     addNote: (text: string, location?: StashLocation) => Promise<boolean>;
     stashWords: (rowId: string, selection: StashWordSelection) => Promise<boolean>;
     dropNote: (noteRowId: string, rowId: string, beforeTokenId: string) => Promise<boolean>;

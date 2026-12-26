@@ -1,5 +1,7 @@
-import { instantiate as header } from "./z45-comments-header.generated.js";
+import * as header from "./z45-comments-header.generated.js";
+import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { instantiate as list } from "./z45-comments-list.generated.js";
+import { typePill } from "./comment-types.js";
 
 // r36's list (S03 Integrated Authoring r36, `cmVList`). The lift captured the
 // Comments-open state, whose first item holds keyboard focus, so every thread
@@ -29,6 +31,10 @@ function item(document, viewport, thread) {
     [ITEM + ".1.0.0:text"]: thread.snippet,
     [ITEM + ".2.0.0:text"]: thread.meta,
   }, {path: ITEM});
+  if (thread.type) {
+    button.setAttribute("data-cmt-type", thread.type);
+    button.children[0].prepend(typePill(document, thread.type));
+  }
   // r36 draws an orphaned or resolved thread's reason after its target (`it.status`).
   if (thread.status) button.children[0].append(note(document, thread.status, "data-z45-status"));
   return button;
@@ -37,10 +43,7 @@ function item(document, viewport, thread) {
 /** `expanded` holds the keys of the collapsible groups the reader has opened;
  * `openable` the threads whose discussion Z58 opens. */
 export function renderComments(document, viewport, view, expanded = new Set(), openable = new Set()) {
-  const title = header(document, viewport, {
-    "0.0.0.0:text": "Comments", "0.1:data-cmt-side-close": "1",
-    "0.1:aria-label": "Close the sidebar. Drafts are kept.", "0.1.0:text": "✕",
-  });
+  const title = renderSidePanelHeader(document, viewport, header, "Comments");
   const content = list(document, viewport, {"0:data-cmt-list": "1"}, {shallow: true});
   if (!view) {
     const status = note(document, "Comments unavailable in this session.", "data-z45-note");

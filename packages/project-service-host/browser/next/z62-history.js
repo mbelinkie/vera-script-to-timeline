@@ -1,9 +1,13 @@
 import { instantiate } from "./z62-history.generated.js";
 import { instantiate as checkpointLabel } from "./z62-checkpoint-label.generated.js";
 import { instantiate as checkpointControls } from "./z62-checkpoint-controls.generated.js";
+import { takeArrival } from "./sidebar-navigation.js";
 import { authorColor, displayAuthor, localShortTime } from "./author-presentation.js";
-import { acknowledgedHistoryBasis, currentProjectId, readHistory, readHistoryContinuation, refreshVerifiedHistory } from "./z62-history-data.js";
-import { comparisonBasis, savedBasis, compareSaved, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
+import { acknowledgedHistoryBasis, currentProjectId, readHistory, readHistoryContinuation, refreshCheckpointRow, refreshVerifiedHistory } from "./z62-history-data.js";
+import { isAuthoringReadOnly, isAuthoringRole } from "./authoring-role.js";
+import { comparisonBasis, mayNameCheckpoint, restoreBasis, canApproveCheckpoint, compareVisualSaved, createApprovalSession, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
+
+import { mountHistoryVisualCompare } from "./history-visual-compare.js";
 
 const sessions = new WeakMap();
 
@@ -55,13 +59,66 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     button.textContent = view.paging === kind ? "Loading " + label + "…" : "Load more " + label;
     return button;
   };
+  const role = saved.headerContext?.role;
+  // The design gives a verified read-only member no checkpoint controls at all.
+  const readOnly = isAuthoringRole(role) && isAuthoringReadOnly(role);
   const root = part("0", true);
   root.setAttribute("data-z62-history", view.updating ? (available ? "stale" : "loading") : result.status);
   const currentLine = part("0.1");
   currentLine.setAttribute("title", values["0.1.0.0:text"]);
   root.append(part("0.0"), currentLine);
+  if (view.comparison) {
+    root.setAttribute("data-z62-expanded", "");
+    const panel = document.createElement("section");
+    panel.setAttribute("data-z62-comparison", "1");
+    panel.setAttribute("aria-label", "Saved comparison");
+    const back = document.createElement("button");
+    back.setAttribute("type", "button");
+    back.setAttribute("data-z62-compare-back", "");
+    back.textContent = "Back to History";
+    const label = document.createElement("label");
+    label.textContent = "Saved checkpoint";
+    const picker = document.createElement("select");
+    picker.setAttribute("aria-label", "Saved checkpoint");
+    picker.setAttribute("data-z62-compare-picker", "");
+    for (const row of result.checkpoints ?? []) {
+      const option = document.createElement("option");
+      option.setAttribute("value", row.checkpointId);
+      option.textContent = row.name + " · Revision " + row.sourceRevision + (row.approval ? " · Approved" : " · Not approved");
+      picker.append(option);
+    }
+    picker.value = view.comparison.id;
+    if (view.paging) picker.setAttribute("disabled", "");
+    label.append(picker);
+    panel.append(back, label);
+    if (result.nextBeforeCheckpointId != null) {
+      const button = more("checkpoints", "checkpoints");
+      if (!view.canPage || view.comparison.loading) button.setAttribute("disabled", "");
+      panel.append(button);
+    }
+    if (view.comparison.loading) panel.append(status("Loading saved comparison…"));
+    else if (view.comparison.error) {
+      panel.append(status(view.comparison.error));
+      const retry = document.createElement("button");
+      retry.setAttribute("type", "button");
+      retry.setAttribute("data-z62-compare-retry", "");
+      retry.textContent = "Retry comparison";
+      panel.append(retry);
+    } else {
+      const host = document.createElement("div");
+      host.setAttribute("data-z62-visual-host", "");
+      panel.append(host);
+    }
+    root.append(panel);
+    return root;
+  }
   if (view.updating) root.append(status(view.waiting
     ? "Waiting for an acknowledged script save." : "Loading saved History…"));
+  if (view.notice) {
+    const notice = status(view.notice);
+    notice.setAttribute("data-r32hmsg", "1");
+    root.append(notice);
+  }
   // The generator refuses forms and their CSS. The locked checkpoint card
   // has the same authored group layout as the form; reuse its lifted shell
   // with separately captured label and control row, never a submitting form.
@@ -79,9 +136,10 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     "0.0:id": "r32-cp-name", "0.0:placeholder": "e.g. Cut for Dana", "0.0:value": view.name ?? "",
     "0.1:data-r32cp-save": "1", "0.1.0:text": view.busy ? "Saving…" : view.pending ? "Retry save" : "Save",
   }));
-  root.append(form);
+  if (!readOnly) root.append(form);
   if (view.error) root.append(status(view.error));
   root.append(part("0.3"));
+  if (view.approveError) root.append(status(view.approveError));
   const checkpoints = available ? result.checkpoints ?? [] : [];
   if (available && !checkpoints.length) {
     const empty = status("No named checkpoints.");
@@ -100,32 +158,16 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
       "0.4.3.1:data-r32cp-restore": row.checkpointId,
     });
     card.setAttribute("data-z62-approved", String(!!row.approval));
-    root.append(card);
-  }
-  if (view.comparison) {
-    const panel = document.createElement("section");
-    panel.setAttribute("data-z62-comparison", "1");
-    panel.setAttribute("aria-label", "Saved comparison");
-    const text = (tag, value) => {
-      const node = document.createElement(tag);
-      node.textContent = value;
-      return node;
-    };
-    const comparison = view.comparison;
-    panel.append(text("h3", "Compare saved revision " + comparison.fromRevision + " with saved revision " + comparison.toRevision));
-    if (comparison.loading) panel.append(status("Loading saved comparison…"));
-    else if (comparison.error) panel.append(status(comparison.error));
-    else {
-      panel.append(status(comparison.totalChanges === 0 ? "No changes between these saved revisions." :
-        comparison.totalChanges + " changes" + (comparison.truncated ? " (showing first " + comparison.changes.length + ")" : "")));
-      for (const change of comparison.changes) {
-        panel.append(text("h4", change.heading), text("p", change.fields.join(" · ")));
-        if (change.prose) for (const [label, excerpt] of [["Before", change.prose.before], ["After", change.prose.after]]) {
-          panel.append(text("p", label + ": " + (excerpt.text ?? "—") + (excerpt.truncated ? " (excerpt)" : "")));
-        }
-      }
+    const restoreControl = card.querySelector("[data-r32cp-restore]");
+    if (role === "producer" && !row.approval) {
+      // The design draws Approve before Restore, in the same button style.
+      const approve = part("0.4.3.1", false, { ...values, "0.4.3.1.0:text": "Approve" });
+      approve.removeAttribute("data-r32cp-restore");
+      approve.setAttribute("data-r32cp-approve", row.checkpointId);
+      restoreControl.before(approve);
     }
-    root.append(panel);
+    if (readOnly) restoreControl.remove();
+    root.append(card);
   }
   if (view.restoreError) root.append(status(view.restoreError));
   if (view.restoreSelection || view.restorePending) {
@@ -177,11 +219,12 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     const isSave = control.hasAttribute("data-r32cp-save");
     const isCompare = control.hasAttribute("data-r32cp-compare");
     const isRestore = control.hasAttribute("data-r32cp-restore");
+    const isApprove = control.hasAttribute("data-r32cp-approve");
     const isConfirm = control.hasAttribute("data-z62-restore-confirm");
     const isCancel = control.hasAttribute("data-z62-restore-cancel");
     const pagingControl = control.getAttribute("data-z62-more");
     const enabled = pagingControl ? (pagingControl === "reload" ? view.canReload : view.canPage) : isConfirm && view.restorePending ? !view.restoreBusy && view.canRetryRestore : available && (isConfirm ? !view.restoreBusy && view.canRestore :
-      isCancel ? !view.restoreBusy : isRestore ? view.canRestore && !view.restorePending : isName ? view.canCreate && !view.busy && !view.pending :
+      isCancel ? !view.restoreBusy : isApprove ? view.canApprove : isRestore ? view.canRestore && !view.restorePending : isName ? (view.canCreate || view.canName) && !view.busy && !view.pending :
       isSave ? view.canCreate && !view.busy : isCompare && view.canCompare);
     if (enabled) {
       for (const attr of ["disabled", "aria-disabled", "tabindex", "title"]) control.removeAttribute(attr);
@@ -189,7 +232,7 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
       control.setAttribute("disabled", "");
       control.setAttribute("aria-disabled", "true");
       control.setAttribute("tabindex", "-1");
-      control.setAttribute("title", isName || isSave || isCompare || isRestore || isConfirm ? "An acknowledged saved revision is required" : "Not available yet");
+      control.setAttribute("title", isName || isSave || isCompare || isApprove || isRestore || isConfirm ? "An acknowledged saved revision is required" : "Not available yet");
     }
   }
   return root;
@@ -198,19 +241,29 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
 // The region entry owns the lifetime from before the lazy import. Only this
 // module owns the read and render; the returned promise holds the ready signal.
 export async function mountHistory(ctx, mounted, current, controller, read = readHistory) {
-  let anchor, result = unavailable, name = "", comparison, compareEpoch = 0, returnFocus, restoreSelection;
+  let anchor, result = unavailable, name = "", comparison, compareEpoch = 0, returnFocus, restoreSelection, notice = "", recheck;
   let entry = sessions.get(ctx.frame);
   const key = mounted.project.projectId + ":" + mounted.head.document?.id;
   if (entry?.key !== key) {
-    entry = { key, session: createCheckpointSession(), restore: createRestoreSession() };
+    entry = { key, session: createCheckpointSession(), restore: createRestoreSession(), approval: createApprovalSession() };
     sessions.set(ctx.frame, entry);
   }
-  const session = entry.session, restore = entry.restore;
+  const { session, restore, approval } = entry;
   const state = () => ctx.edits?.state();
   const request = (path, options) => ctx.document.defaultView.fetch(path, options);
   let basis = mounted, activeBasis = null, resultBasis = null, pendingRead = null, basisEpoch = 0;
+  let arriving = takeArrival(ctx.document.defaultView, "history");
   let hadWriter = false, waiting = false, needsRefresh = true, pendingPage = null, pageFailed = false;
-  let carriedResult, desiredScroll;
+  let carriedResult, desiredScroll, drawn;
+  let stage, stageState, compareController, compareTail, compareFocus, listScroll, drainingComparison = false;
+  const cancelComparison = () => {
+    compareEpoch++;
+    compareController?.abort();
+    drainingComparison = !!compareTail;
+    compareController = undefined;
+    comparison = undefined;
+    stageState = undefined;
+  };
   const handoff = entry.handoff;
   entry.handoff = undefined; // One use, even when the receipt fails validation.
   if (handoff && ctx.scriptRemountToken && handoff.token === ctx.scriptRemountToken &&
@@ -220,7 +273,12 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     desiredScroll = handoff.scrollTop;
     carriedResult = handoff.result;
   }
-  const clear = () => { anchor?.remove(); anchor = undefined; };
+  const clear = () => {
+    stage?.close();
+    stage = undefined;
+    anchor?.remove();
+    anchor = undefined;
+  };
   const cancelRead = () => {
     if (pendingRead) { pendingRead.abort(); needsRefresh = true; }
     pendingRead = null;
@@ -241,6 +299,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
         result: result.status === "available" ? result : carriedResult };
     }
     cancelRead();
+    cancelComparison();
     clear();
   });
   const exact = (saved, epoch) => {
@@ -262,25 +321,41 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     render();
     let next;
     try {
+      if (compareTail) await compareTail;
+      if (!selected()) return false;
       next = await read(saved, request, saved.requestHeaders, signal, selected);
       if (selected() && prior?.status === "available")
         next = await refreshVerifiedHistory(saved, next, prior, request, saved.requestHeaders, signal, selected);
+      if (selected() && recheck) next = await refreshCheckpointRow(saved, next, recheck, request, saved.requestHeaders, signal, selected);
     }
     catch { next = unavailable; }
-    if (!current()) { clear(); return false; }
+    if (!current()) { cancelComparison(); clear(); return false; }
     if (!selected()) return false;
     pendingRead = null;
     result = next ?? unavailable;
     carriedResult = undefined;
     if (result.status !== "available") desiredScroll = undefined;
     pageFailed = (retryingPage || prior?.status === "available") && result.status !== "available";
+    if (result.status === "available") recheck = undefined;
     resultBasis = saved;
     needsRefresh = false;
     render();
     return result.status === "available";
   }
+  /** For a write that is already done. A newer save meanwhile reads the lists again itself. */
+  async function refreshAfterWrite() {
+    if (!activeBasis) { needsRefresh = true; return true; }
+    const at = basisEpoch;
+    return await refresh() || at !== basisEpoch;
+  }
+  /** Everything a live notification can change in this panel. */
+  const drawable = () => {
+    const writer = state();
+    return [activeBasis, resultBasis, result, pendingRead, waiting, writer?.save, writer?.writable,
+      writer?.revision, writer?.digest, ctx.edits?.live, basis.headerContext?.role];
+  };
   function sync() {
-    if (!current()) { cancelRead(); clear(); return; }
+    if (!current()) { cancelRead(); cancelComparison(); clear(); return; }
     const writer = state();
     hadWriter ||= !!writer;
     const next = hadWriter && !writer ? null : acknowledgedHistoryBasis(basis, writer);
@@ -290,8 +365,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     if (next !== activeBasis) {
       activeBasis = next;
       basisEpoch++;
-      compareEpoch++;
-      comparison = undefined;
+      cancelComparison();
       cancelRead();
     }
     if (next) {
@@ -306,19 +380,25 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       resultBasis = null;
       pageFailed = false;
     }
+    // The shared script also reports what other people do, such as moving their
+    // caret. Drawing puts focus back on its control, which tells them in turn, so
+    // open panels would redraw each other without end. Draw only for a change here.
+    if (anchor && anchor.isConnected !== false && drawn && drawable().every((value, i) => Object.is(value, drawn[i]))) return;
     render();
   }
   async function loadMore(kind, saved, epoch) {
-    if (!exact(saved, epoch) || pendingRead || pendingPage || resultBasis !== saved ||
-        result.status !== "available" || restore.snapshot().pending || session.snapshot().busy) return;
+    if (!exact(saved, epoch) || pendingRead || pendingPage || drainingComparison || comparison?.loading || resultBasis !== saved ||
+        result.status !== "available" || restore.snapshot().pending || session.snapshot().busy || approval.snapshot().busy) return;
     const prior = result;
     const pending = { kind, controller: new AbortController() };
     pendingPage = pending;
     const signal = AbortSignal.any([controller.signal, pending.controller.signal]);
     const selected = () => pendingPage === pending && result === prior && !signal.aborted && exact(saved, epoch);
     render();
+    if (compareTail) await compareTail;
+    if (!selected()) return;
     const next = await readHistoryContinuation(saved, prior, kind, request, saved.requestHeaders, signal, selected);
-    if (!current()) { clear(); return; }
+    if (!current()) { cancelComparison(); clear(); return; }
     if (!selected()) return;
     pendingPage = null;
     result = next;
@@ -336,37 +416,57 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     carriedResult = undefined;
     controller.abort();
     cancelRead();
+    cancelComparison();
     clear();
+    // r36 r32HistClose: the History button takes focus back.
+    ctx.frame.querySelector("[data-r32hist-btn]")?.focus({ preventScroll: true });
     void ctx.edits?.drainBlur?.();
+  };
+  // r36 r32CancelConfirm: focus returns to that checkpoint's Restore button.
+  const cancelRestore = () => {
+    const index = result.checkpoints?.indexOf(restoreSelection) ?? -1;
+    restoreSelection = undefined;
+    render();
+    anchor?.querySelectorAll("[data-r32cp-restore]")[index]?.focus({ preventScroll: true });
   };
   function render() {
     const oldRoot = anchor?.querySelector("[data-z62-history]");
     const focused = ctx.document.activeElement;
     // Retain the exact control and selection across a responsive redraw.
-    const controls = oldRoot ? Array.from(oldRoot.querySelectorAll("button, input")) : [];
+    const controls = oldRoot ? Array.from(oldRoot.querySelectorAll("button, input, select")) : [];
     const focusIndex = controls.indexOf(focused);
-    const focusKey = focusIndex >= 0 ? ["data-r32hist-close", "data-r32cp-save", "data-r32cp-compare", "data-r32cp-restore", "data-z62-restore-confirm", "data-z62-restore-cancel", "data-z62-more", "id"]
+    const focusKey = focusIndex >= 0 ? ["data-z62-compare-picker", "data-z62-compare-back", "data-z62-compare-retry", "data-history-visual-control", "data-r32hist-close", "data-r32cp-save", "data-r32cp-compare", "data-r32cp-approve", "data-r32cp-restore", "data-z62-restore-confirm", "data-z62-restore-cancel", "data-z62-more", "id"]
       .find(attr => focused.getAttribute?.(attr) != null) : null;
     const focusValue = focusKey && focused.getAttribute(focusKey);
     const selection = focusIndex >= 0 ? [focused.selectionStart, focused.selectionEnd] : [];
     const scrollTop = desiredScroll ?? oldRoot?.scrollTop;
+    if (stage && comparison?.value) stageState = stage.state();
     clear();
-    if (!current()) return;
+    if (!current()) { cancelComparison(); return; }
+    drawn = drawable();
     const saved = activeBasis ?? basis, epoch = basisEpoch;
     const actionCurrent = () => exact(saved, epoch);
-    const available = () => actionCurrent() && !pendingRead && !pendingPage && resultBasis === saved && result.status === "available";
+    const available = () => actionCurrent() && !pendingRead && !pendingPage && !drainingComparison && resultBasis === saved && result.status === "available";
     const mutation = session.snapshot();
     const restoreState = restore.snapshot();
-    const canCreate = available() && !restoreState.pending && !!savedBasis(saved, state());
-    const canRestore = canCreate && !!ctx.edits?.beginRestore && !!ctx.edits?.completeRestore && !mutation.busy && !mutation.pending;
-    if (!canRestore && !restoreState.pending) restoreSelection = undefined;
-    const canCompare = available() && !restoreState.pending && !!comparisonBasis(saved, state());
-    if (!canCompare) { compareEpoch++; comparison = undefined; }
+    const approvalState = approval.snapshot();
+    const canCreate = available() && !restoreState.pending && !approvalState.busy && !!restoreBasis(saved, state(), ctx.edits?.live);
+    const canApprove = available() && !restoreState.pending && !approvalState.busy && !mutation.busy;
+    const canRestore = available() && !approvalState.busy && !restoreState.pending && !!restoreBasis(saved, state(), ctx.edits?.live) && !!ctx.edits?.beginRestore && !!ctx.edits?.completeRestore && !mutation.busy && !mutation.pending;
+    // Someone else's save is still being read. Typing a name writes nothing, so it goes on.
+    const refreshing = waiting || !!pendingRead;
+    const canName = refreshing && !restoreState.pending && !approvalState.busy && mayNameCheckpoint(saved, state(), ctx.edits?.live);
+    const withdrawn = !canRestore && !restoreState.pending ? restoreSelection : undefined;
+    if (withdrawn) restoreSelection = undefined;
+    const canCompare = available() && !restoreState.pending && !mutation.busy && !approvalState.busy && !!comparisonBasis(saved, state());
+    const comparisonAvailable = actionCurrent() && !pendingRead && resultBasis === saved &&
+      result.status === "available" && !restoreState.pending && !mutation.busy && !approvalState.busy;
+    if (!comparisonAvailable && comparison) cancelComparison();
     const root = renderHistory(ctx.document, ctx.viewport(), resultBasis ?? basis, result, {
-      updating: waiting || !!pendingRead, waiting, canRetryRestore: actionCurrent(),
-      paging: pendingPage?.kind, pageFailed, canPage: available() && !restoreState.pending && !mutation.busy,
-      canReload: actionCurrent() && !pendingRead && !pendingPage && !restoreState.pending && !mutation.busy,
-      ...mutation, name: mutation.pending?.body.name ?? name, canCreate, canCompare, comparison, canRestore, restoreSelection,
+      updating: refreshing, waiting, canRetryRestore: actionCurrent(),
+      paging: pendingPage?.kind, pageFailed, canPage: available() && !restoreState.pending && !mutation.busy && !approvalState.busy,
+      canReload: actionCurrent() && !pendingRead && !pendingPage && !drainingComparison && !restoreState.pending && !mutation.busy && !approvalState.busy,
+      ...mutation, name: mutation.pending?.body.name ?? name, canCreate, canName, canApprove, approveError: approvalState.error, notice, canCompare, comparison, canRestore, restoreSelection,
       restorePending: restoreState.pending, restoreBusy: restoreState.busy, restoreError: restoreState.error,
     });
     const attached = () => root === anchor?.querySelector("[data-z62-history]");
@@ -382,49 +482,113 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const input = root.querySelector("input");
     const save = root.querySelector("[data-r32cp-save]");
     const submit = async () => {
-      if (!canAct() || restore.snapshot().pending || !savedBasis(saved, state())) return;
-      const ok = await session.submit({ saved, state, name, request, signal: controller.signal, current: actionCurrent, refresh });
-      if (ok && actionCurrent()) { name = ""; render(); }
+      if (!canAct() || restore.snapshot().pending || !restoreBasis(saved, state(), ctx.edits?.live)) return;
+      notice = "";
+      const live = ctx.edits?.live;
+      const ok = await session.submit({ saved, state, live, settle: live ? () => ctx.edits.settledHead() : undefined, name, request, signal: controller.signal, current, refresh: refreshAfterWrite });
+      if (ok && current()) {
+        const intended = session.named();
+        name = "";
+        notice = "Named checkpoint “" + intended.name + "” (revision " + intended.sourceRevision + ").";
+        render();
+      }
       else if (actionCurrent() && !session.snapshot().pending && result.status === "available" &&
           session.snapshot().error.startsWith("Use a checkpoint name") &&
           ctx.document.activeElement === anchor?.querySelector("[data-r32cp-save]")) {
         anchor.querySelector("input")?.focus?.();
       }
     };
-    input.value = mutation.pending?.body.name ?? name;
-    input.addEventListener("input", () => { name = input.value; });
-    input.addEventListener("keydown", event => {
+    if (input) input.value = mutation.pending?.body.name ?? name;
+    input?.addEventListener("input", () => { name = input.value; });
+    input?.addEventListener("keydown", event => {
       if (event.key === "Enter") { event.preventDefault(); void submit(); }
     });
-    save.addEventListener("click", () => { void submit(); });
-    for (const [i, control] of Array.from(root.querySelectorAll("[data-r32cp-compare]")).entries()) {
-      const checkpoint = result.checkpoints[i];
-      control.addEventListener("click", async () => {
-        if (!canAct() || restore.snapshot().pending || !comparisonBasis(saved, state())) return;
-        const epoch = ++compareEpoch;
-        const selected = () => actionCurrent() && epoch === compareEpoch;
-        comparison = { fromRevision: checkpoint.sourceRevision, toRevision: saved.head.revision, loading: true };
-        render();
+    save?.addEventListener("click", () => { void submit(); });
+    const selectCheckpoint = async id => {
+      const checkpoint = result.checkpoints?.find(row => row.checkpointId === id);
+      if (!checkpoint || !canAct() || !canCompare || restore.snapshot().pending || !comparisonBasis(saved, state())) return;
+      if (!comparison) {
+        restoreSelection = undefined;
+        listScroll = scrollTop;
+        compareFocus = "picker";
+      }
+      compareController?.abort();
+      const pending = new AbortController();
+      compareController = pending;
+      const selectedEpoch = ++compareEpoch;
+      const signal = AbortSignal.any([controller.signal, pending.signal]);
+      const selected = () => actionCurrent() && selectedEpoch === compareEpoch && !signal.aborted;
+      comparison = { id, loading: true };
+      stage?.close();
+      stage = undefined;
+      stageState = undefined;
+      render();
+      const work = (compareTail ?? Promise.resolve()).then(async () => {
+        if (!selected()) return;
         try {
-          const value = await compareSaved({ saved, state, checkpoint, request, signal: controller.signal, current: selected });
-          if (selected()) comparison = value;
+          const value = await compareVisualSaved({ saved, state, checkpoint, request, signal, current: selected });
+          if (selected()) comparison = { id, value };
         } catch {
-          if (selected()) comparison = { ...comparison, loading: false, error: "Saved comparison unavailable. Try again." };
+          if (selected()) comparison = { id, error: "Saved comparison unavailable. Try again." };
         }
-        if (selected()) render();
+        if (!current()) { cancelComparison(); clear(); }
+        else if (selected()) render();
+      });
+      const tail = work.catch(() => {});
+      compareTail = tail;
+      try { await work; }
+      finally {
+        if (compareTail === tail) {
+          compareTail = undefined;
+          if (drainingComparison) {
+            drainingComparison = false;
+            if (current()) render();
+          }
+        }
+      }
+    };
+    const back = () => {
+      if (!attached() || !comparison || restore.snapshot().pending) return;
+      compareFocus = comparison.id;
+      cancelComparison();
+      desiredScroll = listScroll;
+      render();
+    };
+    for (const control of root.querySelectorAll("[data-r32cp-compare]")) {
+      control.addEventListener("click", () => selectCheckpoint(control.getAttribute("data-r32cp-compare")));
+    }
+    const picker = root.querySelector("[data-z62-compare-picker]");
+    picker?.addEventListener("change", () => selectCheckpoint(picker.value));
+    root.querySelector("[data-z62-compare-back]")?.addEventListener("click", back);
+    root.querySelector("[data-z62-compare-retry]")?.addEventListener("click", () => {
+      if (!canAct()) return;
+      compareFocus = "picker";
+      return selectCheckpoint(comparison?.id);
+    });
+    for (const control of root.querySelectorAll("[data-r32cp-approve]")) {
+      const checkpoint = result.checkpoints.find(row => row.checkpointId === control.getAttribute("data-r32cp-approve"));
+      control.addEventListener("click", async () => {
+        if (!canAct() || !canApprove || !canApproveCheckpoint(saved, state(), checkpoint)) return;
+        notice = "";
+        restoreSelection = undefined;
+        recheck = checkpoint.checkpointId;
+        // The checkpoint cannot change, so somebody's newer save does not undo this approval.
+        const ok = await approval.submit({ saved, state, checkpoint, request, signal: controller.signal, current, refresh: refreshAfterWrite });
+        if (ok && current()) { notice = "Approved “" + checkpoint.name + "”."; render(); }
       });
     }
     for (const [i, control] of Array.from(root.querySelectorAll("[data-r32cp-restore]")).entries()) {
       const checkpoint = result.checkpoints[i];
       control.addEventListener("click", () => {
-        if (!canAct() || !canRestore || !savedBasis(saved, state())) return;
+        if (!canAct() || !canRestore || !restoreBasis(saved, state(), ctx.edits?.live)) return;
         restoreSelection = checkpoint;
+        notice = "";
         render();
         anchor?.querySelector("[data-z62-restore-confirm]")?.focus?.();
       });
     }
     root.querySelector("[data-z62-restore-cancel]")?.addEventListener("click", () => {
-      if (attached()) { restoreSelection = undefined; render(); }
+      if (attached()) cancelRestore();
     });
     root.querySelector("[data-z62-restore-confirm]")?.addEventListener("click", async () => {
       const selected = restore.snapshot().pending?.checkpoint ?? restoreSelection;
@@ -435,42 +599,73 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     });
     root.querySelector("[data-r32hist-close]").addEventListener("click", close);
     root.addEventListener("keydown", event => {
-      if (event.key === "Escape") { event.preventDefault(); close(); }
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (comparison) back(); else if (restoreSelection && !restore.snapshot().pending) cancelRestore(); else close();
     });
     // The locked dialog lives in a zero-height first child of its frame.
     anchor = ctx.document.createElement("div");
     anchor.setAttribute("data-z62-anchor", "1");
     anchor.append(root);
     ctx.frame.prepend(anchor);
+    if (comparison?.value) {
+      const host = root.querySelector("[data-z62-visual-host]");
+      const checkpoint = result.checkpoints.find(row => row.checkpointId === comparison.id);
+      if (host && checkpoint) stage = mountHistoryVisualCompare({ document: ctx.document, host,
+        comparison: comparison.value, checkpoint, initial: stageState });
+    }
     // Only restore focus that belonged to this dialog. In particular, never
     // touch the live script caret or the writer's temporary typing target.
     if (focusIndex >= 0 || (oldRoot && focused === oldRoot)) {
-      const next = Array.from(root.querySelectorAll("button, input"));
-      let target = focusIndex < 0 ? root : (focusKey
-        ? next.find(control => control.getAttribute?.(focusKey) === focusValue) : next[focusIndex]);
-      let range = selection;
-      const busy = mutation.busy || restoreState.busy || !!pendingPage;
-      if (busy && target?.hasAttribute?.("disabled") &&
-          ["id", "data-r32cp-save", "data-z62-restore-confirm", "data-z62-more"].includes(focusKey)) {
-        returnFocus = { key: focusKey, value: focusValue, selection };
-      } else if (!busy && returnFocus) {
-        if (focused === oldRoot || focusKey === "data-r32hist-close") {
-          target = next.find(control => control.getAttribute?.(returnFocus.key) === returnFocus.value);
-          range = returnFocus.selection;
-        }
-        returnFocus = undefined;
-      }
+      const next = Array.from(root.querySelectorAll("button, input, select"));
+      const usable = node => !!node && !node.disabled && !node.hasAttribute?.("disabled");
+      const busy = mutation.busy || approvalState.busy || restoreState.busy || !!pendingPage || !!comparison?.loading || drainingComparison;
+      // Naming in a shared script can first wait for its words to be saved. A second
+      // Enter must not land on Close then and drop the name (#2060).
+      const ownBusy = busy && !(mutation.busy && ctx.edits?.live);
       const closeControl = root.querySelector("[data-r32hist-close]");
-      const focus = target && !target.hasAttribute?.("disabled") ? target :
-        closeControl.hasAttribute("disabled") ? root : closeControl;
+      // A control that is closed for a moment gets focus back when it opens again.
+      // Until then this person's own action waits on Close, as before. Someone else's
+      // save waits on the dialog itself, where Enter and Space do nothing.
+      const parked = returnFocus && (focusIndex < 0 || returnFocus.own && focusKey === "data-r32hist-close");
+      // A withdrawn Restore question goes back to the Restore button that asked it.
+      const asked = withdrawn && ["data-z62-restore-confirm", "data-z62-restore-cancel"].includes(focusKey);
+      const wanted = parked ? returnFocus : !focusKey ? null : asked
+        ? { key: "data-r32cp-restore", value: withdrawn.checkpointId, selection: [], own: ownBusy }
+        : { key: focusKey, value: focusValue, selection, own: ownBusy };
+      const target = wanted ? next.find(control => control.getAttribute?.(wanted.key) === wanted.value)
+        : focusIndex < 0 ? root : next[focusIndex];
+      returnFocus = wanted && !usable(target) && (busy || refreshing) ? wanted : undefined;
+      const focus = usable(target) ? target : wanted?.own && (busy || !refreshing) && usable(closeControl) ? closeControl : root;
       focus.focus?.({ preventScroll: true });
+      const range = wanted?.selection ?? selection;
       if (focus === target && range.length === 2 && range.every(Number.isInteger)) focus.setSelectionRange?.(...range);
     } else returnFocus = undefined;
-    if (Number.isFinite(scrollTop)) root.scrollTop = scrollTop;
+    if (compareFocus !== undefined) {
+      const target = compareFocus === "picker" ? picker :
+        Array.from(root.querySelectorAll("[data-r32cp-compare]")).find(node => node.getAttribute("data-r32cp-compare") === compareFocus);
+      if (target && (target.disabled || target.hasAttribute("disabled"))) {
+        returnFocus = { key: "data-r32cp-compare", value: compareFocus, selection: [], own: true };
+        root.focus?.({ preventScroll: true });
+      } else {
+        (target ?? root).focus?.({ preventScroll: true });
+        returnFocus = undefined;
+      }
+      compareFocus = undefined;
+    }
+    // r36 r32HistToggle: opening History moves focus into its dialog.
+    // Never out of something the writer has already reached since pressing its button.
+    if (arriving) {
+      arriving = false;
+      const active = ctx.document.activeElement;
+      if (!active || active === ctx.document.body || active.hasAttribute?.("data-r32hist-btn")) root.focus?.({ preventScroll: true });
+    }
+    if (Number.isFinite(scrollTop)) root.scrollTop = comparison && !oldRoot?.hasAttribute("data-z62-expanded") ? 0 : scrollTop;
     if (result.status === "available" && !pendingRead && !waiting) desiredScroll = undefined;
   }
   ctx.defer(session.subscribe(render));
   ctx.defer(restore.subscribe(render));
+  ctx.defer(approval.subscribe(render));
   const unsubscribe = ctx.edits?.subscribe?.(sync);
   if (unsubscribe) ctx.defer(unsubscribe);
   ctx.onResize(render);

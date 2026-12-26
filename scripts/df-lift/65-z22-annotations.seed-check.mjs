@@ -282,6 +282,7 @@ export default {
     await next.mouse.move(startBox.x + startBox.width / 2, startBox.y + startBox.height / 2);
     await next.mouse.down();
     await next.mouse.move(...await liveWordCenter(prose, words[26]), { steps: 4 });
+    await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => resolve())));
     const adjacentStart = () => start.evaluate(node => {
       let after = node.nextElementSibling;
       while (after && after.dataset.w === undefined) after = after.querySelector("[data-w]") ?? after.nextElementSibling;

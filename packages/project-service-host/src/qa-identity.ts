@@ -35,7 +35,7 @@ function record(value: unknown): Record<string, unknown> | null {
 }
 
 /** Open without following the final symlink; verify the same file before reading. */
-async function readPrivateFile(path: string, repositoryRoots?: string | readonly string[]): Promise<string> {
+export async function readPrivateFile(path: string, repositoryRoots?: string | readonly string[]): Promise<string> {
   try {
     const roots = typeof repositoryRoots === "string" ? [repositoryRoots] : repositoryRoots ?? [];
     for (const repositoryRoot of roots) {
@@ -122,6 +122,23 @@ export async function loadQaIdentity(
       if (matching < 0) return Promise.reject(denied());
       const actor = credentials[matching]!;
       return Promise.resolve({ issuer: actor.issuer, subject: actor.subject });
+    },
+  };
+}
+
+/** Only the trusted front door implements this verification port. No browser
+ * issuer, subject, UUID header or QA token is an authenticated catalog person. */
+export interface VerifiedCatalogIdentityPort {
+  verifyCatalogPerson(request: Request): Promise<{ readonly personId: string }>;
+}
+
+export function catalogIdentity(port: VerifiedCatalogIdentityPort): SuiteIdentityPort {
+  return {
+    async authenticate(request) {
+      const verified = await port.verifyCatalogPerson(request);
+      if (!verified || typeof verified.personId !== "string" ||
+          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(verified.personId)) throw denied();
+      return { issuer: "vera-catalog", subject: verified.personId };
     },
   };
 }

@@ -1,9 +1,15 @@
-"""Immutable authoring-cfr/v1 preparation, without acquisition or gain processing."""
+"""Immutable authoring-cfr/v1 preparation, without acquisition or gain processing.
+
+This file's bytes are part of the tool fingerprint: any edit here, even to a
+comment, refuses new stills and picture clips until the qualification is rerun on
+the Producer's Mac (docs/verification/issue-174/qualify.py). Keep only code that
+determines prepared output here. Refusals, file safety and the qualification gate
+belong in media_preparation_support.py; logged-clip audio in logged_clip_audio.py.
+"""
 
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import json
 import math
 import os
@@ -18,16 +24,32 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, cast
 
-import jsonschema  # type: ignore[import-untyped]
-from referencing import Registry, Resource
-
 from vera_timeline_agent.generated.contracts.compiler_dependencies_v2_schema import (
     OccurrenceMediaResolutionV2,
     PreparedMediaBindingV1,
     RationalRate,
     RequestedPreparationRangeV1,
 )
-from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
+from vera_timeline_agent.media_preparation_support import (
+    MediaPreparationError as MediaPreparationError,
+)
+from vera_timeline_agent.media_preparation_support import (
+    _assert_under as _assert_under,
+)
+from vera_timeline_agent.media_preparation_support import (
+    _fsync_directory,
+    _write_record,
+    require_qualification,
+    sound_ends_too_early,
+    sound_starts_too_early,
+)
+from vera_timeline_agent.media_preparation_support import (
+    _validate as _validate,
+)
+from vera_timeline_agent.media_preparation_support import (
+    file_hash as file_hash,
+)
+from vera_timeline_agent.narration.models import identity_hash
 
 Json = dict[str, Any]
 TARGET = Fraction(24000, 1001)
@@ -52,12 +74,6 @@ PROFILE = {
 POLICY_HASH = identity_hash(POLICY)
 PROFILE_HASH = identity_hash(PROFILE)
 MAX_SAFE = 2**53 - 1
-
-
-class MediaPreparationError(RuntimeError):
-    def __init__(self, code: str, detail: str) -> None:
-        self.code = code
-        super().__init__(f"{code}: {detail}")
 
 
 def wire(value: Fraction) -> Json:
@@ -89,55 +105,6 @@ def safe_integer(value: Any) -> int:
             "invalid_mapping", "expected nonnegative safe frame index"
         )
     return value
-
-
-def _validate(value: object, definition: str) -> None:
-    directory = Path(__file__).resolve().parents[2] / "contracts"
-    schemas = [
-        json.loads((directory / name).read_bytes())
-        for name in (
-            "script-document-v2.schema.json",
-            "compiler-dependencies-v2.schema.json",
-        )
-    ]
-    registry: Registry[Any] = Registry().with_resources(
-        (schema["$id"], Resource.from_contents(schema)) for schema in schemas
-    )
-    schema = {
-        "$id": schemas[1]["$id"],
-        "$defs": schemas[1]["$defs"],
-        "$ref": f"#/$defs/{definition}",
-    }
-    error = next(
-        jsonschema.Draft202012Validator(
-            schema, registry=registry, format_checker=jsonschema.FormatChecker()
-        ).iter_errors(value),
-        None,
-    )
-    if error:
-        raise MediaPreparationError(
-            "invalid_mapping", f"{definition} at {error.json_path}: {error.message}"
-        )
-
-
-def file_hash(path: Path) -> str:
-    if path.is_symlink() or not path.is_file():
-        raise MediaPreparationError(
-            "missing_media", f"regular immutable file required: {path}"
-        )
-    before = path.stat()
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    after = path.stat()
-    if (before.st_ino, before.st_size, before.st_mtime_ns) != (
-        after.st_ino,
-        after.st_size,
-        after.st_mtime_ns,
-    ):
-        raise MediaPreparationError("changed_media", f"changed while hashing: {path}")
-    return "sha256:" + digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -396,50 +363,6 @@ class MediaInspection:
     audio_timestamp_drift: Fraction
 
 
-def _audio_tick(value: Any) -> int:
-    if type(value) is int:
-        return value
-    if isinstance(value, str):
-        digits = value.removeprefix("-")
-        if digits.isascii() and digits.isdecimal():
-            return int(value)
-    raise ValueError("expected integral audio timestamp")
-
-
-def logged_audio_timestamp_end(audio: Json, frames: list[Json]) -> Fraction:
-    """Exclusive file-PTS endpoint of the selected, cadence-checked MP4 audio."""
-    try:
-        raw_base = audio["time_base"]
-        if not isinstance(raw_base, str):
-            raise ValueError("expected rational audio timebase")
-        base = Fraction(raw_base)
-        if not 0 < base <= Fraction(1, 1000) or not frames:
-            raise ValueError("invalid audio timebase or empty decoded frames")
-        start = _audio_tick(audio["start_pts"])
-        duration = _audio_tick(audio["duration_ts"])
-        first_pts = _audio_tick(frames[0]["pts"])
-        last = frames[-1]
-        last_pts = _audio_tick(last["pts"])
-        end_tick = start + duration
-        if duration <= 0 or last_pts < first_pts or end_tick <= last_pts:
-            raise ValueError("invalid timestamped audio extent")
-        # ffprobe versions expose duration or pkt_duration. Decoded nb_samples
-        # is not a timestamp duration: the final AAC frame can include padding.
-        terminal_duration = last.get("duration")
-        if terminal_duration is None or terminal_duration == "N/A":
-            terminal_duration = last.get("pkt_duration")
-        if terminal_duration is not None and terminal_duration != "N/A":
-            ticks = _audio_tick(terminal_duration)
-            if ticks <= 0:
-                raise ValueError("invalid terminal audio duration")
-            end_tick = min(end_tick, last_pts + ticks)
-        return end_tick * base
-    except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError) as error:
-        raise MediaPreparationError(
-            "unsupported_audio_offset", "timestamped audio end could not be verified"
-        ) from error
-
-
 def inspect_media(
     path: Path,
     *,
@@ -453,21 +376,6 @@ def inspect_media(
         audio_stream_index=audio_stream_index,
         tools=tools,
         require_picture_profile=True,
-    )
-
-
-def inspect_logged_cut_audio(path: Path, *, tools: MediaTools) -> MediaInspection:
-    """Inspect the Research cutter's fixed streams for audio and source timing.
-
-    The returned picture metadata is raw, not qualified for visual insertion.
-    Actual decoded video cadence is still required for the committed source clock.
-    """
-    return _inspect_media_checked(
-        path,
-        video_stream_index=0,
-        audio_stream_index=1,
-        tools=tools,
-        require_picture_profile=False,
     )
 
 
@@ -766,18 +674,6 @@ class PreparedMedia:
     reused: bool
 
 
-def _assert_under(path: Path, roots: tuple[Path, ...]) -> Path:
-    resolved = path.resolve()
-    if not any(resolved.is_relative_to(root.resolve()) for root in roots):
-        raise MediaPreparationError("unauthorized_path", str(path))
-    # Refuse symlinks on source and managed path components, even inside the root.
-    if any(part.is_symlink() for part in (path, *path.parents)):
-        raise MediaPreparationError(
-            "unauthorized_path", "symbolic links are not authorized"
-        )
-    return resolved
-
-
 def _verify_descriptor(
     inspection: MediaInspection, descriptor: OccurrenceMediaResolutionV2
 ) -> None:
@@ -803,7 +699,8 @@ def _verify_descriptor(
         raise MediaPreparationError(
             "invalid_mapping", "O/P0/H descriptor differs from decoded package"
         )
-    rational(frame_map["loggedTimeAtPackageFrameZero"])
+    logged_video = rational(frame_map["loggedTimeAtPackageFrameZero"])
+    logged_audio = logged_video + (inspection.audio_origin or 0) - inspection.pts_origin
     mappings = frame_map["sourceAudioStreamMappings"]
     if inspection.audio is None:
         if mappings:
@@ -817,14 +714,17 @@ def _verify_descriptor(
         or mappings[0]["audioHash"] != inspection.audio_hash
         or mappings[0]["probeHash"] != inspection.probe_hash
         or rational(mappings[0]["packagePtsOrigin"]) != inspection.audio_origin
-        or rational(mappings[0]["loggedTimeAtPackageOrigin"])
-        != rational(frame_map["loggedTimeAtPackageFrameZero"])
-        + inspection.audio_origin
-        - inspection.pts_origin
+        # Signed: sound may start before the picture; _prepare_audio trims it.
+        or mappings[0]["loggedTimeAtPackageOrigin"] != wire(logged_audio)
     ):
         raise MediaPreparationError(
             "unsupported_audio_offset",
             "selected audio mapping differs from decoded origin",
+        )
+    elif sound_starts_too_early(logged_video, logged_audio, inspection.rate):
+        raise MediaPreparationError(
+            "audio_starts_too_early",
+            "sound starts more than one source frame before the first picture",
         )
 
 
@@ -841,42 +741,8 @@ def _video_filter(geometry: PreparationGeometry) -> str:
     )
 
 
-def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def _write_record(path: Path, record: Json) -> None:
-    with path.open("xb") as stream:
-        stream.write(canonical_json_bytes(record))
-        stream.flush()
-        os.fsync(stream.fileno())
-
-
 def _qualified_tools(tool_hash: str) -> None:
-    record = (
-        Path(__file__).resolve().parents[2]
-        / "docs/verification/issue-174/qualified-tools.json"
-    )
-    try:
-        qualified = json.loads(record.read_bytes())["qualifiedTools"]
-        proof = record.with_name("qualification.json")
-        proof_hash = file_hash(proof)
-        if not any(
-            entry["toolHash"] == tool_hash
-            and entry["profileHash"] == PROFILE_HASH
-            and entry["policyHash"] == POLICY_HASH
-            and entry["qualificationRecordHash"] == proof_hash
-            for entry in qualified
-        ):
-            raise ValueError("unqualified build")
-    except (OSError, KeyError, TypeError, ValueError) as error:
-        raise MediaPreparationError(
-            "unqualified_tools", "run and retain the installed-build qualification"
-        ) from error
+    require_qualification(tool_hash, profile_hash=PROFILE_HASH, policy_hash=POLICY_HASH)
 
 
 def prepare_media(
@@ -1324,11 +1190,23 @@ def _prepare_audio(
     start = inspection.pts_origin + geometry.start - origin
     end = inspection.pts_origin + geometry.end - origin
     first, exclusive = math.ceil(start * 48000), math.ceil(end * 48000)
-    if start < 0 or end > Fraction(inspection.audio_samples, sample_rate):
+    available = Fraction(inspection.audio_samples, sample_rate)
+    sound_end = math.ceil(available * 48000)
+    picture_end = inspection.pts_origin + len(inspection.video_frames) / inspection.rate
+    if (
+        start < 0
+        or first >= sound_end
+        or (
+            end > available
+            and sound_ends_too_early(picture_end, origin + available, inspection.rate)
+        )
+    ):
         raise MediaPreparationError(
             "source_shortage",
             "selected audio does not cover exact picture interval/handles",
         )
+    # A last picture may outlast its sound: the rest of that frame is silence.
+    silent_tail = max(0, exclusive - sound_end)
     offset = Fraction(first, 48000) - start
     expected_samples = exclusive - first
     output = attempt / "audio.wav"
@@ -1348,7 +1226,8 @@ def _prepare_audio(
             "-dn",
             "-af",
             f"aresample=48000:async=0,atrim=start_sample={first}:end_sample={exclusive},"
-            "asetpts=PTS-STARTPTS",
+            + (f"apad=whole_len={expected_samples}," if silent_tail else "")
+            + "asetpts=PTS-STARTPTS",
             "-c:a",
             "pcm_s24le",
             "-ar",
@@ -1411,6 +1290,7 @@ def _prepare_audio(
         ),
         "boundaryOffset": wire(offset),
         "endpointError": wire(endpoint_error),
+        **({"silentTailSamples": silent_tail} if silent_tail else {}),
     }
 
 

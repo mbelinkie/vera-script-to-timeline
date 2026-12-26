@@ -183,8 +183,10 @@ test("ambiguous selection, missing project, empty, viewer, unrelated graphics an
   assert.equal(selectedLowerThird(receipt(row), pinned), null);
   assert.equal(selectedLowerThird(receipt(), pinned), null);
   assert.equal(selectedLowerThird(undefined, pinned), null);
-  const viewer = receipt(savedRow()); viewer.headerContext.role = "viewer";
-  assert.equal(selectedLowerThird(viewer, pinned), null);
+  for (const role of ["viewer", "researcher", null, "unknown"]) {
+    const viewer = receipt(savedRow()); viewer.headerContext.role = role;
+    assert.equal(selectedLowerThird(viewer, pinned), null);
+  }
   delete second.lowerThird;
   assert.equal(selectedLowerThird(receipt(row), pinned).id, "event");
   row.overlayEvents[0].payload.source.revisionId = "";
@@ -287,6 +289,9 @@ test("real lifted controls bind saved and verified values, option selection and 
     assert.equal(root.querySelectorAll("form, [href], [contenteditable]").length, 0);
     assert.match(root.textContent, /Real saved words/u);
     assert.match(root.textContent, /Template installation not verified/u);
+    assert.equal(get("0.5").getAttribute("data-f"), "lookupnote");
+    assert.match(get("0.5").textContent, /Automatic text available/u);
+    assert.match(get("0.6").textContent, /BadgeBuilt-in badge/u);
     const unknown = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), null), viewport);
     assert.equal(unknown.querySelector("select").children.length, 1);
     assert.equal(unknown.querySelector("select").value, "otis");

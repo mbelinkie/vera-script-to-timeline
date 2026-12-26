@@ -10,12 +10,7 @@ interface Reads {
   getRevision(projectId: string, revision: number): Promise<DocumentRevisionView>;
   compareRevisions(projectId: string, fromRevision: number, toRevision: number): Promise<DocumentComparisonView>;
 }
-interface Excerpt { text: string | null; truncated: boolean }
-export function loadHistoryComparison(options: Selection & Reads): Promise<{
-  changes: { heading: string; fields: string[]; prose: { before: Excerpt; after: Excerpt } | null }[];
-  totalChanges: number;
-  truncated: boolean;
-}>;
+export { loadHistoryComparison } from "./history-comparison-model.js";
 export function mountHistoryCompare(options: Selection & Reads & {root: HTMLElement}): {
   ready: Promise<void>;
   select(selection: Selection): Promise<void>;
