@@ -263,7 +263,7 @@ it("finds a stashed Research use's exact saved frame binding and trim", async ()
     };
   const document = seed.document;
   document.activeDraft.blocks = [];
-  document.stash = [{ id: randomUUID(), rows: [row] }];
+  document.stash = [{ id: randomUUID(), rows: [row], supportingItems: [] }];
   expect(savedResearchUse(document, row.id)).toEqual({
     binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange,
   });
