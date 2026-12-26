@@ -66,7 +66,7 @@ it("Chromium: real authoring app observes the exact saved build, opens only on c
     build.status = "verified_native"; build.targetId = "synthetic-target"; build.buildElapsedMs = 134_000;
     await dialog.getByRole("heading", { name: "Timeline ready" }).waitFor({ state: "visible" });
     expect(await progress.getAttribute("aria-valuenow")).toBe("100");
-    expect(await dialog.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s after submission.");
+    expect(await dialog.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s. 1 row.");
     expect(await dialog.locator("[data-cb-final-score]").innerText()).toBe(score);
     const best = await dialog.locator("[data-cb-final-best]").innerText();
     expect(best).toBe(await dialog.locator("[data-cb-best]").innerText());
@@ -86,7 +86,7 @@ it("Chromium: real authoring app observes the exact saved build, opens only on c
     await dialog.waitFor({ state: "visible" });
     build.status = "verified_package"; build.targetId = "synthetic-free-target";
     await dialog.getByRole("button", { name: "View verified package" }).waitFor({ state: "visible" });
-    expect(await dialog.locator("[data-cb-ready-copy]").innerText()).toBe("The import package has been independently verified.");
+    expect(await dialog.locator("[data-cb-ready-copy]").innerText()).toBe("The import package has been independently verified. 1 row.");
     await dialog.getByRole("button", { name: "View verified package" }).click();
     await dialog.waitFor({ state: "hidden" });
     expect(await page.locator(".cb-result").innerText()).toContain("synthetic-free-target");
@@ -225,7 +225,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
               });
               expect(geometry).toEqual({ width: 456, padding: "28px", gap: "14px",
                 fits: true, sectionsFit: true, sectionsSeparate: true, statsFit: true, actionsFit: true });
-              expect(await card.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s after submission.");
+              expect(await card.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s. 1 row, est. 4 min 48 s runtime.");
               expect(await card.locator("[data-cb-final-score]").innerText()).toBe("0");
               expect(await card.locator("[data-cb-final-best]").innerText()).toBe("0");
               expect(await card.locator("[data-cb-final-level]").innerText()).toBe("Level 1");

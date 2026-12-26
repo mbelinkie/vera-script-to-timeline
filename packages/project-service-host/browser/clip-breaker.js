@@ -1,7 +1,8 @@
-import { formatBuildElapsed, makeWall, readBest, saveBest, scoreHit, scoreMiss } from "./clip-breaker-model.js";
+import { formatBuildElapsed, formatScriptLength, makeWall, readBest, saveBest, scoreHit, scoreMiss } from "./clip-breaker-model.js";
 import { scriptSegments } from "./clip-breaker-segments.js";
 import { advanceBall, directionForKey, newBall, paddlePosition, clamp } from "./clip-breaker-physics.js";
 import { observeBuild } from "./clip-breaker-observer.js";
+import { cutRows, runtimeParts, runtimeSeconds } from "./next/footer.js";
 
 const MUTE_KEY = "vera.clipBreaker.muted";
 const kinds = { vo: "Voiceover", quote: "Quote", gfx: "On-screen graphic", vera: "VERA" };
@@ -22,9 +23,9 @@ function renderProgress(root, observation) {
   if (percent) percent.textContent = display.percent === null ? "In progress" : `${display.percent}%`;
 }
 
-// The only external ports are a saved snapshot, a passive GET and a verified
-// result callback. No authoring/build mutation client is available here.
-export function mountClipBreaker({ dialog, status, heading, readBuild, openResult }) {
+// The only external ports are a saved snapshot, passive GETs (build status and
+// narration pace) and a verified result callback. No authoring/build mutation client is available here.
+export function mountClipBreaker({ dialog, status, heading, readBuild, readPace = async () => null, openResult }) {
   const find = (selector) => dialog.querySelector(selector);
   const offer = status.querySelector(".clip-breaker-offer");
   const result = status.querySelector(".cb-result");
@@ -101,7 +102,8 @@ export function mountClipBreaker({ dialog, status, heading, readBuild, openResul
     if (saved && snapshot && saved.projectId === snapshot.projectId && saved.revision === snapshot.revision && saved.digest === snapshot.digest) return;
     const next = snapshot && snapshot.document?.projectId === snapshot.projectId
       ? { projectId: snapshot.projectId, revision: snapshot.revision, digest: snapshot.digest,
-          segments: scriptSegments(snapshot.document) } : undefined;
+          segments: scriptSegments(snapshot.document),
+          script: { rows: cutRows(snapshot.document).length, ...runtimeParts(snapshot.document) } } : undefined;
     if (!saved && !next) return;
     saved = next;
     clearObservation();
@@ -272,19 +274,29 @@ export function mountClipBreaker({ dialog, status, heading, readBuild, openResul
   function openGame(next) {
     if (dialog.open || !next.offer.offered || next.display.ready) return;
     const best = readBest(storage);
-    game = { identity: next.identity, segments: saved.segments, score: 0, streak: 0, best, initialBest: best,
+    game = { identity: next.identity, segments: saved.segments, script: saved.script, pace: null, score: 0, streak: 0, best, initialBest: best,
       level: 0, finished: false };
     ready.hidden = true;
     dialog.showModal();
     updateMute(); enableAudio(); renderWall(); scores(); renderProgress(dialog, next);
     field.focus(); applyMotion();
+    const own = game;
+    void readPace(saved.projectId, lifetime.signal).then(pace => {
+      own.pace = pace;
+      if (game === own && own.finished && observation) readyCopy(observation.build);
+    }, () => { /* no estimate */ });
+  }
+  function readyCopy(build) {
+    const elapsed = formatBuildElapsed(build.buildElapsedMs);
+    const built = elapsed !== null ? `Ready in ${elapsed}.` :
+      build.mode === "studio" ? "The build has been independently verified." : "The import package has been independently verified.";
+    const script = formatScriptLength({ ...game.script, total: runtimeSeconds(game.script, game.pace) });
+    text("[data-cb-ready-copy]", `${built} ${script}`);
   }
   function showReady(next) {
     stopFrame(); game.finished = true;
     text("#cb-ready-heading", readyLabel(next.build));
-    const elapsed = formatBuildElapsed(next.build.buildElapsedMs);
-    text("[data-cb-ready-copy]", elapsed !== null ? `Ready in ${elapsed} after submission.` :
-      next.build.mode === "studio" ? "The build has been independently verified." : "The import package has been independently verified.");
+    readyCopy(next.build);
     text("[data-cb-final-score]", format(game.score));
     const newBest = game.best > game.initialBest;
     const best = find("[data-cb-final-best]");
