@@ -146,6 +146,7 @@ it("#2027 leaves typed words alone for reads that do not show the script and for
     ["viewer", "/builds/latest-display", 200],
     ["viewer", `/builds/${built.body.jobId as string}`, 200],
     ["viewer", "/music-warnings", 200],
+    ["viewer", "/resolve-inventory", 200],
     ["viewer", "", 200],
     ["viewer", "/settings", 200],
     ["owner", "/members", 200],
@@ -166,6 +167,8 @@ it("#2027 leaves typed words alone for reads that do not show the script and for
     ["editor", `/checkpoints/${checkpointId}/approve`, 403, { clientMutationId: randomUUID() }],
     ["editor", `/members/${h.actors.viewer!.principalId}`, 403, { role: "editor" }, "PATCH"],
     ["editor", "", 403, { expectedProjectVersion: 1, clientMutationId: randomUUID(), title: "No" }, "PATCH"],
+    ["editor", "/settings", 403, { baseSettingsRevision: 1, clientMutationId: randomUUID(),
+      setting: "visualOnlyStillDurationMs", value: 3000 }, "PATCH"],
   ];
   for (const [who, path, status, body, method] of cases) {
     const before = await h.waiting();

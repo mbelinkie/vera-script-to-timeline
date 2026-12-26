@@ -16,13 +16,14 @@ const CORNERS = "https://github.com/mbelinkie/vera-script-to-timeline/issues/114
 const PRODUCER_LIMIT = { changedPixels: 21, maxChannelDelta: 9 };
 // The footer crop at each size, and the right-hand zone (picture count and runtime button).
 const SIZES = {
-  "1280x800": { footer: { width: 1278, height: 55 }, zone: { x: 717, width: 533 } },
-  "1024x768": { footer: { width: 1022, height: 53 }, zone: { x: 475, width: 533 } },
+  "1280x800": { footer: { width: 1278, height: 55 }, zone: { x: 628, width: 533 } },
+  "1024x768": { footer: { width: 1022, height: 53 }, zone: { x: 386, width: 533 } },
 };
-// Measured 2026-12-11 on main 00310209: changed pixels grown by 1 px.
+// Measured 2026-12-11 on main 00310209: changed pixels grown by 1 px. #1921's approved Preview button (89 px, in the empty
+// fifth zone) moves the zone left by its width; each mask moved with it and kept its size.
 const MASKS = {
-  "1280x800": { count: { x: 717, y: 21, width: 237, height: 15 }, runtime: { x: 935, y: 8, width: 307, height: 40 } },
-  "1024x768": { count: { x: 475, y: 21, width: 229, height: 15 }, runtime: { x: 685, y: 7, width: 307, height: 40 } },
+  "1280x800": { count: { x: 628, y: 21, width: 237, height: 15 }, runtime: { x: 846, y: 8, width: 307, height: 40 } },
+  "1024x768": { count: { x: 386, y: 21, width: 229, height: 15 }, runtime: { x: 596, y: 7, width: 307, height: 40 } },
 };
 const ZONE = "div>div:3";
 const RUNTIME = [

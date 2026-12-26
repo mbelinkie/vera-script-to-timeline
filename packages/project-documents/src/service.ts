@@ -1075,8 +1075,8 @@ export class ProjectDocumentService {
     }
   }
 
-  /** The most recent actual occurrence, including an unselected or parked
-   * owner, is authoritative. Never skip an incompatible state for an older pin. */
+  /** The most recent page this visual held is authoritative, parked or not. Never skip an
+   * incompatible page for an older pin. Versions where it held no page are passed over. */
   private async lastSavedPageState(db: SqlClient, projectId: string, documentId: string,
     beforeRevision: number, payloadId: string): Promise<unknown> {
     let before = beforeRevision;
