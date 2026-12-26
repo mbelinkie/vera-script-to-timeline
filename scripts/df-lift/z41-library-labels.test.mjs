@@ -21,9 +21,10 @@ const researchProjectId = "aaaaaaaa-2222-4333-8444-555555555555";
 const clipId = "bbbbbbbb-2222-4333-8444-555555555555";
 function fixture() {
   let version = 3, labels = ["Harbor"], refreshes = 0, writes = [], denied = false, lost = false;
+  let receiptPatch = {}, labelWrites = true;
   const document = { projectId, activeDraft: { blocks: [] } };
   const card = () => ({ projectId: researchProjectId, clipId, clipVersion: version, labels: [...labels] });
-  const catalog = () => ({ status: "available", labelWrites: true, cards: [card()] });
+  const catalog = () => ({ status: "available", labelWrites, cards: [card()] });
   const writer = createScriptWriter({ projectId, head: { document, revision: 4, digest: "sha256:" + "0".repeat(64) },
     headers: { "X-VERA-Session": "current-actor" }, libraryCatalog: catalog,
     refreshLibraryCatalog: async () => { refreshes++; },
@@ -37,12 +38,13 @@ function fixture() {
       labels = body.action === "add" ? [...labels, body.label] : labels.filter(label => label !== body.label);
       version++;
       if (lost) throw new Error("lost");
-      return Response.json({ researchProjectId, clipId, version, label: body.label });
+      return Response.json({ researchProjectId, clipId, version, label: body.label, ...receiptPatch });
     },
   });
   return { writer, document, card, writes, refreshes: () => refreshes,
     collaborator: () => { version++; labels.push("Other actor"); }, deny: () => { denied = true; },
-    lose: () => { lost = true; } };
+    lose: () => { lost = true; }, corruptReceipt: patch => { receiptPatch = patch; },
+    disableLabels: () => { labelWrites = false; } };
 }
 
 test("one-step label history reverses and repeats the exact version without a script save", async () => {
@@ -90,6 +92,27 @@ test("revoked, disposed opening and lost answer do not produce false history or 
     assert.equal(f.writer.read().undo.length, 0);
     assert.equal(f.refreshes(), 1);
   }
+});
+
+test("label history requires an exact successful receipt, not a mismatched clip, version or label", async () => {
+  for (const patch of [{ version: 3 }, { version: 5 }, { clipId: projectId },
+    { researchProjectId: projectId }, { label: "Other" }, { label: null }]) {
+    const f = fixture();
+    f.corruptReceipt(patch);
+    const result = await f.writer.editLibraryLabel(f.card(), "add", "Fog");
+    assert.equal(result.ok, false, JSON.stringify(patch));
+    assert.equal(f.writes.length, 1);
+    assert.equal(f.writer.read().undo.length, 0);
+    assert.equal(f.refreshes(), 1);
+  }
+});
+
+test("label commands refuse a catalog without current write capability before sending", async () => {
+  const f = fixture();
+  f.disableLabels();
+  assert.equal((await f.writer.editLibraryLabel(f.card(), "add", "Fog")).ok, false);
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.writer.read().undo.length, 0);
 });
 
 test("successive local label inverses link only versions whose exact metadata was restored", async () => {
