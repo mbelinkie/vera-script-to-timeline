@@ -45,6 +45,7 @@ const mediaInput = (deps: CompilerDependenciesV2) => ({
   timing: deps.narrationTimingMaps,
   ...(deps.narrationBoundaryEvidence ? { boundaryEvidence: deps.narrationBoundaryEvidence } : {}),
   compilerVersion: deps.compiler.version,
+  ...(deps.missingResolveTransitions ? { missingResolveTransitions: deps.missingResolveTransitions } : {}),
     quietGapEvidence: deps.narrationQuietGapEvidence ?? [],
   defaults: deps.authoringDefaults,
   sourceDescriptors: deps.occurrenceResolutions,

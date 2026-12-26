@@ -1,6 +1,6 @@
 import { wordElement } from "./narration-region.js";
 import { z20Blocks } from "./z20-model.js";
-import { bedDuration, rowLabel, savedMusicBrackets, spineGeometry } from "./z23-music-model.js";
+import { bedDuration, rowLabel, savedMusicBrackets, soundCrowdMessage, soundCrowds, soundRails, spineGeometry } from "./z23-music-model.js";
 import * as spineTemplate from "./z23-spine.generated.js";
 import * as tickStart from "./z23-tick-start.generated.js";
 import * as tickEnd from "./z23-tick-end.generated.js";
@@ -12,7 +12,8 @@ import { cssZoom } from "./z34-connectors.js";
 // r36 bedPass: each covered row's left cell holds the bed's spine (and the start
 // and end ticks), the first row holds its face, and caps sit at the first and last
 // covered words. Read-only: nothing here edits, plays or opens the bed.
-const HIT = 5, LANE = 7;
+// S17 r11 puts rail n at `right: 2 + n * 12` px (#1194). The first rail keeps r36's own place.
+const HIT = 5, RAIL = 2, LANE = 12;
 const quoted = text => "“" + text + "”";
 
 // r36 bedPass `where`: a word in its row's label, or a wordless row's start or end.
@@ -72,18 +73,18 @@ export function mountMusicBrackets(root, saved, size) {
     return found.parentElement?.hasAttribute("data-z22-highlight") ? found.parentElement : found;
   };
   try {
-    const lanes = new Map();
+    const rails = soundRails(savedDocument);
     for (const bed of beds) {
+      const lane = rails.get(bed.id) ?? 0;
       const parts = bed.rows.map((rowId, i) => {
         const left = leftOf(rowId);
-        const lane = lanes.get(rowId) ?? 0;
-        lanes.set(rowId, lane + 1);
         const spine = place(left, spineTemplate.instantiate(document, size, { "0:data-bed-spine": bed.id }));
         const start = i === 0 ? place(left, tickStart.instantiate(document, size, { "0:data-bed-tick": "start" })) : null;
-        const end = i === bed.rows.length - 1 && bed.endToken
+        const end = i === bed.rows.length - 1 && bed.endToken && !bed.calculatedEnd
           ? place(left, tickEnd.instantiate(document, size, { "0:data-bed-tick": "end" })) : null;
         for (const node of [spine, start, end]) if (node) { node.dataset.z23Bed = bed.id; node.dataset.z23Row = rowId; }
         spine.dataset.z23Part = "spine";
+        if (bed.calculatedEnd && i === bed.rows.length - 1) spine.dataset.z23Calculated = "";
         if (start) start.dataset.z23Part = "tick-start";
         if (end) end.dataset.z23Part = "tick-end";
         return { left, lane, spine, start, end };
@@ -103,6 +104,7 @@ export function mountMusicBrackets(root, saved, size) {
         let anchor = word(last, bed.endToken);
         while (anchor.nextElementSibling?.dataset.z22Cap === "end") anchor = anchor.nextElementSibling;
         endCap = cap(document, capEnd, size, bed, "e", "Audio bed " + bed.title + ", ends on " + to + ".");
+        if (bed.calculatedEnd) endCap.dataset.z23Calculated = "";
         anchor.after(endCap);
         owned.push(endCap);
       }
@@ -118,6 +120,13 @@ export function mountMusicBrackets(root, saved, size) {
       face.dataset.z23Face = bed.id;
       face.firstElementChild.dataset.z23Unwired = "";
     }
+    for (const crowd of soundCrowds(savedDocument)) {
+      const note = document.createElement("p");
+      note.className = "z23-sound-crowd";
+      note.setAttribute("role", "status");
+      note.textContent = soundCrowdMessage(crowd);
+      place(leftOf(crowd.rowId), note);
+    }
   } catch (error) { dispose(); throw error; }
 
   // Measured again whenever a covered cell or the script changes size (cards, fonts,
@@ -131,10 +140,12 @@ export function mountMusicBrackets(root, saved, size) {
       const geometry = spineGeometry(cells, startCap && rect(startCap), endCap && rect(endCap), scale);
       parts.forEach(({ spine, start, end, lane }, i) => {
         const { top, endY } = geometry[i];
+        spine.style.removeProperty("right");
+        const first = parseFloat(view.getComputedStyle(spine).right);
         for (const node of [spine, start, end]) {
           if (!node) continue;
           node.style.removeProperty("right");
-          if (lane) node.style.right = parseFloat(view.getComputedStyle(node).right) + lane * LANE + "px";
+          if (lane) node.style.right = parseFloat(view.getComputedStyle(node).right) - first + RAIL + lane * LANE + "px";
         }
         spine.style.top = top + "px";
         if (endY === null) { spine.style.removeProperty("height"); spine.style.bottom = "0px"; }

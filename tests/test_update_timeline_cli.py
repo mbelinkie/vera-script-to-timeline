@@ -16,7 +16,10 @@ from vera_timeline_agent import timeline_retime_native as retime
 from vera_timeline_agent import timeline_update as planning
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
-from vera_timeline_agent.build_timeline_once import exclusive_resolve_build
+from vera_timeline_agent.build_timeline_once import (
+    StageTimings,
+    exclusive_resolve_build,
+)
 from vera_timeline_agent.observe_timeline_cli import observe_current
 from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
@@ -2028,3 +2031,75 @@ def test_rows_that_moved_are_reported_even_when_their_own_change_waits(
     assert [r["rowId"] for r in report["rowsMovedAlong"]] == ["row-2", "row-3"]
     pending = {r["rowId"]: r["reason"] for r in report["rowsOutOfSync"]}
     assert list(pending) == ["row-3"] and "moved to make room" in pending["row-3"]
+
+
+@pytest.mark.parametrize("frozen", [None, {"speechOverNarration": "warn"}])
+def test_update_keeps_the_sound_defaults_of_the_finished_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen: dict[str, Any] | None
+) -> None:
+    """New default fades must not look like edits to an older finished timeline."""
+    package = (tmp_path / "finished/package").resolve()
+    (package / "Builds/build-1").mkdir(parents=True)
+    (package / "Builds/build-1/compiler-dependencies.json").write_text(
+        json.dumps({} if frozen is None else {"rowAudioTreatment": frozen})
+    )
+    monkeypatch.setattr(
+        timeline_baseline,
+        "_load_readback_package",
+        lambda _root, **_: SimpleNamespace(
+            root=package, manifest={"buildId": "build-1"}
+        ),
+    )
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        cli,
+        "compile_prepared",
+        lambda options, **_: seen.append(options.row_audio_treatment),
+    )
+    checked: Any = SimpleNamespace()
+    monkeypatch.setattr(cli, "package_compiled", lambda *_, **__: (checked, {}, {}))
+    options = cli.UpdateOptions(
+        tmp_path / "finished", tmp_path / "script.json", tmp_path / "updated"
+    )
+    assert cli.prepare_current(options, StageTimings()) is checked
+    assert seen == [frozen]
+
+
+def test_update_refuses_to_move_a_placed_effect() -> None:
+    def view(start: int) -> dict[str, Any]:
+        record = {"startFrame": start, "durationFrames": 6}
+        original = {
+            "kind": "row_audio",
+            "provenance": {"blockId": "r1"},
+            "recordRange": {"startFrame": start, "endFrame": start + 6},
+        }
+        return {
+            "tracks": [{"id": "effects-a7", "kind": "audio", "index": 7}],
+            "sources": [{"id": "hit", "kind": "audio", "contentHash": "h"}],
+            "events": [
+                {
+                    "id": "effect",
+                    "sourceId": "hit",
+                    "trackId": "effects-a7",
+                    "recordRange": record,
+                    "sourceRange": {"startFrame": 0, "durationFrames": 6},
+                    "v2Event": original,
+                }
+            ],
+        }
+
+    refusal, edits, _ = planning._retime_row(
+        {"rowId": "r1", "scriptChange": "unchanged", "reordered": False},
+        baseline_manifest={},
+        baseline_view=view(24),
+        current_manifest={},
+        current_view=view(48),
+        saved_items={"effect": {"resolveItemId": "native-effect"}},
+        observed={"native-effect": {"status": ["unchanged"]}},
+        takes={},
+        saved_map={},
+        observation={},
+        kind_of_change=None,
+    )
+    assert refusal is not None and "Build the timeline afresh" in refusal
+    assert edits == []

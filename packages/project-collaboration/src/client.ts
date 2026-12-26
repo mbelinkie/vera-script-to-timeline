@@ -247,6 +247,10 @@ export class CollaborationClient {
   /** True while this person has changes the server has not yet stored. */
   get hasUnsyncedChanges(): boolean { return this.ackedSeq < this.localSeq; }
 
+  /** This person's changes so far, and how many of them the server has stored. */
+  get changeCount(): number { return this.localSeq; }
+  get storedChangeCount(): number { return this.ackedSeq; }
+
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
