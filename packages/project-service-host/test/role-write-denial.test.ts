@@ -79,12 +79,21 @@ it("#2226 placement rename is denied to Viewer and Researcher with a valid comma
     if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
     const body = { document: h.document, expectedRowEditRevision: h.document.rowEditRevision ?? 0,
       command: { kind: "rename_visual_placement", rowId: row.id, payloadId: slot.payload.payloadId, name: "Placement only" } };
-    const post = (who: string) => h.request("/authoring/command", who, {
-      method: "POST", headers: { "content-type": "application/json" }, body: text(body),
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const post = (who: string, writeSessionId?: string) => h.request("/authoring/command", who, {
+      method: "POST", headers: { "content-type": "application/json",
+        ...(writeSessionId ? { "x-vera-write-session": writeSessionId } : {}) }, body: text(body),
     });
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    for (const who of readOnly) expect((await post(who)).status).toBe(403);
-    const editor = await post("editor");
+    for (const who of readOnly) {
+      const denied = await post(who, lease);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    }
+    const unleased = await post("editor");
+    expect(unleased.status).toBe(403);
+    expect(await unleased.json()).toMatchObject({ error: "write_session_required" });
+    const editor = await post("editor", lease);
     expect(editor.status).toBe(200);
     expect(await editor.json()).toMatchObject({ ok: true, document: { activeDraft: { blocks: [
       { primaryVisualSequence: { slots: [{ payload: { displayName: "Placement only" } }] } },
