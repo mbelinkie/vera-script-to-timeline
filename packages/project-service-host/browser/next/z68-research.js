@@ -23,7 +23,8 @@ export function extraResearchUses(document, source) {
   return uses;
 }
 
-const matches = (view, use) => view?.occurrenceId?.toLowerCase() === use.id?.toLowerCase() &&
+const matches = (view, use) => !!view && typeof use.id === "string" &&
+  view.occurrenceId?.toLowerCase() === use.id.toLowerCase() &&
   view.researchProjectId === use.pin.researchProjectId && view.clipId === use.pin.clipId &&
   view.saved?.clipVersion === use.pin.clipVersion;
 const validRange = range => Number.isSafeInteger(range?.startMs) && range.startMs >= 0 &&

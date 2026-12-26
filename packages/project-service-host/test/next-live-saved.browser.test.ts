@@ -505,12 +505,29 @@ it("#2229 changed Research in Stash offers Use, Keep and Cancel before Restore, 
     // Use is its own saved history step. Opening Sorting does not place the
     // item until its destination is chosen and accepted; discard keeps it.
     const beforeUse = await f.head();
+    const alerts: string[] = [], replies: string[] = [];
+    const recordAlert = async (dialog: import("playwright").Dialog) => {
+      alerts.push(dialog.message()); await dialog.dismiss();
+    };
+    const recordReply = (response: import("playwright").Response) => {
+      if (response.url().includes("/research-choices") && response.request().method() === "POST")
+        replies.push(String(response.status()));
+    };
+    a.on("dialog", recordAlert);
+    a.on("response", recordReply);
     await a.locator(`[data-more="${id}"]`).click();
     await a.locator('[data-sact="elsewhere"]').click();
     await choice("update").click();
-    await a.locator("[data-z56-dialog][open]").waitFor();
-    expect(await savedPin()).toEqual([true, 4]);
-    expect((await f.head()).revision).toBe(beforeUse.revision + 1);
+    try {
+      await expect.poll(savedPin).toEqual([true, 4]);
+      expect((await f.head()).revision).toBe(beforeUse.revision + 1);
+      await a.locator("[data-z56-dialog][open]").waitFor();
+      expect(alerts).toEqual([]);
+    } catch (error) {
+      throw new Error(`Use before Sorting: alerts=${JSON.stringify(alerts)} choice POST statuses=${JSON.stringify(replies)} saved=${JSON.stringify(await savedPin())} revision=${(await f.head()).revision} before=${beforeUse.revision} url=${a.url()}`, { cause: error });
+    } finally {
+      a.off("dialog", recordAlert); a.off("response", recordReply);
+    }
     await a.keyboard.press("Escape");
     await a.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
     await a.locator("[data-oback]").click();
