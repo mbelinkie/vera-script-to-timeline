@@ -77,6 +77,13 @@ test("every captured template binds every slot at both viewports; literal text a
       assert.equal(root.attrs["data-z32-pending"], String(model.pending));
       assert.equal(root.attrs["data-z32-selected"], String(model.selected));
       assert.equal(template.variants[size].slots.filter(s => s.kind === "media").length, suffix === "undefined" ? 0 : 1);
+      const media = elements(root).filter(n => Object.hasOwn(n.attrs, "data-view-thumbnail"));
+      assert.equal(media.length, suffix === "undefined" ? 0 : 1);
+      if (media.length) {
+        assert.equal(media[0].attrs["data-view-thumbnail"], model.selected ? "unavailable" : "design");
+        assert.equal(media[0].attrs["data-df-node"], suffix === "still-standalone" ? "0.2.0" : "0.1.0");
+        assert.equal(media[0].parent.attrs["data-view-thumbnail-body"], "");
+      }
       // Not wired yet: r36's focus order and semantics stay; CSS says "Not available yet".
       assert.equal(root.attrs["aria-disabled"], undefined);
       assert.equal(root.attrs.tabindex, "0");

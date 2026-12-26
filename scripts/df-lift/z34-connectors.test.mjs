@@ -66,6 +66,7 @@ class Node {
       ...(attrs.some(attr => node.attrs.has(attr)) ? [node] : []), ...node.querySelectorAll(selector),
     ]);
   }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   getBoundingClientRect() {
     const box = this.box ?? zero;
     return { ...box, bottom: box.top + box.height, right: box.left + box.width };
@@ -468,6 +469,8 @@ test("view size changes coalesce connector geometry refresh and disposal cancels
   flush();
   const lane = () => lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
   const initial = lane().style.top;
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side"), false);
+  f.right.box.width = 318;
   const cap = f.prose.querySelectorAll("[data-z22-cap]")[0];
   cap.box.top = 100;
   preferences.set("size", 80);
@@ -477,6 +480,8 @@ test("view size changes coalesce connector geometry refresh and disposal cancels
   assert.equal(lane().style.top, initial);
   flush();
   assert.equal(lane().style.top, "103px");
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side"), true);
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side-cutaway"), true);
   preferences.set("size", 100);
   assert.equal(frames.size, 1);
   while (cleanup.length) cleanup.pop()();

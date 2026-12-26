@@ -1,6 +1,7 @@
 import { createPageScroller } from "./page-scroller.js";
 import { createBodyRow, showSidebar } from "./body-row.js";
 import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
+import { applyThumbnailGeometry } from "./view-thumbnails.js";
 import { sidebarClosed } from "./sidebar-navigation.js";
 
 export default {
@@ -43,6 +44,7 @@ export default {
       const { size, thumbs, stash } = ctx.viewPreferences.get();
       mounted.rowMount.style.zoom = size === 100 ? "" : String(size / 100);
       mounted.rowMount.style.setProperty("--view-thumbnail-scale", String(thumbs / 100));
+      applyThumbnailGeometry(mounted.rowMount, thumbs);
       mounted.panel.style.setProperty("--view-stash-scale", String(stash / 100));
       // The locked small-text fixture only zoomed the script. Live settings also zoom the sidebar.
       const scale = ctx.viewPreferences.fixture ? 1 : size / 100;

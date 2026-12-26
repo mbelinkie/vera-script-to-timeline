@@ -14,3 +14,68 @@
   width: calc(var(--view-side-width) / var(--view-authoring-scale));
   flex-basis: calc(var(--view-side-width) / var(--view-authoring-scale));
 }
+
+/* Only renderer-owned picture slots participate; no generic lifted path
+   selector can accidentally resize a hold input, menu, or Library picture.
+   The connector scheduler measures the real r36 lane before measuring cards. */
+#next-doc-body[data-view-thumbnails] [data-view-thumbnail-body] {
+  display: grid;
+  gap: 6px;
+  align-items: start;
+  min-width: 0;
+}
+#next-doc-body[data-view-thumbnails] [data-view-thumbnail-body] > [data-view-thumbnail] {
+  width: var(--view-thumbnail-stacked-width);
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+#next-doc-body[data-view-thumbnails="adaptive"] #z20-script[data-view-thumbnail-side]
+  [data-view-thumbnail-card]:not(:is([data-z31-cutaway], [data-z32-cutaway], [data-z33-cutaway])) > [data-view-thumbnail-body],
+#next-doc-body[data-view-thumbnails="adaptive"] #z20-script[data-view-thumbnail-side-cutaway]
+  [data-view-thumbnail-card]:is([data-z31-cutaway], [data-z32-cutaway], [data-z33-cutaway]) > [data-view-thumbnail-body] {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+#next-doc-body[data-view-thumbnails="adaptive"] #z20-script[data-view-thumbnail-side]
+  [data-view-thumbnail-card]:not(:is([data-z31-cutaway], [data-z32-cutaway], [data-z33-cutaway])) > [data-view-thumbnail-body] > [data-view-thumbnail],
+#next-doc-body[data-view-thumbnails="adaptive"] #z20-script[data-view-thumbnail-side-cutaway]
+  [data-view-thumbnail-card]:is([data-z31-cutaway], [data-z32-cutaway], [data-z33-cutaway]) > [data-view-thumbnail-body] > [data-view-thumbnail] {
+  width: var(--view-thumbnail-side-width);
+  flex: 0 0 auto;
+}
+#next-doc-body[data-view-thumbnails="zero"] [data-view-thumbnail] {
+  display: none;
+}
+#next-doc-body[data-view-thumbnails="zero"] [data-view-thumbnail-body] {
+  gap: 4px;
+}
+#next-doc-body[data-view-thumbnails="zero"] [data-z35-card-gap],
+#next-doc-body[data-view-thumbnails="zero"] [data-z35-gap] {
+  min-height: 6px;
+  height: 6px;
+}
+[data-view-thumbnail-preview] {
+  position: fixed;
+  z-index: 80;
+  box-sizing: border-box;
+  aspect-ratio: 16 / 9;
+  border: 1px solid #2a2f38;
+  border-radius: 5px;
+  overflow: hidden;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+}
+[data-view-thumbnail-preview] > span {
+  color: #e9ecef;
+  font: 700 12px/1.25 Inter, sans-serif;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  overflow-wrap: anywhere;
+  padding: 5px;
+}
