@@ -5125,12 +5125,61 @@ describe("browser authoring over the local project service", () => {
         await page.reload();
         await page.locator('#next-frame[data-state="ready"]').waitFor();
         expect((await read()).document).toEqual(edited.document);
+        // An earlier speech sound whose overlap the writer confirmed, and a sound waiting in Stash.
+        const earlier = structuredClone(edited.document);
+        const speech = earlier.rowAudioSpans!.find(cue => cue.role === "dialogue")!;
+        const harbor = earlier.rowAudioSpans!.find(cue => cue.role === "ambience")!;
+        speech.settings = { gainDb: -6, narrationOverlapAcknowledged: true };
+        earlier.rowAudioSpans = earlier.rowAudioSpans!.filter(cue => cue !== harbor);
+        const stashed = { id: randomUUID(), kind: "audio" as const, role: "ambience" as const, source: harbor.source,
+          sectionId: null, noteRowId: null };
+        earlier.stashResearchItems = [stashed];
+        await saveDocumentFixture(page, projectId, earlier);
+        await page.reload();
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        const readSpeech = async () => (await readCues())?.find(cue => cue.id === speech.id);
+        const speechPanel = page.locator('[data-z70-audio-editable][data-z70-dark-panel="' + speech.id + '"]');
+        const part = (name: string) => speechPanel.locator('[data-f="' + name + '"]');
+        const confirmedCues = await readCues();
+        await page.locator('[data-bed-face="' + speech.id + '"]').click();
+        await part("lvl-low").click();
+        await expect.poll(async () => (await readSpeech())?.settings, slow).toEqual({ gainDb: -6, narrationOverlapAcknowledged: true, level: "low" });
+        const quietCues = await readCues();
+        await expect.poll(() => part("fd-fade").isEnabled(), slow).toBe(true);
+        await part("fd-fade").fill("1");
+        await part("fd-fade").press("Tab");
+        await expect.poll(async () => (await readSpeech())?.settings.fadeOutMs, slow).toBe(41);
+        const fadedCues = await readCues();
+        await expect.poll(() => part("hIn").isEnabled(), slow).toBe(true);
+        await part("hIn").press("ArrowRight");
+        await expect.poll(async () => (await readSpeech())?.timing?.sourceInFrame, slow).toBe(1);
+        // Every edit kept the writer's own confirmation and the saved label, and added no policy of its own.
+        const kept = await readSpeech();
+        expect([kept?.role, kept?.settings.narrationOverlapAcknowledged, kept?.settings.overlapPolicy, kept?.source])
+          .toEqual(["dialogue", true, undefined, speech.source]);
+        for (const expected of [fadedCues, quietCues, confirmedCues]) await undo(expected);
+        await part("fclose").click();
+        // Stash uses the same button and the same rules, and gives the item back on Undo.
+        await page.getByRole("button", { name: /^Stash/u }).first().click();
+        const card = page.locator('[data-z44-research-id="' + stashed.id + '"]');
+        await card.waitFor();
+        await shot("stash");
+        await selectText(editor, 0, 10);
+        await card.getByRole("button", { name: "Place on selected words", exact: true }).click();
+        await expect.poll(async () => (await read()).document.stashResearchItems?.length ?? 0, slow).toBe(0);
+        const fromStash = (await readCues())?.at(-1);
+        expect(fromStash).toMatchObject({ role: "ambience", source: harbor.source });
+        await expect.poll(() => openPanel.getAttribute("data-z70-dark-panel")).toBe(fromStash!.id);
+        await undo(confirmedCues);
+        expect((await read()).document.stashResearchItems).toEqual([stashed]);
+        await saveDocumentFixture(page, projectId, edited.document);
         const worker = join(mediaRoot, "clip-audio-worker");
         await writeLoggedClipAudioWorker(worker);
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
         await restartHostAndDatabase();
         await page.reload();
         await page.locator('#next-frame[data-state="ready"]').waitFor();
+        await page.getByRole("button", { name: /^Library/u }).first().click();
         const clip = page.getByRole("button", { name: "Place audio only", exact: true }).first();
         await clip.waitFor();
         await selectText(editor, 11, 22);

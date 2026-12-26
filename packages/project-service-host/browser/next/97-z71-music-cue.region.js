@@ -321,8 +321,12 @@ function composeLive(ctx, root, basis, saved, model) {
     const inert = Object.fromEntries(["note", "stop", "play", "loop", "undo", "source", "pin", "mode", "keep", "pick", "fade"].map(name => [name, () => {}]));
     painted = true;
     say(hint);
-    createTrimPanel({ document, root, body, basis, cue: saved, geometry: carriedGeometry(session.geometry, saved),
-      ui: { view: session.view, playhead: session.playhead }, actions: inert, enable: control => control, idle: () => false }).setPeaks(session.peaks ?? null);
+    const interim = createTrimPanel({ document, root, body, basis, cue: saved, geometry: carriedGeometry(session.geometry, saved),
+      ui: { view: session.view, playhead: session.playhead }, actions: inert, enable: control => control, idle: () => false });
+    interim.setPeaks(session.peaks ?? null);
+    // The canvas has no size until the panel is in the page.
+    const shown = body;
+    view?.requestAnimationFrame?.(() => { if (body === shown && shown.isConnected) interim.drawView(); });
     // Controls drawn for this interim view are as inert as the lifted ones.
     for (const control of body.querySelectorAll("button, input")) if (!editable.includes(control)) control.disabled = true;
     if (session.scroll) body.scrollTop = session.scroll;

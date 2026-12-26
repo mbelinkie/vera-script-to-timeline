@@ -142,6 +142,16 @@ export default {
   async afterLoad({ next, viewport }, bed) {
     await verify(next, viewport, bed);
     await verifyCounts(next, 1);
+    console.log("Z23 saved music bed:", bed.title, bed.rows.length, "rows", viewport);
+  },
+  async beforeResize({ next }) { return next.locator("[data-z23-face]").elementHandle(); },
+  async resized({ next, viewport }, bed, face) {
+    await verify(next, viewport, bed);
+    await verifyCounts(next, 1);
+    assert.ok(await face.evaluate(el => el.isConnected), "resize keeps the face node");
+  },
+  async afterResize(_ctx, _state, face) { await face?.dispose(); },
+  async perViewportStates({ next, viewport }, bed) {
     // DF-71 turns the saved Music face into the real S17 opener.
     const face = next.locator('[data-z23-face="' + bed.id + '"] button');
     const panel = next.locator('[data-z70-audio-editable]');
@@ -158,16 +168,6 @@ export default {
     await panel.locator('[data-f="fclose"]').click();
     await panel.waitFor({ state: "detached" });
     await face.blur();
-    console.log("Z23 saved music bed:", bed.title, bed.rows.length, "rows", viewport);
-  },
-  async beforeResize({ next }) { return next.locator("[data-z23-face]").elementHandle(); },
-  async resized({ next, viewport }, bed, face) {
-    await verify(next, viewport, bed);
-    await verifyCounts(next, 1);
-    assert.ok(await face.evaluate(el => el.isConnected), "resize keeps the face node");
-  },
-  async afterResize(_ctx, _state, face) { await face?.dispose(); },
-  async perViewportStates({ next, viewport }, bed) {
     // Proves the brackets come from saved data: a clone of the real page and receipt,
     // with the bed removed or ending a row earlier, renders that instead.
     const result = await next.evaluate(async ({ size, id, rows }) => {

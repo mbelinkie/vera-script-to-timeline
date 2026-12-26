@@ -56,6 +56,8 @@
 }
 [data-z71-place-audio]:disabled { color: #5b626c; cursor: default; }
 [data-z71-place-audio]:focus-visible { outline: 2px solid #1d5fbf; outline-offset: 2px; }
+[data-z44-research-kind="audio"] { color: #16181c; font: 500 12.5px/1.35 Inter, sans-serif; }
+[data-z44-research-kind="audio"] [data-z71-place-audio] { display: block; margin-top: 5px; }
 [data-z71-placement-status] { margin: 4px 0; font: 500 11.5px/1.4 Inter, sans-serif; color: #16181c; }
 
 /* The lift marks unwired controls as disabled; a live one takes the pointer and r11's focus ring. */
