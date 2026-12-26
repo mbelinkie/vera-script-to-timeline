@@ -164,12 +164,12 @@ export class ProjectBuildRequestService {
             "WHERE project_id=$1 AND id=$2 AND " + field + " IS NULL", args);
         } else if (command === "take-back") {
           if (row.job_id !== null) {
-            // Dispatch and withdrawal serialize. An uncertain native effect must
-            // be reconciled through the build job before the request can close.
+            // Lock the dispatch so take-back cannot race a lease or status change.
+            // An interrupted job keeps its reconciliation state after the request closes.
             const job = (await db.query<{ status: BuildStatus }>(
               "SELECT status FROM stt_build_dispatches WHERE project_id=$1 AND job_id=$2 FOR UPDATE",
               [projectId, row.job_id])).rows[0];
-            if (!job || !["cancelled", "verified_native"].includes(job.status)) return transition();
+            if (!job || !["cancelled", "verified_native", "waiting_reconcile"].includes(job.status)) return transition();
           }
           await db.query("UPDATE stt_build_requests SET outcome='taken_back',resolved_by=$3 " +
             "WHERE project_id=$1 AND id=$2", [...args, actor]);

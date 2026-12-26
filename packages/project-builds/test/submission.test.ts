@@ -248,6 +248,63 @@ describe("saved Resolve handoff", () => {
     await expect(status.claim(agent, job.jobId)).rejects.toMatchObject(refusal);
   });
 
+  it.each(["cancellation", "lease expiry", "an uncertain Resolve step"] as const)(
+    "lets a Producer take back a build request after %s", async (interruption) => {
+      const h = await buildHarness();
+      const requests = new ProjectBuildRequestService(h.auth, h.documents, h.savedHead);
+      const draft = h.intent();
+      const input = { requestId: randomUUID(), editorId: h.editor.principalId, kind: "rough_cut", note: "",
+        sourceRevision: draft.expectedRevision, sourceDigest: draft.expectedDigest };
+      const sent = await requests.send(h.projectId, h.producer, input);
+      const job = await h.submissions.submit(h.projectId, h.editor, h.release(sent, [], { mode: "studio" }),
+        { id: sent.id, buildNewTimeline: false });
+      const agent = await h.pair(["studio_readback_v1"]);
+      const inspect = vi.fn<IndependentEvidenceInspector["inspect"]>(async (_db, _project, _job, stageKey, receiptDigest) => ({
+        kind: "native_readback", stageKey, receiptDigest,
+        outputDigest: d("synthetic output"), verificationDigest: d("synthetic inspector"),
+      }));
+      const status = h.status({ inspect });
+      const lease = await status.claim(agent, job.jobId);
+      const report = { leaseEpoch: lease.leaseEpoch, stageKey: "verifying_timeline",
+        receiptDigest: d("synthetic timeline readback"), status: "running" as const, reasonCode: null };
+      await status.appendProgress(agent, job.jobId, report);
+      await expect(requests.change(h.projectId, h.producer, sent.id, "take-back"))
+        .rejects.toMatchObject({ code: "invalid_transition", status: 409 });
+
+      if (interruption === "cancellation") {
+        await status.cancel(h.projectId, h.producer, job.jobId);
+      } else if (interruption === "lease expiry") {
+        h.clock.ms += 60_000;
+      } else {
+        await status.appendProgress(agent, job.jobId, { ...report, status: "waiting_reconcile", reasonCode: "uncertain_effect" });
+      }
+      const readJob = () => status.get(h.projectId, h.producer, job.jobId);
+      const interrupted = await readJob();
+      expect(interrupted.status).toBe("waiting_reconcile");
+      const closed = await requests.change(h.projectId, h.producer, sent.id, "take-back");
+      expect(closed).toMatchObject({ status: "taken_back", jobStatus: "waiting_reconcile", videoUrl: null });
+      expect(await readJob()).toEqual(interrupted);
+
+      const lateResult = () => status.inspectEvidence(agent, job.jobId, lease.leaseEpoch, report.stageKey, report.receiptDigest);
+      await expect(lateResult()).rejects.toMatchObject({ code: "lease_conflict", status: 409 });
+      expect(await requests.read(h.projectId, h.producer)).toBeNull();
+
+      const next = await requests.send(h.projectId, h.producer, { ...input, requestId: randomUUID() });
+      expect(next).toMatchObject({ status: "sent", jobId: null, reusesTimeline: false });
+      await expect(lateResult()).rejects.toMatchObject({ code: "lease_conflict", status: 409 });
+      expect(await requests.read(h.projectId, h.producer)).toEqual(next);
+      const newJob = await h.submissions.submit(h.projectId, h.editor, h.release(next, [], { mode: "studio" }),
+        { id: next.id, buildNewTimeline: false });
+      expect(newJob.jobId).not.toBe(job.jobId);
+      await status.claim(agent, newJob.jobId);
+      await expect(lateResult()).rejects.toMatchObject({ code: "lease_conflict", status: 409 });
+      expect(inspect).not.toHaveBeenCalled();
+      expect(await requests.read(h.projectId, h.producer, sent.id)).toEqual(closed);
+      expect(await requests.read(h.projectId, h.producer)).toMatchObject({
+        id: next.id, jobId: newJob.jobId, status: "building", videoUrl: null,
+      });
+    });
+
   it.each([["rough_cut", "exporting"], ["finished_video", "polishing"]] as const)(
     "restores the %s request and keeps a note-only follow-up on the same verified timeline", async (kind, phase) => {
       const h = await buildHarness();
