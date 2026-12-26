@@ -78,7 +78,8 @@ export function mountCatalogJoinPolicy({ h, add, settings, readOnly }) {
     status.textContent = "";
     question = catalogConfirmation(h, row, {
       text: enable ? "Turn on Open to join? Anyone with a VERA account will be able to join " + project.name +
-        " as a Researcher. Researchers can read and write Research items." : "Close this project to new members?",
+        " as a Researcher. Researchers can read the script, its History and comments, and comment on it. " +
+        "Researchers can read and write Research items." : "Close this project to new members?",
       label: "Confirm",
       onCancel() { dismiss(); draw(); field.focus(); },
       onConfirm: () => void save(enable),
