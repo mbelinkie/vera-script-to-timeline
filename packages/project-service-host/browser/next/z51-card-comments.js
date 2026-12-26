@@ -49,8 +49,11 @@ export function mountCardComments({root, frame, saved}) {
         entry.newMarker = document.createElement("span");
         entry.newMarker.setAttribute("data-z51-card-comment-chip", "");
         entry.newMarker.setAttribute("data-z51-new-comment", "");
-        entry.newMarker.textContent = "New";
-        entry.header.insertBefore(entry.newMarker, entry.header.lastElementChild);
+        entry.newMarker.textContent = "❝ New ✎";
+        const narratedSpacer = entry.node.hasAttribute("data-z31-footage") &&
+          entry.node.getAttribute("data-z31-kind") !== "visual_only"
+          ? entry.header.querySelector('[data-df-node="0.0.2"]') : null;
+        entry.header.insertBefore(entry.newMarker, narratedSpacer ?? entry.header.querySelector("[data-vmore]")?.previousElementSibling ?? entry.header.lastElementChild);
       }
       if (entry.newMarker) entry.newMarker.toggleAttribute("data-z51-comment-hidden", !(active && open?.anchor));
       const count = entry.ids.length;

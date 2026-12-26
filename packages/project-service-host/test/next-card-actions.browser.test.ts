@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "playwright";
+import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
@@ -317,9 +318,28 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     if (!validation.valid) throw Error("Invalid narrated seed: " + JSON.stringify(validation));
     await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
       undefined, undefined, { ...infrastructure, accountResearchCatalog: () => researchCatalog }, seed.document), async ({ h, rows, open }) => {
-      const rowId = rows[0]!, page = await openCard(open, "editor", "&panel=stash");
+      const rowId = rows[0]!;
+      let frameRequests = 0;
+      // Like main's #1332 test: signed-in card frame reads lack a write lease.
+      // Stub only this saved narrated payload's raster; commands, save, and all
+      // other media reads remain real. This is not host media authorization evidence.
+      const png = PNG.sync.write(new PNG({ width: 16, height: 9 }));
+      const page = await open("editor", "&panel=stash", async page => {
+        if (evidenceViewport === "1024x768") await page.setViewportSize({ width: 1024, height: 768 });
+        await page.route("**/authoring/research-media", async route => {
+          const request = route.request();
+          const body = request.method() === "POST" ? request.postDataJSON() as {
+            action?: string; payloadId?: string; timelineProjectId?: string; frame?: number
+          } : null;
+          if (body?.action !== "frame" || body.payloadId !== original.payload.payloadId ||
+              body.timelineProjectId !== h.projectId || body.frame !== range.startFrame) return route.continue();
+          frameRequests++;
+          await route.fulfill({ status: 200, contentType: "image/png", body: png });
+        });
+      });
       const card = footage(page, rowId);
       await expect.poll(() => card.getAttribute("data-z31-media"), poll).toBe("frame");
+      expect(frameRequests).toBeGreaterThan(0);
       await card.hover();
       await card.locator("[data-vmore]").click();
       const menu = page.locator("[data-menu-pop]");
@@ -331,6 +351,7 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await page.locator("[data-r20renin]").fill("Harbor placement");
       await page.locator("[data-r20rensave]").click();
       await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Harbor placement");
+      await expect.poll(() => card.locator('[data-df-node="0.1.1.0"]').innerText(), poll).toBe("Harbor placement");
       await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + original.researchClip!.video.title);
       await capture(page, "03-verified-renamed");
       await action(page, rowId, "stash");
@@ -346,10 +367,14 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await action(page, rowId, "comment");
       await page.locator("[data-cmt-composer]").fill("Check this exact picture");
       await expect.poll(() => card.getAttribute("data-z51-comment-open"), poll).toBe("");
-      await expect.poll(() => card.locator("[data-z51-new-comment]:not([data-z51-comment-hidden])").innerText(), poll).toBe("New");
+      await expect.poll(() => card.locator("[data-z51-new-comment]:not([data-z51-comment-hidden])").innerText(), poll).toBe("❝ New ✎");
+      const newMarker = card.locator("[data-z51-new-comment]:not([data-z51-comment-hidden])");
+      expect(await newMarker.evaluate(el => el.nextElementSibling?.getAttribute("data-df-node"))).toBe("0.0.2");
+      expect(await newMarker.evaluate(el => getComputedStyle(el).backgroundColor)).toBe("rgb(109, 83, 22)");
       await capture(page, "05-verified-comment-composer");
       await page.locator("[data-cmt-post]").click();
       await expect.poll(() => page.locator("[data-cmt-msgs]").innerText(), poll).toContain("Check this exact picture");
+      await expect.poll(() => card.locator("[data-cmt-marker]:not([data-z51-comment-hidden])").evaluate(el => getComputedStyle(el).backgroundColor), poll).toBe("rgb(109, 83, 22)");
       await capture(page, "06-verified-comment-discussion");
     });
   } finally { await rm(root, { recursive: true, force: true }); }

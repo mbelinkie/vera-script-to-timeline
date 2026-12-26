@@ -77,7 +77,7 @@ export function createFootageCard(document, card, viewport, role) {
     "0:aria-label": text.label,
     "0.0.0.0.0:text": standalone ? "Footage" : card.ordinal === null ? "—" : String(card.ordinal),
     "0.1.0:aria-label": text.headline,
-    "0.1.1.0.0.0:text": card.displayName && card.sourceTitle ? (standalone ? quoted(card.transcript) : card.sourceTitle) : text.headline,
+    "0.1.1.0.0.0:text": standalone && card.displayName && card.sourceTitle ? quoted(card.transcript) : text.headline,
     "0.1.1.1.0.0:text": text.duration,
   };
   if (!standalone) {
@@ -114,7 +114,7 @@ export function createFootageCard(document, card, viewport, role) {
     source.setAttribute("data-z51-source-name", "");
     name.append(document.createTextNode(card.displayName));
     source.append(document.createTextNode("Source: " + card.sourceTitle));
-    // The alias is above the image; keep the original transcript below it.
+    // Retain the source attribution; only standalone footage keeps the transcript beside the picture.
     if (body) { element.insertBefore(name, body); element.insertBefore(source, body); }
   }
   const attributes = {

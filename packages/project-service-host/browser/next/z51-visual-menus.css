@@ -170,7 +170,12 @@ body:has([data-r20ren], [data-z51-library-picker], [data-menu-pop][data-df-lift=
   outline: 2px solid #c49b50;
   outline-offset: 1px;
 }
-#z20-script [data-z51-new-comment] { cursor: default; }
+/* r36 quiet comment marker: open discussion uses dark brown, draft is dashed. */
+#z20-script [data-z51-comment-open] :is([data-z51-new-comment], [data-cmt-marker]) {
+  background: #6d5316 !important;
+  color: #ffffff !important;
+}
+#z20-script [data-z51-new-comment] { cursor: default; border-style: dashed; }
 #z20-script [data-z51-source-name] {
   display: block;
   font: 400 11px/1.4 Inter, sans-serif;
