@@ -30,6 +30,8 @@ test("Z10 failed dot is red in the enrolled synthetic capture at both sizes, wit
         '<!doctype html><div id="next-z10-header"></div>' });
       if (pathname === "/next/app.js") return route.fulfill({ contentType: "text/javascript", body:
         'export const currentProject = () => ({project: {title: "Harbor Lights Explainer"}, headerContext: {mode: "local", role: "producer"}});' });
+      if (pathname === "/member-controls.js") return route.fulfill({ contentType: "text/javascript",
+        body: await readFile(new URL("../member-controls.js", next)) });
       if (!/^\/next\/[a-zA-Z0-9_.-]+\.(js|css)$/u.test(pathname)) return route.abort();
       return route.fulfill({ contentType: pathname.endsWith(".js") ? "text/javascript" : "text/css",
         body: await readFile(new URL(pathname.slice(6), next)) });
