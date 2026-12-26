@@ -562,6 +562,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     try {
       const response = await send("/authoring/youtube-presentation", "POST", body, undefined, 125_000);
       if (live && response.status === 409) return { ok: false, moved: true };
+      if (response.status === 429) {
+        const words = limited(response, await response.json().catch(() => null));
+        if (words) return refuse(words);
+      }
       if (!response.ok) return refuse("Presentation was not confirmed. Reopen this footage.",
         ![400, 401, 403, 404, 422].includes(response.status));
       const receipt = await response.json();
@@ -630,6 +634,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   // #84: a changed Research range. Only the host may move a saved clip to another
   // Research version, so a choice and its Undo are its own writes, never a PUT.
+  // The front door's own words for a save over the usage limits (Research #890, live-script.js).
+  const limited = (response, value) => response.status === 429 && typeof value?.error === "string" ? value.error : undefined;
   const rangePath = `/authoring/projects/${projectId}/research-choices/`;
   async function rangeWrite(path, body) {
     // One replay with the same mutation ID settles a lost answer.
@@ -639,7 +645,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         response = await send(rangePath + path, "POST", body, undefined, 40_000);
         value = await response.json();
       } catch { continue; }
-      return response.ok ? { ok: true, value } : { ok: false, failure: rangeFailure(response.status, value) };
+      if (response.ok) return { ok: true, value };
+      const message = limited(response, value);
+      return { ok: false, failure: rangeFailure(response.status, value), ...(message && { message }) };
     }
     return { ok: false, failure: "uncertain" };
   }
@@ -712,14 +720,14 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!range.undoProof) {
       const result = await liveRangeChoice("update", range.view);
       if (result.ok) entry.range = result.range;
-      return result.ok ? result : { ...refuse(rangeRefusal(result.failure)), incompatible: result.failure === "stale" };
+      return result.ok ? result : { ...refuse(result.message ?? rangeRefusal(result.failure)), incompatible: result.failure === "stale" };
     }
     if (!await takeSettledHead()) return refuse("Finish saving before undoing this range.");
     if (digest !== range.digest) return { ok: false, incompatible: true };
     const result = await rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
       originalRevision: range.originalRevision, undoProof: range.undoProof });
     if (result.failure === "uncertain") return refuse(uncertainRange);
-    if (!result.ok) return { ...refuse("Couldn’t undo the range change. The script stays as it is."), incompatible: result.failure === "stale" };
+    if (!result.ok) return { ...refuse(result.message ?? "Couldn’t undo the range change. The script stays as it is."), incompatible: result.failure === "stale" };
     await live.arrived(result.value.revision);
     entry.range = { view: range.view };
     return { ok: true };
@@ -729,7 +737,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!range.undoProof) {
       // Redo is a new choice: access and the exact reviewed range are checked again.
       const result = await rangeChoice("update", range.view);
-      if (!result.ok) return result.failure === "uncertain" ? result : refuse(rangeRefusal(result.failure));
+      if (!result.ok) return result.failure === "uncertain" ? result : refuse(result.message ?? rangeRefusal(result.failure));
       from.pop();
       to.push({ ...entry, range: result.range });
       changed();
@@ -743,7 +751,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const result = await rangeWrite("undo", { expectedRevision: revision, expectedDigest: digest, clientMutationId: newId(),
         originalRevision: range.originalRevision, undoProof: range.undoProof });
       if (result.failure === "uncertain") return refuse(uncertainRange, true);
-      if (!result.ok) return refuse("Couldn’t undo the range change. The script stays as it is.");
+      if (!result.ok) return refuse(result.message ?? "Couldn’t undo the range change. The script stays as it is.");
       if (!await adoptRange(result.value)) return refuse(uncertainRange, true);
       from.pop();
       to.push({ ...entry, range: { view: range.view } });
@@ -762,7 +770,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const response = await send(pagePath + route, "POST", body, undefined, 40_000);
     const value = await response.json();
     return response.ok ? { ok: true, value } : { ok: false, status: response.status, code: value.operationCode,
-      message: pageRefusal[response.status] ?? "The page capture request was refused." };
+      message: limited(response, value) ?? pageRefusal[response.status] ?? "The page capture request was refused." };
   }
   // A capture changes nothing in the script. Only its basis waits in the command queue, so
   // typing and saving go on while the host answers.
@@ -972,7 +980,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         result = await response.json();
       } catch { return refuse(refused); }
       if (response.status === 409 && ["research_media_stale", "research_trim_stale", "version_conflict"].includes(result?.error)) continue;
-      return response.ok ? use(result) : refuse(refused);
+      return response.ok ? use(result) : refuse(limited(response, result) ?? refused);
     }
     return refuse(refused);
   }

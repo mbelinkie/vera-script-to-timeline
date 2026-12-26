@@ -1,6 +1,7 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
 import { caret, opened as signedIn, savedTexts, status, type Studio } from "./next-live-studio.js";
 import { changedRange, researchRangeFixture } from "./research-range-fixture.js";
 
@@ -418,6 +419,17 @@ it("compares, previews, uses, undoes and redoes a changed range in a shared scri
     expect([await status(a), refused]).toEqual(["", []]);
   });
 }, 150_000);
+
+it("says why a changed range over the usage limit was refused, and keeps the saved range", async () => {
+  await together(async (f, { open }) => {
+    const a = await open("owner");
+    await compare(a, f);
+    await refuseOverTheLimit(a, "**/research-choices/*");
+    await a.locator('[data-z36-choice="update"]').click();
+    await card(a, f).locator('[data-z36-message="deny"]', { hasText: overTheLimit }).waitFor({ timeout: 20_000 });
+    expect(await pinned(f)).toEqual([3, 96]);
+  });
+}, 90_000);
 
 it("keeps a saved range in a shared script, and never undoes a Use over someone else's later words", async () => {
   await together(async (f, { h, rows, open }) => {
