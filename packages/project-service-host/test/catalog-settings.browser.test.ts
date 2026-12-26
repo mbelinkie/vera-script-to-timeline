@@ -525,70 +525,22 @@ it.each([
   }, suffix, "PUT", { policy: "everyone_except_viewers", expectedVersion: 2 });
   expect(policy.current()).toEqual({ service, policy: "off", version: 2 });
 }, 15_000);
-
-it("#2260 saves and reloads both captions preferences and refuses stale or non-Producer writes", async () => {
-  const captions = projectSettingFake({ preferred: true, version: 1 });
-  const suffix = "/settings/source-captions";
-  const fake = catalog("shared", async (page, root, role) => {
-    await page.route(origin + root + suffix, route => {
-      if (route.request().method() === "GET") return route.fulfill({ json: captions.current() });
-      return captions.write(route, role, "PATCH", ["preferred", "idempotencyKey"], (saved, body) => {
-        expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
-        expect(typeof body.preferred).toBe("boolean");
-        return { ...saved, preferred: body.preferred as boolean };
-      });
+it("#2260 keeps Prefer captions unavailable until Research intake honors the project preference", async () => {
+  const requests: string[] = [];
+  const fake = catalog("shared", async (page, root) => {
+    await page.route(origin + root + "/settings/source-captions", route => {
+      requests.push(route.request().method());
+      return route.fulfill({ json: { preferred: true, version: 1 } });
     });
   });
-  const checkbox = (page: Page) => page.getByRole("checkbox", { name: "Prefer captions that come with the source" });
-  const row = (page: Page) => page.locator('[data-sub="transcripts"]');
   const page = await fake.open("owner");
   try {
     await section(page, "paid");
-    expect(await checkbox(page).getAttribute("data-ps-na")).toBeNull();
-    await expect.poll(() => checkbox(page).isEnabled()).toBe(true);
-    expect(await checkbox(page).isChecked()).toBe(true);
-
-    for (const preferred of [false, true]) {
-      await checkbox(page).click();
-      await expect.poll(() => row(page).getByRole("status").textContent()).toBe("Saved");
-      expect(captions.current().preferred).toBe(preferred);
-      await page.reload();
-      await section(page, "paid");
-      await expect.poll(() => checkbox(page).isEnabled()).toBe(true);
-      expect(await checkbox(page).isChecked()).toBe(preferred);
-      expect(await row(page).locator(".ps-order").innerText()).toBe(preferred ?
-        "Captions that come with the source → free transcription on this computer → paid online (if allowed above)" :
-        "Free transcription on this computer → paid online (if allowed above)");
-    }
-    const anyKey: unknown = expect.any(String);
-    expect(captions.writes).toEqual([
-      { preferred: false, expectedVersion: 1, idempotencyKey: anyKey },
-      { preferred: true, expectedVersion: 2, idempotencyKey: anyKey },
-    ]);
-    captions.compete({ preferred: true, version: 4 });
-    await checkbox(page).click();
-    await expect.poll(() => row(page).getByRole("status").textContent()).toContain("changed");
-    expect(await checkbox(page).isChecked()).toBe(true);
-    expect(captions.current()).toEqual({ preferred: true, version: 4 });
-
-    // Close while the save is still waiting for its session check.
-    let releaseSession!: () => void;
-    const sessionGate = new Promise<void>(resolve => { releaseSession = resolve; });
-    await page.route("**/api/session", async route => { await sessionGate; await route.fallback(); });
-    try {
-      const sessionStarted = page.waitForRequest("**/api/session");
-      await checkbox(page).click();
-      await sessionStarted;
-      await page.getByRole("button", { name: "Close", exact: true }).click();
-    } finally { releaseSession(); }
-    await expect.poll(captions.current).toEqual({ preferred: false, version: 5 });
+    const checkbox = page.getByRole("checkbox", { name: "Prefer captions that come with the source" });
+    expect(await checkbox.getAttribute("data-ps-na")).toBe("");
+    expect(await checkbox.isDisabled()).toBe(true);
+    await checkbox.press("Space");
+    expect(await checkbox.isChecked()).toBe(true);
+    expect(requests).toEqual([]);
   } finally { await page.context().close(); }
-
-  await checkPaidReadOnly(fake, async page => {
-    await expect.poll(() => row(page).locator(".ps-order").innerText())
-      .toBe("Free transcription on this computer → paid online (if allowed above)");
-    expect(await checkbox(page).isChecked()).toBe(false);
-    expect(await checkbox(page).isDisabled()).toBe(true);
-  }, suffix, "PATCH", { preferred: true, expectedVersion: 5, idempotencyKey: randomUUID() });
-  expect(captions.current()).toEqual({ preferred: false, version: 5 });
 }, 15_000);
