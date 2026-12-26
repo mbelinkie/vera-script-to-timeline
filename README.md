@@ -517,6 +517,11 @@ closes and reopens the project and checks that every clip it did not mean to
 change, every transition, every clip you added and the archive read back as
 expected.
 
+Production notes are green markers. Changed, new and removed ones are listed as
+`Production notes`; to choose that line alone, type `notes`. Markers you made
+yourself stay as they are. Notes are updated only when `compiler-dependencies.json`
+has a `productionNotes` list; an empty list removes every note marker.
+
 What it can do depends on the Resolve version:
 
 - **Studio 21.2.0 build 6.** Rows can get longer or shorter. Later rows move
