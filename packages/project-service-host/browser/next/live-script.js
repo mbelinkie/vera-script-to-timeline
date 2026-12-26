@@ -432,8 +432,12 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     keepTimer = undefined;
     const update = waiting && binding.unsentUpdate();
     if (!update) return Promise.resolve(!waiting);
-    return kept.save({ id: waiting.ids[0], items: waiting.items, counted: waiting.counted, ...update,
-      ...(neverStored.has(binding.readState().failure) && { copyOnly: true }) }).then(() => true, () => false);
+    const own = waiting, refused = neverStored.has(binding.readState().failure);
+    return kept.save({ id: own.ids[0], items: own.items, counted: own.counted, ...update, ...(refused && { copyOnly: true }) }).then(async () => {
+      // The copies it was taken from would be sent again.
+      if (refused) await kept.remove(own.ids.splice(1));
+      return true;
+    }).catch(() => false);
   }
   /** Nothing is unsent any more. The host stored it all, unless a lock or a Restore began a new document. */
   function settleWaiting(live) {

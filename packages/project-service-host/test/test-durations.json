@@ -1,5 +1,6 @@
 {
   "test/account-collaboration.test.ts": 19.4,
+  "test/account-names.test.ts": 2.5,
   "test/account-session-direct.test.ts": 2.2,
   "test/account-session.test.ts": 7.9,
   "test/account.browser.test.ts": 8.2,
@@ -59,6 +60,7 @@
   "test/local-files.test.ts": 6.8,
   "test/local-relink-verifier.test.ts": 4.8,
   "test/migrate.test.ts": 0.0,
+  "test/next-account-notices.browser.test.ts": 170.0,
   "test/next-approximate-times.browser.test.ts": 86.3,
   "test/next-assets.test.ts": 0.3,
   "test/next-checkpoint.browser.test.ts": 42.4,
