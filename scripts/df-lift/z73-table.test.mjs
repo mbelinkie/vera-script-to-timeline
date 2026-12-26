@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { blankTable, pasteTable, tableGroups, tableAction, tableBasis, rangeTokens } from "../../packages/project-service-host/browser/next/z73-table-model.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
-import { renderTablePreview } from "../../packages/project-service-host/browser/next/z73-table-panel.js";
+import { renderTablePreview } from "../../packages/project-service-host/browser/next/z73-table-preview.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 const schema = { revision: "pinned", defaults: { layout: "auto", highlightRows: [], tableTextSize: 60, shrinkToFit: false },
   limits: { single: { maxColumns: 6, maxRows: 13 }, twoGroups: { minColumns: 2, maxColumns: 3, maxRows: 26 } } };
@@ -91,7 +91,7 @@ test("queued writer saves an exact Table once and refuses stale placement withou
   const snapshot = captureSelection(doc, { rowId: "r", text: "one two", selection: { start: 0, end: 7 } });
   let next = 0;
   const w = createScriptWriter({ projectId: doc.projectId, head: { document: doc, revision: 4, digest: "sha256:" + "0".repeat(64) },
-    headers: {}, tableSchema: schema, newId: () => "new-" + ++next,
+    headers: {}, newId: () => "new-" + ++next,
     request: async (path, init) => {
       const body = JSON.parse(init.body); calls.push({ path, body });
       if (path === "/authoring/command") {
@@ -100,19 +100,20 @@ test("queued writer saves an exact Table once and refuses stale placement withou
       }
       return { ok: true, json: async () => ({ revision: 5, digest: "sha256:" + "1".repeat(64) }) };
     } });
-  const intent = { kind: "table_intent", intent: { type: "place", draftId: "draft", snapshot, values: data() } };
+  const intent = { kind: "table_intent", schema, intent: { type: "place", draftId: "draft", snapshot, values: data() } };
   const result = await w.visual("r", intent, "Place Table");
   assert.equal(result.ok, true);
   assert.equal(w.read().revision, 5);
   assert.equal(calls.length, 2);
-  assert.equal(calls[0].body.expectedRowEditRevision, 0);
+  // The host refuses edit_row with a revision (invalid_command).
+  assert.equal(Object.hasOwn(calls[0].body, "expectedRowEditRevision"), false);
   assert.equal(calls[1].body.document.activeDraft.blocks[0].overlayEvents[1].table.templateRevision, schema.revision);
   assert.equal((await w.visual("r", intent, "Place Table")).ok, false);
   assert.equal(calls.length, 2);
 });
 test("group preview builds real labeled checkboxes, keeps original row identity and expands on click", () => {
   class Element {
-    constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.style = {}; this.attrs = {}; this.events = {}; }
+    constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.style = { setProperty() {} }; this.attrs = {}; this.events = {}; }
     append(...children) { this.children.push(...children); }
     setAttribute(key, value) { this.attrs[key] = value; }
     addEventListener(key, fn) { this.events[key] = fn; }
@@ -120,7 +121,7 @@ test("group preview builds real labeled checkboxes, keeps original row identity 
   const doc = { createElement: tag => new Element(tag) };
   const values = { ...data(), tableData: [["A", "B"], ["1", "2"], ["3", "4"], ["5", "6"]], highlightRows: [3] };
   const toggles = []; let expanded = 0;
-  const view = renderTablePreview(doc, values, "two_groups", false, (...args) => toggles.push(args), () => expanded++);
+  const view = renderTablePreview(doc, values, "two_groups", "panel", (...args) => toggles.push(args), () => expanded++);
   const walk = el => [el, ...el.children.flatMap(walk)];
   const checks = walk(view.wrap).filter(el => el.type === "checkbox");
   assert.deepEqual(checks.map(el => [el.attrs["aria-label"], el.checked]), [["Highlight row 1",false],["Highlight row 2",false],["Highlight row 3",true]]);

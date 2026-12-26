@@ -27,6 +27,7 @@ function createSession(document, schema) {
   function clearMarks() {
     for (const node of marked) for (const name of MARKS) node.removeAttribute(name);
     marked.clear();
+    view.CSS.highlights?.delete("z73-range");
     for (const prose of script().querySelectorAll("[data-z73-picking]")) prose.removeAttribute("data-z73-picking");
   }
   function words(state = active) {
@@ -43,11 +44,20 @@ function createSession(document, schema) {
       const node = wordElement(prose, token.id);
       if (!node) continue;
       marked.add(node);
-      node.setAttribute("data-z73-range", open ? "open" : "");
-      if (index === 0) node.setAttribute("data-z73-first", "");
-      if (index === tokens.length - 1) node.setAttribute("data-z73-last", "");
+      node.setAttribute("data-z73-range", "");
+      // A placed Table already has the script's own numbered brackets at its ends.
+      if (open && !active.overlayId && index === 0) node.setAttribute("data-z73-first", "");
+      if (open && !active.overlayId && index === tokens.length - 1) node.setAttribute("data-z73-last", "");
       if (token.id === cue && !(open && active.picking)) node.setAttribute("data-z73-cue", "");
       if (open && active.picking) node.setAttribute("data-z73-pickable", "");
+    }
+    // The tint runs through the spaces too, and adds nothing to the page.
+    const ends = open && view.Highlight ? [tokens[0], tokens.at(-1)].map(token => token && wordElement(prose, token.id)) : [];
+    if (ends[0] && ends[1]) {
+      const range = document.createRange();
+      range.setStart(ends[0], 0);
+      range.setEnd(ends[1], ends[1].childNodes.length);
+      view.CSS.highlights.set("z73-range", new view.Highlight(range));
     }
   }
   function paintMarks() {
@@ -91,7 +101,7 @@ function createSession(document, schema) {
     release = ctx.edits.holdBlurRefresh();
     active = Object.assign(state, { later: [], fit: null });
     claimOverlay(document, close);
-    render("title");
+    render("heading");
     return true;
   }
   function edit(rowId, overlayId) {
@@ -345,7 +355,9 @@ function createSession(document, schema) {
   }
 
   function header(title, closeLabel, act, note) {
-    const node = row("z73-header", el(document, "h3", "", title));
+    const heading = el(document, "h3", "", title), node = row("z73-header", heading);
+    heading.tabIndex = -1;
+    heading.dataset.z73Key = "heading";
     if (note) node.append(text("z73-note", note));
     node.append(button("✕", act, "close", { className: "z73-close", name: closeLabel }));
     node.lastChild.setAttribute("data-f", "fclose");

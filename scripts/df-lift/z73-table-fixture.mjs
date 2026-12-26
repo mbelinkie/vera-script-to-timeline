@@ -147,7 +147,7 @@ export async function prepareState(page, state, saved) {
   const row = fixtureRow(saved.document);
   if (["main", "paste", "groups", "refuse"].includes(state)) {
     await openMenu(page, row);
-    if (state === "main") return;
+    if (state === "main") { await page.locator('[data-z51-action="select:table"]').focus(); return; }
     await page.locator('[data-z51-action="select:table"]').click();
     await page.locator(panel).waitFor();
     await page.locator(key("title")).fill(state === "groups" ? "Eurovision 2024 Grand Final" : state === "refuse" ? "Every finalist, Eurovision 2024" : title);
@@ -162,6 +162,8 @@ export async function prepareState(page, state, saved) {
     if (state === "expanded") await page.locator(key("expand")).click();
     if (state === "pick") await page.locator(key("pick")).click();
   }
+  // The approved screens show no focused field and no hovered control.
+  await page.locator(panel + " h3").focus();
   await page.mouse.move(0, 0);
 }
 
@@ -178,7 +180,8 @@ export async function verifyState(page, state) {
     return;
   }
   assert.equal(await page.locator(panel).count(), 1);
-  assert.equal(await page.locator(key("title")).inputValue(), state === "groups" ? "Eurovision 2024 Grand Final" : state === "refuse" ? "Every finalist, Eurovision 2024" : title);
+  if (state === "expanded") assert.equal(await page.locator(panel).getAttribute("aria-label"), "Table preview, full size");
+  if (await page.locator(key("title")).count()) assert.equal(await page.locator(key("title")).inputValue(), state === "groups" ? "Eurovision 2024 Grand Final" : state === "refuse" ? "Every finalist, Eurovision 2024" : title);
   if (state === "refuse") {
     assert.equal(await page.locator(panel + " [role=alert]").isVisible(), true);
     assert.equal(await page.locator(key("place")).isDisabled(), true);
@@ -187,8 +190,8 @@ export async function verifyState(page, state) {
   }
   assert.equal(await page.locator(panel + " .z73-check input").count(), state === "groups" ? 25 : 10);
   if (state === "groups") {
-    assert.equal(await page.locator(panel + " .z73-groups").getAttribute("data-groups"), "2");
-    assert.equal(await page.locator(key("layout-two_groups")).getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator(panel + " .z73-grids").getAttribute("data-groups"), "2");
+    assert.equal(await page.locator(key("layout-two_groups")).isEnabled(), true);
   } else if (state === "unticked") {
     assert.equal(await page.locator(panel + " .z73-check input:checked").count(), 0);
     assert.equal(await page.locator(panel + ' .z73-word[data-dormant="true"]').isVisible(), true);

@@ -1,0 +1,869 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "table-card.dfz-z73.main.submenu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.main",
+      "note": "The whole Graphic submenu.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"menu\"][aria-label=\"Graphic\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-graphic-menu]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.main.submenu-heading",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.main",
+      "note": "TRANSPARENT heading.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"menu\"][aria-label=\"Graphic\"] > :first-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-graphic-menu] > :first-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.main.submenu-opaque",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.main",
+      "note": "The OPAQUE group's sentence.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"menu\"][aria-label=\"Graphic\"] > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-graphic-menu] > :last-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.saved.card",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.saved",
+      "note": "The whole Table card.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] div[style*=\"dashed\"]:has(> button)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-row]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.saved.card-type",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.saved",
+      "note": "The card's type pill.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] div[style*=\"dashed\"]:has(> button) > :first-child > span"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-row] > :first-child > span"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.saved.card-edit",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.saved",
+      "note": "The card's Edit table button.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] div[style*=\"dashed\"]:has(> button) > button"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-row] > button"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.paste.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.paste",
+      "note": "The whole panel.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "The whole panel.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.groups.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.groups",
+      "note": "The whole panel.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.refuse.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.refuse",
+      "note": "The whole panel.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.unticked.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.unticked",
+      "note": "The whole panel.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.pick.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.pick",
+      "note": "The whole panel.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.expanded.panel",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.expanded",
+      "note": "The whole panel.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel]"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.heading",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "The panel's name.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :first-child > h3"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :first-child > h3"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.pin",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "The pinned revision.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(1) > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(1) > :nth-child(2)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.title",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "Title and its field.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(2)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.graphic",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "The drawn graphic and Expand.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.plate",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "The drawn table.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.highlight",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "Highlighted rows, the word and its buttons.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(5) > :first-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(5) > :first-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.size",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "Text size, Shrink to fit and the fit.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(6) > :nth-child(4)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(6) > :nth-child(4)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.advanced",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "Advanced.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(7)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(7)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.edit.footer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.edit",
+      "note": "The closing line.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :last-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.paste.data",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.paste",
+      "note": "What was pasted, Paste again and Clear.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(3)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(3)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.paste.plate",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.paste",
+      "note": "The drawn table with one row lit.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.paste.highlight",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.paste",
+      "note": "One highlighted row and no word.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(5)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(5)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.paste.footer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.paste",
+      "note": "The closing line, Cancel and Place table.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :last-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.groups.data",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.groups",
+      "note": "What was pasted.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(3)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(3)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.groups.plate",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.groups",
+      "note": "The table drawn in two groups.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4) > :nth-child(2) > :nth-child(2) > :last-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.refuse.data",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.refuse",
+      "note": "No table data yet, and Paste.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(3)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(3)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.refuse.refusal",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.refuse",
+      "note": "Why the paste was refused.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(4)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(4)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.refuse.footer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.refuse",
+      "note": "The closing line, Cancel and Place table.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :last-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.unticked.highlight",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.unticked",
+      "note": "No rows, and the word kept.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(5)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(5)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.expanded.heading",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.expanded",
+      "note": "The full-size preview's top line.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :first-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :first-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.expanded.plate",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.expanded",
+      "note": "The drawn table at full size.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(1) > :nth-child(2) > :nth-child(2) > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(1) > :nth-child(2) > :nth-child(2) > :last-child"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.expanded.formatting",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.expanded",
+      "note": "The formatting row.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :nth-child(2) > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :nth-child(2) > :nth-child(2)"
+      }
+    },
+    {
+      "id": "table-card.dfz-z73.expanded.footer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "table-card-r3",
+      "reference": {
+        "design": "table-card-r3",
+        "entry": "default"
+      },
+      "state": "table-card.r3.expanded",
+      "note": "The closing row.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-tl1108-frame=\"main\"] [role=\"dialog\"] > :last-child"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Eurovision voting split",
+        "selector": "[data-z73-panel] > :last-child"
+      }
+    }
+  ]
+}

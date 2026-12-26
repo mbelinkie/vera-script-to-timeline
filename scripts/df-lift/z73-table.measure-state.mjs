@@ -1,10 +1,11 @@
 import { states, prepareState, verifyState, provisionNew, provisionSaved, provisionUnticked } from "./z73-table-fixture.mjs";
 
-const prefix = "table-card.r3.";
+// Each approved screen, and parts of it compared on their own.
+const named = /^table-card\.(?:r3|dfz-z73)\.([a-z]+)(?:\.|$)/u;
 export const stateHook = {
-  matches: region => region.id.startsWith(prefix),
+  matches: region => named.test(region.id),
   plan(region) {
-    const state = region.id.slice(prefix.length);
+    const state = named.exec(region.id)[1];
     if (!states.includes(state)) return null;
     return {
       query: {}, label: "isolated real Table fixture · " + state,
