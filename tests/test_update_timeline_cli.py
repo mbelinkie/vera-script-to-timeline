@@ -1009,7 +1009,21 @@ def test_retry_after_later_import_reuses_archive_bin_and_first_media(
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("damage", ["archive", "bin", "unrecorded-media", "bytes"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "archive",
+        "archive-name",
+        "archive-content",
+        "bin",
+        "bin-name",
+        "subfolder",
+        "unrecorded-media",
+        "media-id",
+        "path",
+        "bytes",
+    ],
+)
 def test_retry_refuses_unverified_setup_without_creating_duplicates(
     damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1033,8 +1047,20 @@ def test_retry_refuses_unverified_setup_without_creating_duplicates(
     folder = case.project.root.children[0]
     if damage == "archive":
         case.project.timelines[1].uid = "different-archive"
+    elif damage == "archive-name":
+        case.project.timelines[1].name = "renamed archive"
+    elif damage == "archive-content":
+        case.project.timelines[1].length += 1
     elif damage == "bin":
         folder.uid = "different-bin"
+    elif damage == "bin-name":
+        folder.name = "renamed bin"
+    elif damage == "subfolder":
+        folder.children.append(Folder("unexpected", "unexpected"))
+    elif damage == "media-id":
+        folder.clips[0].name = "different-media"
+    elif damage == "path":
+        folder.clips[0].path = str(tmp_path / "other-picture")
     elif damage == "bytes":
         Path(folder.clips[0].path).write_bytes(b"changed since the import")
     before = native.snapshot(case.timeline)
@@ -1043,7 +1069,13 @@ def test_retry_refuses_unverified_setup_without_creating_duplicates(
         UncertainResult,
         match={
             "archive": "timeline can no longer be found by its ID",
+            "archive-name": "recorded archive cannot be identified",
+            "archive-content": "archive copy differs",
             "bin": "recorded update bin cannot be identified",
+            "bin-name": "recorded update bin cannot be identified",
+            "subfolder": "unexpected subfolders",
+            "media-id": "recorded replacement picture cannot be identified",
+            "path": "recorded replacement picture cannot be identified",
             "unrecorded-media": "contains unrecorded media",
             "bytes": "differs from the current package",
         }[damage],
