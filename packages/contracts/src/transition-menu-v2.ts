@@ -1,4 +1,5 @@
-import type { ScriptDocumentV2, ScriptSettings } from "./generated/contracts-v2.js";
+import type { ProjectTransitionsV2, ScriptDocumentV2, ScriptSettings } from "./generated/contracts-v2.js";
+import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import type { V2Rate, V2TransitionAlignment } from "./transition-boundary-v2.js";
 
 /** Stable chooser keys, independent of localized labels and signed runtime fingerprints. */
@@ -32,6 +33,51 @@ const catalog = [
 /** Legacy documents did not curate the menu. Never persist this default on read. */
 export function transitionMenuIdsV2(settings: ScriptSettings | undefined): string[] {
   return [...(settings?.transitionMenu ?? [CROSS_DISSOLVE_MENU_ID])];
+}
+
+export const TRANSITION_DEFAULT_LABELS = {
+  presenterToBroll: "Presenter to B-roll",
+  brollToPresenter: "B-roll to Presenter",
+  brollToBroll: "B-roll to B-roll",
+} as const;
+type TransitionDefault = keyof typeof TRANSITION_DEFAULT_LABELS;
+type TransitionRow = NonNullable<ReturnType<typeof rowTransitionDividerV2>>["to"];
+
+export function projectTransitionsV2(saved: ProjectTransitionsV2 | undefined, legacy?: ScriptSettings): ProjectTransitionsV2 {
+  return saved ?? {
+    entries: transitionMenuIdsV2(legacy).map(id => ({ id, startingDurationFrames: id === EDGE_WIPE_MENU_ID ? 24 : 12 })),
+    defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
+  };
+}
+
+export function rowTransitionDefaultV2(document: ScriptDocumentV2, fromRowId: string | undefined, toRowId: string): TransitionDefault | undefined {
+  const divider = rowTransitionDividerV2(document.activeDraft.blocks, fromRowId, toRowId);
+  if (!divider?.from) return undefined;
+
+  const edge = (row: TransitionRow, side: "start" | "end") => {
+    if (row.type === "visual_only") return "broll";
+    if (row.state !== "active" || row.plainDirection) return undefined;
+    const slots = row.primaryVisualSequence?.slots;
+    const slot = side === "start" ? slots?.[0] : slots?.at(-1);
+    const content = slot?.kind === "return" ? slots?.find(candidate => candidate.id === slot.parentSlotId) : slot;
+    if (content?.kind !== "content" || content.payload.kind === "undefined") return undefined;
+    return content.payload.kind === "on_camera" ? "presenter" : "broll";
+  };
+  const outgoing = edge(divider.from, "end");
+  const incoming = edge(divider.to, "start");
+  if (outgoing === "presenter" && incoming === "broll") return "presenterToBroll";
+  if (outgoing === "broll" && incoming === "presenter") return "brollToPresenter";
+  if (outgoing === "broll" && incoming === "broll") return "brollToBroll";
+  return undefined;
+}
+
+/** Called when the user opens Apply Transition. A plain boundary still starts as Cut. */
+export function transitionPrefillV2(
+  project: ProjectTransitionsV2,
+  boundary: TransitionDefault | undefined,
+) {
+  const id = boundary === undefined ? null : project.defaults[boundary];
+  return id === null ? null : project.entries.find(entry => entry.id === id) ?? null;
 }
 
 /** Exact ordered basis for a stale confirmation; order is not set equality. */

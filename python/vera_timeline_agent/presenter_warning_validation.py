@@ -13,6 +13,10 @@ from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 
 from .ordinary_pdf_package import soft_saved_pages
+from .transition_delivery_v2 import (
+    MISSING_TRANSITION_CODE,
+    missing_transition_message,
+)
 
 Json = dict[str, Any]
 P = ParamSpec("P")
@@ -694,21 +698,34 @@ def validate_temporary_presenter_report(
             )
             recovery_diagnostics.append(diagnostic)
             continue
-        if type(diagnostic) is dict and (
-            diagnostic.get("code") == "ROW_TRANSITION_CUT_SHORT_HANDLES"
+        if type(diagnostic) is dict and diagnostic.get("code") in (
+            "ROW_TRANSITION_CUT_SHORT_HANDLES",
+            MISSING_TRANSITION_CODE,
         ):
             ident = _identity(diagnostic.get("entity", {}).get("id"))
             path = f"rowTransitions/{ident}"
             message = diagnostic.get("message")
-            code = "ROW_TRANSITION_CUT_SHORT_HANDLES"
-            _require(
-                type(message) is str
-                and any(
+            code = diagnostic["code"]
+            if code == MISSING_TRANSITION_CODE:
+                matches = any(
+                    pair.get("id") == ident
+                    and pair.get("state") == "active"
+                    and pair.get("effect") in ("Cross Dissolve", "Edge Wipe")
+                    and missing_transition_message(pair) == message
+                    for pair in document.get("rowTransitions", [])
+                ) and all(
+                    plan.get("id") != ident for plan in manifest.get("transitions", [])
+                )
+            else:
+                matches = any(
                     plan.get("id") == ident
                     and plan.get("disposition") == "cut_insufficient_handles"
                     and plan.get("reason") == message
                     for plan in manifest.get("transitions", [])
                 )
+            _require(
+                type(message) is str
+                and matches
                 and diagnostic
                 == {
                     "code": code,

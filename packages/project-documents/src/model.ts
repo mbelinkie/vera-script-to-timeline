@@ -7,6 +7,7 @@ import {
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
 import { DEFAULT_HIGHLIGHT_APPEARANCE, resolveHighlightAppearance } from "@vera/contracts/highlight-appearance";
+import { TRANSITION_DEFAULT_LABELS } from "@vera/contracts/transition-menu-v2";
 import type { QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import settingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with { type: "json" };
@@ -123,7 +124,7 @@ const validSettingsV2 = ajv.compile<AuthoringProjectSettingsV2>(settingsV2Schema
 export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2;
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
-  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
+  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown", "transitions",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -256,7 +257,31 @@ export function requireJsonValue(value: unknown, ancestors = new Set<object>()):
   ancestors.delete(value);
 }
 
+export function assertTransitionDefaultsRetained(previous: ProjectSettings | null, next: ProjectSettings): void {
+  const before = previous?.schemaVersion === "authoring-project-settings/v2" ? previous.transitions : undefined;
+  const after = next.schemaVersion === "authoring-project-settings/v2" ? next.transitions : undefined;
+  if (!before) return;
+  const ids = new Set(after?.entries.map(entry => entry.id));
+  refuseMissingTransitionDefaults(before.defaults, ids);
+}
+
+function refuseMissingTransitionDefaults(defaults: NonNullable<V2["transitions"]>["defaults"], ids: ReadonlySet<string>): void {
+  const missing = (Object.keys(TRANSITION_DEFAULT_LABELS) as Array<keyof typeof defaults>)
+    .filter(key => defaults[key] !== null && !ids.has(defaults[key]));
+  if (missing.length) {
+    throw new ProjectDocumentError("version_conflict", 409, {
+      operationCode: "TRANSITION_IS_DEFAULT",
+      defaults: missing.map(key => TRANSITION_DEFAULT_LABELS[key]).join(", "),
+    });
+  }
+}
+
 function checkSettingsSemantics(settings: V2, qualify: boolean): void {
+  if (settings.transitions) {
+    const ids = new Set(settings.transitions.entries.map(entry => entry.id));
+    if (ids.size !== settings.transitions.entries.length) throw new ProjectDocumentInputError("Transition entries must be unique.");
+    refuseMissingTransitionDefaults(settings.transitions.defaults, ids);
+  }
   const measured = settings.narrationPace?.measured;
   if (measured && measured.wordsPerMinute !== Math.round(measured.spokenWords / (measured.durationMs / 60000))) {
     throw new ProjectDocumentInputError("Measured pace does not match the sample.");

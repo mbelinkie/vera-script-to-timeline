@@ -261,6 +261,12 @@ def checked_compiler_dependencies(
             "framingProfile", DEFAULT_PRESENTER_FRAMING
         )
         projected = {**raw, "authoringDefaults": defaults}
+        # Only the lease-scoped inventory projection can attest absence.
+        projected.pop("missingResolveTransitions", None)
+        if "missingResolveTransitions" in manifest:
+            projected["missingResolveTransitions"] = manifest[
+                "missingResolveTransitions"
+            ]
         if next(validator.iter_errors(projected), None) is not None:
             raise FrozenInputRefusal("invalid frozen compiler defaults")
         return json.dumps(

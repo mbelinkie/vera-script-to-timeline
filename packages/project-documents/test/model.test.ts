@@ -354,7 +354,7 @@ describe("per-setting project settings model", () => {
     expect(() => checkedSettings(valid, doc.projectId, randomUUID())).toThrow();
   });
 
-  it("merges and resets each of exactly ten keys, preserving unrelated settings", () => {
+  it("merges and resets every registered setting, preserving unrelated settings", () => {
     const old = legacySettings();
     const values = {
       narrationPace: { source: "manual", manualWordsPerMinute: 180 },
@@ -372,6 +372,10 @@ describe("per-setting project settings model", () => {
       wallOfTextCountdown: {
         assetId: randomUUID(), contentHash: old.settingsHash, folderName: "countdown",
         projectRelativeLocator: "countdowns/sequence", frameCount: 120, width: 3840, height: 2160,
+      },
+      transitions: {
+        entries: [{ id: "resolve/native/simple/cross-dissolve", startingDurationFrames: 12 }],
+        defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
       },
     };
     expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));

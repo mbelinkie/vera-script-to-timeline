@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, type ProjectSettings } from "@vera/project-documents";
 
@@ -476,7 +477,20 @@ export class ProjectBuildStatusService {
           safeNumber(dispatch.lease_epoch), now, "stale_snapshot", agentId);
         return { refused: "stale_snapshot" } as const;
       }
+      const missing = await db.query<{ item_id: string }>(
+        "SELECT known.item_id FROM stt_resolve_computers c " +
+          "CROSS JOIN (VALUES ($3::text),($4::text)) AS known(item_id) " +
+          "LEFT JOIN stt_resolve_items i ON i.project_id=c.project_id AND i.agent_id=c.agent_id AND i.item_id=known.item_id " +
+          "WHERE c.project_id=$1 AND c.agent_id=$2 AND (i.missing_since IS NOT NULL " +
+          "OR (i.item_id IS NULL AND c.lists #>> '{builtin_transition,status}' = 'complete')) ORDER BY known.item_id",
+        [projectId, agentId, CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID],
+      );
+      const missingResolveTransitions = missing.rows.flatMap(({ item_id }) => {
+        const effect = transitionMenuDescriptorV2(item_id)?.effect;
+        return effect ? [effect] : [];
+      });
       return {
+        ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
         jobId, targetId: frozen.row.target_id, projectId,
         documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
         documentRevision: safeNumber(frozen.row.expected_revision),

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
-import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, type TransitionBuildTargetV2 } from "../src/transition-menu-v2.js";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, type TransitionBuildTargetV2 } from "../src/transition-menu-v2.js";
 import { deserializeAuthoringDocumentV2, editMusicCueV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type TrustedTransitionSettingsV2 } from "../src/authoring-v2-rows.js";
 
@@ -2702,6 +2702,47 @@ describe("#88 frozen row-to-row transition compilation", () => {
     readTransitionGolden("two-row-cut", plain);
     expect(plain.manifest.transitions).toBeUndefined();
     expect(plain.report.diagnostics.some((item) => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES")).toBe(false);
+  });
+
+  it("prefills each explicit Apply action from its boundary type while leaving a new cut plain", () => {
+    const { doc } = transitionRowsFixture("cut");
+    const [first, second] = doc.activeDraft.blocks as NarrationBlockV2[];
+    const project = projectTransitionsV2({
+      entries: [{ id: cross, startingDurationFrames: 12 }, { id: wipe, startingDurationFrames: 24 }],
+      defaults: { presenterToBroll: cross, brollToPresenter: wipe, brollToBroll: cross },
+    });
+    const prefill = () => transitionPrefillV2(project, rowTransitionDefaultV2(doc, first!.id, second!.id));
+    expect(prefill()).toEqual(project.entries[0]);
+    const outgoing = first!.primaryVisualSequence!.slots[0]!;
+    const incoming = second!.primaryVisualSequence!.slots[0]!;
+    if (outgoing.kind !== "content" || incoming.kind !== "content") throw new Error("Expected two picture slots.");
+    const original = outgoing.payload;
+    outgoing.payload = { kind: "on_camera", presenterChoiceId: null };
+    expect(rowTransitionDefaultV2(doc, first!.id, second!.id)).toBe("presenterToBroll");
+    expect(prefill()).toEqual(project.entries[0]);
+    outgoing.payload = original;
+    incoming.payload = { kind: "on_camera", presenterChoiceId: null };
+    expect(prefill()).toEqual(project.entries[1]);
+    expect(doc.rowTransitions).toBeUndefined();
+    expect(transitionPrefillV2(projectTransitionsV2(undefined), "brollToBroll")).toBeNull();
+  });
+
+  it("builds a clean cut and reports the authored boundary when Resolve inventory confirms an effect is missing", () => {
+    const { doc, deps } = transitionRowsFixture("short");
+    deps.missingResolveTransitions = ["Cross Dissolve"];
+    const original = structuredClone(doc);
+    const result = compileTimelineV2(doc, deps);
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(doc).toEqual(original);
+    expect(result.manifest.transitions).toBeUndefined();
+    expect(result.report.status).toBe("ready");
+    expect(result.report.diagnostics).toContainEqual(expect.objectContaining({
+      code: "ROW_TRANSITION_CUT_MISSING_EFFECT", severity: "warning",
+      entity: { kind: "row_transition", id: id(200), path: `rowTransitions/${id(200)}` },
+      message: `Cross Dissolve (${id(6)} -> ${id(60)}): missing from this computer's last Resolve check. Built as Cut.`,
+    }));
+    expect(result.report.diagnostics.some(item => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES")).toBe(false);
   });
 
   it("keeps the named overlong cut at the first boundary without changing event ranges", () => {

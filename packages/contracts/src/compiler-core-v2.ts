@@ -96,6 +96,7 @@ export interface MediaRequirementsInputV2 {
   timing: readonly NarrationTokenTimingMapV2[];
   boundaryEvidence?: readonly NarrationBoundaryEvidenceV1[];
   compilerVersion?: CompilerDependenciesV2["compiler"]["version"];
+  missingResolveTransitions?: CompilerDependenciesV2["missingResolveTransitions"];
   quietGapEvidence?: NonNullable<CompilerDependenciesV2["narrationQuietGapEvidence"]>;
   defaults: AuthoringDefaultsV2;
   sourceDescriptors: readonly OccurrenceMediaResolutionV2[];
@@ -1238,7 +1239,7 @@ function transitionPairGeometry(
 }
 
 function freezeRowTransitions(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, requireVerifiedMusicBinding = true): {
-  pairs: FrozenTransitionPair[]; handles: Map<string, TransitionHandles>;
+  pairs: FrozenTransitionPair[]; handles: Map<string, TransitionHandles>; missing: NonNullable<ScriptDocumentV2["rowTransitions"]>;
 } {
   // Document validation accepts an intact pair on either the Draft or one
   // Stash bundle. Only the former participates in this build. Never suppress
@@ -1248,7 +1249,9 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
     pair.state === "active" && pair.effect !== "cut" &&
     !(pair.fromRowId !== undefined && !draftIds.has(pair.fromRowId) && !draftIds.has(pair.toRowId) &&
       document.stash?.some((bundle) => rowTransitionDividerV2(bundle.rows, pair.fromRowId, pair.toRowId))));
-  if (!activePairs.length) return { pairs: [], handles: new Map() };
+  const missingEffects = new Set<string>(dependencies.missingResolveTransitions);
+  const missing = activePairs.filter(pair => missingEffects.has(pair.effect));
+  if (missing.length === activePairs.length) return { pairs: [], handles: new Map(), missing };
   const rows = buildTimedRows(document, dependencies, requireVerifiedMusicBinding).rows;
   const pairs: FrozenTransitionPair[] = [];
   const handles = new Map<string, TransitionHandles>();
@@ -1257,6 +1260,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
   const rate = dependencies.timeline.frameRate;
 
   for (const pair of activePairs) {
+    if (missingEffects.has(pair.effect)) continue;
     const { fromRowId } = pair;
     const edgeWipe = pair.effect === "Edge Wipe";
     if (!edgeWipe && pair.effect !== "Cross Dissolve") throw new RangeError(`Unsupported or ambiguous transition effect ${pair.effect} on ${pair.id}`);
@@ -1319,7 +1323,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
       item.boundaryFrame - (item.alignment === "left" ? item.durationFrames : item.alignment === "center" ? item.durationFrames / 2 : 0) < opening.durationFrames))) {
     throw new RangeError("The opening fade is too close to the next transition. Extend the first row or move the next transition.");
   }
-  return { pairs, handles };
+  return { pairs, handles, missing };
 }
 
 function emittedTransitionPlans(pairs: FrozenTransitionPair[], resolved: ResolvedPlan, dependencies: CompilerDependenciesV2): TransitionPlanV2[] {
@@ -3148,6 +3152,12 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.diagnostics.push(...supporting.diagnostics);
     const transitionPlans = emittedTransitionPlans(frozenTransitions.pairs, resolved, dependencies);
     for (const sourceId of joinAdjacentQuoteBackgrounds(document, resolved)) sourcesById.delete(sourceId);
+    for (const pair of frozenTransitions.missing) {
+      const boundary = pair.fromRowId === undefined ? `opening -> ${pair.toRowId}` : `${pair.fromRowId} -> ${pair.toRowId}`;
+      const message = `${pair.effect} (${boundary}): missing from this computer's last Resolve check. Built as Cut.`;
+      resolved.diagnostics.push(diagnostic("ROW_TRANSITION_CUT_MISSING_EFFECT", message,
+        entity("row_transition", pair.id, `rowTransitions/${pair.id}`), { kind: "details", message }, ["none"], "warning"));
+    }
     for (const plan of transitionPlans) if (plan.disposition === "cut_insufficient_handles") {
       resolved.diagnostics.push(diagnostic("ROW_TRANSITION_CUT_SHORT_HANDLES", plan.reason!, entity("row_transition", plan.id, `rowTransitions/${plan.id}`),
         { kind: "details", message: plan.reason! }, ["none"], "warning"));
@@ -3492,6 +3502,7 @@ export function resolveMediaRequirementsV2(documentInput: unknown, input: MediaR
     if (!validateDependencies(synthetic)) return { ok: false, diagnostics: schemaDiagnostics(validateDependencies.errors, "DEPENDENCIES") };
       const validRows = buildTimedRows(document, synthetic, false);
       if (validRows.diagnostics.length) return { ok: false, diagnostics: validRows.diagnostics.map((item) => ({ code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}) })) };
+    if (input.missingResolveTransitions) synthetic.missingResolveTransitions = input.missingResolveTransitions;
     const frozenTransitions = freezeRowTransitions(document, synthetic, false);
     const plan = resolvePlan(document, synthetic, false, frozenTransitions.handles);
     const hardRefusal = plan.diagnostics.find((item) => ["BOUNDARY_EVIDENCE_REQUIRED", "STALE_ANCHOR", "COLLAPSED_BOUNDARY", "SOURCE_MAPPING_MISMATCH", "SOURCE_INSUFFICIENT", "TRACK_ROLE_COLLISION", "MISSING_OCCURRENCE_BINDING"].includes(item.code));

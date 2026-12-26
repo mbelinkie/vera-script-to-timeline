@@ -83,12 +83,60 @@
         }
       }
     },
+    "transitions": {
+      "$ref": "#/$defs/ProjectTransitionsV2"
+    },
     "wallOfTextCountdown": {
       "$ref": "#/$defs/WallOfTextCountdownV2",
       "description": "Immutable project-owned PNG sequence; absent means no countdown."
     }
   },
   "$defs": {
+    "ProjectTransitionsV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entries", "defaults"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "startingDurationFrames"],
+            "properties": {
+              "id": { "$ref": "#/$defs/ProjectTransitionId" },
+              "startingDurationFrames": {
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 9007199254740991,
+                "multipleOf": 2
+              }
+            }
+          }
+        },
+        "defaults": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["presenterToBroll", "brollToPresenter", "brollToBroll"],
+          "properties": {
+            "presenterToBroll": { "$ref": "#/$defs/ProjectTransitionDefault" },
+            "brollToPresenter": { "$ref": "#/$defs/ProjectTransitionDefault" },
+            "brollToBroll": { "$ref": "#/$defs/ProjectTransitionDefault" }
+          }
+        }
+      }
+    },
+    "ProjectTransitionId": {
+      "type": "string",
+      "pattern": "^resolve/(native/simple|fusion/transition)/[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 256
+    },
+    "ProjectTransitionDefault": {
+      "anyOf": [
+        { "$ref": "#/$defs/ProjectTransitionId" },
+        { "type": "null" }
+      ]
+    },
     "EntityId": {
       "type": "string",
       "format": "uuid"

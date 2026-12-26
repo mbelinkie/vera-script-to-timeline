@@ -14,8 +14,8 @@ import {
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
-import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
-import type { AuthoringProjectSettingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
@@ -971,6 +971,15 @@ export function createAuthoringHandler(
     documentJson: string;
     session: ReturnType<typeof createRowEditSessionV2>;
   } | null = null;
+  async function readProjectTransitions(projectId: string) {
+    const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, {
+      headers: { authorization },
+    }));
+    if (!response.ok) return undefined;
+    const view = await response.json() as { settings?: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 | null };
+    return view.settings?.schemaVersion === "authoring-project-settings/v2" ? view.settings.transitions : undefined;
+  }
+
   async function projectVisualHoldMs(projectId: string): Promise<number> {
     const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, {
       headers: { authorization },
@@ -2244,18 +2253,19 @@ export function createAuthoringHandler(
         const document = body.document as ScriptDocumentV2;
         // The ordinary projection is pure. An explicit capability request
         // may use scoped host facts, only for the current authorized saved head.
+        const savedTransitions = await readProjectTransitions(document.projectId);
         let target: TransitionBuildTargetV2 | undefined;
         let inputs: unknown;
-        let editable = false;
-        if (!trustedAccountBrowser) {
+        let matchesSavedHead = false;
+        if (!trustedAccountBrowser || savedTransitions !== undefined) {
           try {
             const readHead = () => projects(new Request(
               `${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
             const saved = await readHead();
             if (saved.ok) {
               const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
-              editable = isDeepStrictEqual(head.document, document);
-              if (editable) {
+              matchesSavedHead = isDeepStrictEqual(head.document, document);
+              if (matchesSavedHead) {
                 target = resolveTransitionTarget(head.document);
                 if (divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
                   try {
@@ -2263,22 +2273,25 @@ export function createAuthoringHandler(
                     const latest = await readHead();
                     if (latest.ok) {
                       const current = await latest.json() as typeof head;
-                      editable = current.revision === head.revision && current.digest === head.digest &&
+                      matchesSavedHead = current.revision === head.revision && current.digest === head.digest &&
                         isDeepStrictEqual(current.document, head.document);
-                      if (editable) inputs = await currentTransitionEvidence(frozen, current);
-                    } else editable = false;
+                      if (matchesSavedHead) inputs = await currentTransitionEvidence(frozen, current);
+                    } else matchesSavedHead = false;
                   } catch { /* Missing evidence does not hide the saved menu. */ }
-                  if (!editable) target = undefined;
+                  if (!matchesSavedHead) target = undefined;
                 }
               }
             }
           } catch { /* Missing or stale head is unavailable. */ }
         }
-        const menu = projectTransitionMenuV2(document.scriptSettings, target);
+        const projectTransitions = projectTransitionsV2(savedTransitions, document.scriptSettings);
+        const menu = projectTransitionMenuV2({ transitionMenu: projectTransitions.entries.map(entry => entry.id) }, target);
+        const prefill = divider && transitionPrefillV2(projectTransitions,
+          rowTransitionDefaultV2(document, divider.fromRowId, divider.toRowId));
         const selectedDivider = divider;
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
-        const legacyDefault = target === undefined && document.scriptSettings?.transitionMenu === undefined &&
+        const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
         // Editing names an existing active Cross Dissolve at exactly this divider.
         const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
@@ -2327,7 +2340,8 @@ export function createAuthoringHandler(
             const short = entry.id === CROSS_DISSOLVE_MENU_ID && target?.build === "21.1.1.10" &&
               placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
               ? logicalDefault.settings.durationFrames : 12;
-            return (placement === "opening" ? [24] : [...new Set([short, 12, 24])]).map(durationFrames => {
+            const starting = savedTransitions?.entries.find(item => item.id === entry.id)?.startingDurationFrames;
+            return (placement === "opening" ? [24] : [...new Set([starting ?? short, short, 12, 24])]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
               return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
@@ -2352,13 +2366,17 @@ export function createAuthoringHandler(
               return legal;
             }) : [],
         });
+        const editable = !trustedAccountBrowser && matchesSavedHead && savedTransitions === undefined;
         return Response.json({ projection, transitionMenu: { inMenu: menu.inMenu.map(withChoices),
           outsideMenu: menu.outsideMenu.map(withChoices) },
+          projectTransitions,
+          transitionPrefill: prefill ?? null,
           transitionMenuEditable: editable,
           ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
           ...(editSettings ? { transitionEditSettings: editSettings } : {}),
-          ...(editable ? {} : { transitionMenuUnavailableReason: trustedAccountBrowser ?
-            "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });
+          ...(editable ? {} : { transitionMenuUnavailableReason: savedTransitions ?
+            "Manage the transition list in Project settings." : trustedAccountBrowser ?
+              "Transition menu changes require a single-writer saved script." : "Save the current script before editing the transition menu." }) });
       } catch {
         return Response.json({ error: "invalid_projection" }, { status: 400 });
       }
@@ -2546,15 +2564,23 @@ export function createAuthoringHandler(
           // project's current saved head may use its trusted frozen inputs.
           // No evidence is necessary to remove a saved or reviewed intent.
           let transitionInputs: unknown;
+          const savedTransitions = rowCommand.kind === "set_transition_menu" || rowCommand.kind === "add_row_transition"
+            ? await readProjectTransitions(document.projectId) : undefined;
           const menuCommand = rowCommand.kind === "set_transition_menu" ||
             rowCommand.kind === "add_row_transition" && rowCommand.choice !== undefined;
           const legacyGeometry = rowCommand.kind === "add_row_transition" || rowCommand.kind === "edit_row_transition";
           const refuseMenu = (message: string) => Response.json({ ok: false, document, diagnostics: [{
             code: "ROW_TRANSITION_UNAVAILABLE", jsonPath: "/scriptSettings/transitionMenu", message,
           }] });
-          // The live CRDT route merges independent fields without a saved-head
-          // CAS. Do not advertise atomic curation on that route.
-          if (menuCommand && trustedAccountBrowser) {
+          // Curation uses the settings transaction. The legacy live path
+          // cannot confirm changes to the menu and row intent together.
+          if (savedTransitions && rowCommand.kind === "set_transition_menu") {
+            return refuseMenu("Save the transition list in Project settings.");
+          }
+          if (savedTransitions && rowCommand.kind === "add_row_transition" && rowCommand.choice === undefined) {
+            return refuseMenu("Choose an effect from the project transition list.");
+          }
+          if (trustedAccountBrowser && menuCommand && (!savedTransitions || rowCommand.kind === "set_transition_menu")) {
             return refuseMenu("Transition menu changes require a single-writer saved script; live collaboration cannot confirm them atomically.");
           }
           let currentMenuHead = false;
@@ -2601,6 +2627,7 @@ export function createAuthoringHandler(
             (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition" &&
               transitionEvidence?.resolveTarget !== undefined) && currentMenuHead ? {
               ...(target === undefined ? {} : { target }),
+              ...(savedTransitions ? { menuIds: savedTransitions.entries.map(entry => entry.id) } : {}),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
                   resolveTransitionTarget(candidate), choices),
