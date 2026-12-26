@@ -243,7 +243,7 @@ async function remount(scriptDocument, restore) {
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) await restore();
+  if (!document.activeElement?.closest?.('[role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
 }
 

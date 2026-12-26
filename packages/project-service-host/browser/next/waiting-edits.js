@@ -1,0 +1,60 @@
+// #1184: edits the host has not confirmed, kept in this browser for the account that made them.
+// They outlive the page, so they can go through after signing in again. Another account signed in
+// here learns only that some exist: its page asks for their keys and never reads their words.
+const database = "vera-authoring-waiting-edits";
+
+async function inStore(mode, operation) {
+  const db = await new Promise((resolve, reject) => {
+    const open = indexedDB.open(database, 1);
+    open.onupgradeneeded = () => { open.result.createObjectStore("edits", { keyPath: ["projectId", "actorId", "id"] }); };
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => resolve(open.result);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction("edits", mode, { durability: "strict" });
+      const request = operation(transaction.objectStore("edits"));
+      transaction.onabort = () => reject(transaction.error);
+      transaction.oncomplete = () => resolve(request?.result);
+    });
+  } finally { db.close(); }
+}
+// Every key that starts with these parts: an array sorts after any string.
+const startingWith = parts => IDBKeyRange.bound(parts, [...parts, []]);
+
+/**
+ * A record is `{ id, items, counted, update, restoreRevision }`, or `{ id, items, copyOnly: true }`
+ * once its words may only be copied: the page has said they were not saved, so they are never sent.
+ */
+export function waitingEdits(projectId, actorId, storage = globalThis.localStorage) {
+  // One at a time, so that a save cannot land after the removal that follows it.
+  let last = Promise.resolve();
+  const next = work => { const done = last.then(work); last = done.catch(() => {}); return done; };
+  const remove = ids => next(() => inStore("readwrite", store => { for (const id of ids) store.delete([projectId, actorId, id]); }));
+  const note = name => {
+    const key = `vera.authoring.${name}.${projectId}.${actorId}`;
+    return {
+      read() { try { return JSON.parse(storage.getItem(key)) ?? []; } catch { return []; } },
+      write(ids) { try { if (ids.length) storage.setItem(key, JSON.stringify(ids)); else storage.removeItem(key); } catch { /* Said again next time. */ } },
+    };
+  };
+  const left = note("leftEdits"), told = note("othersEdits");
+  return {
+    save: record => next(() => inStore("readwrite", store => store.put({ ...record, projectId, actorId }))),
+    remove,
+    /** This account's own, except what it has already chosen to leave behind. */
+    async load() {
+      const gone = left.read();
+      if (gone.length) { await remove(gone); left.write([]); }
+      return next(() => inStore("readonly", store => store.getAll(startingWith([projectId, actorId]))));
+    },
+    /** The page is closing after its own warning. Nothing asynchronous would finish, so this is noted for `load`. */
+    leaveBehind(ids) { if (ids.length) left.write([...new Set([...left.read(), ...ids])]); },
+    /** Whether another account's edits wait here that this one has not been told about; `seen` is for once it has. */
+    async others() {
+      const keys = await next(() => inStore("readonly", store => store.getAllKeys(startingWith([projectId]))));
+      const ids = keys.filter(([, owner]) => owner !== actorId).map(([, , id]) => id), known = told.read();
+      return ids.every(id => known.includes(id)) ? null : { seen: () => told.write(ids) };
+    },
+  };
+}

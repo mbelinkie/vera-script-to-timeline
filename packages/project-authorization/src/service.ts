@@ -574,6 +574,22 @@ export class ProjectAuthorizationService {
     return names;
   }
 
+  /** #1184: this member's own name, and who gave them the role they have now. The caller must
+   * already have authorized the member. The shared catalog keeps no record of who changed a role
+   * that this service may read, so there the second name is left out. */
+  async memberNames(projectId: string, principal: PrincipalRef, membershipVersion: number):
+    Promise<{ displayName?: string; roleChangedBy?: string }> {
+    const actorId = userId(principal);
+    return await this.withClient(async (db) => await this.guard(async () => {
+      const changed = this.sharedCatalog ? undefined : (await db.query<{ actor_id: string }>(
+        "SELECT actor_id FROM vera_project_membership_audit WHERE project_id=$1 AND target_actor_id=$2 " +
+        "AND membership_version=$3 AND change_kind='change'", [projectId, actorId, membershipVersion])).rows[0]?.actor_id;
+      const names = await this.historyAuthorNamesInTransaction(db, projectId, [actorId, ...(changed ? [changed] : [])]);
+      const displayName = names.get(actorId), roleChangedBy = changed && names.get(changed);
+      return { ...(displayName !== undefined && { displayName }), ...(roleChangedBy !== undefined && { roleChangedBy }) };
+    }));
+  }
+
   /** Whether a script is locked, and by whom. The caller must already have authorized
    * view_document in this transaction, or deliver the answer only to people who may view. */
   async scriptLockInTransaction(db: SqlClient, projectId: string): Promise<ScriptLockState> {

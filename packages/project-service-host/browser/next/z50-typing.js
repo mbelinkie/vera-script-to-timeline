@@ -381,6 +381,8 @@ export function createEdits({ document, status, remount }) {
     },
     attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; writer = next; notify(); },
     setNotice(text) { notice = text; notify(); },
+    /** The words held to copy, which this page then no longer holds: another account has signed in here. */
+    takeRetained() { const words = retainedInput; retainedInput = ""; notify(); return words; },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
