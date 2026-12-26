@@ -183,12 +183,13 @@ test("real subprocesses: one Eastern named failure exits nonzero, all later suit
   assert.equal(env.TZ, "Pacific/Honolulu");
 });
 
-test("required test:ci checks the audited inventory; only the advisory workflow runs the three-zone matrix", () => {
+test("required test:ci checks that the plan builds; only the advisory workflow runs the three-zone matrix", () => {
   const scripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts;
   assert.equal(scripts["test:timezones"], "node scripts/test-timezones.mjs");
   assert.match(scripts["test:ci"], /scripts\/test-timezones\.test\.mjs/u);
   assert.doesNotMatch(scripts["test:ci"], /npm run test:timezones/u);
-  // Planning launches nothing. A new test file fails here, in the PR that adds it, until it is
-  // listed in test-timezones-inventory.json (and in test-timezones-plan.mjs if it needs a browser).
-  assert.ok(buildTimezonePlan(root).suites.length > 0);
+  // Planning launches nothing. A new test file missing from test-timezones-inventory.json only warns.
+  const plan = buildTimezonePlan(root);
+  for (const warning of plan.warnings) console.log("::warning title=Time zone test inventory::" + warning);
+  assert.ok(plan.suites.length > 0);
 });

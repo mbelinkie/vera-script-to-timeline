@@ -25,7 +25,7 @@ it("Chromium: real authoring app observes the exact saved build, opens only on c
       reads++; methods.push(route.request().method());
       await route.fulfill({ status: responseStatus, json: { build: { ...build } } });
     });
-    await page.goto(h.origin + `/?project=${h.projectId}`);
+    await page.goto(h.origin + `/classic?project=${h.projectId}`);
     const offer = page.getByRole("button", { name: /Play while you wait/ });
     const dialog = page.locator("#clip-breaker");
     const progress = dialog.getByRole("progressbar");

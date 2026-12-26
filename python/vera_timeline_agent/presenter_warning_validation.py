@@ -12,6 +12,8 @@ from collections.abc import Callable, Iterable
 from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 
+from .ordinary_pdf_package import soft_saved_pages
+
 Json = dict[str, Any]
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -48,6 +50,7 @@ NARRATION_TRIM_OTHER_WARNING = (
     "The narration trim accepted from Resolve was made for another recording, so the "
     "new narration plays in full."
 )
+_SOFT_PAGE = "SAVED_PAGE_SHOT_SOFT"
 _MUSIC_WARNING_CODES = frozenset(
     {
         "MUSIC_FILE_MISSING",
@@ -682,6 +685,7 @@ def validate_temporary_presenter_report(
     presenter_diagnostics = []
     warned_speech_slots: set[str] = set()
     recovery_diagnostics: list[Json] = []
+    soft_pages = soft_saved_pages(manifest)
     for diagnostic in diagnostic_values:
         if type(diagnostic) is dict and diagnostic.get("code") == "VISUAL_UNDEFINED":
             overlay_id = _identity(diagnostic.get("entity", {}).get("id"))
@@ -754,6 +758,31 @@ def validate_temporary_presenter_report(
             )
             recovery_diagnostics.append(diagnostic)
             continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _SOFT_PAGE:
+            payload_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = soft_pages.pop(payload_id, None)
+            _require(
+                message is not None
+                and diagnostic
+                == {
+                    "code": _SOFT_PAGE,
+                    "id": _stable_compiler_id(
+                        f"{_SOFT_PAGE}:occurrence:{payload_id}:pageFraming:{message}"
+                    ),
+                    "entity": {
+                        "kind": "occurrence",
+                        "id": payload_id,
+                        "path": "pageFraming",
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["none"],
+                },
+                "build report contains a non-canonical saved page warning",
+            )
+            recovery_diagnostics.append(diagnostic)
+            continue
         if (
             speech_cut_compiler
             and type(diagnostic) is dict
@@ -786,6 +815,7 @@ def validate_temporary_presenter_report(
             warned_speech_slots.add(slot_id)
         else:
             presenter_diagnostics.append(diagnostic)
+    _require(not soft_pages, "build report leaves out a soft saved page")
     _require(
         seen_quotes == set(expected_quotes),
         "quote background warnings do not exactly cover authored intentional slates",

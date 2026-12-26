@@ -38,13 +38,13 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
   sourceKind: "web_page" as const };
 
 let granted = true;
-async function footage(bound: boolean, work: (s: Studio) => Promise<void>) {
+async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
     seed.document.activeDraft.blocks.push(narration("Another row"));
     const [project] = await researchCatalog!.projects();
-    const quotes = [{ ...quote, researchProjectId: project!.id }];
+    const quotes = [{ ...quote, text: said, displayText: said, researchProjectId: project!.id }];
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null) };
     if (!bound) {
@@ -55,6 +55,45 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>) {
       undefined, undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+it("explains Library search and filter misses and clears them at both viewports (#2068)", async () => {
+  await footage(true, async ({ open }) => {
+    const page = await open("owner", "&panel=library");
+    const search = page.locator("[data-fp-q]");
+    const none = page.locator("[data-fp-none]");
+    const clear = none.getByRole("button", { name: "Clear search and filters" });
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "visible", timeout: 20_000 });
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      await page.locator('[data-fpanel][data-df-variant="' + viewport.width + "x" + viewport.height + '"]').waitFor();
+      await page.locator('[data-q30kind="all"]').click();
+      await search.click();
+      await page.keyboard.type("zzzz");
+      await none.waitFor({ state: "visible" });
+      expect(await none.locator("span").innerText()).toBe("Nothing in the Library matches “zzzz”. Search looks at clip titles and transcripts, quote text, speakers and source titles.");
+      expect(await card.isVisible()).toBe(false);
+      await clear.click();
+      await none.waitFor({ state: "hidden" });
+      await card.waitFor({ state: "visible" });
+      expect(await search.inputValue()).toBe("");
+      expect(await search.evaluate(node => node === document.activeElement)).toBe(true);
+
+      await page.locator('[data-q30kind="quotes"]').click();
+      await page.locator('[data-fp-use="used"]').click();
+      await none.waitFor({ state: "visible" });
+      expect(await none.locator("span").innerText()).toBe("Nothing matches these filters.");
+      expect(await card.isVisible()).toBe(false);
+      await clear.focus();
+      await page.keyboard.press(viewport.width === 1280 ? "Enter" : "Space");
+      await none.waitFor({ state: "hidden" });
+      await card.waitFor({ state: "visible" });
+      expect(await page.locator('[data-fp-use="all"]').getAttribute("aria-checked")).toBe("true");
+      expect(await page.locator('[data-q30kind="quotes"]').getAttribute("aria-checked")).toBe("true");
+      expect(await search.evaluate(node => node === document.activeElement)).toBe(true);
+    }
+  });
+}, 120_000);
 
 it("trims footage while the other person types, shows it to them, and undoes only the trim", async () => {
   await footage(true, async ({ h, rows, open }) => {
@@ -145,6 +184,28 @@ it("attaches a quote to words while the other person types in another row", asyn
     await expect.poll(boxes, { timeout: 15_000 }).toEqual([before, 0, "Another row and B types on"]);
     expect(await status(a)).toBe("");
   });
+}, 120_000);
+
+it("spell checks the narration around a quote, never the quote (#1888)", async () => {
+  await footage(true, async ({ rows, open }) => {
+    const page = await open("owner");
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "attached", timeout: 20_000 });
+    await caret(page, rows[0]!, 0, (await prose(page, rows[0]!).textContent())!.split(" ")[0]!.length);
+    await card.locator("[data-q30place]").click();
+    await page.locator("[data-q30go]").click();
+    // The quote is drawn in the script with its slip as it was spoken.
+    const spoken = page.locator("#z20-script").getByText("surfacedd").first();
+    await spoken.waitFor({ timeout: 15_000 });
+    await caret(page, rows[2]!, 11);
+    await page.keyboard.type(" harbr here");
+    const words = () => page.evaluate(() => [...CSS.highlights.get("vera-spelling") ?? []].map(range => ({
+      word: (range as Range).toString(), typed: !!(range as Range).startContainer.parentElement?.closest("[data-prose][contenteditable]") })));
+    await expect.poll(words, { timeout: 10_000 }).toContainEqual({ word: "harbr", typed: true });
+    expect((await words()).filter(({ word, typed }) => !typed || word === "surfacedd")).toEqual([]);
+    await spoken.click({ button: "right" });
+    expect(await page.getByRole("menu", { name: "Spelling suggestions" }).count()).toBe(0);
+  }, "A quiet clue surfacedd.");
 }, 120_000);
 
 it("keeps the Library's clip player and quotes open through both people's edits", async () => {

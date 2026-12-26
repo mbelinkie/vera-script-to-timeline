@@ -59,7 +59,6 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     "0:data-topline1": "1",
     "0.0:data-vera-home": "1",
     "0.0:aria-label": "VERA home",
-    "0.0.0:text": "VERA",
     "0.2:data-toptitle": "1",
     "0.2:data-trunc": "1",
     "0.2:title": model.title,
@@ -231,6 +230,15 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151p
     entry.view?.detach();
     const row = renderHeader(host.ownerDocument, viewport, headerModel(receipt));
     host.replaceChildren(row);
+    // The standalone production entry owns the existing local chooser. The
+    // shared VERA home remains with the front-door rollout.
+    if (host.ownerDocument.defaultView?.location.pathname === "/") {
+      const home = row.querySelector("[data-vera-home]");
+      if (home) {
+        home.setAttribute("href", `/?open=${encodeURIComponent(receipt.project.projectId)}`);
+        home.removeAttribute("aria-disabled");
+      }
+    }
     // A signed-in person's role can change while the header stays.
     if (!edits?.live || writes(headerModel(receipt).role)) saveStatus?.attach(row, viewport);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);

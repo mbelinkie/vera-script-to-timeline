@@ -116,6 +116,14 @@ def without_notes(markers: Any) -> Any:
     return {frame: mark for frame, mark in markers.items() if _live_id(mark) is None}
 
 
+def live_note_markers(markers: Any) -> dict[int, Mapping[str, Any]]:
+    return {
+        frame: marker
+        for frame, marker in _by_frame(markers).items()
+        if _live_id(marker) is not None
+    }
+
+
 def _words(marker: Mapping[str, Any]) -> tuple[Any, Any, Any]:
     return marker.get("color"), marker.get("name"), marker.get("note")
 

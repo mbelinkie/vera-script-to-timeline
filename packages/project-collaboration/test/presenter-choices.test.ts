@@ -22,8 +22,8 @@ afterEach(async () => { for (const done of cleanup.splice(0)) await done(); });
 const documentOf = (client: CollaborationClient) => (client.read() as unknown as { document: ScriptDocumentV2 }).document;
 const rowIn = (document: ScriptDocumentV2, id: string) => document.activeDraft.blocks.find((block) => block.id === id) as NarrationBlockV2;
 
-async function pair() {
-  const h = await harness([TEXT]);
+async function pair(texts = [TEXT]) {
+  const h = await harness(texts);
   cleanup.push(() => h.hub.close());
   const id = h.rowIds[0]!;
   const join = async (who: typeof h.owner) => {
@@ -283,6 +283,38 @@ describe("TL#1965 live take choices", () => {
     expect(back.text).toBe("Ants often build cities every evening. Foxes guard hills in January.");
     expect(words(back)).toEqual(chosen);
     expect(back.presenterRemoved).toBeUndefined();
+  });
+
+  it("Undo of clearing a row down to its two pictures brings its takes back", async () => {
+    const h = await pair([TEXT, "Whales sing."]);
+    const still = (text: string) => ({ kind: "visual" as const, payloadId: randomUUID(), pictureKind: "intentional_placeholder" as const,
+      source: { kind: "intentional_placeholder" as const, text }, audioPolicy: "mute" as const, framingPolicy: "contain" as const, sourceUsage: null });
+    h.a.change((root) => {
+      const { document } = root as unknown as { document: ScriptDocumentV2 };
+      const row = rowIn(document, h.id);
+      const word = row.tokens[5]!;
+      row.primaryVisualSequence!.slots = [
+        { id: randomUUID(), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+          payload: still("Ants"), playoutPolicy: "match_structural_interval", version: 1 },
+        { id: randomUUID(), kind: "content", relation: { kind: "sequential" }, boundaryBefore: { kind: "spoken_word", anchor: {
+          blockId: row.id, tokenId: word.id, affinity: "before", quotedWord: word.value, anchorVersion: 1 } },
+          payload: still("Foxes"), playoutPolicy: "match_structural_interval", version: 1 },
+      ];
+    });
+    choose(h.a, use(h.row(h.a), 0, 4, T1, 0), use(h.row(h.a), 5, 9, T2, 0));
+    await h.settled();
+    const chosen = h.row(h.b);
+    edit(h.a, h.id, TEXT, "");
+    await h.settled();
+    expect(h.row(h.b).type).toBe("visual_only");
+    const other = documentOf(h.b).activeDraft.blocks.find((block) => block.type === "narration") as NarrationBlockV2;
+    expect(other.presenterRemoved!.flatMap((entry) => entry.readings.map((item) => item.readingId))).toEqual([T1, T2]);
+    expect((await h.saved()).type).toBe("visual_only");
+    h.a.undo();
+    await h.settled();
+    expect(await h.saved()).toEqual(chosen);
+    expect(h.row(h.b)).toEqual(chosen);
+    expect(rowIn(documentOf(h.b), other.id).presenterRemoved).toBeUndefined();
   });
 
   it("choices wait unseen if a neighbour turns the row into a picture at the same moment", async () => {

@@ -2,6 +2,9 @@
    (S03 Integrated Authoring r36.dc.html): the ⋯ menus and "+ Comment on row"
    rest at opacity 0 and show while the pointer is over their heading or row
    (r11SecHover, hoverRow) or while they have keyboard focus (style-focus). */
+#z20-script [data-rowband]:hover {
+  background-color: #fdfdfc;
+}
 #z20-script [data-sechead]:hover > [data-secmore],
 #z20-script [data-rowband]:hover [data-rowmenu],
 #z20-script [data-rowband]:hover [data-cmt-addrow] {
@@ -109,4 +112,31 @@
   padding: 2px;
   cursor: pointer;
   text-decoration: underline;
+}
+
+/* #2034: r36's empty section box (data-emptysec, data-emptyadd), for a script with no rows. */
+.z20-first-row {
+  display: flex;
+  align-items: center;
+  margin: 22px 16px;
+  padding: 10px 12px;
+  border: 1px dashed #9aa1ab;
+  border-radius: 6px;
+  background: #fbfbfa;
+}
+.z20-first-row[hidden] { display: none; }
+.z20-first-row button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #c9cdd3;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #2b2f36;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+.z20-first-row button:hover { background: #f1f2f4; }
+.z20-first-row button:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
 }

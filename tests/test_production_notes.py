@@ -504,7 +504,7 @@ def test_a_length_change_takes_the_notes_along(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     old = {0: (3, "Stay"), 1: (22, "Move"), 2: (26, "Gone"), 4: (28, "Deleted")}
-    new = {0: (3, "Stay"), 1: (26, "Move"), 3: (30, "New"), 4: (32, "Deleted")}
+    new = {0: (3, "Stay"), 1: (26, "Move"), 3: (31, "New"), 4: (32, "Deleted")}
     noted = Noted(tmp_path, monkeypatch, old, new, LONGER, version=V212)
     # The script's own marker moves onto the frame the removed note still holds.
     case = noted.case
@@ -516,7 +516,8 @@ def test_a_length_change_takes_the_notes_along(
         23, "Yellow", "Music warning", "Music ends", 1, _marker_stamp(warning)
     )
     case.timeline.markers[22].update(note="Move, half done", color="Pink")
-    case.timeline.markers[30] = dict(HAND)
+    # The hand marker follows its row and takes priority on its new frame.
+    case.timeline.markers[27] = dict(HAND)
     del case.timeline.markers[28]
     report = case.run("safe")
     assert report["status"] == "updated", report
@@ -524,9 +525,10 @@ def test_a_length_change_takes_the_notes_along(
         3: "Stay",
         26: "Music warning",
         27: "Move",
-        30: "Ask Sam",
-        31: "New",
+        31: "Ask Sam",
+        32: "New",
     }
+    assert case.timeline.markers[31] == HAND
     moved = case.timeline.markers[27]
     assert (moved["note"], moved["color"]) == ("Move, half done", "Pink")
     assert "Removed: “Gone”" in report["noteChanges"]

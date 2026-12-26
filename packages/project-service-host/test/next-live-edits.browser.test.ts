@@ -29,6 +29,43 @@ it("shows typing in another row, and in the same row keeps both people's words a
   });
 }, 90_000);
 
+// #2119: the joined words may already occur in the destination. B's caret must
+// follow their original tokens, not the first equal substring or a lost row.
+it.each([
+  { label: "duplicate word", first: "river water and stones", offset: 26 },
+  { label: "identical rows", first: "water", offset: 9 },
+  { label: "distinct control", first: "river and stones", offset: 20 },
+])("follows a collaborator's joined caret and saves the next keys ($label)", async ({ first, offset }) => {
+  await studio([first, "water", "third row"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(b, rows[1]!, 3);
+    expect(await place(b)).toEqual([rows[1], 3, 3]);
+    await caret(a, rows[1]!, 0);
+    await a.keyboard.press("Backspace");
+
+    const joined = [first + "\nwater", "third row"];
+    await shows(a, joined);
+    await shows(b, joined);
+    // No click or synthetic selection on B after the join: verify the actual
+    // focused caret on the surviving row, before sending ordinary keys.
+    await expect.poll(() => place(b)).toEqual([rows[0], offset, offset]);
+    for (const page of [a, b]) {
+      await expect.poll(() => prose(page, rows[1]!).count()).toBe(0);
+      expect(await prose(page, rows[0]!).count()).toBe(1);
+    }
+    await b.keyboard.type("123");
+
+    const typed = [first + "\nwat123er", "third row"];
+    await shows(a, typed);
+    await shows(b, typed);
+    await expect.poll(() => place(b)).toEqual([rows[0], offset + 3, offset + 3]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(typed);
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(saved.document.activeDraft.blocks).toMatchObject([{ id: rows[0], text: typed[0] }, { id: rows[2], text: typed[1] }]);
+    expect([await status(a), await status(b)]).toEqual(["", ""]);
+  });
+}, 90_000);
+
 it("shows row edits while the other person keeps typing, with their caret, words and place on the page", async () => {
   const start = Array.from({ length: 24 }, (_, i) => `Row ${i + 1} has some words to read here`);
   await studio(start, async ({ h, rows, open }) => {
@@ -257,11 +294,13 @@ it("shows a divider's new row and a visual change without a reload", async () =>
     // Attach a visual to words, from the selection toolbar.
     await caret(a, rows[0]!, 0, 3);
     await prose(a, rows[0]!).dispatchEvent("mouseup");
-    await a.locator('[data-cmt-selbtn="visual"]').click();
-    await a.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
     const cards = (page: Page) => page.locator(`[data-rowband="${rows[0]!}"] [data-next-card-slot]`).evaluateAll(nodes =>
       nodes.map(node => node.getAttribute("data-next-card-slot")));
-    await expect.poll(async () => (await cards(a)).length).toBeGreaterThan(0);
+    // The row already shows its on-camera card, so wait for one more than that.
+    const before = await cards(a);
+    await a.locator('[data-cmt-selbtn="visual"]').click();
+    await a.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
+    await expect.poll(async () => (await cards(a)).length).toBeGreaterThan(before.length);
     const mine = await cards(a);
     await expect.poll(() => cards(b), { timeout: 5_000 }).toEqual(mine);
     // One Undo takes the visual away on both pages.
@@ -379,6 +418,106 @@ it("stops an Editor who becomes a Viewer, and leaves their words on screen to co
     await a.waitForTimeout(500);
     expect(await texts(a)).toEqual(["one two three"]);
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three"]);
+  });
+}, 90_000);
+
+it("resumes writing on the same saved page after Editor becomes Viewer and then Editor", async () => {
+  await studio(["one two", "marker"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const chip = b.locator("[data-topline1] [data-chip]");
+    const change = (role: "viewer" | "editor") =>
+      h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+    const originalUrl = b.url();
+    let navigations = 0;
+    b.on("framenavigated", frame => { if (frame === b.mainFrame()) navigations++; });
+    const editable = () => prose(b, rows[0]!).evaluate(el => (el as HTMLElement).isContentEditable);
+    await caret(b, rows[0]!, 7);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker"]);
+    await expect.poll(() => status(b)).toBe("");
+    const tickets: number[] = [];
+    b.on("response", response => {
+      if (response.url().endsWith("/collaboration-ticket")) tickets.push(response.status());
+    });
+    await change("viewer");
+    await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Viewer, read only");
+    await expect.poll(() => tickets.includes(200), { timeout: 15_000 }).toBe(true);
+    // Leave the prose so the ordinary guarded redraw can mount read-only rows.
+    await prose(b, rows[0]!).evaluate(el => (el as HTMLElement).blur());
+    await caret(a, rows[1]!, 6);
+    await a.keyboard.type(" V");
+    await shows(b, ["one two", "marker V"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V"]);
+    await expect.poll(() => status(b)).toBe(
+      "Your access to this script changed. Copy anything you want to keep, then reload the page.");
+    await expect.poll(editable, { timeout: 15_000 }).toBe(false);
+    await prose(b, rows[0]!).click();
+    await b.keyboard.type(" refused");
+    expect(await texts(b)).toEqual(["one two", "marker V"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V"]);
+
+    const beforePromotion = tickets.length;
+    let waiting = false, release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    await b.route("**/collaboration-ticket", async route => {
+      waiting = true;
+      await released;
+      await route.continue();
+    });
+    try {
+      await change("editor");
+      await expect.poll(() => chip.getAttribute("aria-label"), { timeout: 15_000 }).toBe("Your role: Editor");
+      await expect.poll(() => waiting, { timeout: 15_000 }).toBe(true);
+      // Hold the real replacement ticket beyond live-script's 2.5s initial
+      // readiness wait. The verified role alone must not restore editing.
+      await b.waitForTimeout(3_000);
+      expect(await editable()).toBe(false);
+      expect(await status(b)).toContain("Your access to this script changed");
+    } finally { release(); }
+    await expect.poll(() => tickets.slice(beforePromotion).includes(200), { timeout: 15_000 }).toBe(true);
+    // No document edit since the Viewer redraw: readiness itself must mount
+    // editable rows, rather than relying on the next collaborator's change.
+    await expect.poll(() => status(b), { timeout: 15_000 }).toBe("");
+    await expect.poll(editable, { timeout: 15_000 }).toBe(true);
+    expect(await texts(b)).toEqual(["one two", "marker V"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V"]);
+    await caret(a, rows[1]!, 8);
+    await a.keyboard.type(" E");
+    await shows(b, ["one two", "marker V E"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "marker V E"]);
+    await caret(b, rows[0]!, 7);
+    expect(await place(b)).toEqual([rows[0], 7, 7]);
+    await b.keyboard.type(" three");
+    await shows(a, ["one two three", "marker V E"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two three", "marker V E"]);
+    expect(b.url()).toBe(originalUrl);
+    expect(navigations).toBe(0);
+  });
+}, 90_000);
+
+it("resumes writing after a restored Editor had typed, then left the row while a Viewer", async () => {
+  await studio(["one two", "marker"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const change = (role: "viewer" | "editor") =>
+      h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, role);
+    const editable = () => prose(b, rows[0]!).evaluate(el => (el as HTMLElement).isContentEditable);
+    await caret(b, rows[0]!, 7);
+    await b.keyboard.type(" three");
+    await expect.poll(() => savedTexts(h)).toEqual(["one two three", "marker"]);
+    await change("viewer");
+    await expect.poll(() => status(b), { timeout: 15_000 })
+      .toBe("Your access to this script changed. Copy anything you want to keep, then reload the page.");
+    // Leaving the row after typing redraws the whole page, this time without editable rows.
+    await b.evaluate(() => { (document.activeElement as HTMLElement).blur(); });
+    await expect.poll(editable).toBe(false);
+    // Nobody changes the script, so only the restored access can bring the editable rows back.
+    await b.waitForTimeout(1_000);
+    await change("editor");
+    await expect.poll(() => status(b), { timeout: 15_000 }).toBe("");
+    await expect.poll(editable, { timeout: 5_000 }).toBe(true);
+    await caret(b, rows[0]!, 13);
+    await b.keyboard.type(" four");
+    await shows(a, ["one two three four", "marker"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two three four", "marker"]);
   });
 }, 90_000);
 

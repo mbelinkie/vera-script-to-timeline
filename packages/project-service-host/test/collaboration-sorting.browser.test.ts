@@ -54,7 +54,7 @@ async function actorPage(browser: Browser, h: Fixture, who: string, projectId: s
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`${h.origin}/?project=${projectId}`);
+  await page.goto(`${h.origin}/classic?project=${projectId}`);
   await expect.poll(() => sync(page).innerText(), { timeout: 15_000 }).toBe("Synced");
   await saved(page);
   await expect.poll(() => page.locator("#open-sorting").isEnabled(), { timeout: 15_000 }).toBe(true);

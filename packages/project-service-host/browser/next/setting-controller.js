@@ -55,13 +55,14 @@ export function settingKind({ key, defaultValue, valid, label, same = sameJson, 
 
 /**
  * One verified project/session lifetime; independent of the document writer and DOM remounts.
+ * request: how this one setting is sent, when Authoring's own address is not where it is saved.
  * access.role and access.headers are read at each use, so a live role change needs no new controller.
  */
-export function createSettingController(kind, access, { readOnly = false } = {}) {
-  const { projectId, request = fetch, mutationId = () => crypto.randomUUID(), now = () => new Date() } = access;
+export function createSettingController(kind, access, { request = access.request ?? fetch } = {}) {
+  const { projectId, mutationId = () => crypto.randomUUID(), now = () => new Date() } = access;
   if (!uuid(projectId)) throw new TypeError("Invalid project.");
   const path = kind.path(projectId);
-  const canWrite = () => access.role === "producer" && !readOnly;
+  const canWrite = () => access.role === "producer";
   const lifetime = new AbortController();
   const listeners = new Set();
   let data = { phase: "idle", current: null, draft: null, intended: null, open: false, message: "" };

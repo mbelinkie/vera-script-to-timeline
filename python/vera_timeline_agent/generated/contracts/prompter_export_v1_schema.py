@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from . import script_document_v1_schema
 
@@ -11,6 +11,7 @@ from . import script_document_v1_schema
 class Settings(TypedDict):
     includeSectionNavigation: bool
     includeBeatNumbers: bool
+    includeNonSpokenAnnotations: NotRequired[bool]
 
 
 class PrompterBeatAnnotation(TypedDict):

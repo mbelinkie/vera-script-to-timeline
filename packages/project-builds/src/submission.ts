@@ -5,7 +5,8 @@ import {
   type SqlClient, type SqlPool,
 } from "@vera/project-authorization";
 import {
-  type CommentAnchorResolver, fingerprint, ProjectDocumentError, readProductionNotes, sha256,
+  type CheckpointSource, type CommentAnchorResolver, fingerprint, ProjectDocumentError,
+  readCheckpointSource, readProductionNotes, sha256,
 } from "@vera/project-documents";
 
 import { buildIntentFingerprint, parseBuildIntent, type BuildIntent, type SourcePin } from "./model.js";
@@ -21,10 +22,28 @@ export class BuildServiceError extends Error {
   constructor(
     readonly code: "invalid_build_request" | "not_found" | "idempotency_conflict" |
       "stale_snapshot" | "tampered_snapshot" | "settings_unavailable" |
+      "saved_head_pending" | "saved_head_unstorable" | "checkpoint_not_found" |
+      "checkpoint_unapproved" | "checkpoint_mismatch" | "release_unapproved" |
       "production_notes_too_large" | "source_unverified" | "invalid_transition" | "lease_conflict" | "service_unavailable",
     readonly status: 400 | 404 | 409 | 503,
   ) { super(code); }
 }
+
+/**
+ * Host-installed. Runs in the submitting transaction, before the saved script is
+ * read. Must hold live edits off until commit, and refuse with the live state in
+ * `metadata.liveHead` while an accepted live edit is not in the saved script, or
+ * when a live sequence is given and the live script is at another one.
+ */
+export type SavedHeadBuildGuard = (db: SqlClient, projectId: string, liveSequence?: number) => Promise<void>;
+
+/**
+ * Host-installed. Called only for a Preview that passed its permission and repeat
+ * checks and then met live edits this host has not saved. Saves them if this
+ * Preview would then be made; otherwise saves nothing and says why it would not.
+ */
+export type SaveForPreview = (projectId: string, intent: BuildIntent & { buildClass: "preview" }) =>
+  Promise<"saved" | "saved_head_pending" | "saved_head_unstorable" | "stale_snapshot">;
 
 export interface AcceptedSourceAuthority {
   /** Trusted backend adapter. Must read *accepted*, versioned records using this exact SQL transaction.
@@ -60,6 +79,23 @@ export interface FrozenRow {
   snapshot_digest: string;
   /** Null when the script never had a production note. */
   production_notes_json: string | null;
+  /** Null only on rows older than migration 006. */
+  source_kind: "saved_head" | "approved_checkpoint" | null;
+  checkpoint_id: string | null;
+}
+
+/** The immutable script a build froze. `kind` is null when an old row never recorded it. */
+export interface FrozenBuildSource {
+  readonly kind: FrozenRow["source_kind"];
+  readonly documentId: string;
+  readonly revision: number;
+  readonly digest: string;
+  readonly checkpointId: string | null;
+}
+
+export function frozenSource(row: FrozenRow): FrozenBuildSource {
+  return { kind: row.source_kind, documentId: row.document_id, revision: safeNumber(row.expected_revision),
+    digest: row.document_digest, checkpointId: row.checkpoint_id };
 }
 
 /** Same bound as the script and the settings, and as migration 009. */
@@ -131,7 +167,7 @@ export function snapshotFingerprint(
   row: Pick<FrozenRow, "project_id" | "target_id" | "submitted_by" |
     "build_class" | "mode" | "expected_revision" | "document_id" |
     "document_json" | "document_digest" | "settings_revision" |
-    "settings_json" | "settings_digest" | "production_notes_json">,
+    "settings_json" | "settings_digest" | "source_kind" | "checkpoint_id" | "production_notes_json">,
   pins: readonly SourcePin[],
 ): string {
   return fingerprint({
@@ -141,6 +177,8 @@ export function snapshotFingerprint(
     documentDigest: row.document_digest, settingsRevision: safeNumber(row.settings_revision),
     settingsJson: row.settings_json, settingsDigest: row.settings_digest,
     selectedSources: pins,
+    // Rows older than migration 006 keep the digest they were stored with.
+    ...(row.source_kind === null ? {} : { sourceKind: row.source_kind, checkpointId: row.checkpoint_id }),
     // A build without production notes keeps the digest it always had.
     ...(row.production_notes_json === null ? {} : { productionNotes: row.production_notes_json }),
   });
@@ -152,7 +190,7 @@ export async function loadFrozen(db: SqlClient, projectId: string, jobId: string
   const result = await db.query<FrozenRow>(
     "SELECT id,project_id,target_id,submitted_by,request_digest,build_class,mode," +
       "expected_revision,document_id,document_json,document_digest,settings_revision," +
-      "settings_json,settings_digest,snapshot_digest,production_notes_json FROM stt_build_submissions " +
+      "settings_json,settings_digest,snapshot_digest,source_kind,checkpoint_id,production_notes_json FROM stt_build_submissions " +
       "WHERE project_id=$1 AND id=$2", [projectId, jobId],
   );
   const row = result.rows[0];
@@ -192,24 +230,60 @@ async function frozenProductionNotes(
   return json;
 }
 
-/** A head edit or changed settings must NOT silently rebase an older frozen job. */
+/** The approved checkpoint in this project, or a refusal. */
+async function approvedCheckpoint(
+  db: SqlClient, projectId: string, checkpointId: string,
+): Promise<CheckpointSource> {
+  let checkpoint: CheckpointSource | null;
+  try {
+    checkpoint = await readCheckpointSource(db, projectId, checkpointId);
+  } catch (error) {
+    if (error instanceof ProjectDocumentError) throw new BuildServiceError("tampered_snapshot", 409);
+    throw error;
+  }
+  // Another project's checkpoint looks exactly like a missing one.
+  if (!checkpoint) throw new BuildServiceError("checkpoint_not_found", 404);
+  if (!checkpoint.approval) throw new BuildServiceError("checkpoint_unapproved", 409);
+  return checkpoint;
+}
+
+/** A Release may have effects only while its frozen script is provably an approved
+ * checkpoint. Older rows without that record stay readable but are refused here. */
+export async function assertReleaseSource(db: SqlClient, row: FrozenRow): Promise<void> {
+  if (row.build_class !== "release") return;
+  if (row.source_kind !== "approved_checkpoint" || row.checkpoint_id === null) {
+    throw new BuildServiceError("release_unapproved", 409);
+  }
+  const checkpoint = await approvedCheckpoint(db, row.project_id, row.checkpoint_id);
+  if (checkpoint.documentId !== row.document_id || checkpoint.digest !== row.document_digest ||
+      checkpoint.revision !== safeNumber(row.expected_revision) ||
+      checkpoint.documentJson !== row.document_json) {
+    throw new BuildServiceError("tampered_snapshot", 409);
+  }
+}
+
+/** A head edit must NOT silently rebase an older frozen Preview, nor changed settings
+ * any job. A Release keeps its approved checkpoint however far the head has moved. */
 export async function stillCurrent(db: SqlClient, row: FrozenRow): Promise<boolean> {
-  const head = (await db.query<HeadRow>(
-    "SELECT document_id,revision,document_json,content_digest FROM stt_document_heads " +
-      "WHERE project_id=$1", [row.project_id],
-  )).rows[0];
+  await assertReleaseSource(db, row);
   const settings = (await db.query<SettingsRow>(
     "SELECT settings_revision,settings_json,content_digest FROM stt_project_settings " +
       "WHERE project_id=$1", [row.project_id],
   )).rows[0];
-  if (!head || !settings) return false;
-  verifyStoredBytes(head.document_json, head.content_digest, row.project_id, head.document_id);
+  if (!settings) return false;
   verifyStoredBytes(settings.settings_json, settings.content_digest, row.project_id);
+  if (safeNumber(settings.settings_revision) !== safeNumber(row.settings_revision) ||
+      settings.content_digest !== row.settings_digest) return false;
+  if (row.build_class === "release") return true;
+  const head = (await db.query<HeadRow>(
+    "SELECT document_id,revision,document_json,content_digest FROM stt_document_heads " +
+      "WHERE project_id=$1", [row.project_id],
+  )).rows[0];
+  if (!head) return false;
+  verifyStoredBytes(head.document_json, head.content_digest, row.project_id, head.document_id);
   return head.document_id === row.document_id &&
     safeNumber(head.revision) === safeNumber(row.expected_revision) &&
-    head.content_digest === row.document_digest &&
-    safeNumber(settings.settings_revision) === safeNumber(row.settings_revision) &&
-    settings.content_digest === row.settings_digest;
+    head.content_digest === row.document_digest;
 }
 
 function pgCode(error: unknown): string | undefined {
@@ -224,7 +298,10 @@ export async function retrySerializable<T>(callback: () => Promise<T>): Promise<
   for (let n = 0; n < 3; n++) {
     try { return await callback(); } catch (error) {
       if (error instanceof ProjectSerializationConflictError ||
-          pgCode(error) === "40001" || pgCode(error) === "40P01") {
+          pgCode(error) === "40001" || pgCode(error) === "40P01" ||
+          // Another copy of this request committed first. Its row was invisible to this
+          // attempt's snapshot; the next attempt finds it and answers from it.
+          pgCode(error) === "23505") {
         if (n < 2) continue;
         throw new BuildServiceError("service_unavailable", 503);
       }
@@ -253,10 +330,45 @@ export class ProjectBuildSubmissionService {
   constructor(
     private readonly pool: SqlPool,
     private readonly authorization: ProjectAuthorizationService,
+    private readonly savedHead: SavedHeadBuildGuard,
     private readonly sources?: AcceptedSourceAuthority,
     private readonly clock: BuildClock = () => new Date(),
+    private readonly saveForPreview?: SaveForPreview,
     private readonly resolveAnchors?: CommentAnchorResolver,
   ) {}
+
+  /** Read the one script this build may freeze, inside the submitting transaction. */
+  private async source(db: SqlClient, projectId: string, intent: BuildIntent): Promise<HeadRow> {
+    if (intent.buildClass === "release") {
+      const checkpoint = await approvedCheckpoint(db, projectId, intent.checkpointId);
+      if (checkpoint.revision !== intent.expectedRevision || checkpoint.digest !== intent.expectedDigest) {
+        throw new BuildServiceError("checkpoint_mismatch", 409);
+      }
+      return { document_id: checkpoint.documentId, revision: checkpoint.revision,
+        document_json: checkpoint.documentJson, content_digest: checkpoint.digest };
+    }
+    try {
+      await this.savedHead(db, projectId, intent.expectedLiveSequence);
+    } catch (error) {
+      if (!(error instanceof ProjectDocumentError)) throw error;
+      const state = error.metadata?.liveHead;
+      if (state === "pending") throw new BuildServiceError("saved_head_pending", 409);
+      if (state === "unstorable") throw new BuildServiceError("saved_head_unstorable", 409);
+      throw error.status === 409 ? new BuildServiceError("stale_snapshot", 409)
+        : new BuildServiceError("service_unavailable", 503);
+    }
+    const head = (await db.query<HeadRow>(
+      "SELECT document_id,revision,document_json,content_digest " +
+        "FROM stt_document_heads WHERE project_id=$1", [projectId],
+    )).rows[0];
+    if (!head) throw new BuildServiceError("not_found", 404);
+    verifyStoredBytes(head.document_json, head.content_digest, projectId, head.document_id);
+    if (safeNumber(head.revision) !== intent.expectedRevision ||
+        head.content_digest !== intent.expectedDigest) {
+      throw new BuildServiceError("stale_snapshot", 409);
+    }
+    return head;
+  }
 
   async submit(projectInput: string, principal: UserPrincipal, raw: unknown): Promise<BuildReceipt> {
     if (!validProjectUuid(projectInput)) throw new BuildServiceError("invalid_build_request", 400);
@@ -264,7 +376,7 @@ export class ProjectBuildSubmissionService {
     const intent = parseBuildIntent(raw);
     const requestDigest = buildIntentFingerprint(intent);
     const action = intent.buildClass === "preview" ? "preview_build" : "release_build";
-    const outcome = await retrySerializable(async () =>
+    const attempt = () => retrySerializable(async () =>
       await this.authorization.withAuthorizedMutation(projectId, principal, action, async (db, actorId) => {
         // An explicit key is exclusive across accepted jobs and preflight refusals.
         // Lock *before* checking either table; retry the whole SERIALIZABLE
@@ -311,16 +423,7 @@ export class ProjectBuildSubmissionService {
           }
           return { refused: "settings_unavailable" } as const;
         }
-        const head = (await db.query<HeadRow>(
-          "SELECT document_id,revision,document_json,content_digest " +
-            "FROM stt_document_heads WHERE project_id=$1", [projectId],
-        )).rows[0];
-        if (!head) throw new BuildServiceError("not_found", 404);
-        verifyStoredBytes(head.document_json, head.content_digest, projectId, head.document_id);
-        if (safeNumber(head.revision) !== intent.expectedRevision ||
-            head.content_digest !== intent.expectedDigest) {
-          throw new BuildServiceError("stale_snapshot", 409);
-        }
+        const source = await this.source(db, projectId, intent);
         const settings = (await db.query<SettingsRow>(
           "SELECT settings_revision,settings_json,content_digest " +
             "FROM stt_project_settings WHERE project_id=$1", [projectId],
@@ -344,23 +447,25 @@ export class ProjectBuildSubmissionService {
         const row = {
           project_id: projectId, target_id: targetId, submitted_by: actorId,
           build_class: intent.buildClass, mode: intent.mode,
-          expected_revision: intent.expectedRevision, document_id: head.document_id,
-          document_json: head.document_json, document_digest: head.content_digest,
+          expected_revision: intent.expectedRevision, document_id: source.document_id,
+          document_json: source.document_json, document_digest: source.content_digest,
           settings_revision: safeNumber(settings.settings_revision),
           settings_json: settings.settings_json, settings_digest: settings.content_digest,
-          production_notes_json: await frozenProductionNotes(db, projectId, head, this.resolveAnchors),
+          ...(intent.buildClass === "release"
+            ? { source_kind: "approved_checkpoint" as const, checkpoint_id: intent.checkpointId }
+            : { source_kind: "saved_head" as const, checkpoint_id: null }),
+          production_notes_json: await frozenProductionNotes(db, projectId, source, this.resolveAnchors),
         };
         const snapshotDigest = snapshotFingerprint(row, intent.selectedSources);
         await db.query(
           "INSERT INTO stt_build_submissions(id,project_id,target_id,submitted_by,idempotency_key," +
             "request_digest,build_class,mode,expected_revision,document_id,document_json," +
-            "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at," +
-            "production_notes_json) " +
-            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
+            "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at,source_kind,checkpoint_id,production_notes_json) " +
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
           [jobId, projectId, targetId, actorId, intent.idempotencyKey, requestDigest,
             row.build_class, row.mode, row.expected_revision, row.document_id, row.document_json,
             row.document_digest, row.settings_revision, row.settings_json,
-            row.settings_digest, snapshotDigest, now, row.production_notes_json],
+            row.settings_digest, snapshotDigest, now, row.source_kind, row.checkpoint_id, row.production_notes_json],
         );
         for (const pin of intent.selectedSources) {
           await db.query(
@@ -379,6 +484,13 @@ export class ProjectBuildSubmissionService {
         await appendEvent(db, projectId, jobId, status, 0, now, reasonCode);
         return { jobId, targetId, status, reasonCode, duplicateDelivery: false, snapshotDigest };
       }));
+    const outcome = await attempt().catch(async (error: unknown) => {
+      if (!this.saveForPreview || intent.buildClass !== "preview" ||
+          !(error instanceof BuildServiceError) || error.code !== "saved_head_pending") throw error;
+      const result = await this.saveForPreview(projectId, intent);
+      if (result !== "saved") throw new BuildServiceError(result, 409);
+      return await attempt();
+    });
     if ("refused" in outcome) throw new BuildServiceError("settings_unavailable", 409);
     return outcome;
   }

@@ -1,7 +1,7 @@
 // DF-57: presentation and captured intent only. The existing durable Extras
 // service owns placement, identity allocation, completion and relationship edits.
 import { captureSavedPlacement, originalDraftLocation } from "../stash-actions.js";
-import { rowGaps, rowLabel } from "../rows-editor.js";
+import { rowGaps, rowLabel } from "../row-model.js";
 import { z20Blocks } from "./z20-model.js";
 import { projectZ44, stashName } from "./z44-stash-model.js";
 

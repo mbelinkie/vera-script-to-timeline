@@ -5,12 +5,12 @@ import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import { accountFixture, isPresenceTicket } from "./account-fixture.js";
+import { accountFixture, holdCommentRefresh, isPresenceTicket } from "./account-fixture.js";
 
-// Everything here is posted within the minute, so each message's time reads "Just now" (r2).
-// The times have their own checks in next-comment-types.test.ts.
+// Everything here is posted within the minute, so each message's time reads "Just now", and your own
+// messages have Edit and Delete (r2). These have their own checks in next-comment-types, -edit and -delete.
 const lines = async (locator: { innerText(): Promise<string> }) =>
-  (await locator.innerText()).split("\n").filter(line => line && line !== "Just now");
+  (await locator.innerText()).split("\n").filter(line => line && !["Just now", "Edit", "Delete"].includes(line));
 
 // #1562: a request-start event alone cannot distinguish a rejected mutation,
 // a failed/stale readback, or a saved reply that never reaches the discussion.
@@ -69,6 +69,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(context);
       await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
@@ -216,7 +217,8 @@ async function replyLoop(fault?: "failed" | "rejected") {
             expect(response.status).toBe(200);
             const view = await response.json() as CommentPayload;
             expect(view).toMatchObject({ commentRevision: 7, documentRevision: before.revision });
-            await route.fulfill({ status: 200, json: { ...view, documentRevision: before.revision + 1 } });
+            // A read from before the reply cannot confirm it.
+            await route.fulfill({ status: 200, json: { ...view, commentRevision: 6 } });
           }, { times: 1 });
         }
         await composer.fill(sent);
@@ -332,6 +334,7 @@ async function withDiscussion(run: (page: Page,
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(page.context());
       await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
@@ -635,14 +638,15 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
         response.ok() && new URL(response.url()).pathname === path + "/collaboration-ticket";
       await Promise.all([page.waitForResponse(isTicket), page.goto(address)]);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
-      // Capture opens one connection. Remounting from Library to Comments
-      // must also reconnect the page's presence subscription.
+      // Capture opens one connection of its own. #1982: going from Library to Comments
+      // keeps the page's, with its presence, so nothing connects a second time.
       let tickets = 0;
+      page.on("response", response => { if (isTicket(response)) tickets++; });
       expect(commentStyles).toEqual([]);
-      await Promise.all([
-        page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
-        open(page,token,who!=="owner"),
-      ]);
+      await open(page,token,who!=="owner");
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.waitForTimeout(1_000);
+      expect(tickets).toBe(1);
       // Library loaded no Comments CSS; opening Comments in this same page loads
       // each file once, and the panel, its header and the read-only note are painted.
       expect([...commentStyles].sort()).toEqual(["/next/z45-comments-header.generated.css",

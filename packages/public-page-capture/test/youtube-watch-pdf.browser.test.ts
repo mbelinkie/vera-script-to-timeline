@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
-import type { PdfPagePinV1 } from "@vera/contracts/pdf-page-representation";
+import { PDF_PAGE_MAX_BYTES, type PdfPagePinV1 } from "@vera/contracts/pdf-page-representation";
 import { PNG } from "pngjs";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { readPinnedLocalPdfCapture } from "../src/authoring-capture.js";
+import { validateCaptureObservationProvenance } from "../src/contracts.js";
 import { sha256 } from "../src/crypto.js";
 import { MemoryImmutableObjectStore, ObjectStoreError } from "../src/object-store.js";
 import { popplerPdfInspector } from "../src/pdf-inspector.js";
@@ -36,7 +37,7 @@ afterAll(async () => { await Promise.all(databases.map(db => db.close())); });
 
 async function captureWatch(html: string, options: {
   service?: CaptureService; prepare?: PdfObservationQualification["authorizeScope"];
-  inspect?: PdfObservationQualification["inspect"]; qualified?: boolean;
+  inspect?: PdfObservationQualification["inspect"]; qualified?: boolean; settle?: () => Promise<void>;
 } = {}) {
   const service = options.service ?? shared.service;
   const inspected: { input: InspectInput; result: PdfInspection }[] = [];
@@ -49,7 +50,7 @@ async function captureWatch(html: string, options: {
       inspected.push({ input, result: verdict });
       return verdict;
     }),
-  }).runOnce();
+  }, options.settle).runOnce();
   if (result.kind !== "committed") throw new Error(`The capture failed: ${result.denial.code}`);
   const { revision } = result.response;
   const reference = await pinRevision(service, revision.revisionId);
@@ -139,6 +140,8 @@ describe("a watch page printed in real Chromium", () => {
       addEventListener("beforeprint", () => { ${during}; }); addEventListener("afterprint", () => { ${after}; });` }));
     expect(captured.inspected).toHaveLength(1);
     expect(captured.saved.manifest).toMatchObject({ outcome: "raster_only", reason: reason ?? "layout_changed" });
+    expect(captured.saved.resources).toMatchObject({ pdfByteLength: captured.inspected[0]!.input.bytes.length,
+      printMilliseconds: expect.any(Number) as number });
     expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
   }, 60_000);
 });
@@ -180,24 +183,102 @@ describe("a PDF attempt that fails inside the worker", () => {
     png = plain.revision.artifact.digest;
   }, 60_000);
 
-  it.each<{ name: string; reason: string; failureCode: string; script?: string; requested?: string;
+  const tooLarge = Buffer.alloc(PDF_PAGE_MAX_BYTES + 1, "%PDF-");
+  // `printed` is the size of a PDF that was made and then not kept.
+  it.each<{ name: string; reason: string; failureCode: string; printed?: unknown; script?: string; requested?: string;
     prepare?: PdfObservationQualification["authorizeScope"]; inspect?: PdfObservationQualification["inspect"] }>([
-    { name: "the page makes a request while printing", reason: "layout_changed", failureCode: "network_changed",
+    { name: "the page makes a request while printing", reason: "layout_changed", failureCode: "network_changed", printed: expect.any(Number),
       script: "addEventListener('beforeprint', () => { fetch('/late.json'); });", requested: "/late.json" },
     { name: "the print fails", reason: "print_failed", failureCode: "print_failed",
       prepare: (page) => { page.pdf = () => Promise.reject(new Error("Printing failed.")); return Promise.resolve(true); } },
-    { name: "the layout changes and stays changed", reason: "layout_changed", failureCode: "layout_changed",
+    { name: "the layout changes and stays changed", reason: "layout_changed", failureCode: "layout_changed", printed: expect.any(Number),
       script: "addEventListener('beforeprint', () => { document.querySelector('#title').style.width = '180px'; });" },
+    { name: "the PDF is too large", reason: "resource_limit", failureCode: "resource_limit", printed: tooLarge.length,
+      prepare: (page) => { page.pdf = () => Promise.resolve(tooLarge); return Promise.resolve(true); } },
     { name: "the scope is not proven", reason: "scope_unproven", failureCode: "scope_unproven", prepare: () => Promise.resolve(false) },
-    { name: "the inspector is missing", reason: "verification_unavailable", failureCode: "verification_unavailable",
+    { name: "the inspector is missing", reason: "verification_unavailable", failureCode: "verification_unavailable", printed: expect.any(Number),
       inspect: () => Promise.reject(new Error("No parser.")) },
     { name: "the inspector never answers", reason: "resource_limit", failureCode: "pdf_time_limit", inspect: () => new Promise(() => {}) },
-  ])("keeps the same PNG when $name", async ({ reason, failureCode, script, requested, prepare, inspect }) => {
+  ])("keeps the same PNG when $name", async ({ reason, failureCode, printed, script, requested, prepare, inspect }) => {
     const captured = await captureWatch(watchPage(script ? { script } : {}), { ...(prepare && { prepare }), ...(inspect && { inspect }) });
     expect(captured.saved.manifest).toMatchObject({ outcome: "raster_only", reason });
-    expect(captured.saved.resources).toMatchObject({ pdfByteLength: null, failureCode });
+    expect(captured.saved.resources).toMatchObject({ pdfByteLength: printed ?? null,
+      printMilliseconds: printed ? expect.any(Number) as number : null, failureCode });
     expect(captured.revision.artifact.digest).toBe(png);
     if (requested) expect(captured.transport.requested).toContain(requested);
+  }, 60_000);
+});
+
+describe("a PDF step that starts late in the attempt", () => {
+  /** The attempt clock jumps while the page settles, as if the page had been slow. */
+  function slowPage(milliseconds: number): () => Promise<void> {
+    const clock = performance.now.bind(performance);
+    return () => {
+      vi.spyOn(performance, "now").mockImplementation(() => clock() + milliseconds);
+      return Promise.resolve();
+    };
+  }
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("keeps the finished PNG when the PDF step hangs near the attempt deadline", async () => {
+    const inspect = vi.fn(() => new Promise<PdfInspection>(() => {}));
+    const captured = await captureWatch(watchPage(), { settle: slowPage(22_000), inspect });
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(captured.saved.manifest).toMatchObject({ outcome: "raster_only", reason: "resource_limit" });
+    expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
+    expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
+  }, 60_000);
+
+  it("does not start the PDF step when no time is left for it", async () => {
+    const prepare = vi.fn(() => Promise.resolve(true));
+    const captured = await captureWatch(watchPage(), { settle: slowPage(28_000), prepare });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
+    expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
+  }, 60_000);
+
+  it("keeps the finished PNG when printing blocks the page itself", async () => {
+    const captured = await captureWatch(watchPage({ script: "addEventListener('beforeprint', () => { for (;;); });" }),
+      { settle: slowPage(22_000) });
+    expect(captured.saved.resources).toMatchObject({ failureCode: "pdf_time_limit" });
+    expect(captured.revision.artifact.digest).toBe(sha256(captured.raster));
+  }, 60_000);
+});
+
+describe("a watch capture that fails", () => {
+  it.each([
+    { name: "a consent wall covers the page", code: "youtube_consent_required",
+      html: watchPage({ below: "<ytd-consent-bump-v2-lightbox>Consent required</ytd-consent-bump-v2-lightbox>" }) },
+    { name: "the page has no comments section", code: "youtube_top_comment_unavailable",
+      html: watchPage().replace('<ytd-comments id="comments"></ytd-comments>', "") },
+    { name: "the first comment never loads", code: "youtube_top_comment_unavailable",
+      html: watchPage().replace("addEventListener(\"scroll\"", "addEventListener(\"never\"") },
+  ])("saves the v2 failure record and no picture when $name", async ({ html, code }) => {
+    const { db, objects, service } = await harness({ inspect: popplerPdfInspector });
+    const captureId = await requestWatchCapture(service);
+    const result = await watchWorker(service, watchTransport(html), {
+      authorizeScope: () => Promise.resolve(true), inspect: popplerPdfInspector }).runOnce();
+    if (result.kind !== "failed") throw new Error("The capture should have failed.");
+    expect(result.denial).toMatchObject({ code, navigationStarted: true });
+    const { jobId, attemptId } = result.response;
+    expect((await service.getJob(PROJECT_ID, jobId, PRINCIPAL)).job).toMatchObject({
+      state: "failed", outputRevisionId: null, failureRecovery: "none" });
+    const saved = await db.query<{ object_store_id: string }>(
+      `SELECT p.schema_version, p.evidence_type, t.state, t.terminal_code, a.object_store_id
+         FROM capture_provenance_manifests p
+         JOIN capture_attempts t ON t.project_id = p.project_id AND t.attempt_id = p.attempt_id
+         JOIN capture_artifacts a ON a.project_id = p.project_id AND a.artifact_id = p.provenance_artifact_id
+        WHERE p.attempt_id = $1`, [attemptId]);
+    expect(saved.rows).toMatchObject([{ schema_version: "public-page-capture-provenance/v2",
+      evidence_type: "terminal_attempt_evidence", state: "failed", terminal_code: code }]);
+    const record: unknown = JSON.parse((await objects.read(saved.rows[0]!.object_store_id)).toString("utf8"));
+    validateCaptureObservationProvenance(record);
+    expect(record).toMatchObject({ schemaVersion: "public-page-capture-provenance/v2",
+      recordType: "terminal_attempt_evidence", identity: { captureId, jobId, attemptId, revisionId: null },
+      request: { captureProfileId: "vera-public-page-capture-v4" },
+      output: null, terminal: { code, navigationStarted: true, retryable: false } });
+    expect((await db.query("SELECT 1 FROM capture_revisions")).rows).toEqual([]);
+    expect((await db.query("SELECT 1 FROM capture_revision_pdf_representations")).rows).toEqual([]);
   }, 60_000);
 });
 

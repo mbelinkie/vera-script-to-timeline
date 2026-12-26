@@ -12,7 +12,7 @@ import { createReadStream } from "node:fs";
 import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 
 const execFile = promisify(execFileCallback);
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -23,6 +23,17 @@ export const VIEWPORTS = {
   "1024x768": { width: 1024, height: 768, label: "1024 × 768" },
 };
 const UNZIP_BUFFER = 64 * 1024 * 1024;
+
+// Production-entry evidence opts in explicitly; existing locked compatibility
+// captures keep their original /next/ entry.
+export function nextProjectUrl(app, query = {}, entryPath = "/next/") {
+  if (entryPath !== "/" && entryPath !== "/next/") throw Error("unsupported rebuilt entry path");
+  if (Object.hasOwn(query, "project")) throw Error("state query cannot select a project");
+  const url = new URL(entryPath, app.origin);
+  url.searchParams.set("project", app.projectId);
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+  return url.href;
+}
 
 function invariant(condition, message) {
   if (!condition) throw new Error(message);
@@ -263,7 +274,7 @@ function omitApprovedDesignOptions(design, app, paths) {
  * by its design path ("div>span:0 text"), so an accepted difference on one
  * element never hides the same property on the others.
  */
-export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40, omitDesignOptions = [] } = {}) {
+export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], exactStyles = [], limit = 40, omitDesignOptions = [] } = {}) {
   if (!Array.isArray(omitDesignOptions) || omitDesignOptions.length) {
     const elements = { design: design.length, app: app.length };
     const { retained, reason } = ignoreProperties.length ?
@@ -271,7 +282,7 @@ export function compareStructure(design, app, { ignoreProperties = [], exactWidt
       omitApprovedDesignOptions(design, app, omitDesignOptions);
     if (reason) return { match: false, elements, differenceCount: 1,
       differences: [{ property: "approved option omission", design: reason, app: null }] };
-    return { ...compareStructure(retained, app, { exactWidths, limit }), elements };
+    return { ...compareStructure(retained, app, { exactWidths, exactStyles, limit }), elements };
   }
   const ignored = new Set(ignoreProperties);
   const differences = [];
@@ -300,8 +311,12 @@ export function compareStructure(design, app, { ignoreProperties = [], exactWidt
         if (skip(property)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
-        if (property === "box.width" && left.path === right.path && exactWidths.some((width) =>
-          width.path === left.path && width.design === designValue && width.app === appValue)) continue;
+        if (property === "box.width" && exactWidths.some((width) =>
+          width.path === left.path && (width.appPath ?? width.path) === right.path &&
+          width.design === designValue && width.app === appValue)) continue;
+        if (group === "style" && exactStyles.some((style) =>
+          style.property === key && style.path === left.path && style.appPath === right.path &&
+          style.design === designValue && style.app === appValue)) continue;
         if (designValue !== appValue) note({ index, path: left.path, property, design: designValue, app: appValue });
       }
     }
@@ -602,6 +617,8 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     }
     if (region.app !== null) {
       invariant(region.app && typeof region.app.state === "string", `${label}: app side needs a state (or null)`);
+      if (region.app.entryPath !== undefined) invariant(region.app.state === "next-project"
+        && ["/", "/next/"].includes(region.app.entryPath), `${label}: invalid rebuilt entry path`);
       for (const step of region.app.setup ?? []) {
         if (step.action === "reveal") validateStep(`${label} app setup`, step, region.app.selector);
       }
@@ -682,7 +699,7 @@ export function validateExceptions(list, map) {
     invariant(regions.has(exception.region), `${label}: unknown region ${exception.region}`);
     // An exception with no viewport applies at every size; a mistyped one would silently apply nowhere.
     if (exception.viewport !== undefined) {
-      invariant(Object.hasOwn(VIEWPORTS, exception.viewport),
+      invariant(typeof exception.viewport === "string" && Object.hasOwn(VIEWPORTS, exception.viewport),
         `${label} (region ${exception.region}): viewport ${JSON.stringify(exception.viewport)} is not an allowed size (${Object.keys(VIEWPORTS).join(", ")})`);
     }
     invariant(typeof exception.difference === "string" && exception.difference.length > 0, `${label}: say exactly what differs`);
@@ -703,8 +720,15 @@ export function validateExceptions(list, map) {
     const width = exception.structure?.exactWidth;
     if (width !== undefined) {
       invariant(exception.viewport && typeof width?.path === "string" && width.path.length > 0 &&
+        (width.appPath === undefined || (typeof width.appPath === "string" && width.appPath.length > 0)) &&
         [width.design, width.app].every((value) => Number.isFinite(value) && value > 0),
       `${label}: exactWidth needs a viewport, element path and two positive widths`);
+    }
+    const style = exception.structure?.exactStyle;
+    if (style !== undefined) {
+      invariant(exception.viewport && ["path", "appPath", "property", "design", "app"].every((key) =>
+        typeof style?.[key] === "string" && style[key].length > 0) && style.design !== style.app,
+      `${label}: exactStyle needs a viewport, both element paths, one property and two different values`);
     }
     const omitted = exception.structure?.omitDesignOptions;
     if (omitted !== undefined) {
@@ -713,6 +737,11 @@ export function validateExceptions(list, map) {
     }
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
+    }
+    if (exception.whenSizeMatches !== undefined) {
+      invariant(exception.whenSizeMatches === true && exception.size !== undefined &&
+        exception.structure?.omitDesignOptions === undefined,
+      `${label}: whenSizeMatches needs an exact size pair and cannot omit options`);
     }
     if (exception.size !== undefined) {
       const whole = (box) => Number.isSafeInteger(box?.width) && box.width > 0 && Number.isSafeInteger(box?.height) && box.height > 0;
@@ -730,14 +759,18 @@ export function validateExceptions(list, map) {
   return list;
 }
 
-export function exceptionsFor(list, regionId, viewport) {
+export function exceptionsFor(list, regionId, viewport, captures = {}) {
   const matching = list.exceptions.filter((exception) => exception.region === regionId &&
-    (!exception.viewport || exception.viewport === viewport));
+    (!exception.viewport || exception.viewport === viewport) &&
+    (!exception.whenSizeMatches || (captures.design && captures.app &&
+      acceptedSize([exception.size], captures.design, captures.app))));
   const exactWidths = matching.flatMap((entry) => entry.structure?.exactWidth ?? []);
+  const exactStyles = matching.flatMap((entry) => entry.structure?.exactStyle ?? []);
   const omitDesignOptions = matching.flatMap((entry) => entry.structure?.omitDesignOptions ?? []);
   return {
     ...(omitDesignOptions.length ? { omitDesignOptions } : {}),
     ...(exactWidths.length ? { exactWidths } : {}),
+    ...(exactStyles.length ? { exactStyles } : {}),
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
     sizes: matching.flatMap((exception) => exception.size ? [exception.size] : []),

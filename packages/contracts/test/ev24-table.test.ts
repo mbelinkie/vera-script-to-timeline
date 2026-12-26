@@ -462,6 +462,141 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(diagnosticsOf(outside).map((item) => item.code)).toContain("TABLE_HIGHLIGHT_WORD_INVALID");
   });
 
+  // Restore a boundary row through the real Stash commands, leaving the highlighted Table parked.
+  const parkAdjacentTable = (side: "prefix" | "suffix", atSectionEnd = false, grouped = false) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(atSectionEnd ? 4 : 2); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const p = neighbour(doc, 0x100), a = neighbour(doc, 0x200), b = neighbour(doc, 0x300);
+    const c = neighbour(doc, 0x400), extra = neighbour(doc, 0x500);
+    const first = { type: "section" as const, id: uid(0x700), orderKey: "a", title: "Act one", version: 1 };
+    const next = { ...first, id: uid(0x701), orderKey: "b", title: "Act two" };
+    const moving = grouped ? [extra, a] : [a];
+    const bundleRows = side === "prefix" ? [...moving, row] : [row, ...moving];
+    Object.assign(overlayOf(doc).timing as object, {
+      start: side === "prefix" ? { kind: "between_blocks", beforeBlockId: a.id, afterBlockId: row.id }
+        : { kind: "word", anchor: wordAnchor(1) },
+      end: atSectionEnd && side === "prefix" ? { kind: "between_blocks", beforeBlockId: row.id, afterBlockId: next.id }
+        : side === "suffix" ? { kind: "between_blocks", beforeBlockId: row.id, afterBlockId: a.id }
+          : { kind: "word", anchor: wordAnchor(3) },
+    });
+    doc.activeDraft.blocks = atSectionEnd ? [first, p, ...bundleRows, next, b, c] : [p, ...bundleRows, b, c];
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const result = applyRowEditV2(doc, 0, {
+      kind: "stash_rows", rowIds: bundleRows.map((r) => r.id), bundleId: uid(0x600),
+    });
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const destination = { sectionId: atSectionEnd ? first.id : null, afterRowId: p.id, beforeRowId: atSectionEnd ? null : b.id };
+    expect(result.document.stash![0]!.originalGap).toEqual(destination);
+    return { doc, row, a, b, c, next, moving, destination, parked: result.document };
+  };
+
+  it.each([
+    ["restore_stash_rows", "prefix"], ["restore_stash_rows", "suffix"],
+    ["place_stash_rows", "prefix"], ["place_stash_rows", "suffix"],
+  ] as const)("keeps a highlighted Table valid after %s returns the %s at its old gap", (kind, side) => {
+    const { doc, row, a, destination, parked } = parkAdjacentTable(side);
+    const snapshot = structuredClone(parked);
+    const restored = applyRowEditV2(parked, 1, { kind, rowIds: [a.id], destination });
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(parked).toEqual(snapshot);
+    const remaining = restored.document.stash![0]!;
+    const newGap = side === "prefix" ? { ...destination, afterRowId: a.id } : { ...destination, beforeRowId: a.id };
+    expect(remaining.rows.map((r) => r.id)).toEqual([row.id]);
+    expect(remaining.originalGap).toEqual(newGap);
+    expect((remaining.rows[0] as NarrationBlockV2).overlayEvents).toEqual(row.overlayEvents);
+    expect(diagnosticsOf(restored.document)).toEqual([]);
+    const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document));
+    expect(loaded.ok && loaded.document).toEqual(restored.document);
+    const blocked = applyRowEditV2(restored.document, 2, { kind: "delete_rows", rowIds: [a.id] });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.document).toBe(restored.document);
+    expect(blocked.diagnostics.map((d) => d.code)).toContain("ROW_REFERENCE_REVIEW_REQUIRED");
+    const all = applyRowEditV2(restored.document, 2, {
+      kind: "place_stash_rows", rowIds: [row.id], destination: newGap,
+    });
+    expect(all.ok, JSON.stringify(all.diagnostics)).toBe(true);
+    expect(all.document.activeDraft.blocks.map((r) => r.id)).toEqual(doc.activeDraft.blocks.map((r) => r.id));
+    expect((all.document.activeDraft.blocks.find((r) => r.id === row.id) as NarrationBlockV2).overlayEvents).toEqual(row.overlayEvents);
+    expect(diagnosticsOf(all.document)).toEqual([]);
+  });
+
+  it.each(["restore_stash_rows", "place_stash_rows"] as const)("refuses %s of a Table boundary row to a different valid gap", (kind) => {
+    const { row, a, b, c, parked } = parkAdjacentTable("prefix");
+    const snapshot = structuredClone(parked);
+    const misplaced = applyRowEditV2(parked, 1, {
+      kind, rowIds: [a.id], destination: { sectionId: null, afterRowId: b.id, beforeRowId: c.id },
+    });
+    expect(misplaced.ok).toBe(false);
+    expect(misplaced.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_HIGHLIGHT_WORD_INVALID", blockId: row.id }));
+    expect(misplaced.document).toBe(parked);
+    expect(parked).toEqual(snapshot);
+  });
+
+  it("retains the original section-end heading evidence when restoring the prefix at its old gap", () => {
+    const { doc, row, a, next, destination, parked } = parkAdjacentTable("prefix", true);
+    const restored = applyRowEditV2(parked, 1, { kind: "place_stash_rows", rowIds: [a.id], destination });
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    const bundle = restored.document.stash![0]!;
+    expect(bundle.originalGap).toEqual({ ...destination, afterRowId: a.id });
+    expect(bundle.originalFollowingSection).toEqual({ rowId: row.id, sectionId: next.id });
+    expect((bundle.rows[0] as NarrationBlockV2).overlayEvents).toEqual(row.overlayEvents);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document)).ok).toBe(true);
+    const all = applyRowEditV2(restored.document, 2, {
+      kind: "place_stash_rows", rowIds: [row.id], destination: { ...destination, afterRowId: a.id },
+    });
+    expect(all.ok, JSON.stringify(all.diagnostics)).toBe(true);
+    expect(all.document.activeDraft.blocks.map((r) => r.id)).toEqual(doc.activeDraft.blocks.map((r) => r.id));
+    expect(diagnosticsOf(all.document)).toEqual([]);
+  });
+
+  it("clears the former tail's heading evidence when returning a suffix at the section end", () => {
+    const { doc, row, a, next, destination, parked } = parkAdjacentTable("suffix", true);
+    expect(parked.stash![0]!.originalFollowingSection).toEqual({ rowId: a.id, sectionId: next.id });
+    const placed = applyRowEditV2(parked, 1, { kind: "place_stash_rows", rowIds: [a.id], destination });
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    const bundle = placed.document.stash![0]!;
+    const newGap = { ...destination, beforeRowId: a.id };
+    expect(bundle.originalGap).toEqual(newGap);
+    expect(bundle.originalFollowingSection).toBeUndefined();
+    expect((bundle.rows[0] as NarrationBlockV2).overlayEvents).toEqual(row.overlayEvents);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(placed.document)).ok).toBe(true);
+    const all = applyRowEditV2(placed.document, 2, { kind: "place_stash_rows", rowIds: [row.id], destination: newGap });
+    expect(all.ok, JSON.stringify(all.diagnostics)).toBe(true);
+    expect(all.document.activeDraft.blocks.map((r) => r.id)).toEqual(doc.activeDraft.blocks.map((r) => r.id));
+    expect(diagnosticsOf(all.document)).toEqual([]);
+  });
+
+  it("does not refresh a Table boundary when the selected prefix is inserted in reversed outline order", () => {
+    const { row, moving, destination, parked } = parkAdjacentTable("prefix", false, true);
+    const [first, second, table] = parked.stashOutline!;
+    const reordered = applyRowEditV2(parked, 1, { kind: "set_stash_outline", entries: [second!, first!, table!] });
+    expect(reordered.ok, JSON.stringify(reordered.diagnostics)).toBe(true);
+    expect(reordered.document.stash![0]!.rows.map((r) => r.id)).toEqual([...moving.map((r) => r.id), row.id]);
+    const snapshot = structuredClone(reordered.document);
+    const refused = applyRowEditV2(reordered.document, 2, {
+      kind: "place_stash_rows", rowIds: moving.map((r) => r.id), destination,
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_HIGHLIGHT_WORD_INVALID", blockId: row.id }));
+    expect(refused.document).toBe(reordered.document);
+    expect(reordered.document).toEqual(snapshot);
+  });
+
+  it("returns a consecutive grouped prefix without invalidating the remaining highlighted Table", () => {
+    const { row, a, moving, destination, parked } = parkAdjacentTable("prefix", false, true);
+    const groupId = uid(0x800);
+    const grouped = applyRowEditV2(parked, 1, { kind: "group_stash_rows", groupId, rowIds: moving.map((r) => r.id) });
+    expect(grouped.ok, JSON.stringify(grouped.diagnostics)).toBe(true);
+    const placed = applyRowEditV2(grouped.document, 2, { kind: "place_stash_group", groupId, destination });
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    expect(placed.document.activeDraft.blocks.slice(1, 3).map((r) => r.id)).toEqual(moving.map((r) => r.id));
+    const bundle = placed.document.stash![0]!;
+    expect(bundle.rows.map((r) => r.id)).toEqual([row.id]);
+    expect(bundle.originalGap).toEqual({ ...destination, afterRowId: a.id });
+    expect((bundle.rows[0] as NarrationBlockV2).overlayEvents).toEqual(row.overlayEvents);
+    expect(diagnosticsOf(placed.document)).toEqual([]);
+  });
+
   // Parks a Table alone with stash_rows, then reopens the saved document; the Table keeps its gaps to the former neighbours.
   const parkRoundTrip = (doc: ScriptDocumentV2, row: NarrationBlockV2, highlight: number) => {
     expect(diagnosticsOf(doc)).toEqual([]);
@@ -600,6 +735,31 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(restored.document.stash![0]!.originalFollowingSection).toEqual(parked.stash![0]!.originalFollowingSection);
     expect(diagnosticsOf(restored.document)).toEqual([]);
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document)).ok).toBe(true);
+  });
+
+  it("restores a deleted preceding row without moving a parked section-end Table", () => {
+    const { a, row, parked } = sectionEnd(true, true);
+    const snapshot = structuredClone(parked);
+    const command = { kind: "delete_rows" as const, rowIds: [a.id] };
+    const deleted = applyRowEditV2(parked, 1, command);
+    expect(deleted.ok, JSON.stringify(deleted.diagnostics)).toBe(true);
+    expect(deleted.document.stash![0]!.rows.map((r) => r.id)).toEqual([row.id]);
+    const currentSnapshot = structuredClone(deleted.document);
+    const state = updateSortingProjectionV2(createSortingProjectionV2(parked), parked, deleted.document, command);
+    const restored = projectSortingDocumentV2(state, deleted.document, "sorting_only");
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    const bundle = restored.document.stash![0]!;
+    expect(bundle.rows.map((r) => r.id)).toEqual([a.id, row.id]);
+    expect(bundle.originalGap).toEqual(parked.stash![0]!.originalGap);
+    expect(bundle.originalFollowingSection).toEqual(parked.stash![0]!.originalFollowingSection);
+    expect((bundle.rows[1] as NarrationBlockV2).overlayEvents).toEqual(row.overlayEvents);
+    expect(diagnosticsOf(restored.document)).toEqual([]);
+    const reopened = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document));
+    expect(reopened.ok).toBe(true);
+    if (!reopened.ok) throw new Error(JSON.stringify(reopened.diagnostics));
+    expect(reopened.document).toEqual(restored.document);
+    expect(parked).toEqual(snapshot);
+    expect(deleted.document).toEqual(currentSnapshot);
   });
 
   it("keeps old ordinary parked Tables readable without heading evidence", () => {

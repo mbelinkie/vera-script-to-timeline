@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
 
-import { canPerformProjectAction, type ProjectRole } from "./policy.js";
+import { allowedWhileArchived, canPerformProjectAction, type ProjectRole } from "./policy.js";
 
 export interface SqlResult<R> { readonly rows: readonly R[] }
 export interface SqlClient {
@@ -50,8 +50,10 @@ export async function resolveTrustedDisplayName(
 export class ProjectAuthError extends Error {
   override readonly name = "ProjectAuthError";
   constructor(
-    readonly code: "authentication_required" | "action_not_allowed" |
-      "authorization_unavailable" | "version_conflict",
+    readonly code: "authentication_required" | "action_not_allowed" | "script_locked" |
+      "authorization_unavailable" | "version_conflict" |
+      // Never 403: a build agent takes that to mean its pairing is dead.
+      "project_archived",
     readonly status: 401 | 403 | 409 | 503,
   ) {
     super(code);
@@ -121,10 +123,21 @@ interface CatalogMembershipRow {
   admission_generation: string;
 }
 
+/** A lock that is on. The name is there only while its owner is still a named member. */
+export interface ScriptLock {
+  readonly lockedBy: string;
+  readonly lockedByName?: string;
+  readonly lockedAt: string;
+}
+export interface ScriptLockState { readonly version: number; readonly lock?: ScriptLock }
+
 function validAdmissionGeneration(value: unknown): value is string {
   return typeof value === "string" && /^(0|[1-9][0-9]*)$/u.test(value) &&
     value.length <= 19 && BigInt(value) <= 9223372036854775807n;
 }
+
+/** A decision, and whether the catalog has archived the project (Research #286). */
+export type ProjectDecision = AuthorizationDecisionRef & { readonly archived?: true };
 
 export class ProjectAuthorizationService {
   constructor(private readonly pool: SqlPool, private readonly identity?: SuiteIdentityPort,
@@ -202,6 +215,17 @@ export class ProjectAuthorizationService {
     const row = result.rows[0];
     if (!row) throw denied();
     return row;
+  }
+
+  /** Research #286. Always a statement of its own, after any catalog lock: the lock may
+   * have waited for an archive, and only a new statement sees what that wrote. An older
+   * SERIALIZABLE snapshot cannot get here, because archiving touches every member row. */
+  private async catalogArchived(db: SqlClient, projectId: string): Promise<boolean> {
+    const { rows } = await db.query<{ state: string }>(
+      "SELECT state FROM public.projects WHERE id=$1", [projectId]);
+    if (rows[0]?.state === "archived") return true;
+    if (rows[0]?.state !== "active") throw denied();
+    return false;
   }
 
   /** Project-scoped mention reads do not require Authoring actor enrollment. */
@@ -333,11 +357,12 @@ export class ProjectAuthorizationService {
     sessionId?: string,
     lock = false,
     mentionIds: readonly string[] = [],
-  ): Promise<AuthorizationDecisionRef> {
+  ): Promise<ProjectDecision> {
     if (!validUuid(projectId)) throw denied();
     const actorId = userId(principal);
     let member: MembershipRow;
     let admissionGeneration: string | undefined;
+    let archived = false;
     if (this.sharedCatalog) {
       const current = await this.catalogMembership(db, projectId, actorId, lock, mentionIds);
       const role = catalogProjectRole(current.stored_role);
@@ -345,6 +370,7 @@ export class ProjectAuthorizationService {
           !validAdmissionGeneration(current.admission_generation)) throw denied();
       member = { role, active: true, version: current.generation, disabled_at: null };
       admissionGeneration = current.admission_generation;
+      archived = await this.catalogArchived(db, projectId);
     } else {
       const result = await db.query<MembershipRow>(
         "SELECT m.role,m.active,m.version,a.disabled_at FROM vera_project_members m " +
@@ -359,6 +385,7 @@ export class ProjectAuthorizationService {
       if (member.active !== true || member.disabled_at !== null) throw denied();
     }
     if (!canPerformProjectAction(member.role, action)) throw denied();
+    if (archived && !allowedWhileArchived(action)) throw new ProjectAuthError("project_archived", 409);
     if (sessionId !== undefined) {
       if (!validUuid(sessionId)) throw denied();
       const session = await db.query<SessionRow>(
@@ -382,6 +409,12 @@ export class ProjectAuthorizationService {
         throw new ProjectAuthError("version_conflict", 409);
       }
     }
+    // #2046: the one place every change to a script passes through.
+    if (action === "edit_document" && !canPerformProjectAction(member.role, "lock_script")) {
+      const { rows } = await db.query<{ locked: boolean }>(
+        "SELECT locked FROM vera_script_locks WHERE project_id=$1" + (lock ? " FOR SHARE" : ""), [projectId]);
+      if (rows[0]?.locked === true) throw new ProjectAuthError("script_locked", 403);
+    }
     return {
       decisionId: randomUUID(),
       action,
@@ -390,6 +423,7 @@ export class ProjectAuthorizationService {
       role: member.role,
       membershipVersion: Number(member.version),
       ...(admissionGeneration !== undefined && { admissionGeneration }),
+      ...(archived && { archived }),
       decidedAt: new Date().toISOString(),
       recheckMode: "every_request",
     };
@@ -410,7 +444,7 @@ export class ProjectAuthorizationService {
     principal: PrincipalRef,
     action: string,
     sessionId?: string,
-  ): Promise<AuthorizationDecisionRef> {
+  ): Promise<ProjectDecision> {
     return await this.withClient(async (db) =>
       await this.guard(async () =>
         await this.check(db, projectId, principal, action, sessionId)));
@@ -419,18 +453,18 @@ export class ProjectAuthorizationService {
   /** Hold the catalog locks through synchronous outbound enqueue. Never retry
    * after enqueue, even when COMMIT fails. The callback must not await I/O. */
   async withAuthorizedDelivery(
-    projectId: string, principal: PrincipalRef, expected: Pick<AuthorizationDecisionRef,
-      "membershipVersion" | "admissionGeneration" | "role">, enqueue: () => void,
+    projectId: string, principal: PrincipalRef, expected: Pick<ProjectDecision,
+      "membershipVersion" | "admissionGeneration" | "role" | "archived">, enqueue: () => void,
     sessionId?: string,
   ): Promise<void> {
     await this.withClient(async (db) => {
       await this.guard(async () => { await db.query("BEGIN ISOLATION LEVEL READ COMMITTED"); });
       try {
         const current = await this.guard(() => this.check(db, projectId, principal,
-          sessionId === undefined ? "view_document" : "edit_document", sessionId, true));
+          sessionId === undefined ? "view_document" : "work_beside_script", sessionId, true));
         if (current.membershipVersion !== expected.membershipVersion ||
             current.admissionGeneration !== expected.admissionGeneration ||
-            current.role !== expected.role) throw new ProjectAuthError("version_conflict", 409);
+            current.role !== expected.role || current.archived !== expected.archived) throw new ProjectAuthError("version_conflict", 409);
         enqueue();
         await this.guard(async () => { await db.query("COMMIT"); });
       } catch (error) {
@@ -468,6 +502,10 @@ export class ProjectAuthorizationService {
     mentionIds: readonly string[] = [],
   ): Promise<T> {
     return await this.transaction(async (db) => {
+      // #2046: this must be the transaction's first statement. Every Editor's save holds this table
+      // (the check below), so the ones under way finish, later ones queue, and only then does this
+      // transaction see the script. Any later, and a steady stream of saves makes it stale every time.
+      if (action === "lock_script") await this.guard(() => db.query("LOCK TABLE vera_script_locks IN EXCLUSIVE MODE"));
       const decision = await this.guard(() =>
         this.check(db, projectId, principal, action, sessionId, true, mentionIds));
       return await operation(db, userId(principal), decision);
@@ -536,6 +574,35 @@ export class ProjectAuthorizationService {
     return names;
   }
 
+  /** Whether a script is locked, and by whom. The caller must already have authorized
+   * view_document in this transaction, or deliver the answer only to people who may view. */
+  async scriptLockInTransaction(db: SqlClient, projectId: string): Promise<ScriptLockState> {
+    const { rows } = await db.query<{ locked: boolean; changed_by: string; changed_at: Date | string; version: number }>(
+      "SELECT locked,changed_by,changed_at,version FROM vera_script_locks WHERE project_id=$1", [projectId]);
+    const row = rows[0];
+    if (!row) return { version: 0 };
+    const version = Number(row.version);
+    if (!row.locked) return { version };
+    const name = (await this.historyAuthorNamesInTransaction(db, projectId, [row.changed_by])).get(row.changed_by);
+    return { version, lock: { lockedBy: row.changed_by, lockedAt: new Date(row.changed_at).toISOString(),
+      ...(name !== undefined && { lockedByName: name }) } };
+  }
+
+  /** Hold the lock row against every edit in flight before anything else in the transaction
+   * is locked, so an edit is either stored before the change or refused after it. */
+  async holdScriptLock(db: SqlClient, projectId: string): Promise<boolean> {
+    const { rows } = await db.query<{ locked: boolean }>(
+      "SELECT locked FROM vera_script_locks WHERE project_id=$1 FOR UPDATE", [projectId]);
+    return rows[0]?.locked === true;
+  }
+
+  /** Only inside a transaction authorized for lock_script. */
+  async changeScriptLock(db: SqlClient, projectId: string, actorId: string, locked: boolean): Promise<void> {
+    await db.query("INSERT INTO vera_script_locks(project_id,locked,changed_by) VALUES($1,$2,$3) " +
+      "ON CONFLICT(project_id) DO UPDATE SET locked=EXCLUDED.locked,changed_by=EXCLUDED.changed_by," +
+      "changed_at=now(),version=vera_script_locks.version+1", [projectId, locked, actorId]);
+  }
+
   // Trusted internal #380 new-project transaction ONLY. Never expose this
   // as an unauthenticated endpoint or use it against an existing project.
   async provisionFirstProducerInProjectTransaction(
@@ -573,7 +640,7 @@ export class ProjectAuthorizationService {
     return await this.transaction(async (db) =>
       await this.guard(async () => {
         const decision = await this.check(
-          db, projectId, principal, "edit_document", undefined, true,
+          db, projectId, principal, "work_beside_script", undefined, true,
         );
         const id = randomUUID();
         if (this.sharedCatalog) {

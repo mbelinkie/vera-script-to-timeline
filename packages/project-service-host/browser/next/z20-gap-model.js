@@ -1,6 +1,6 @@
 // #1853: one section-local insertion gap and its exact two-sided picture
 // boundary. The host, not this structural mirror, qualifies timing/handles.
-import { rowGaps, rowSections, transitionClipRow } from "../rows-editor.js";
+import { rowGaps, rowSections, transitionClipRow } from "../row-model.js";
 
 const sameGap = (a, b) => !!a && !!b && a.sectionId === b.sectionId &&
   a.afterRowId === b.afterRowId && a.beforeRowId === b.beforeRowId;
