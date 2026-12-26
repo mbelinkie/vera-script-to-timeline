@@ -225,3 +225,17 @@ it("a refused save brings the closed panel back with what was typed, and Otis do
     await expect.poll(async () => (await saved(s))[0]?.topLineOverride).toBe("My own line");
   });
 }, 60_000);
+
+it("pressing another lower third's card straight from a changed field saves the first and opens the second", async () => {
+  await studio(["Nemo sang The Code", "Second row here"], async (s) => {
+    const page = await s.open("editor");
+    await placed(page, s.rows[0]!);
+    await placed(page, s.rows[1]!);
+    const card = (row: number) => page.locator(`[data-rowband="${s.rows[row]!}"] [data-z33-card]`);
+    await card(0).click();
+    await field(page, "year").fill("2023");
+    await card(1).click();
+    await expect.poll(async () => (await saved(s))[0]?.year).toBe(2023);
+    await expect.poll(() => page.locator(panel).getAttribute("data-z72-panel")).toBe(await card(1).getAttribute("data-z33-card"));
+  });
+}, 60_000);

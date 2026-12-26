@@ -1,7 +1,7 @@
 import type { PrincipalRef, CaptureJobView } from "@vera/contracts";
 import { pageSource, ResearchReadError, type createResearchClient } from "@vera/contracts/research-clip-client";
 import { SavedPageMismatchError } from "@vera/contracts/saved-page";
-import { ProjectDocumentError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
+import { ProjectDocumentError, ResearchReadDeniedError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
   acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, SavedPagePicture, savedPageSource,
@@ -39,6 +39,8 @@ async function checked<T>(work: () => Promise<T>): Promise<T> {
   try { return await work(); }
   catch (error) {
     if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
+    // Someone with no Research access of their own is refused, not told that Research is down.
+    if (error instanceof ResearchReadDeniedError) throw new ProjectAuthError("action_not_allowed", 403);
     if (error instanceof SavedPageMismatchError)
       throw new ProjectDocumentError("version_conflict", 409, { operationCode: "saved_page_mismatch" });
     if (error instanceof ResearchReadError || error instanceof CaptureServiceError) {
@@ -72,7 +74,8 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
       const status = async (job: CaptureJobView) => {
         const { capture } = await service.getCapture(projectId, job.captureId, principal);
         return { jobId: job.jobId, captureId: job.captureId, state: job.state, revisionId: job.outputRevisionId,
-          captureRowVersion: capture.rowVersion, ...(job.failureRecovery && { failureRecovery: job.failureRecovery }) };
+          captureRowVersion: capture.rowVersion, sourceUrl: capture.configuration.requestedUrl.display,
+          ...(job.terminalAt && { finishedAt: job.terminalAt }), ...(job.failureRecovery && { failureRecovery: job.failureRecovery }) };
       };
       if (command.kind === "acquire" || command.kind === "refresh")
         return status(await acquireAuthoringCapture(service, projectId, principal, command));
@@ -83,7 +86,8 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
       const job = await ownedJob(command.jobId);
       if (command.kind === "job") return status(job);
       const candidate = await previewAuthoringCapture(service, projectId, command.jobId, reference, principal);
-      return { ...await status(job), identity: candidate.identity, rasterBase64: candidate.bytes.toString("base64"),
+      const { revision } = await service.getRevision(projectId, candidate.identity.revisionId, principal);
+      return { ...await status(job), revisionNumber: revision.revisionNumber, identity: candidate.identity, rasterBase64: candidate.bytes.toString("base64"),
         expectedPreviousSelectionId: await service.getAuthoringSelectionHead(projectId, reference, principal) };
     }),
     readResearch: (principal, key) => checked(async () => {
@@ -101,6 +105,14 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
           latest.revision !== key.revision || latest.revisionHash !== key.revisionHash)
         throw new ProjectDocumentError("version_conflict", 409);
       return (await readPinnedResearchPage(client, pageSource(key.researchProjectId, latest))).revision;
+    }),
+    readLocal: (principal, reference, identity) => checked(async () => {
+      if (!infra.capture) throw new Error("No capture authority.");
+      const bytes = await readPinnedLocalCapture(infra.capture, identity, reference, principal);
+      const { capture } = await infra.capture.getCapture(reference.projectId, identity.captureId, principal);
+      const { revision } = await infra.capture.getRevision(reference.projectId, identity.revisionId, principal);
+      return { identity, rasterBase64: bytes.toString("base64"), captureRowVersion: capture.rowVersion,
+        revisionNumber: revision.revisionNumber, sourceUrl: capture.configuration.requestedUrl.display };
     }),
     readSavedPage: (principal, pin, strip) => checked(async () => {
       const client = await infra.researchFor?.(principal);

@@ -57,8 +57,21 @@ function uniqueName(words, others, fallback) {
     while (i < words.length && i < other.length && other[i] === words[i]) i++;
     k = Math.max(k, i);
   }
-  if (k < 5 || k >= words.length) return opening(words, fallback);
-  return joined(words.slice(0, 3)) + "… " + joined(words.slice(k, k + 5)) + (words.length > k + 5 ? "…" : "");
+  if (k < 5 || k >= words.length) return { label: opening(words, fallback) };
+  const start = joined(words.slice(0, 3)), toldApartBy = joined(words.slice(k, k + 5)) + (words.length > k + 5 ? "…" : "");
+  return { label: start + "… " + toldApartBy, start, toldApartBy };
+}
+
+const cutTo = (value, max) => {
+  const characters = Array.from(value);
+  return characters.length > max ? characters.slice(0, max - 1).join("").trimEnd() + "…" : value;
+};
+// A long name gives up its shared opening first: the words after it are what tell two rows apart.
+function rowName({ label, start, toldApartBy }, max) {
+  if (!toldApartBy || Array.from(label).length <= max) return cutTo(label, max);
+  const room = Math.max(8, max - 2 - Array.from(toldApartBy).length);
+  const head = Array.from(start).slice(0, room).join("").trimEnd() + "… ";
+  return head + cutTo(toldApartBy, max - Array.from(head).length);
 }
 
 export function projectZ44(document) {
@@ -112,8 +125,8 @@ export function projectZ44(document) {
   // r36 stName for a saved row: cmUniqueName, told apart from the other saved rows.
   const rowWords = [...entries.values()].filter(entry => entry.kind === "row").map(entry => [entry, tokens(entry.row.text)]);
   for (const [entry, words] of rowWords) {
-    entry.label = uniqueName(words, rowWords.filter(([other]) => other !== entry).map(([, other]) => other),
-      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title) ?? "Saved row");
+    Object.assign(entry, uniqueName(words, rowWords.filter(([other]) => other !== entry).map(([, other]) => other),
+      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title) ?? "Saved row"));
   }
   for (const entry of entries.values()) {
     const seen = new Set([entry.rowId]);
@@ -191,5 +204,6 @@ export function stashName(entry, max = 60) {
   const cut = value => value.length > max ? value.slice(0, max - 1).trimEnd() + "…" : value;
   if (entry.kind === "note") return cut(String(entry.row?.text ?? "").replace(/\s+/gu, " ").trim() || "Blank note");
   if (entry.kind === "clip") return "Clip · " + clipPresentation(entry.row).title;
+  if (entry.kind === "row") return rowName(entry, max);
   return entry.label;
 }

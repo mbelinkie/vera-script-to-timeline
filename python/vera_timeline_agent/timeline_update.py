@@ -56,7 +56,8 @@ NOTHING_TO_UPDATE = (
 AFTER_A_STOP = (
     "VERA saved the project just before that update changed anything. If it has "
     "not been saved since, close it in Resolve without saving, open it again and "
-    "run the update again before changing anything else. If VERA then says that "
+    "run the update again before changing anything else. This may not undo that "
+    "update: Live Save may already have kept part of it. If VERA then says that "
     "an earlier update stopped partway, build the timeline afresh. The archive "
     "timeline still has your work, but VERA cannot update that copy."
 )

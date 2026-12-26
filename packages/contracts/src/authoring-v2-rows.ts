@@ -342,7 +342,7 @@ export type RowEditCommandV2 =
   | { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] }
   | { kind: "set_visual_only_hold"; rowId: string; payloadId: string; holdSeconds: number }
   /** Add a new source-free picture or promote an empty narration row, in one saved revision. */
-  | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" }
+  | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" | "web_capture" }
   /** Save the plain copy of one exclusive Wall of Text, without normalization. */
   | { kind: "set_wall_of_text_copy"; rowId: string; payloadId: string; text: string }
   /** Move one whole wordless placement. A narrated target receives it waiting for words. */
@@ -766,7 +766,7 @@ function validVisualOnlyCommand(value: unknown): boolean {
   if (value.kind === "add_visual_to_wordless_row") {
     return exactKeys(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) &&
       uuid(value.rowId) && uuid(value.payloadId) && uuid(value.slotId) &&
-      (value.visualType === "onscreen_placeholder" || value.visualType === "need_to_find" || value.visualType === "wall_of_text");
+      (value.visualType === "onscreen_placeholder" || value.visualType === "need_to_find" || value.visualType === "wall_of_text" || value.visualType === "web_capture");
   }
   if (value.kind === "set_wall_of_text_copy") {
     return exactKeys(value, ["kind", "rowId", "payloadId", "text"]) &&

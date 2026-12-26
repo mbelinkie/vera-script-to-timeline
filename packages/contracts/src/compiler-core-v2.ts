@@ -836,6 +836,12 @@ function quoteBoxTemplateDiagnostics(document: ScriptDocumentV2, dependencies: C
   return diagnostics;
 }
 
+function lowerThirdTemplateMismatch(savedRevision: string, installedRevision: CompilerDependenciesV2["lowerThirdTemplateRevision"]): "saved" | "installed" | null {
+  if (savedRevision !== EV24_SETTING_HASH) return "saved";
+  if (installedRevision != null && installedRevision !== EV24_SETTING_HASH) return "installed";
+  return null;
+}
+
 function lowerThirdTemplateDiagnostics(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2): BuildDiagnosticV2[] {
   const diagnostics: BuildDiagnosticV2[] = [];
   for (const block of document.activeDraft.blocks) {
@@ -843,11 +849,12 @@ function lowerThirdTemplateDiagnostics(document: ScriptDocumentV2, dependencies:
     for (const { id, lowerThird } of block.overlayEvents) {
       if (!lowerThird) continue;
       const target = entity("overlay_event", id, "lowerThird/templateRevision");
-      if (lowerThird.templateRevision !== EV24_SETTING_HASH) {
+      const mismatch = lowerThirdTemplateMismatch(lowerThird.templateRevision, dependencies.lowerThirdTemplateRevision);
+      if (mismatch === "saved") {
         diagnostics.push(diagnostic("LOWER_THIRD_TEMPLATE_MISMATCH", "This lower third uses an unavailable revision. Select the approved EV24 Lower Third.", target, undefined, ["repair_document"]));
       } else if (dependencies.lowerThirdTemplateRevision == null) {
         diagnostics.push(diagnostic("LOWER_THIRD_TEMPLATE_MISSING", "Install the pinned EV24 Lower Third and its built-in badge atlas in Resolve, then build again.", target, undefined, ["manual_review"]));
-      } else if (dependencies.lowerThirdTemplateRevision !== EV24_SETTING_HASH) {
+      } else if (mismatch === "installed") {
         diagnostics.push(diagnostic("LOWER_THIRD_TEMPLATE_MISMATCH", "The installed EV24 Lower Third differs from the pinned revision. Restore the approved template and build again.", target, undefined, ["manual_review"]));
       }
     }
@@ -2033,6 +2040,8 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           if (requirePrepared) diagnostics.push(diagnostic("TRACK_ROLE_COLLISION", `${name} requires one configured V4 video track in overlayTrackIds.`, entity("overlay_event", overlay.id, "roles.overlayTrackIds")));
           continue;
         }
+        if (lowerThird && requirePrepared && !wallCountdownPlanning &&
+          lowerThirdTemplateMismatch(lowerThird.templateRevision, dependencies.lowerThirdTemplateRevision)) continue;
         const placedEvents = [...events, ...rowEvents];
         const backgroundProblem = overlay.quoteBox
           ? quoteBoxBackgroundProblem(overlay.quoteBox, overlay.id, authoredPayloadById, descriptorByPayload, placedEvents, dependencies.tracks, graphicsTrack, range)
