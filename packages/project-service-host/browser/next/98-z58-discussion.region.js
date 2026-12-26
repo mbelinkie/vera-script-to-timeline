@@ -150,7 +150,10 @@ function mountDiscussion(ctx) {
   };
   ctx.defer(() => document.defaultView?.CSS?.highlights?.delete("vera-reattach-selection"));
   const cancelReattach = () => {
-    if (!work.reattach?.retry && !work.sending) { work.reattach = null; paintReattach(); }
+    if (!work.reattach?.retry && !work.sending) {
+      if (work.reattach?.mode === "text") document.getSelection()?.removeAllRanges();
+      work.reattach = null; paintReattach();
+    }
   };
   const validReattach = () => {
     const intent = work.reattach;
@@ -682,6 +685,7 @@ function mountDiscussion(ctx) {
         cancelReattach(); reattachPicking = false; redraw('data-cmt-act="reattach"');
       } else if (action === "attach") void confirmReattach();
       else if (work.reattach && !work.reattach.retry && !work.sending && canReattach()) {
+        if (work.reattach.mode === "text") document.getSelection()?.removeAllRanges();
         work.reattach = {...work.reattach, mode:action === "choose-card" ? "card" : "text", capture:null, preview:null, selectionAnchor:null};
         reattachPicking = false;
         redraw('data-cmt-act="' + action + '"');

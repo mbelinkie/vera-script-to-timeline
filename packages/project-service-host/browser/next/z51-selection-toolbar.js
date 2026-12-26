@@ -220,13 +220,15 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
   };
   const inside = target => bar?.contains(target) || target?.closest?.("[data-z51-selection-menu]");
   const mouseup = event => {
+    // An existing native selection must not restage while clicking the chooser.
+    if (reattaching() && !root.contains(event.target)) return;
     // A card-menu mouseup may retain the native prose range. Let its click
     // reach the menu owner instead of refreshing and closing the popup.
     if (!inside(event.target) && !event.target?.closest?.('[data-menu-pop][data-df-lift="z51-menu"]') &&
         !menuOpen()) void refresh();
   };
   // Keep the moving endpoint native while Shift is held; snap once on release.
-  const keyup = event => { if (!inside(event.target) && (event.shiftKey || event.key === "Shift")) void refresh(!event.shiftKey); };
+  const keyup = event => { if ((!reattaching() || root.contains(event.target)) && !inside(event.target) && (event.shiftKey || event.key === "Shift")) void refresh(!event.shiftKey); };
   const pointerdown = event => {
     if (!inside(event.target)) {
       const owned = bar?.contains(document.activeElement);
@@ -244,8 +246,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
       close();
       document.getSelection()?.removeAllRanges();
       focusProse(prose);
-      event.preventDefault();
-      event.stopPropagation();
+      if (!reattaching()) { event.preventDefault(); event.stopPropagation(); }
     } else if (event.key === "Tab" && !event.shiftKey && (root.contains(event.target) ||
         (event.target === document.body && current?.target)) &&
         (current?.target || readSelection(root, document.getSelection())?.target)) {
