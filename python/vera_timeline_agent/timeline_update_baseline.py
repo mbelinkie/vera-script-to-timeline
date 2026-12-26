@@ -178,14 +178,17 @@ def write_baseline(
     load_baseline(output)
 
 
-def mark_started(baseline: Baseline, output: Path, fingerprint: str) -> None:
-    """Note, before the first edit, that an update from this folder has begun."""
+def mark_started(
+    baseline: Baseline, output: Path, fingerprint: str, setup: Mapping[str, Any]
+) -> None:
+    """Record the setup intent before any Resolve write, then its returned IDs."""
     publish(
         baseline.root / STARTED_NAME,
         {
             "timelineId": baseline.saved["timelineId"],
             "output": str(output),
             "before": fingerprint,
+            "setup": dict(setup),
         },
     )
 
@@ -197,20 +200,31 @@ def clear_started(baseline: Baseline) -> None:
         (baseline.root / STARTED_NAME).unlink(missing_ok=True)
 
 
+def read_started(baseline: Baseline) -> dict[str, Any] | None:
+    path = baseline.root / STARTED_NAME
+    if not path.exists() and not path.is_symlink():
+        return None
+    return _strict_object(
+        _read_regular(path, "unfinished update note", max_bytes=_MAX_JSON),
+        "unfinished update note",
+    )
+
+
 def unfinished_update(baseline: Baseline, fingerprint: str) -> str | None:
     """Where an update that never finished kept its report, or None.
 
     Clips it had already moved would look moved by hand, and be moved again. A
     timeline that is exactly as it was before that update is safe to use.
     """
-    path = baseline.root / STARTED_NAME
-    if not path.exists() and not path.is_symlink():
+    note = read_started(baseline)
+    if note is None:
         return None
-    note = _strict_object(
-        _read_regular(path, "unfinished update note", max_bytes=_MAX_JSON),
-        "unfinished update note",
+    return (
+        None
+        if note.get("before") == fingerprint
+        and note.get("timelineId") == baseline.saved["timelineId"]
+        else str(note.get("output"))
     )
-    return None if note.get("before") == fingerprint else str(note.get("output"))
 
 
 def discard_baseline(output: Path) -> None:

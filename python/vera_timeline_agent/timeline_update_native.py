@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from .build_stage_receipt import hash_file
 from .observe_timeline_cli import _vera_stamps
 from .production_notes import without_notes
 from .workflow_v2 import _read_track_items
@@ -283,7 +284,7 @@ def select(project: Any, timeline: Any) -> None:
 
 
 def duplicate_archive(project: Any, original: Any, name: str) -> Any:
-    """Duplicate the finished timeline and hand the original back as current."""
+    """Duplicate the timeline; the caller records its ID before reselecting."""
     _require(name not in timeline_names(project), "archive name is already in use")
     select(project, original)
     archive = original.DuplicateTimeline(name)
@@ -293,29 +294,123 @@ def duplicate_archive(project: Any, original: Any, name: str) -> Any:
         and archive.GetUniqueId() != original.GetUniqueId(),
         "Resolve did not create the archive copy",
     )
-    select(project, original)
     return archive
 
 
-def import_sources(
-    project: Any, bin_name: str, paths: Mapping[str, Path]
-) -> dict[str, Any]:
-    """Import each replacement source once, into its own Media Pool bin."""
+def identity(value: Any) -> str:
+    _require(
+        isinstance(value, str) and bool(value.strip()), "Resolve ID is unavailable"
+    )
+    return str(value)
+
+
+def _inventory(folder: Any, *, media: bool = False) -> dict[str, Any]:
+    members = folder.GetClipList() if media else folder.GetSubFolderList()
+    _require(isinstance(members, (list, tuple)), "Media Pool inventory is unreadable")
+    result = {
+        identity(item.GetMediaId() if media else item.GetUniqueId()): item
+        for item in members
+    }
+    _require(len(result) == len(members), "Media Pool IDs are ambiguous")
+    return result
+
+
+def update_bin_names(project: Any) -> set[str]:
     pool = project.GetMediaPool()
     _require(pool is not None, "the Media Pool is unavailable")
-    folder = pool.AddSubFolder(pool.GetRootFolder(), bin_name)
+    return {folder.GetName() for folder in _inventory(pool.GetRootFolder()).values()}
+
+
+def import_sources(
+    project: Any,
+    bin_name: str,
+    paths: Mapping[str, Path],
+    setup: dict[str, Any],
+    checkpoint: Callable[[], None],
+) -> dict[str, Any]:
+    """Resume only positively identified imports in the attempt's own bin."""
+    pool = project.GetMediaPool()
+    _require(pool is not None, "the Media Pool is unavailable")
+    root = pool.GetRootFolder()
+    folders = _inventory(root)
+    names = [folder.GetName() for folder in folders.values()]
+    bin_id = setup["binId"]
+    recorded = setup["media"]
     _require(
-        folder is not None and pool.SetCurrentFolder(folder),
-        "could not create the Media Pool bin for the new pictures",
+        isinstance(recorded, dict) and recorded.keys() <= paths.keys(),
+        "the recorded replacement sources differ",
     )
+    if bin_id is None:
+        _require(
+            bin_name not in names and not recorded,
+            "the update bin exists without a recorded identity",
+        )
+        folder = pool.AddSubFolder(root, bin_name)
+        _require(folder is not None, "could not create the Media Pool bin")
+        bin_id = identity(folder.GetUniqueId())
+        _require(
+            bin_id not in folders and folder.GetName() == bin_name,
+            "Resolve did not create the update bin",
+        )
+        setup["binId"] = bin_id
+        checkpoint()
+    folders = _inventory(root)
+    folder = folders.get(identity(bin_id))
+    _require(
+        folder is not None
+        and folder.GetName() == bin_name
+        and sum(item.GetName() == bin_name for item in folders.values()) == 1,
+        "the recorded update bin cannot be identified",
+    )
+    _require(
+        not _inventory(folder), "the recorded update bin has unexpected subfolders"
+    )
+    live = _inventory(folder, media=True)
     imported: dict[str, Any] = {}
+    for source_id, receipt in recorded.items():
+        uid = identity(receipt["id"])
+        item = live.get(uid)
+        old_path = Path(receipt["path"])
+        _require(
+            item is not None
+            and item.GetClipProperty("File Path") == str(old_path)
+            and old_path.is_absolute(),
+            "a recorded replacement picture cannot be identified",
+        )
+        # A retry normally compiles into a different output folder. The first
+        # import still points at the old immutable package, not the new one.
+        _require(
+            hash_file(old_path) == hash_file(paths[source_id]),
+            "a recorded replacement picture differs from the current package",
+        )
+        imported[source_id] = item
+    _require(
+        len(live) == len(imported)
+        and set(live) == {identity(item.GetMediaId()) for item in imported.values()},
+        "the update bin contains unrecorded media; no import was retried",
+    )
+    _require(pool.SetCurrentFolder(folder), "could not select the update bin")
     for source_id, path in paths.items():
+        if source_id in imported:
+            continue
         result = pool.ImportMedia([str(path)])
         _require(
             isinstance(result, (list, tuple)) and len(result) == 1,
             "Resolve did not import a replacement picture",
         )
-        imported[source_id] = result[0]
+        item = result[0]
+        uid = identity(item.GetMediaId())
+        seen = _inventory(folder, media=True)
+        _require(
+            uid not in live
+            and set(seen) == set(live) | {uid}
+            and item.GetClipProperty("File Path") == str(path),
+            "Resolve did not return the new replacement picture by ID",
+        )
+        recorded[source_id] = {"id": uid, "path": str(path)}
+        checkpoint()
+        imported[source_id] = item
+        live = seen
     return imported
 
 

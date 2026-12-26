@@ -25,6 +25,7 @@ from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
 )
+from vera_timeline_agent.timeline_update_baseline import STARTED_NAME
 from vera_timeline_agent.transition_delivery_v2 import QUALIFIED_EDGE_WIPE
 from vera_timeline_agent.workflow_v2 import _marker_stamp, _stamp
 
@@ -40,9 +41,14 @@ class Media:
     def __init__(self, name: str) -> None:
         self.name = name
         self.stale = False
+        self.path = ""
 
     def GetUniqueId(self) -> str:
         return f"pool-{self.name}"
+
+    def GetClipProperty(self, key: str) -> str:
+        assert key == "File Path"
+        return self.path
 
     def GetMediaId(self) -> str | None:
         # A handle taken from the Media Pool dies when the project closes.
@@ -345,11 +351,32 @@ class Timeline:
         return clone
 
 
+class Folder:
+    def __init__(self, name: str, uid: str) -> None:
+        self.name, self.uid = name, uid
+        self.children: list[Folder] = []
+        self.clips: list[Media] = []
+
+    def GetName(self) -> str:
+        return self.name
+
+    def GetUniqueId(self) -> str:
+        return self.uid
+
+    def GetSubFolderList(self) -> list[Folder]:
+        return self.children[:]
+
+    def GetClipList(self) -> list[Media]:
+        return self.clips[:]
+
+
 class Project:
     def __init__(self) -> None:
         self.timelines: list[Timeline] = []
         self.current: Timeline | None = None
         self.imported: list[str] = []
+        self.root = Folder("root", "root")
+        self.folder = self.root
 
     def GetName(self) -> str:
         return "P"
@@ -373,13 +400,16 @@ class Project:
     def GetMediaPool(self) -> Project:
         return self
 
-    def GetRootFolder(self) -> str:
-        return "root"
+    def GetRootFolder(self) -> Folder:
+        return self.root
 
-    def AddSubFolder(self, _parent: str, name: str) -> str:
-        return name
+    def AddSubFolder(self, parent: Folder, name: str) -> Folder:
+        folder = Folder(name, f"folder-{len(parent.children)}")
+        parent.children.append(folder)
+        return folder
 
-    def SetCurrentFolder(self, _folder: str) -> bool:
+    def SetCurrentFolder(self, folder: Folder) -> bool:
+        self.folder = folder
         return True
 
     def AppendToTimeline(self, infos: list[dict[str, Any]]) -> list[Item]:
@@ -397,6 +427,9 @@ class Project:
     def ImportMedia(self, paths: list[str]) -> list[Media]:
         self.imported.extend(paths)
         self.handles = [Media(Path(path).stem) for path in paths]
+        for item, path in zip(self.handles, paths, strict=True):
+            item.path = path
+        self.folder.clips.extend(self.handles)
         return self.handles
 
 
@@ -919,6 +952,120 @@ def test_same_length_swap_updates_one_row_and_keeps_the_rest(
     assert after.updated_in_place and after.saved["timelineName"] == "T"
     observed = observe_current(case.resolve, after.saved, after.view)
     assert observed["differenceCount"] == 0
+
+
+def test_retry_after_later_import_reuses_archive_bin_and_first_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    import_media = case.project.ImportMedia
+    save_project = case.resolve.SaveProject
+    marker = case.baseline / STARTED_NAME
+    calls = 0
+    saves = 0
+
+    def save_with_intent() -> bool:
+        nonlocal saves
+        setup = json.loads(marker.read_text())["setup"]
+        assert setup["archiveName"] == "T archive 2026-11-14 093000"
+        assert setup["binName"] == "VERA update 2026-11-14 093000"
+        if saves == 0:
+            assert setup["archiveId"] is setup["binId"] is None
+            assert not setup["media"]
+        saves += 1
+        return save_project()
+
+    def reject_second(paths: list[str]) -> list[Media]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return []
+        return import_media(paths)
+
+    monkeypatch.setattr(case.resolve, "SaveProject", save_with_intent)
+    monkeypatch.setattr(case.project, "ImportMedia", reject_second)
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    archive = case.project.timelines[1]
+    folder = case.project.root.children[0]
+    first_media = folder.clips[0]
+    setup = json.loads(marker.read_text())["setup"]
+    assert setup["archiveId"] == archive.GetUniqueId()
+    assert setup["binId"] == folder.GetUniqueId()
+    assert list(setup["media"].values()) == [
+        {"id": first_media.GetMediaId(), "path": first_media.path}
+    ]
+    assert case.clip("row-2").media.name == "clip-row-2"  # type: ignore[union-attr]
+    case.output = tmp_path / "retry"
+    report = case.run("safe")
+    assert report["status"] == "updated"
+    assert report["archiveTimeline"] == archive.name
+    assert case.project.timelines == [case.timeline, archive]
+    assert case.project.root.children == [folder]
+    assert folder.clips[0] is first_media
+    assert len(folder.clips) == 2
+    assert calls == 3
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("damage", ["archive", "bin", "unrecorded-media", "bytes"])
+def test_retry_refuses_unverified_setup_without_creating_duplicates(
+    damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    original_import = case.project.ImportMedia
+    calls = 0
+
+    def reject_second(paths: list[str]) -> list[Media]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            if damage == "unrecorded-media":
+                # Resolve may write despite reporting a failed call.
+                original_import(paths)
+            return []
+        return original_import(paths)
+
+    monkeypatch.setattr(case.project, "ImportMedia", reject_second)
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    folder = case.project.root.children[0]
+    if damage == "archive":
+        case.project.timelines[1].uid = "different-archive"
+    elif damage == "bin":
+        folder.uid = "different-bin"
+    elif damage == "bytes":
+        Path(folder.clips[0].path).write_bytes(b"changed since the import")
+    before = cli.native.snapshot(case.timeline)
+    case.output = tmp_path / "retry"
+    with pytest.raises(
+        UncertainResult,
+        match={
+            "archive": "timeline can no longer be found by its ID",
+            "bin": "recorded update bin cannot be identified",
+            "unrecorded-media": "contains unrecorded media",
+            "bytes": "differs from the current package",
+        }[damage],
+    ):
+        case.run("safe")
+    assert len(case.project.timelines) == 2
+    assert case.project.root.children == [folder]
+    assert calls == 2
+    assert cli.native.snapshot(case.timeline) == before
+
+
+def test_retry_refuses_a_different_selection_for_incomplete_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    monkeypatch.setattr(case.project, "ImportMedia", lambda _: [])
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    case.output = tmp_path / "retry"
+    with pytest.raises(NeedsAction, match="same script and selected rows"):
+        case.run(["2"])
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.children) == 1
 
 
 def test_longer_row_and_the_rows_after_it_are_refused_with_the_reason(

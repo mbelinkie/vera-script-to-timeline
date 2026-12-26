@@ -73,6 +73,7 @@ from .timeline_update_baseline import (
     discard_baseline,
     mark_started,
     publish,
+    read_started,
     rehearse_baseline,
     unfinished_update,
     write_baseline,
@@ -852,26 +853,67 @@ def update_once(
         checked: dict[str, Any] = shape["checked"]
 
         stamp = archive_name.rsplit(" archive ", 1)[1]
-        if archive_name in native.timeline_names(project) or not manager.SaveProject():
-            raise BuildJobError(
-                "Resolve could not save the project or the archive name is "
-                "already in use; wait a second and run the update again"
-            )
+        bin_name = f"VERA update {stamp}"
+        note = read_started(baseline)
+        setup = note.get("setup") if note is not None else None
+        if setup is None:
+            if archive_name in native.timeline_names(
+                project
+            ) or bin_name in native.update_bin_names(project):
+                raise BuildJobError(
+                    "the archive or update bin name is already in use; "
+                    "wait a second and run the update again"
+                )
+            setup = {
+                "plan": frozen["hash"],
+                "archiveName": archive_name,
+                "archiveId": None,
+                "binName": bin_name,
+                "binId": None,
+                "media": {},
+            }
+        else:
+            if not isinstance(setup, dict) or setup.get("plan") != frozen["hash"]:
+                raise NeedsAction(
+                    "an earlier update has an unfinished setup; retry its "
+                    "same script and selected rows before starting another update"
+                )
+            archive_name = setup["archiveName"]
+            bin_name = setup["binName"]
+
+        def checkpoint() -> None:
+            mark_started(baseline, output, native.fingerprint(before), setup)
+
         try:
-            archive = native.duplicate_archive(project, timeline, archive_name)
-            archive_uid = archive.GetUniqueId()
+            # SaveProject is also a Resolve write. Persist the intended names
+            # and plan first; each returned object ID is checkpointed below.
+            checkpoint()
+            if not manager.SaveProject():
+                raise native.NativeUpdateError("Resolve could not save the project")
+            if setup["archiveId"] is None:
+                archive = native.duplicate_archive(project, timeline, archive_name)
+                archive_uid = native.identity(archive.GetUniqueId())
+                setup["archiveId"] = archive_uid
+                checkpoint()
+            else:
+                archive_uid = native.identity(setup["archiveId"])
+                archive = native.timeline_by_uid(project, archive_uid)
+            if archive.GetName() != archive_name or archive_uid == saved["timelineId"]:
+                raise native.NativeUpdateError(
+                    "the recorded archive cannot be identified"
+                )
             archive_before = native.snapshot(archive)
             if not native.same_content(archive_before, before):
                 raise native.NativeUpdateError("the archive copy differs")
+            native.select(project, timeline)
             if native.unexpected_changes(before, native.snapshot(timeline), {}):
                 raise native.NativeUpdateError(
                     "making the archive changed the timeline"
                 )
-            media = native.import_sources(project, f"VERA update {stamp}", paths)
+            media = native.import_sources(project, bin_name, paths, setup, checkpoint)
             # Handles do not survive closing the project; keep the IDs.
             media_ids = {key: item.GetMediaId() for key, item in media.items()}
             native.select(project, timeline)
-            mark_started(baseline, output, native.fingerprint(before))
         except Exception as error:
             # VERA has not edited a clip, but Resolve is not as it was found.
             raise UncertainResult(

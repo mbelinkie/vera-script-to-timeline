@@ -207,6 +207,9 @@ def test_nothing_is_edited_when_the_start_cannot_be_recorded(
     with pytest.raises(UncertainResult, match="VERA did not edit any clip"):
         case.run("safe")
     assert _where(case) == before
+    assert case.resolve.saves == 0
+    assert case.project.timelines == [case.timeline]
+    assert not case.project.root.children and not case.project.imported
 
 
 def _built_with(
