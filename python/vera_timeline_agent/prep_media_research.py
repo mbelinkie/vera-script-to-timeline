@@ -454,7 +454,7 @@ def _loopback_origin(value: str, label: str) -> str:
     return f"http://{authority}"
 
 
-def _bearer_token(bearer: str | None) -> str:
+def _bearer_token(bearer: str | None = None) -> str:
     token = os.environ.get("VERA_RESEARCH_BEARER", "") if bearer is None else bearer
     if not token or len(token) > 4096 or not re.fullmatch(r"[\x21-\x7e]+", token):
         raise ResearchCutError("VERA_RESEARCH_BEARER is missing or invalid.")
