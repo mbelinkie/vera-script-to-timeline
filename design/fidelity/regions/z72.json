@@ -11,7 +11,7 @@
         "entry": "default"
       },
       "state": "s17.1b",
-      "note": "Complete floating lower-third fields dialog, opened from a saved card with the design's own values. Pending for three named differences (#1176): the length after the words (4.0 s, 96 frames) isn't known before a build; the Country list has every pinned country, not the design's six; and the rounded corners blend with the page behind. The parts that match at both sizes are locked on their own: the revision line, the Year note, both line labels and the lookup note.",
+      "note": "Complete floating lower-third fields dialog, opened from a saved card with the design's own values. Pending for three named differences (#1176): the length after the words (4.0 s, 96 frames) isn't known before a build; the Country list has every pinned country, not the design's six; and the rounded corners blend with the page behind. The parts that match at both sizes are locked on their own: the Year note, both line labels and the lookup note.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -104,14 +104,14 @@
     {
       "id": "s17.dfz-z72-fields.revision",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "s17-r10",
       "reference": {
         "design": "s17-r10",
         "entry": "default"
       },
       "state": "s17.1b",
-      "note": "The pinned revision line.",
+      "note": "The pinned revision line. Pending: it is drawn in the computer's own monospace font, which the gate doesn't fix (see its README). It matched on one Linux machine and not on the hosted runner.",
       "viewports": [
         "1280x800",
         "1024x768"

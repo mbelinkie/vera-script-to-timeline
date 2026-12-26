@@ -55,7 +55,7 @@ test("Z72 registers only the complete S17 feature states and owns the reproducib
   // A box with rounded corners is pending too: its corner pixels round differently at 1024x768.
   const parts = all.filter(r => !owned.includes(r));
   assert.deepEqual(parts.filter(r => r.status === "locked").map(r => r.id), [
-    ...["revision", "year-note", "top-line-label", "bottom-line-label", "lookup-note"].map(name => ids[0] + "." + name),
+    ...["year-note", "top-line-label", "bottom-line-label", "lookup-note"].map(name => ids[0] + "." + name),
     ...["top-line-label", "bottom-line-label", "lookup-note"].map(name => ids[1] + "." + name)]);
   for (const part of parts) {
     assert.deepEqual(part.viewports, viewports);
