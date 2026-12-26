@@ -169,3 +169,113 @@ it("turns off and on live for this browser, and never checks a read-only script"
     expect(await dictionary(h)).toEqual([]);
   });
 }, 90_000);
+
+// #1889: the actual settings panel, real server, and independent browser stores.
+const spellCard = (page: Page) => page.locator('[data-set-body] [data-sub="spellcheck"]');
+const switchFor = (page: Page) => spellCard(page).getByRole("switch", { name: "Spell check" });
+const wordsIn = (page: Page) => spellCard(page).locator(".ps-dictionary-word > span").allTextContents();
+const removeWord = (page: Page, word: string) => spellCard(page).getByRole("button", { name: "Remove " + word, exact: true });
+async function openSpellSettings(page: Page) {
+  await page.locator("[data-gear]").click();
+  await page.locator('[data-set-nav="script"]').click();
+  await page.locator('[data-set-sub="spellcheck"]').click();
+  await switchFor(page).waitFor();
+}
+const closeSettings = (page: Page) => page.locator("[data-set-close]").click();
+
+it("personal settings isolate browsers and Producer removal reflags the saved script", async () => {
+  const script = ["Zorvellan met the crew at the harbr."];
+  await studio(script, async ({ h, open }) => {
+    const path = "/authoring/projects/" + h.projectId + "/dictionary/words";
+    const add = async (word: string) => {
+      const response = await h.request(path, "editor", { method: "POST",
+        headers: { "content-type": "application/json" }, body: JSON.stringify({ word }) });
+      expect(response.status).toBe(200);
+    };
+    for (const word of ["Zorvellan", "José", "Alba"]) await add(word);
+    const before = await Promise.all([h.documents.getDocument(h.projectId, h.actors.owner!),
+      h.documents.getSettings(h.projectId, h.actors.owner!)]);
+    const [producer, writer] = await Promise.all([open("owner"), open("editor")]);
+    const writerWrites: string[] = [];
+    writer.on("request", request => {
+      if (["PATCH", "PUT", "DELETE", "POST"].includes(request.method()) &&
+          /\/(?:settings|dictionary)(?:\/|$)/u.test(new URL(request.url()).pathname))
+        writerWrites.push(request.method() + " " + request.url());
+    });
+    await Promise.all([flags(producer, ["harbr"]), flags(writer, ["harbr"])]);
+    for (const page of [producer, writer]) {
+      await openSpellSettings(page);
+      await expect.poll(() => wordsIn(page)).toEqual(["Alba", "José", "Zorvellan"]);
+      expect(await switchFor(page).isChecked()).toBe(true);
+      expect(await spellCard(page).innerText()).toContain("3 words");
+    }
+    expect(await spellCard(producer).getByRole("button", { name: /^Remove / }).count()).toBe(3);
+    expect(await spellCard(writer).getByRole("button", { name: /^Remove / }).count()).toBe(0);
+    expect(await writer.locator('[data-sub="pace"] [data-r34pace-wpm]').isDisabled()).toBe(true);
+    await shot(producer, "1889-producer-with-words");
+    await shot(writer, "1889-writer-with-words");
+
+    await switchFor(writer).click();
+    expect(await flagged(writer)).toEqual([]);
+    expect(await writer.evaluate(() => localStorage.getItem("vera.spellcheck.enabled"))).toBe("false");
+    expect(await switchFor(producer).isChecked()).toBe(true);
+    await flags(producer, ["harbr"]);
+    await closeSettings(writer);
+    await writer.reload();
+    await writer.locator('#next-frame[data-state="ready"]').waitFor();
+    await openSpellSettings(writer);
+    expect(await switchFor(writer).isChecked()).toBe(false);
+    expect(await flagged(writer)).toEqual([]);
+    await switchFor(writer).press("Space");
+    expect(await switchFor(writer).isChecked()).toBe(true);
+    await closeSettings(writer);
+    await flags(writer, ["harbr"]);
+    expect(writerWrites).toEqual([]);
+
+    const deleted = producer.waitForResponse(response =>
+      response.request().method() === "DELETE" && new URL(response.url()).pathname === path + "/Zorvellan");
+    await removeWord(producer, "Zorvellan").click();
+    expect((await deleted).status()).toBe(200);
+    await expect.poll(() => wordsIn(producer)).toEqual(["Alba", "José"]);
+    await flags(producer, ["Zorvellan", "harbr"]);
+    await expect.poll(() => producer.evaluate(() => document.activeElement?.getAttribute("aria-label"))).toBe("Remove José");
+    await closeSettings(producer);
+    await producer.reload();
+    await producer.locator('#next-frame[data-state="ready"]').waitFor();
+    await flags(producer, ["Zorvellan", "harbr"]);
+    await openSpellSettings(producer);
+    await expect.poll(() => wordsIn(producer)).toEqual(["Alba", "José"]);
+    for (const word of ["Alba", "José"]) {
+      const response = producer.waitForResponse(r => r.request().method() === "DELETE" &&
+        new URL(r.url()).pathname === path + "/" + encodeURIComponent(word));
+      await removeWord(producer, word).click();
+      expect((await response).status()).toBe(200);
+      await expect.poll(async () => (await wordsIn(producer)).includes(word)).toBe(false);
+    }
+    const empty = "No words yet. Right-click a flagged word in the script to add it.";
+    await expect.poll(() => spellCard(producer).getByRole("status").innerText()).toBe(empty);
+    await openSpellSettings(writer);
+    await expect.poll(() => spellCard(writer).getByRole("status").innerText()).toBe(empty);
+    await shot(producer, "1889-producer-empty");
+    await shot(writer, "1889-writer-empty");
+    expect(await dictionary(h)).toEqual([]);
+    expect(await Promise.all([h.documents.getDocument(h.projectId, h.actors.owner!),
+      h.documents.getSettings(h.projectId, h.actors.owner!)])).toEqual(before);
+
+    await closeSettings(producer);
+    const longWords = Array.from({ length: 24 }, (_, i) => "Z".repeat(62) + String.fromCharCode(65 + i) + "a");
+    for (const word of longWords) await add(word);
+    await producer.setViewportSize({ width: 1024, height: 768 });
+    await openSpellSettings(producer);
+    await expect.poll(() => wordsIn(producer)).toEqual(longWords);
+    expect(await spellCard(producer).innerText()).toContain("24 words");
+    const list = spellCard(producer).getByRole("list", { name: "Project dictionary" });
+    expect(await list.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await removeWord(producer, longWords.at(-1)!).scrollIntoViewIfNeeded();
+    await switchFor(producer).focus();
+    await switchFor(producer).press("Space");
+    expect(await switchFor(producer).isChecked()).toBe(false);
+    await producer.keyboard.press("Escape");
+    await expect.poll(() => producer.locator("[data-gear]").evaluate(el => el === document.activeElement)).toBe(true);
+  });
+}, 120_000);

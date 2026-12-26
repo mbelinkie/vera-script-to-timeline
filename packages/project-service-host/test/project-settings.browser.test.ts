@@ -233,7 +233,12 @@ it.each(["editor", "researcher", "viewer"])("shows %s the real values read-only 
         await page.waitForLoadState("networkidle");
         const live = await page.locator("[data-set-body]").evaluate(el => [...el.querySelectorAll<HTMLInputElement>("input, select, textarea, button")]
           .filter(control => !control.disabled && !control.hasAttribute("data-ps-na") && control.offsetParent !== null).map(control => control.outerHTML));
-        expect(live).toEqual([]);
+        // The personal switch is the only exception to project settings being read-only.
+        const personal = card(page, "spellcheck").getByRole("switch", { name: "Spell check" });
+        if (id === "script") {
+          expect(await personal.isEnabled()).toBe(true);
+          expect(live).toEqual([await personal.evaluate(el => el.outerHTML)]);
+        } else expect(live).toEqual([]);
         await capture(page, role + "-" + id);
       }
       expect(writes).toEqual([]); expect(errors).toEqual([]);
