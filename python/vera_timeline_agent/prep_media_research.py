@@ -10,7 +10,7 @@ import re
 import stat
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from http.client import HTTPException
@@ -75,6 +75,7 @@ def acquire_research_cut(
     *,
     research_origin: str = DEFAULT_RESEARCH_ORIGIN,
     catalog_origin: str = DEFAULT_CATALOG_ORIGIN,
+    bearer: str | Callable[[], str] | None = None,
 ) -> Path | ResearchAcquisitionFailure:
     """Return the authorized package path for one frozen logged clip.
 
@@ -91,13 +92,16 @@ def acquire_research_cut(
 
     research_base = _loopback_origin(research_origin, "Research origin")
     catalog_base = _loopback_origin(catalog_origin, "catalog origin")
-    token = _bearer_token()
+
+    def token() -> str:
+        return _bearer_token(bearer() if callable(bearer) else bearer)
+
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     catalog_path = (
         f"/api/projects/{quote(clip.project_id, safe='')}/clips/"
         f"{quote(clip.clip_id, safe='')}"
     )
-    _assert_current_catalog(opener, catalog_base, catalog_path, token, clip)
+    _assert_current_catalog(opener, catalog_base, catalog_path, token(), clip)
 
     if _existing_package(package, root):
         verify_cut(package, pin, require_revision=True)
@@ -116,7 +120,7 @@ def acquire_research_cut(
         opener,
         "POST",
         research_base + cut_path,
-        token,
+        token(),
         {
             "clipIds": [clip.clip_id],
             "authorizationConfirmed": True,
@@ -126,7 +130,7 @@ def acquire_research_cut(
 
     # A completed HTTP response is always followed by an exact catalog check,
     # including a recognized source-download failure.
-    _assert_current_catalog(opener, catalog_base, catalog_path, token, clip)
+    _assert_current_catalog(opener, catalog_base, catalog_path, token(), clip)
 
     if response.oversized:
         raise ResearchCutError("Research cut response exceeded its size limit.")
@@ -453,8 +457,8 @@ def _loopback_origin(value: str, label: str) -> str:
     return f"http://{authority}"
 
 
-def _bearer_token() -> str:
-    token = os.environ.get("VERA_RESEARCH_BEARER", "")
+def _bearer_token(bearer: str | None = None) -> str:
+    token = os.environ.get("VERA_RESEARCH_BEARER", "") if bearer is None else bearer
     if not token or len(token) > 4096 or not re.fullmatch(r"[\x21-\x7e]+", token):
         raise ResearchCutError("VERA_RESEARCH_BEARER is missing or invalid.")
     return token

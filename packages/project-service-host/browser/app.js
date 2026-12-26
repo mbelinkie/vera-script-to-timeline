@@ -2028,12 +2028,14 @@ function trimEnvelope(basis) {
 async function saveFootageEdit(basis, intent, undo = false) {
   if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Choose the footage again.");
   const clientMutationId = crypto.randomUUID();
-  try {
-    const saved = await authoringVisualPost(undo ? "research-replace/undo" : "research-replace", {
-      timelineProjectId: basis.projectId, expectedRevision: basis.revision, expectedDigest: basis.digest,
-      ...(!undo && { expectedRowEditRevision: basis.document.rowEditRevision ?? 0 }),
-      clientMutationId, ...intent,
-    });
+  const path = undo ? "research-replace/undo" : "research-replace";
+  const body = {
+    timelineProjectId: basis.projectId, expectedRevision: basis.revision, expectedDigest: basis.digest,
+    ...(!undo && { expectedRowEditRevision: basis.document.rowEditRevision ?? 0 }),
+    clientMutationId, ...intent,
+  };
+  const confirm = async () => {
+    const saved = await authoringVisualPost(path, body);
     if (!trimBasisCurrent(basis)) return null;
     if (saved.clientMutationId !== clientMutationId || saved.revision !== basis.revision + 1 ||
         !savedDigestPattern.test(saved.digest) || saved.document?.projectId !== basis.projectId ||
@@ -2041,6 +2043,14 @@ async function saveFootageEdit(basis, intent, undo = false) {
       throw new Error("Could not confirm the Footage save.");
     }
     return saved;
+  };
+  try {
+    try {
+      return await confirm();
+    } catch (error) {
+      if (error.status && error.status < 500 || !trimBasisCurrent(basis)) throw error;
+      return await confirm();
+    }
   } catch (error) {
     if (trimBasisCurrent(basis) && (!error.status || error.status >= 500)) {
       conflicted = true;

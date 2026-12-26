@@ -6,7 +6,7 @@ import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimi
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
 } from "@vera/contracts/authoring-v2-local-relink";
-import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { replaceResearchClipV2, type FootageReplacementTargetV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
@@ -332,11 +332,23 @@ export interface ResearchChoiceInput {
   clientMutationId?: string;
   writeSessionId?: string;
 }
+export interface FootageReplacementRequest {
+  timelineProjectId: string;
+  clientMutationId: string;
+  expectedRevision: number;
+  expectedDigest: string;
+  expectedRowEditRevision: number;
+  researchProjectId: string;
+  clipId: string;
+  clipVersion: number;
+  target: FootageReplacementTargetV2;
+}
+
 export interface FootageReplacementSave {
   expectedRevision: number;
   expectedDigest: string;
   clientMutationId: string;
-  edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
+  edit: { kind: "replace"; request: FootageReplacementRequest; verified: VerifiedFootageReplacementV2 } |
     { kind: "undo"; originalRevision: number };
 }
 /** Host port (#945): what the trusted import worker's private records prove about one pick. */
@@ -2366,28 +2378,42 @@ export class ProjectDocumentService {
     });
   }
 
+  private async selectFootageReceipt(db: SqlClient, projectId: string, actor: string, mutationId: string,
+    requestDigest: string): Promise<(MutationReceipt & { document: ScriptDocumentV2 }) | undefined> {
+    await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+    const { rows: [prior] } = await db.query<MutationRow>(
+      "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+        "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3", [projectId, actor, mutationId]);
+    if (!prior) return undefined;
+    if (prior.request_digest !== requestDigest) throw reused();
+    const saved = await this.selectRevision(db, projectId, int(prior.revision));
+    if (saved.digest !== prior.content_digest) throw unavailable();
+    return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
+      document: saved.document, duplicateDelivery: true };
+  }
+
+  /** Look up an authorized retry before checking today's head or resolving media again. */
+  async readFootageReplacementReceipt(principal: PrincipalRef, request: FootageReplacementRequest) {
+    const projectId = requireUuid(request.timelineProjectId);
+    const mutationId = requireUuid(request.clientMutationId);
+    return await this.authorized(projectId, principal, "edit_document", (db, actor) =>
+      this.selectFootageReceipt(db, projectId, actor, mutationId, fingerprint({ operation: "replace_footage", request })));
+  }
+
   /** Host-only command. The caller verifies Research and signs the exact replacement's Undo. */
   async saveFootageReplacement(
     projectIdInput: string, principal: PrincipalRef, input: FootageReplacementSave,
+    guard?: (db: SqlClient) => Promise<void>,
   ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedRevision);
-    const requestDigest = fingerprint({ operation: "footage_replacement", ...input });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
-      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
-      const prior = await db.query<MutationRow>(
-        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
-          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
-        [projectId, actor, mutationId],
-      );
-      if (prior.rows[0]) {
-        if (prior.rows[0].request_digest !== requestDigest) throw reused();
-        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
-        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
-        return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
-          document: saved.document, duplicateDelivery: true };
-      }
+      const requestDigest = input.edit.kind === "replace" ? fingerprint({ operation: "replace_footage", request: input.edit.request })
+        : fingerprint({ operation: "footage_replacement", ...input });
+      const prior = await this.selectFootageReceipt(db, projectId, actor, mutationId, requestDigest);
+      if (prior) return prior;
+      await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
           "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId],

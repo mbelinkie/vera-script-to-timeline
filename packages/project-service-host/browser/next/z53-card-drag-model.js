@@ -48,6 +48,22 @@ export function resolveMoveRow(doc, snapshot) {
   return snapshot && same(captureMoveRow(doc, snapshot.rowId), snapshot) ? rowOf(doc, snapshot.rowId) : null;
 }
 
+/** The card under the pointer must be a placed Research clip the host can replace. */
+export function captureReplacement(doc, rowId, placementId, payloadId) {
+  const row = rowOf(doc, rowId);
+  if (!row || !version(row.version) || doc.stashGroups?.some(group => group.rowIds.includes(row.id))) return null;
+  let payload;
+  if (row.type === "visual_only") {
+    const item = row.id === placementId ? row : row.additionalVisuals?.find(item => item.payload.payloadId === placementId);
+    if (item?.researchClip && !item.visualOnlyTiming.matchAudioDuration) payload = item.payload;
+  } else if (row.type === "narration" && row.state === "active" && !row.attachedFootage) {
+    const slot = row.primaryVisualSequence?.slots.find(slot => slot.id === placementId);
+    if (slot?.kind === "content" && slot.playoutPolicy === "match_structural_interval" && slot.payload.researchClip) payload = slot.payload;
+  }
+  return payload?.payloadId === payloadId && !payload.youtubePresentation
+    ? { rowId, rowVersion: row.version, placementId, payloadId } : null;
+}
+
 /** Capture only a real primary content or waiting occurrence; never a return or overlay. */
 export function captureNarratedCard(doc, rowId, slotId, payloadId) {
   const basis = captureMoveRow(doc, rowId);
