@@ -111,7 +111,8 @@ export function mountAudioActions(ctx) {
           seen.add(offset);
           const response = await fetch(base + "?offset=" + offset, { credentials: "same-origin", cache: "no-store",
             redirect: "error", headers: savedProject.requestHeaders, signal: abort.signal });
-          if (!response.ok || !current()) return;
+          // An unread refusal holds one of the browser's few connections open.
+          if (!response.ok || !current()) { await response.body?.cancel(); return; }
           const page = await response.json();
           if (!current() || !Array.isArray(page.audio)) return;
           for (const entry of page.audio) {
