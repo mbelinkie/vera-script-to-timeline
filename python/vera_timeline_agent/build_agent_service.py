@@ -343,7 +343,7 @@ class LoopbackBuildTransport:
                     or response.headers.get_content_type() != expected
                 ):
                     raise AgentTransportRefusal("Invalid frozen countdown response.")
-                raw = response.read(limit + 1)
+                raw: bytes = response.read(limit + 1)
                 if not 0 < len(raw) <= limit:
                     raise AgentTransportRefusal("Invalid frozen countdown size.")
                 return raw
