@@ -8883,7 +8883,7 @@ describe("browser authoring over the local project service", () => {
           timing: { ...span.timing, timelineIn: edge(crowded.rowIds[0]!, "start"), timelineOut: edge(crowded.rowIds[0]!, "end") } }));
         await saveDocumentFixture(page, crowdProject, crowded.document);
         const told = "About 5 sounds play at once here: Take 1, Take 2, Take 3, Take 4, Take 5. VERA can build 4 at a time. Move, trim or remove one before you build.";
-        await page.goto(`${origin}/?project=${crowdProject}`);
+        await page.goto(`${origin}/classic?project=${crowdProject}`);
         await expect.poll(() => page.locator("[data-sound-crowd]").allTextContents()).toEqual([told]);
         await page.goto(`${origin}/next/?project=${crowdProject}`);
         await expect.poll(() => page.locator(".z23-sound-crowd").allTextContents()).toEqual([told]);
