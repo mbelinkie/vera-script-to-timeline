@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
+import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, type TransitionBuildTargetV2 } from "../src/transition-menu-v2.js";
 import { deserializeAuthoringDocumentV2, editMusicCueV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type TrustedTransitionSettingsV2 } from "../src/authoring-v2-rows.js";
@@ -5390,6 +5390,61 @@ describe("#1035 saved audio compatibility", () => {
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
     return result.manifest.events.filter((event) => event.kind === "row_audio" || event.kind === "music");
   };
+
+  it("#1124 projects verified delivered timing for every saved cue role", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const events = audioEvents(compileTimelineV2(doc, deps));
+    for (const span of spans) {
+      const event = events.find(item => item.music?.spanId === span.id)!;
+      const geometry = projectVerifiedRowAudioGeometryV2(doc, span.id, deps);
+      expect(geometry).toMatchObject({ recordRange: event.recordRange, sourceRange: event.sourceRange,
+        frameRate: deps.timeline.frameRate, fadeInFrames: event.music?.fadeInFrames, fadeOutFrames: event.music?.fadeOutFrames });
+      expect(geometry?.maxFadeMs).toBe(Math.min(8000, Math.floor((event.recordRange.endFrame - event.recordRange.startFrame) * 1000 / 48)));
+      expect(verifiedRowAudioCandidateProblemV2(doc, span.id, deps)).toBeNull();
+    }
+    const stale = structuredClone(deps);
+    stale.narrationTimingMaps[0]!.blockRevision++;
+    expect(projectVerifiedRowAudioGeometryV2(doc, spans[1]!.id, stale)).toBeNull();
+    const wrongSource = structuredClone(deps);
+    wrongSource.musicBindings![1]!.source.contentHash = digest("wrong source");
+    expect(projectVerifiedRowAudioGeometryV2(doc, spans[1]!.id, wrongSource)).toBeNull();
+  });
+
+  it("#1124 refuses a paired fade beyond half the source-shortened or program-clipped cue", () => {
+    const { doc, deps, spans } = legacyAudioFixture();
+    const music = spans[0]!;
+    const binding = deps.musicBindings![0]!;
+    if (binding.status !== "ready") throw new Error("Expected a verified source");
+    binding.durationSamples = 48000;
+    music.settings = { gainDb: -12 };
+    const short = projectVerifiedRowAudioGeometryV2(doc, music.id, deps);
+    expect(short).toMatchObject({ sourceFrames: 24, sourceDurationMs: 1000, maxFadeMs: 500 });
+    expect(short?.warnings.length).toBeGreaterThan(0);
+    const candidate = (fadeOutMs: number) => applyRowEditV2(doc, 0, { kind: "edit_saved_row_audio", cueId: music.id,
+      expectedRevision: 0, edit: { kind: "fades", fadeInMs: 0, fadeOutMs } });
+    const valid = candidate(500);
+    expect(valid.ok).toBe(true);
+    expect(verifiedRowAudioCandidateProblemV2(valid.document, music.id, deps)).toBeNull();
+    const invalid = candidate(501);
+    expect(invalid.ok).toBe(true); // the row command alone cannot see clipping
+    expect(verifiedRowAudioCandidateProblemV2(invalid.document, music.id, deps)).not.toBeNull();
+    music.settings = { gainDb: -12, fadeOutMs: 750 };
+    expect(projectMusicCueSettingsV2(doc, music.id, deps)).not.toBeNull(); // preserve classic single-fade behavior
+    expect(verifiedRowAudioCandidateProblemV2(doc, music.id, deps)).toContain("half the playable cue");
+
+    binding.durationSamples = 48000 * 30;
+    music.settings = { gainDb: -12 };
+    const first = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    music.timing = { sourceInFrame: 0, sourceOutFrame: 600, timelineIn: word(first, 0, "before") };
+    music.startRowId = first.id; music.endRowId = first.id;
+    const clipped = projectVerifiedRowAudioGeometryV2(doc, music.id, deps);
+    expect(clipped?.recordRange.endFrame).toBeLessThan(600);
+    expect(clipped?.warnings.length).toBeGreaterThan(0);
+    expect(clipped?.maxFadeMs).toBeLessThan(8000);
+    const tooLong = candidate(clipped!.maxFadeMs + 1);
+    expect(tooLong.ok).toBe(true);
+    expect(verifiedRowAudioCandidateProblemV2(tooLong.document, music.id, deps)).not.toBeNull();
+  });
 
   it("round-trips a saved Low choice while preserving a legacy Music cue's Full gain", () => {
     const { doc, span } = wordMusicFixture();

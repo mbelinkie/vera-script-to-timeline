@@ -55,7 +55,7 @@ function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
-import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit } from "./z71-audio-placement.js";
+import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit } from "./z71-audio-placement.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -1432,6 +1432,47 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!current() || document !== prior || !matchesAudioLevelEdit(prior, next, command))
           return refuse("The audio edit could not be confirmed.");
         commit({ document: prior, label: "Change audio level", focus: null, reverseFocus: null }, next);
+        if (!await acknowledged()) return { ok: false, committed: true, message: read().message };
+        return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /** Read only the host-verified source and delivered cue geometry for this saved occurrence. */
+    async readAudioGeometry(cue, current = () => true) {
+      await settled();
+      const basis = latest(), revision = basis?.rowEditRevision ?? 0;
+      const matches = (basis?.rowAudioSpans ?? []).filter(item => item.id === cue.id);
+      if (!current() || !read().writable || !read().settled || matches.length !== 1 || !same(matches[0], cue)) return null;
+      try {
+        const response = await send("/authoring/command", "POST", { document: basis, expectedRowEditRevision: revision,
+          command: { kind: "get_row_audio_settings", cueId: cue.id, expectedRevision: revision } }, undefined, 135_000);
+        const result = await response.json();
+        if (!current() || !read().settled || !same(basis, latest()) || !response.ok || !result?.ok) return null;
+        return result.settings ?? null;
+      } catch { return null; }
+    },
+    /** The slow geometry verification is outside the authoring queue. Admit its
+     * result only against the exact still-current saved basis, once. */
+    async setAudioSettings(cue, edit, current = () => true) {
+      const snapshot = structuredClone(cue);
+      await settled();
+      const basis = latest();
+      if (!current() || !read().writable || !read().settled) return refuse("Finish saving the script before editing audio.");
+      const command = audioSettingsIntent(basis, snapshot, edit);
+      if (!command) return refuse("Choose current words and exactly three audio timing points, or valid fades.");
+      let next;
+      try {
+        const response = await send("/authoring/command", "POST", { document: basis, command,
+          expectedRowEditRevision: command.expectedRevision }, undefined, 135_000);
+        const result = await response.json();
+        if (!response.ok || !result?.ok) return refuse(result?.diagnostics?.[0]?.message || result?.error || "The audio edit was refused.");
+        next = result.document;
+      } catch (error) { return refuse(error.message || "The audio edit was refused."); }
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (!current() || !read().writable || !await acknowledged() || !current() || !same(basis, latest()) || !same(basis, document) ||
+            !matchesAudioSettingsEdit(basis, next, command)) return refuse("The audio edit could not be confirmed against the current saved cue.");
+        commit({ document: basis, label: command.edit.kind === "fades" ? "Change audio fades" : "Change audio timing", focus: null, reverseFocus: null }, next);
         if (!await acknowledged()) return { ok: false, committed: true, message: read().message };
         return { ok: true, undoToken: undoEpoch };
       });

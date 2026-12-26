@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
+import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 const id = n => "11111111-2222-4333-8444-" + String(n).padStart(12, "0");
@@ -126,4 +126,48 @@ test("saved audio level edits use the row revision, ordinary save and exact Undo
   await writer.settled();
   assert.deepEqual(writer.read().document.rowAudioSpans, before.rowAudioSpans);
   assert.equal(requests.filter(r => r.method === "PUT").length, 2);
+});
+
+test("three timing pins and paired fades admit only the requested saved occurrence", () => {
+  const before = { ...doc, rowAudioSpans: [cue, { ...structuredClone(cue), id: id(10) }] };
+  const word = (token, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: token.id,
+    quotedWord: token.value, anchorVersion: row.version, affinity } });
+  const timing = { timelineIn: word(row.tokens[0], "before"), timelineOut: word(row.tokens[1], "after"), sourceInFrame: 12 };
+  const command = audioSettingsIntent(before, cue, { kind: "timing", timing });
+  assert.ok(command);
+  const next = structuredClone(before); next.rowEditRevision++;
+  next.rowAudioSpans[0].timing = timing;
+  assert.ok(matchesAudioSettingsEdit(before, next, command));
+  assert.equal(audioSettingsIntent(before, cue, { kind: "timing", timing: { ...timing, sourceOutFrame: 24 } }), null);
+  assert.equal(audioSettingsIntent(before, cue, { kind: "timing", timing: { ...timing, timelineIn: word(row.tokens[0], "after") } }), null);
+  const fades = audioSettingsIntent(next, next.rowAudioSpans[0], { kind: "fades", fadeInMs: 100, fadeOutMs: 200 });
+  const faded = structuredClone(next); faded.rowEditRevision++;
+  Object.assign(faded.rowAudioSpans[0].settings, { fadeInMs: 100, fadeOutMs: 200 });
+  assert.ok(matchesAudioSettingsEdit(next, faded, fades));
+  faded.rowAudioSpans[1].settings.fadeInMs = 100;
+  assert.equal(matchesAudioSettingsEdit(next, faded, fades), false);
+});
+
+test("verified settings edit saves and undoes exactly once", async () => {
+  const before = { ...doc, rowAudioSpans: [cue] };
+  let revision = 1, saves = 0;
+  const writer = createScriptWriter({ projectId, head: { document: before, revision,
+    digest: "sha256:" + "0".repeat(64) }, headers: {}, request: async (path, init) => {
+      const body = JSON.parse(init.body);
+      if (path === "/authoring/command") {
+        const next = structuredClone(body.document); next.rowEditRevision++;
+        assert.equal(body.command.edit.kind, "fades");
+        Object.assign(next.rowAudioSpans[0].settings, { fadeInMs: 100, fadeOutMs: 200 });
+        return { ok: true, json: async () => ({ ok: true, document: next }) };
+      }
+      assert.equal(init.method, "PUT"); saves++;
+      return { ok: true, json: async () => ({ revision: ++revision, digest: "sha256:" + "1".repeat(64) }) };
+    } });
+  assert.equal((await writer.setAudioSettings(cue, { kind: "fades", fadeInMs: 100, fadeOutMs: 200 })).ok, true);
+  await writer.settled();
+  assert.equal(writer.read().undo.at(-1).label, "Change audio fades");
+  assert.equal(writer.read().document.rowAudioSpans[0].settings.fadeOutMs, 200);
+  await writer.undo(); await writer.settled();
+  assert.deepEqual(writer.read().document.rowAudioSpans, before.rowAudioSpans);
+  assert.equal(saves, 2);
 });

@@ -454,6 +454,20 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, "Audio level changed.");
       return result;
     },
+    async readAudioGeometry(cue) {
+      const owner = writer;
+      if (!owner || !edits.writable || audioCueId !== cue.id) return null;
+      return owner.readAudioGeometry(cue, () => owner === writer && audioCueId === cue.id);
+    },
+    async setAudioSettings(cue, edit) {
+      const owner = writer, sequence = ++receiptSequence;
+      if (!owner || !edits.writable || audioCueId !== cue.id) return { ok: false };
+      const result = await owner.setAudioSettings(cue, edit, () => owner === writer && audioCueId === cue.id);
+      if (owner !== writer) return result;
+      if (result.ok || result.committed) await redraw(null);
+      await actionReceipt(owner, sequence, result, "Audio settings changed.");
+      return result;
+    },
     get footage() { return footage; },
     closeFootage() { footage = null; },
     async openFootage(card, trim = false) {

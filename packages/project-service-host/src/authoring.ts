@@ -17,7 +17,7 @@ import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMe
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import type { AuthoringProjectSettingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
-import { editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
@@ -979,6 +979,56 @@ export function createAuthoringHandler(
     if (!response.ok) throw new Error("Project visual hold setting is unavailable.");
     const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } | null };
     return settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
+  }
+  async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string): Promise<unknown> {
+    if (researchMedia?.projectId !== document.projectId || !researchMedia.preparedInputs) {
+      throw new Error("Refresh current verified source and timeline timing before adjusting this cue.");
+    }
+    await authorizeTimelineProject?.(document.projectId, "edit_document");
+    const readHead = () => projects(new Request(`${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
+    const saved = await readHead();
+    if (!saved.ok) throw new ResearchReadError(saved.status, "The saved script is unavailable.");
+    const head = await saved.json() as DocumentView;
+    if (!isDeepStrictEqual(head.document, document)) throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
+    const matches = (head.document.rowAudioSpans ?? []).filter(span => span.id === cueId);
+    const span = matches[0];
+    if (matches.length !== 1 || !span) throw new Error("Select one saved audio cue.");
+    const verifySource = async () => {
+      const selection = span.source.researchSelection;
+      const clip = span.source.researchClipAudio;
+      if (selection) {
+        if (!research?.catalog.audioSelection) throw new ResearchReadError(503, "The audio source is unavailable.");
+        if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === selection.researchProjectId.toLowerCase())) {
+          throw new ResearchReadError(403, "Research project access was refused.");
+        }
+        const current = await research.catalog.audioSelection(selection.researchProjectId, selection.itemId, selection.itemVersion,
+          { verifyUnassignedPlayback: true });
+        if ((current.status !== "candidate" && current.status !== "unassigned") ||
+            !Object.entries(selection).every(([key, expected]) => Reflect.get(current.selection, key) === expected)) {
+          throw new ResearchReadError(409, "The audio source changed. Choose it again.");
+        }
+      }
+      if (clip) {
+        if (!research) throw new ResearchReadError(503, "The logged clip is unavailable.");
+        const { researchProjectId, clipId, clipVersion } = clip.snapshot;
+        const current = await readAuthorizedClipAudioPin(research, document.projectId, researchProjectId, clipId, clipVersion);
+        if (!isDeepStrictEqual(current, clip.snapshot)) throw new ResearchReadError(409, "The logged clip changed. Choose it again.");
+      }
+    };
+    await verifySource();
+    const holdMs = await projectVisualHoldMs(document.projectId);
+    const inputs: unknown = JSON.parse((await runResearchMediaWorker(researchMedia, {
+      action: "music_settings_inputs", preparedInputs: researchMedia.preparedInputs, document: head.document, holdMs,
+    })).toString());
+    await authorizeTimelineProject?.(document.projectId, "edit_document");
+    await verifySource();
+    const latest = await readHead();
+    if (!latest.ok) throw new ResearchReadError(latest.status, "The saved script is unavailable.");
+    const current = await latest.json() as DocumentView;
+    if (current.revision !== head.revision || current.digest !== head.digest || holdMs !== await projectVisualHoldMs(document.projectId)) {
+      throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
+    }
+    return inputs;
   }
   async function projectQuotePin(projectId: string): Promise<QuoteTemplatePin> {
     const options = await projects(new Request(`${origin}/v1/projects/${projectId}/quote-template-options`, { headers: { authorization } }));
@@ -2368,6 +2418,25 @@ export function createAuthoringHandler(
         const body = await request.json() as { document: ScriptDocumentV2; command: RowEditCommandV2;
           splitProof?: string; expectedSequenceVersion?: unknown; expectedRowEditRevision?: unknown };
         const { command, document, splitProof } = body;
+        if (record(command) && String(command.kind) === "get_row_audio_settings") {
+          const selector: Record<string, unknown> = command;
+          if (!record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
+              !exact(selector, ["kind", "cueId", "expectedRevision"]) || !uuid(selector.cueId) ||
+              !revision(selector.expectedRevision) || !revision(body.expectedRowEditRevision) ||
+              !validateScriptDocumentV2(document).valid) return researchResponse(400, { error: "invalid_command" });
+          if (selector.expectedRevision !== body.expectedRowEditRevision || selector.expectedRevision !== (document.rowEditRevision ?? 0)) {
+            return researchResponse(409, { ok: false, diagnostics: [{ message: "The saved script changed. Select the cue again." }] });
+          }
+          try {
+            const inputs = await verifiedRowAudioInputs(document, selector.cueId);
+            const settings = projectVerifiedRowAudioGeometryV2(document, selector.cueId, inputs);
+            if (settings) return researchResponse(200, { ok: true, settings });
+          } catch (error) {
+            if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+            if (error instanceof ResearchReadError) return researchResponse(error.status, { error: "research_audio_unavailable" });
+          }
+          return researchResponse(422, { ok: false, diagnostics: [{ message: "Current verified source and timeline timing are required." }] });
+        }
         if (record(command) && ["get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"].includes(String(command.kind))) {
           const selector: Record<string, unknown> = command;
           const reading = selector.kind === "get_music_cue_settings";
@@ -2481,6 +2550,30 @@ export function createAuthoringHandler(
               item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
+          if (rowCommand.kind === "edit_saved_row_audio" && (rowCommand.edit.kind === "timing" || rowCommand.edit.kind === "fades")) {
+            const expected = body.expectedRowEditRevision as number;
+            if (expected !== (document.rowEditRevision ?? 0) || expected !== rowCommand.expectedRevision) {
+              return Response.json(applyRowEditV2(document, expected, rowCommand));
+            }
+            const refuse = (message: string) => Response.json({ ok: false, document, diagnostics: [{
+              code: "ROW_AUDIO_TIMING_UNAVAILABLE", jsonPath: "/rowAudioSpans", message,
+            }] });
+            try {
+              const inputs = await verifiedRowAudioInputs(document, rowCommand.cueId);
+              const ceiling = resolveSavedRowAudioSourceFramesV2(document, inputs, rowCommand.cueId);
+              if (ceiling === undefined) return refuse("The exact audio source is unavailable.");
+              const result = applyRowEditV2(document, expected, rowCommand, undefined, undefined, undefined, ceiling);
+              if (!result.ok) return Response.json(result);
+              const problem = verifiedRowAudioCandidateProblemV2(result.document, rowCommand.cueId, inputs);
+              if (problem) return refuse(problem);
+              lastSplit = null;
+              return Response.json(result);
+            } catch (error) {
+              if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+              if (error instanceof ResearchReadError) return researchResponse(error.status, { error: "research_audio_unavailable" });
+              return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
+            }
+          }
           if (rowCommand.kind === "edit_presenter_choices") {
             // Saving is refused to a Viewer anyway; refuse the choice itself, before the page shows it.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
@@ -2534,7 +2627,7 @@ export function createAuthoringHandler(
               }
             }
           }
-          if (rowCommand.kind === "edit_saved_row_audio" && (rowCommand.edit.kind === "trim" || rowCommand.edit.kind === "timing") &&
+          if (rowCommand.kind === "edit_saved_row_audio" && rowCommand.edit.kind === "trim" &&
               researchMedia?.projectId === document.projectId && researchMedia.preparedInputs) {
             try {
               const frozen = JSON.parse(await readFile(join(researchMedia.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;

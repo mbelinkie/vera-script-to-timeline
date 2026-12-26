@@ -99,3 +99,58 @@ export function matchesAudioLevelEdit(prior, next, command) {
   expected.rowEditRevision = command.expectedRevision + 1;
   return same(expected, next);
 }
+
+const exact = (object, keys) => object && typeof object === "object" && !Array.isArray(object) &&
+  Object.keys(object).length === keys.length && keys.every(key => Object.hasOwn(object, key));
+const whole = value => Number.isSafeInteger(value) && value >= 0;
+function currentAudioWord(document, point, affinity) {
+  if (!exact(point, ["kind", "anchor"]) || point.kind !== "word" ||
+      !exact(point.anchor, ["blockId", "tokenId", "quotedWord", "anchorVersion", "affinity"]) || point.anchor.affinity !== affinity) return false;
+  const row = document.activeDraft.blocks.find(block => block.id === point.anchor.blockId);
+  const token = row?.tokens?.find(item => item.id === point.anchor.tokenId && item.spoken !== false);
+  return row?.type === "narration" && row.state === "active" && row.version === point.anchor.anchorVersion && token?.value === point.anchor.quotedWord;
+}
+
+/** The host proves the delivered geometry; the browser proves the exact occurrence and intent. */
+export function audioSettingsIntent(document, cue, edit) {
+  const revision = document?.rowEditRevision ?? 0;
+  const matches = (document?.rowAudioSpans ?? []).filter(item => item.id === cue?.id);
+  if (matches.length !== 1 || !same(matches[0], cue) || !whole(revision) || revision === Number.MAX_SAFE_INTEGER) return null;
+  if (edit?.kind === "fades") {
+    if (!exact(edit, ["kind", "fadeInMs", "fadeOutMs"]) || ![edit.fadeInMs, edit.fadeOutMs].every(value => whole(value) && value <= 8000) ||
+        edit.fadeInMs === cue.settings.fadeInMs && edit.fadeOutMs === cue.settings.fadeOutMs) return null;
+  } else if (edit?.kind === "timing") {
+    const t = edit.timing;
+    if (!exact(edit, ["kind", "timing"]) || !t || typeof t !== "object" || Array.isArray(t) || Object.keys(t).length !== 3 ||
+        Object.keys(t).some(key => !["timelineIn", "timelineOut", "sourceInFrame", "sourceOutFrame"].includes(key)) ||
+        (Object.hasOwn(t, "timelineIn") && !currentAudioWord(document, t.timelineIn, "before")) ||
+        (Object.hasOwn(t, "timelineOut") && !currentAudioWord(document, t.timelineOut, "after")) ||
+        (Object.hasOwn(t, "sourceInFrame") && !whole(t.sourceInFrame)) ||
+        (Object.hasOwn(t, "sourceOutFrame") && (!whole(t.sourceOutFrame) || t.sourceOutFrame === 0)) ||
+        (t.sourceInFrame !== undefined && t.sourceOutFrame !== undefined && t.sourceInFrame >= t.sourceOutFrame) ||
+        (same(cue.timing, t) && !cue.review)) return null;
+  } else return null;
+  return { kind: "edit_saved_row_audio", cueId: cue.id, expectedRevision: revision, edit: structuredClone(edit) };
+}
+
+export function matchesAudioSettingsEdit(prior, next, command) {
+  const expected = structuredClone(prior);
+  const index = expected.rowAudioSpans?.findIndex(item => item.id === command.cueId) ?? -1;
+  if (index < 0) return false;
+  const cue = structuredClone(expected.rowAudioSpans[index]);
+  if (!same(audioSettingsIntent(prior, cue, command.edit), command)) return false;
+  expected.rowAudioSpans[index] = cue;
+  const edit = command.edit;
+  if (edit.kind === "fades") {
+    delete cue.settings.fadeInFrames;
+    delete cue.settings.fadeOutFrames;
+    Object.assign(cue.settings, { fadeInMs: edit.fadeInMs, fadeOutMs: edit.fadeOutMs });
+  } else {
+    cue.timing = structuredClone(edit.timing);
+    cue.startRowId = (edit.timing.timelineIn ?? edit.timing.timelineOut).anchor.blockId;
+    cue.endRowId = (edit.timing.timelineOut ?? edit.timing.timelineIn).anchor.blockId;
+    delete cue.review;
+  }
+  expected.rowEditRevision = command.expectedRevision + 1;
+  return same(expected, next);
+}

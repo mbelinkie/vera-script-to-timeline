@@ -2847,6 +2847,54 @@ export type MusicCueSettingsCommandV2 = {
   { kind: "set_music_cue_fade_out"; fadeOutMs: number });
 
 /** Exact values for the panel, from the same verified compiler geometry as edits. */
+export function projectVerifiedRowAudioGeometryV2(document: ScriptDocumentV2, cueId: string, input: unknown) {
+  if (!validateDependencies(input) || input.document.projectId !== document.projectId ||
+      input.document.documentId !== document.id || musicBindingProblem(document, input)) return null;
+  const matches = (document.rowAudioSpans ?? []).filter(item => item.id === cueId);
+  const span = matches[0];
+  const binding = input.musicBindings?.find(item => item.spanId === cueId);
+  if (matches.length !== 1 || !span || binding?.status !== "ready") return null;
+  try {
+    const validation = validateScriptDocumentV2(document);
+    if (!validation.valid) return null;
+    const built = buildTimedRows(document, input);
+    if (built.diagnostics.length) return null;
+    const reviews = new Map(validation.diagnostics.flatMap(item => item.code === "MUSIC_CUE_ANCHOR_REVIEW" && item.entityId
+      ? [[item.entityId, item.message] as const] : []));
+    const music = compileMusicSpans(document, input, built.rows, reviews);
+    const cue = music.events.find(item => item.music?.spanId === cueId);
+    if (!cue?.music || !cue.sourceRange) return null;
+    const rate = input.timeline.frameRate;
+    const playableFrames = cue.recordRange.endFrame - cue.recordRange.startFrame;
+    const maxFadeMs = Math.min(8000, Number(BigInt(playableFrames) * 1000n * BigInt(rate.denominator) / (2n * BigInt(rate.numerator))));
+    return {
+      sourceRange: cue.sourceRange, recordRange: cue.recordRange, frameRate: rate,
+      sourceFrames: availableMusicFrames(binding.durationSamples, binding.sampleRate, rate),
+      sourceDurationMs: Math.floor(binding.durationSamples * 1000 / binding.sampleRate),
+      fadeInFrames: cue.music.fadeInFrames, fadeOutFrames: cue.music.fadeOutFrames, maxFadeMs,
+      overlaps: music.events.some(other => other !== cue && other.trackId === cue.trackId &&
+        other.recordRange.startFrame < cue.recordRange.endFrame && other.recordRange.endFrame > cue.recordRange.startFrame),
+      warnings: music.diagnostics.filter(item => item.entity.id === cueId && item.severity === "warning").map(item => item.message),
+    };
+  } catch { return null; }
+}
+
+/** The S17 editor admits only a candidate that the same role-aware compiler can
+ * deliver. Explicit fades must fit the clipped interval, even when the older
+ * Music-only editing path would allow a single fade over half its cue. */
+export function verifiedRowAudioCandidateProblemV2(document: ScriptDocumentV2, cueId: string, input: unknown): string | null {
+  const geometry = projectVerifiedRowAudioGeometryV2(document, cueId, input);
+  if (!geometry) return "Current verified audio timing is required; the timing or fades cannot be delivered.";
+  const span = document.rowAudioSpans?.find(item => item.id === cueId);
+  if (!span) return "Select a saved audio cue.";
+  if ([span.settings.fadeInMs, span.settings.fadeOutMs].some(value => value !== undefined && value > geometry.maxFadeMs)) {
+    return "Each audio fade can be at most half the playable cue or eight seconds.";
+  }
+  if (geometry.overlaps) return "This adjustment overlaps another cue on the same audio track.";
+  return null;
+}
+
+/** Exact values for the older Music-only panel. Its single-fade policy remains unchanged. */
 export function projectMusicCueSettingsV2(document: ScriptDocumentV2, cueId: string, input: unknown) {
   if (!validateDependencies(input) || input.document.projectId !== document.projectId ||
       input.document.documentId !== document.id || musicBindingProblem(document, input)) return null;
