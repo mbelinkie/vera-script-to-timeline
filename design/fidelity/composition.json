@@ -1208,6 +1208,420 @@
       "sites": [
         "z23-music-brackets.js#mountMusicBrackets"
       ]
+    },
+    {
+      "id": "library.quote.uses",
+      "area": "library",
+      "control": "Quote uses",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2245",
+      "sites": [
+        "z42-quotes.js#renderQuoteCard"
+      ]
+    },
+    {
+      "id": "script.card.footage.additional-open",
+      "area": "cards-clips",
+      "control": "Open additional logged footage",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2246",
+      "sites": [
+        "z31-footage.js#createFootageCard"
+      ]
+    },
+    {
+      "id": "script.card.graphic.open",
+      "area": "cards-clips",
+      "control": "Open graphic card",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2247",
+      "sites": [
+        "z33-graphics.js#createGraphicCard"
+      ]
+    },
+    {
+      "id": "script.card.hold-duration",
+      "area": "cards-clips",
+      "control": "Hold duration",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2248",
+      "sites": [
+        "z32-card-renderer.js#createZ32Card"
+      ]
+    },
+    {
+      "id": "script.menu.graphic.quote-box",
+      "area": "menus-dialogs",
+      "control": "EV24 Quote Box",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2249",
+      "sites": [
+        "z51-visual-menus.js#showGraphicMenu"
+      ]
+    },
+    {
+      "id": "script.row.comment",
+      "area": "script-body",
+      "control": "Whole-row comment",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2250",
+      "sites": [
+        "z20-row-frame.js#createZ20Block"
+      ]
+    },
+    {
+      "id": "script.selection.joinnext",
+      "area": "script-body",
+      "control": "Join next row",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2251",
+      "sites": [
+        "z51-selection-toolbar.js#renderSelectionToolbar"
+      ]
+    },
+    {
+      "id": "script.selection.joinprev",
+      "area": "script-body",
+      "control": "Join previous row",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2251",
+      "sites": [
+        "z51-selection-toolbar.js#renderSelectionToolbar"
+      ]
+    },
+    {
+      "id": "script.selection.split",
+      "area": "script-body",
+      "control": "Split into new row",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2251",
+      "sites": [
+        "z51-selection-toolbar.js#renderSelectionToolbar"
+      ]
+    },
+    {
+      "id": "script.selection.stash",
+      "area": "script-body",
+      "control": "Stash selected words",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2252",
+      "sites": [
+        "z51-selection-toolbar.js#renderSelectionToolbar"
+      ]
+    },
+    {
+      "id": "settings.delivery.connect-drive",
+      "area": "header-settings",
+      "control": "Connect Google Drive",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2253",
+      "sites": [
+        "project-settings-sections.js#delivery"
+      ]
+    },
+    {
+      "id": "settings.keywords.add-details",
+      "area": "header-settings",
+      "control": "Add keyword with details",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2254",
+      "sites": [
+        "project-settings-sections.js#script"
+      ]
+    },
+    {
+      "id": "settings.keywords.add",
+      "area": "header-settings",
+      "control": "Add keyword",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2254",
+      "sites": [
+        "project-settings-sections.js#script"
+      ]
+    },
+    {
+      "id": "settings.keywords.text",
+      "area": "header-settings",
+      "control": "New keyword",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2254",
+      "sites": [
+        "project-settings-sections.js#script"
+      ]
+    },
+    {
+      "id": "settings.members.open-to-join",
+      "area": "header-settings",
+      "control": "Open to join",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2255",
+      "sites": [
+        "project-settings-sections.js#members"
+      ]
+    },
+    {
+      "id": "settings.members.transfer",
+      "area": "header-settings",
+      "control": "Hand ownership on",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2256",
+      "sites": [
+        "project-settings-sections.js#members"
+      ]
+    },
+    {
+      "id": "settings.pace.measured",
+      "area": "header-settings",
+      "control": "Measured narration pace from footage",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2257",
+      "sites": [
+        "project-settings-sections.js#script"
+      ]
+    },
+    {
+      "id": "settings.paid.monthly-limit",
+      "area": "header-settings",
+      "control": "Limit monthly spending",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2259",
+      "sites": [
+        "project-settings-sections.js#limit"
+      ]
+    },
+    {
+      "id": "settings.paid.no-limit",
+      "area": "header-settings",
+      "control": "No monthly spending limit",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2259",
+      "sites": [
+        "project-settings-sections.js#limit"
+      ]
+    },
+    {
+      "id": "settings.paid.prefer-captions",
+      "area": "header-settings",
+      "control": "Prefer source captions",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2260",
+      "sites": [
+        "project-settings-sections.js#paid"
+      ]
+    },
+    {
+      "id": "settings.paid.transcription",
+      "area": "header-settings",
+      "control": "Who can start paid transcription",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2258",
+      "sites": [
+        "project-settings-sections.js#service"
+      ]
+    },
+    {
+      "id": "settings.paid.translation",
+      "area": "header-settings",
+      "control": "Who can start paid translation",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2258",
+      "sites": [
+        "project-settings-sections.js#service"
+      ]
+    },
+    {
+      "id": "settings.presenter.upload",
+      "area": "header-settings",
+      "control": "Upload presenter image",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2261",
+      "sites": [
+        "project-settings-sections.js#script"
+      ]
+    },
+    {
+      "id": "settings.project.description",
+      "area": "header-settings",
+      "control": "Project description",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2262",
+      "sites": [
+        "project-settings-sections.js#general"
+      ]
+    },
+    {
+      "id": "settings.rights.confirm",
+      "area": "header-settings",
+      "control": "Confirm rights basis",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2263",
+      "sites": [
+        "project-settings-sections.js#general"
+      ]
+    },
+    {
+      "id": "settings.rights.fair-use",
+      "area": "header-settings",
+      "control": "Fair use",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2263",
+      "sites": [
+        "project-settings-sections.js#general"
+      ]
+    },
+    {
+      "id": "settings.rights.licensed",
+      "area": "header-settings",
+      "control": "Licensed or public domain",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2263",
+      "sites": [
+        "project-settings-sections.js#general"
+      ]
+    },
+    {
+      "id": "settings.rights.permission",
+      "area": "header-settings",
+      "control": "Permission on file",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2263",
+      "sites": [
+        "project-settings-sections.js#general"
+      ]
+    },
+    {
+      "id": "settings.templates.lower-third",
+      "area": "header-settings",
+      "control": "Lower third template",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2264",
+      "sites": [
+        "project-settings-sections.js#template"
+      ]
+    },
+    {
+      "id": "settings.templates.quote",
+      "area": "header-settings",
+      "control": "Quote box template",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2264",
+      "sites": [
+        "project-settings-sections.js#template"
+      ]
+    },
+    {
+      "id": "settings.video.frame-rate",
+      "area": "header-settings",
+      "control": "Frame rate",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.video.resolution",
+      "area": "header-settings",
+      "control": "Resolution",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.video.sample-rate",
+      "area": "header-settings",
+      "control": "Audio sample rate",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2265",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "sorting.row.summary",
+      "area": "sorting",
+      "control": "Sorting row summary",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2266",
+      "sites": [
+        "z56-sorting.js#render"
+      ]
+    },
+    {
+      "id": "stash.add-menu",
+      "area": "library",
+      "control": "More ways to add",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.add-note",
+      "area": "library",
+      "control": "Add note",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.add-section",
+      "area": "library",
+      "control": "Add section",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2268",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.complete-item",
+      "area": "library",
+      "control": "Complete item",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2269",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.edit-item",
+      "area": "library",
+      "control": "Edit note or saved row",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2270",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.find-source",
+      "area": "library",
+      "control": "Find missing source",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2271",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.hide-completed",
+      "area": "library",
+      "control": "Hide completed",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2269",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.menu.delete",
+      "area": "library",
+      "control": "Delete stash item",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2272",
+      "sites": [
+        "z57-stash-placement.js#renderStashMenu"
+      ]
+    },
+    {
+      "id": "stash.replace-source",
+      "area": "library",
+      "control": "Replace missing source",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2271",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.section-add-clip",
+      "area": "library",
+      "control": "Add clip to section",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.section-add-note",
+      "area": "library",
+      "control": "Add note to section",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2267",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.section-menu",
+      "area": "library",
+      "control": "Section actions",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2268",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
     }
   ],
   "unavailableConditions": {
