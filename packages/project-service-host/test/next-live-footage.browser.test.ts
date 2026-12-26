@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { Page } from "playwright";
+import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -59,15 +60,16 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
 it("decodes actual PNG, JPEG and WebP bytes before publishing either picture route (#1332)", async () => {
   await footage(true, async ({ open }) => {
     const page = await open("owner");
+    // A string, because the test runner rewrites an import() inside a function.
+    await page.evaluate(`import("/next/card-pictures.js").then(module => { window.testCardPictures = module; })`);
     const results = await page.evaluate(async () => {
-      const modulePath = "/next/card-pictures.js";
-      const { createCardPictures } = await import(modulePath) as {
+      const { createCardPictures } = (window as unknown as { testCardPictures: {
         createCardPictures: (options: { headers: object; request: () => Promise<Response> }) => {
           load(path: string, body: object): Promise<string | null>;
           loadClipPicture(path: string): Promise<string | null>;
           dispose(): void;
         };
-      };
+      } }).testCardPictures;
       const canvas = document.createElement("canvas");
       canvas.width = 24;
       canvas.height = 16;
@@ -109,10 +111,19 @@ it("keeps the real Footage card empty on corrupt frame replies at both sizes (#1
   await footage(true, async ({ open, rows }) => {
     const row = rows[1]!;
     const selector = `[data-z31-footage][data-z31-placement="${row}"]`;
+    let requests = 0;
+    // Both replies are supplied here, so the two pages differ only in their bytes. (The host
+    // refuses a signed-in person's card frame: the page sends it without a write session.)
+    const replyWith = (page: Page, bytes: Buffer) => page.route("**/authoring/research-media", async route => {
+      const request = route.request();
+      const body = request.method() === "POST" ? request.postDataJSON() as { action?: string; clipRowId?: string } : null;
+      if (body?.action !== "frame" || body.clipRowId !== row) return route.continue();
+      requests++;
+      await route.fulfill({ status: 200, contentType: "image/png", body: bytes });
+    });
     // A fresh context for the corrupt response: the loader deliberately caches
     // both a good raster and null for the life of the project.
-    const good = await open("owner");
-    let requests = 0;
+    const good = await open("owner", "", async page => { await replyWith(page, PNG.sync.write(new PNG({ width: 16, height: 9 }))); });
     const bad = await open("owner", "", async page => {
       // Observe native completion without replacing the browser's decoder or
       // changing its result. This distinguishes settled failure from loading.
@@ -125,17 +136,11 @@ it("keeps the real Footage card empty on corrupt frame replies at both sizes (#1
           },
         });
       });
-      await page.route("**/authoring/research-media", async route => {
-        const request = route.request();
-        const body = request.method() === "POST" ? request.postDataJSON() as { action?: string; clipRowId?: string } : null;
-        if (body?.action !== "frame" || body.clipRowId !== row) return route.continue();
-        requests++;
-        await route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from([1, 2, 3]) });
-      });
+      await replyWith(page, Buffer.from([1, 2, 3]));
     });
     await good.locator(selector + '[data-z31-media="frame"]').waitFor({ timeout: 60_000 });
     await bad.locator("html[data-test-corrupt-decode-settled=yes]").waitFor({ state: "attached", timeout: 60_000 });
-    expect(requests).toBeGreaterThan(0);
+    expect(requests).toBeGreaterThanOrEqual(2);
     for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
       for (const page of [good, bad]) {
         await page.setViewportSize(viewport);

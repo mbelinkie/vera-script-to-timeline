@@ -154,3 +154,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The words sit in the button's own text element, which carries the note's
+   captured pre-wrap, so the button's nowrap alone does not reach them. */
+[data-df-family="z44-stash"][data-df-variant] [data-z44-saved-row] > [data-open] > [data-df-node] {
+  white-space: nowrap;
+}
