@@ -828,10 +828,10 @@ class LocalBuildAgentService:
                 _immutable(local_manifest, raw, MAX_MANIFEST_BYTES)
                 source_inputs["countdown:manifest.json"] = local_manifest
                 downloaded = 0
-                for ordinal, (name, length, expected) in enumerate(frames, 1):
+                for ordinal, (name, length, frame_hash) in enumerate(frames, 1):
                     path = inputs / ("countdown-" + name)
                     if path.exists() or path.is_symlink():
-                        if "sha256:" + hash_file(path) != expected:
+                        if "sha256:" + hash_file(path) != frame_hash:
                             raise ValueError("Frozen countdown frame changed.")
                     else:
                         if downloaded % 16 == 0:
@@ -844,7 +844,7 @@ class LocalBuildAgentService:
                                 "freezing_countdown",
                             )
                         raw = fetch(job_id, epoch, ordinal, length)
-                        if len(raw) != length or countdown_digest(raw) != expected:
+                        if len(raw) != length or countdown_digest(raw) != frame_hash:
                             raise ValueError(
                                 "Countdown frame differs from the frozen manifest."
                             )
