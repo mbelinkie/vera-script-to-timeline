@@ -423,6 +423,8 @@ export function createEdits({ document, status, remount }) {
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
       return owner.retry();
     },
+    resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
+    cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
     previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??

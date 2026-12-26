@@ -10,7 +10,7 @@
 
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
-import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop, resolvePickerTarget, resolveStillCard, resolveMoveRow } from "./z53-card-drag-model.js";
+import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop, resolvePickerTarget, resolveStillCard, resolveMoveRow, captureNarratedCard } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
@@ -223,6 +223,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
+  // Exact immutable document transitions made by this writer's own typing.
+  // A remote document, Undo, or another command cannot extend this chain.
+  let typingTransitions = new WeakMap();
+  const rememberTyping = (before, after, rowId) => {
+    if (before !== after) typingTransitions.set(after, { before, rowId, generation: nonTypingGeneration });
+  };
   let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
@@ -400,7 +406,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (live && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
-    if (!isEdit) nonTypingGeneration++;
+    if (!isEdit) {
+      nonTypingGeneration++;
+      typingTransitions = new WeakMap();
+    }
     // A command can still be applying after the preceding PUT finishes.
     // Do not announce a saved revision until the entire command queue drains.
     queued += 1;
@@ -427,6 +436,41 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       document.id === documentId && !blocked() && !restoreLock && !sortingOwner &&
       edit.generation === nonTypingGeneration && !queuedEdits.has(copy.rowId)
       ? capture(document, copy) : null, () => null);
+  }
+
+  function cardTypeBasis(mounted, basis, slotId, payloadId) {
+    const state = read(), current = state.document;
+    if (!state.writable || !state.settled || state.save !== "saved" ||
+        !resolveMoveRow(mounted, basis) || mounted.activeDraft.id !== current.activeDraft.id) return null;
+    // Only advance through exact documents produced by successful local typing.
+    // The final saved receipt is required above; equality of IDs alone does
+    // not prove that a collaborator's intervening change was ours.
+    const oldCard = captureNarratedCard(mounted, basis.rowId, slotId, payloadId);
+    const newCard = captureNarratedCard(current, basis.rowId, slotId, payloadId);
+    if (!oldCard || !newCard || oldCard.projectId !== newCard.projectId ||
+        oldCard.documentId !== newCard.documentId || oldCard.sequenceId !== newCard.sequenceId ||
+        oldCard.occurrence !== newCard.occurrence) return null;
+    const slot = (doc, card) => {
+      const row = doc.activeDraft.blocks.find(block => block.id === card.rowId);
+      return card.occurrence === "content" ? row.primaryVisualSequence.slots.find(item => item.id === slotId)
+        : row.unattachedVisuals.find(item => item.slotId === slotId);
+    };
+    const original = slot(mounted, oldCard);
+    if (original.payload.researchClip || original.payload.researchStill) return null;
+    const captured = Object.freeze({ ...newCard, draftId: current.activeDraft.id ?? null });
+    if (resolveMoveCard(current, oldCard)) return captured;
+    let cursor = current;
+    while (cursor !== mounted) {
+      const step = typingTransitions.get(cursor);
+      const card = captureNarratedCard(cursor, basis.rowId, slotId, payloadId);
+      if (!step || step.generation !== nonTypingGeneration || step.rowId !== basis.rowId ||
+          !card || card.sequenceId !== oldCard.sequenceId || card.occurrence !== oldCard.occurrence ||
+          cursor.activeDraft.id !== mounted.activeDraft.id ||
+          !same(slot(cursor, card).payload, original.payload) ||
+          !same(slot(cursor, card).relation ?? null, original.relation ?? null)) return null;
+      cursor = step.before;
+    }
+    return captured;
   }
 
   // A read-only barrier must not enqueue work or change the typing generation.
@@ -820,6 +864,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       rowId, caret: edit.startOffset + edit.insertedText.length,
       ...(exact && !cleared ? { draftEdit: { rowId, ...edit } } : {}), continueUndo: merge, groupTyping: !!kind,
       shown: !paint && !relocated && text === before && row?.text === after })) return refused("This text changed before the edit was saved.");
+    if (typing && exact && !cleared && !relocated && same(live.document(), result.document))
+      rememberTyping(basis, live.document(), rowId);
     historyChanged();
     if (!queued) document = live.document();
     group = kind && !cleared && row.type === "narration"
@@ -1151,6 +1197,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         const { kind, merge, label } = typingStep({ rowId, text: before, edit, typing, cleared,
           narration: next.activeDraft.blocks.find(item => item.id === rowId)?.type === "narration", at });
+        if (typing && !cleared && next.activeDraft.blocks.find(item => item.id === rowId)?.type === "narration")
+          rememberTyping(document, next, rowId);
         if (merge) { historyChanged(); document = next; dirty = true; void save(); }
         else commit({ document, label, focus: { rowId, offset: edit.startOffset } }, next);
         const row = blockOf(rowId);
@@ -1169,6 +1217,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * changes. Never form an actionable menu from uncommitted token identities.
      */
     captureSelection(target) { return captureQueuedTarget(target, captureSelection); },
+    cardTypeBasis,
+    resetCardTypeTyping() { typingTransitions = new WeakMap(); },
     captureReselect, previewReselect, cancelReselect,
     captureQuoteTarget(target) {
       if (target?.kind === "gap") {
@@ -1605,7 +1655,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (live && latest() !== document) throw scriptMoved;
         }
         if (typeChange) {
-          const row = typeChange.basis?.rowId === rowId ? resolveMoveRow(document, typeChange.basis) : null;
+          const basis = typeChange.basis;
+          const row = basis?.rowId === rowId && basis.slotId === typeChange.slotId &&
+            basis.payloadId === typeChange.payloadId && basis.draftId === (document.activeDraft.id ?? null)
+            ? resolveMoveCard(document, basis) : null;
           const payload = row?.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === typeChange.slotId)?.payload
             ?? row?.unattachedVisuals?.find(slot => slot.slotId === typeChange.slotId)?.payload;
           if (!payload || payload.payloadId !== typeChange.payloadId || payload.researchClip || payload.researchStill)

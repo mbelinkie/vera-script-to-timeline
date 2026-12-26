@@ -1,4 +1,4 @@
-import { captureMoveRow, resolveMoveRow } from "./z53-card-drag-model.js";
+import { captureMoveRow, resolveMoveRow, captureNarratedCard } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";
 import { capturePlacement, captureStashCard } from "./z51-card-action-model.js";
 import { canReselect } from "./z51-reselect-model.js";
@@ -196,6 +196,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  */
 export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onStashed, onComment, onPicker, onRange, commentable = () => false }) {
   let footageIndex;
+  edits.resetCardTypeTyping?.();
   const document = root.ownerDocument;
   const window = document.defaultView;
   const triggers = [];
@@ -252,7 +253,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const current = visualOf(edits.state().document, rowId, visual.slotId);
       if (!current || current.payloadId !== visual.payloadId || current.kind !== "undefined") return;
       const action = menuAction("change:" + type, { visual: current, rowId }, () => window.crypto.randomUUID());
-      if (action) void edits.visual(rowId, { kind: "card_type_intent", basis, slotId: visual.slotId, payloadId: visual.payloadId, to: action.command.to }, action.label);
+      const captured = captureNarratedCard(savedDocument, rowId, visual.slotId, visual.payloadId);
+      if (action && captured) void edits.visual(rowId, { kind: "card_type_intent",
+        basis: { ...captured, draftId: savedDocument.activeDraft.id ?? null },
+        slotId: visual.slotId, payloadId: visual.payloadId, to: action.command.to }, action.label);
     };
     control.addEventListener("change", changeType);
     return [{control, changeType}];
@@ -542,7 +546,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       if (!picked) return;
       // Queue before releasing the hold. Do not steal focus after dismissal.
       const command = action.startsWith("change:") && live.basis && live.visual?.payloadId
-        ? { kind: "card_type_intent", basis: live.basis, slotId: live.visual.slotId, payloadId: live.visual.payloadId, to: picked.command.to } : picked.command;
+        ? { kind: "card_type_intent", basis: edits.cardTypeBasis(savedDocument, live.basis, live.visual.slotId, live.visual.payloadId),
+          slotId: live.visual.slotId, payloadId: live.visual.payloadId, to: picked.command.to } : picked.command;
       const result = edits.visual(trigger.rowId, command, picked.label,
         stillOpen ? (action === "stash" ? { selector: "#next-z11-row2 [data-stash-btn]" }
           : focusFor(trigger, action === "delete")) : undefined);

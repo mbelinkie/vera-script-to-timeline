@@ -1,8 +1,28 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
-import { narration, opened, studio, type Fixture, type Studio } from "./next-live-studio.js";
+import { caret, narration, opened, studio, type Fixture, type Studio } from "./next-live-studio.js";
+
+import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+
+// Optional evidence uses the very same mounted account journeys as the tests.
+const evidence = process.env.VERA_2226_CAPTURE_DIR;
+const evidenceViewport = process.env.VERA_2226_CAPTURE_VIEWPORT;
+const openCard = (open: Studio["open"], who: string, query = "") => open(who, query,
+  evidenceViewport === "1024x768" ? page => page.setViewportSize({ width: 1024, height: 768 }) : undefined);
+async function capture(page: Page, name: string) {
+  if (!evidence) return;
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error("Missing capture viewport");
+  const folder = join(evidence, viewport.width + "x" + viewport.height);
+  await mkdir(folder, { recursive: true });
+  await page.screenshot({ path: join(folder, name + ".png"), animations: "disabled" });
+}
 
 // #2226: use real account cookies, the mounted rebuilt script, the collaboration
 // writer and saved SQL document. Do not replace the command or save endpoints.
@@ -17,6 +37,7 @@ const action = async (page: Page, rowId: string, name: string) => {
   const card = footage(page, rowId);
   await card.hover();
   await card.locator("[data-vmore]").click();
+  if (name === "rename") await capture(page, "01-narrated-footage-menu");
   await page.locator(`[data-menu-pop] [data-z51-action="${name}"]`).click();
 };
 const reload = async (page: Page) => {
@@ -53,10 +74,11 @@ it("#2226 Rename changes only this placement, cancels without a save, reloads an
     const rowId = rows[0]!, current = clip(h, rowId);
     const original = await current();
     if (original?.kind !== "content") throw new Error("Missing original clip");
-    const page = await open("editor");
+    const page = await openCard(open, "editor");
     await action(page, rowId, "rename");
     const before = await saved(h);
     await page.locator("[data-r20renin]").fill("Not saved");
+    await capture(page, "02-rename-focused");
     await page.locator("[data-r20rencancel]").click();
     expect(await saved(h)).toEqual(before);
     await action(page, rowId, "rename");
@@ -64,6 +86,7 @@ it("#2226 Rename changes only this placement, cancels without a save, reloads an
     await page.locator("[data-r20rensave]").click();
     await expect.poll(current, poll).toMatchObject({ id: original.id, payload: { ...original.payload, displayName: "Local placement alias" } });
     await expect.poll(() => footage(page, rowId).innerText(), poll).toContain("Local placement alias");
+    await capture(page, "03-renamed");
     await undo(page);
     await expect.poll(async () => { const slot = await current(); return slot?.kind === "content" ? slot.payload : null; }, poll).toEqual(original.payload);
     await action(page, rowId, "rename");
@@ -81,7 +104,7 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
     const original = await current();
     if (original?.kind !== "content" || original.payload.kind !== "visual") throw new Error("Missing clip");
     const payload = original.payload, destinationId = rows.at(-1)!;
-    const page = await open("editor", "&panel=stash");
+    const page = await openCard(open, "editor", "&panel=stash");
     const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
       .find(row => row.type === "visual_only" && row.payload.payloadId === payload.payloadId);
     const parkedExpected = { payload: { payloadId: payload.payloadId, kind: payload.kind, pictureKind: payload.pictureKind,
@@ -90,6 +113,9 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
     await action(page, rowId, "stash");
     await expect.poll(current, poll).toBeUndefined();
     await expect.poll(parked, poll).toMatchObject(parkedExpected);
+    await expect.poll(() => footage(page, rowId).count(), poll).toBe(0);
+    await page.locator(`[data-more="${(await parked())!.id}"]`).waitFor();
+    await capture(page, "04-stashed");
     await undo(page);
     await expect.poll(current, poll).toMatchObject({ id: original.id, payload: original.payload });
     await expect.poll(parked, poll).toBeUndefined();
@@ -120,9 +146,10 @@ it("#2226 Comment posts on the exact card and its marker opens that discussion a
   await withClip(async ({ h, rows, open }) => {
     const rowId = rows[0]!, original = await clip(h, rowId)();
     if (!original) throw new Error("Missing clip");
-    const page = await open("editor");
+    const page = await openCard(open, "editor");
     await action(page, rowId, "comment");
     await page.locator("[data-cmt-composer]").fill("Check this exact picture");
+    await capture(page, "05-comment-composer");
     await page.locator("[data-cmt-post]").click();
     const threads = async () => (await (await h.request(`/authoring/projects/${h.projectId}/comments`)).json()).threads;
     await expect.poll(threads, poll).toMatchObject([{ attachment: { status: "attached",
@@ -131,12 +158,13 @@ it("#2226 Comment posts on the exact card and its marker opens that discussion a
     await reload(page);
     await footage(page, rowId).locator("[data-cmt-marker]").click();
     await expect.poll(() => page.locator("[data-cmt-msgs]").innerText(), poll).toContain("Check this exact picture");
+    await capture(page, "06-comment-discussion");
   });
 }, 120_000);
 
 it("#2226 Wide and Tight update the saved camera passage, survive reload and Undo", async () => {
   await studio(["Camera passage"], async ({ h, rows, open }) => {
-    const page = await open("editor"), id = rows[0]!;
+    const page = await openCard(open, "editor"), id = rows[0]!;
     const camera = page.locator("[data-z30-card]");
     const framing = async () => {
       const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === id);
@@ -152,6 +180,8 @@ it("#2226 Wide and Tight update the saved camera passage, survive reload and Und
     await expect.poll(() => camera.getAttribute("data-z30-framing"), poll).toBe("tight");
     await camera.getByRole("button", { name: "Wide", exact: true }).click();
     await expect.poll(framing, poll).toBe("wide");
+    await expect.poll(() => camera.getAttribute("data-z30-framing"), poll).toBe("wide");
+    await capture(page, "07-camera-wide");
     await undo(page);
     await expect.poll(framing, poll).toBe("tight");
   });
@@ -159,8 +189,10 @@ it("#2226 Wide and Tight update the saved camera passage, survive reload and Und
 
 it("#2226 Viewer cannot change a card or framing, even with a forged valid Rename command", async () => {
   await withClip(async ({ h, rows, open }) => {
-    const page = await open("viewer"), rowId = rows[0]!;
+    const page = await openCard(open, "viewer"), rowId = rows[0]!;
     await footage(page, rowId).waitFor();
+    await footage(page, rowId).hover();
+    await capture(page, "11-viewer-hover");
     expect(await page.locator("[data-frame],[data-addvisual],[data-undo]").count()).toBe(0);
     const more = footage(page, rowId).locator("[data-vmore]");
     if (await more.isVisible()) {
@@ -179,4 +211,63 @@ it("#2226 Viewer cannot change a card or framing, even with a forged valid Renam
     expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
     expect(await saved(h)).toEqual(before);
   });
+}, 120_000);
+
+
+it("#2226 Add visual opens the authorized Library picker, cancel is inert and choose saves one waiting placement", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-card-picker-"));
+  try {
+    const seed = await createPresentationSeed(root);
+    const { researchCatalog, ...infrastructure } = seed.infrastructure;
+    seed.document.activeDraft.blocks.push(narration("Choose a new picture for these words"));
+    const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => researchCatalog }, seed.document);
+    await opened(h, async ({ rows, open }) => {
+      const page = await openCard(open, "editor"), rowId = rows.at(-1)!;
+      const standalone = footage(page, rows[1]!);
+      await standalone.hover();
+      await standalone.locator("[data-vmore]").click();
+      await page.locator("[data-menu-pop]").waitFor();
+      await capture(page, "01b-standalone-footage-menu");
+      await page.keyboard.press("Escape");
+
+      const before = await saved(h);
+      await caret(page, rowId, 0, "Choose a new".length);
+      await page.locator('[data-cmt-selbtn="visual"]').click();
+      await page.locator("[data-z51-selection-menu]").waitFor();
+      await capture(page, "08-selected-words-add");
+      await page.keyboard.press("Escape");
+      const add = page.locator('[data-addvisual="' + rowId + '"]');
+      const menu = page.locator("[data-menu-pop]");
+      const picker = page.locator("[data-z51-library-picker]");
+      await add.click();
+      await menu.waitFor();
+      await capture(page, "09-row-add");
+      await menu.locator('[data-z51-action="pick:clip"]').click();
+      await picker.waitFor();
+      const choose = page.locator("[data-z51-choose-clip]").first();
+      await choose.waitFor();
+      await capture(page, "10-library-picker");
+      await picker.getByRole("button", { name: "Cancel" }).click();
+      await picker.waitFor({ state: "detached" });
+      expect(await saved(h)).toEqual(before);
+      await add.click();
+      await menu.locator('[data-z51-action="pick:clip"]').click();
+      await choose.waitFor();
+      await choose.click();
+      const waiting = async () => {
+        const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === rowId);
+        return row?.type === "narration" ? row.unattachedVisuals ?? [] : [];
+      };
+      await expect.poll(async () => (await waiting()).length, poll).toBe(1);
+      const placed = (await waiting())[0]!;
+      expect(placed.payload.kind).toBe("visual");
+      expect(placed.payload).toMatchObject({ researchClip: expect.objectContaining({ clipId: researchCandidate().id }) });
+      await expect.poll(() => footage(page, rowId).count(), poll).toBe(1);
+      await undo(page);
+      await expect.poll(waiting, poll).toEqual([]);
+      await reload(page);
+      await expect.poll(() => footage(page, rowId).count(), poll).toBe(0);
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
 }, 120_000);

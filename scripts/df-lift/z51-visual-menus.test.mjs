@@ -5,6 +5,7 @@ import { URL } from "node:url";
 import { addMenu, cardMenu, menuAction, mountVisualMenus, placeMenu, selectionMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { captureSelection, resolveSelection, selectionHeading, selectionAction, selectionTypeAvailable } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { captureMoveRow, captureNarratedCard } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { createScriptWriter, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 // DF-51 (#1158): the visual menus of S03 r29 as carried in r36 (baseVals menuItems).
@@ -401,6 +402,51 @@ test("a selection captured before a queued coverage change cannot use its newer 
   await writer.settled();
   assert.equal(calls.filter(c => c.path === "/authoring/command").length, 1);
   assert.deepEqual(writer.read().undo, [{ label: "Delete" }]);
+});
+
+// A held pointer may retain the mounted document across its own typing PUT.
+const typeCard = { ...selectionRow.primaryVisualSequence.slots[0], version: 1,
+  payload: { kind: "visual", pictureKind: "image", payloadId: "still-payload" } };
+const typeDoc = withRow({ ...selectionRow, primaryVisualSequence: {
+  ...selectionRow.primaryVisualSequence, slots: [typeCard, selectionRow.primaryVisualSequence.slots[1]] } });
+const typeBasis = captureMoveRow(typeDoc, "r1");
+const typedCardDoc = card => withRow({ ...typeDoc.activeDraft.blocks[0], text: selectionRow.text + "!",
+  version: 5, primaryVisualSequence: { ...typeDoc.activeDraft.blocks[0].primaryVisualSequence,
+    version: 8, slots: [card, selectionRow.primaryVisualSequence.slots[1]] } }, typeDoc);
+const changeIntent = basis => ({ kind: "card_type_intent", basis, slotId: "s1", payloadId: "still-payload", to: { type: "need_to_find" } });
+
+test("#2226 held card type uses only the acknowledged own typing transition and sends its exact sequence version", async () => {
+  const typed = typedCardDoc({ ...typeCard, version: 2 });
+  const { writer, calls } = selectionWriter({ initial: typeDoc, editResult: typed });
+  const edit = writer.edit("r1", selectionRow.text, selectionRow.text + "!", { typing: true });
+  assert.equal(writer.cardTypeBasis?.(typeDoc, typeBasis, "s1", "still-payload") ?? null, null);
+  assert.equal((await edit).ok, true);
+  await writer.settled();
+  const basis = writer.cardTypeBasis?.(typeDoc, typeBasis, "s1", "still-payload");
+  assert.deepEqual(basis, { ...captureNarratedCard(typed, "r1", "s1", "still-payload"), draftId: null });
+  assert.equal((await writer.visual("r1", changeIntent(basis))).ok, true);
+  await writer.settled();
+  assert.equal(calls[2].body.expectedSequenceVersion, 8);
+  assert.equal(calls[2].body.command.slotId, "s1");
+  assert.equal(writer.read().undo.length, 2);
+});
+
+test("#2226 stale card type cannot rebase across unknown document, changed payload, pin or non-typing edit", async () => {
+  const typed = typedCardDoc({ ...typeCard, version: 2 });
+  for (const [initial, editResult, typing] of [
+    [typed, null, false],
+    [typeDoc, typedCardDoc({ ...typeCard, payload: { ...typeCard.payload, displayName: "Collaborator rename" } }), true],
+    [typeDoc, typedCardDoc({ ...typeCard, payload: { ...typeCard.payload, researchStill: { id: "pin" } } }), true],
+    [typeDoc, typed, false],
+  ]) {
+    const { writer, calls } = selectionWriter({ initial, editResult });
+    if (editResult) assert.equal((await writer.edit("r1", selectionRow.text, selectionRow.text + "!", { typing })).ok, true);
+    await writer.settled();
+    assert.equal(writer.cardTypeBasis?.(typeDoc, typeBasis, "s1", "still-payload") ?? null, null);
+    const count = calls.length;
+    assert.equal((await writer.visual("r1", changeIntent({ ...captureNarratedCard(typeDoc, "r1", "s1", "still-payload"), draftId: null }))).ok, false);
+    assert.equal(calls.length, count);
+  }
 });
 
 test("optimistic selection waits for its queued typing, then uses committed IDs and Undo restores typed document", async () => {
