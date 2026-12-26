@@ -43,6 +43,27 @@
   min-width: 144px;
 }
 
+/* The empty Library's Open in VERA Research button (Z43) is not wired yet. It
+   looks exactly as designed and says so only on hover or keyboard focus. */
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within) {
+  position: relative;
+}
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after {
+  content: "Not available yet";
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  left: 0;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 /* Library owns its close affordance even when Comments CSS is not loaded. */
 #next-side-panel [data-z40-side-close]:hover {
   background: #f1f2f4;
