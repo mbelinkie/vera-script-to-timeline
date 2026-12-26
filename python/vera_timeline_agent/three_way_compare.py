@@ -12,6 +12,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .production_notes import is_note_event
 from .row_timeline_map import SCHEMA_VERSION_V2
 
 MAX_FRAME = 2**53 - 1  # The v2 compiler uses JavaScript safe integers.
@@ -165,6 +166,8 @@ def _manifest(
         end = _frame(record.get("endFrame"), "compiled end frame")
         if end <= start:
             raise ValueError(f"compiled event has empty record range: {event_id}")
+        if is_note_event(event):
+            continue  # A production note is updated by its own ID, not with a row.
         if row_id is None:
             unowned.append(json.dumps(event, sort_keys=True, separators=(",", ":")))
         elif section_marker:

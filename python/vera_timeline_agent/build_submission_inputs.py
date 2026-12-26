@@ -266,6 +266,10 @@ def checked_compiler_dependencies(
             projected["rowAudioLowAttenuationDb"] = settings["rowAudioLowAttenuationDb"]
         else:
             projected.pop("rowAudioLowAttenuationDb", None)
+        # Only the submission says which production notes this build has.
+        projected.pop("productionNotes", None)
+        if manifest.get("productionNotesJson") is not None:
+            projected["productionNotes"] = json.loads(manifest["productionNotesJson"])
         if next(validator.iter_errors(projected), None) is not None:
             raise FrozenInputRefusal("invalid frozen compiler defaults")
         return json.dumps(
