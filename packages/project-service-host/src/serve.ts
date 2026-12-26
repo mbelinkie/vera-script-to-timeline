@@ -128,7 +128,7 @@ export interface QaHostInfrastructure {
  * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
 const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|agent-pairing-offers|agent-readiness|agents|members|" +
   "write-session|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
-const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|settings)$/u;
+const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|resolve-inventory|settings)$/u;
 
 /**
  * The production routing seam: `handleApi` flushes a pending live edit into a saved revision before
@@ -154,7 +154,8 @@ export function createProjectApiWiring(
     // document dependency (the browser's per-edit access check, its build poll)
     // must not force a revision, nor may a request that will be refused.
     const needsNoSave = NEEDS_NO_SAVE.test(pathname) ||
-      request.method === "GET" && READS_NEEDING_NO_SAVE.test(pathname);
+      request.method === "GET" && READS_NEEDING_NO_SAVE.test(pathname) ||
+      request.method === "PATCH" && /^\/v1\/projects\/[^/]+\/settings$/u.test(pathname);
     const build = /^\/v1\/projects\/[^/]+\/builds(?:\/|$)/u.test(pathname);
     // Restore must never materialize pending edits before its guard can refuse.
     const restore = request.method === "POST" && /\/checkpoints\/[^/]+\/restore$/u.test(pathname);
