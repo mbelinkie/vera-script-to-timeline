@@ -566,7 +566,7 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "add_visual_on_selection":
       if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "startTokenId", "endTokenId", "visualType"]) ||
           !id(value.payloadId) || !id(value.startTokenId) || !id(value.endTokenId) ||
-          !["onscreen_placeholder", "need_to_find", "visual_undefined"].includes(String(value.visualType))) return null;
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"].includes(String(value.visualType))) return null;
       break;
     case "set_visual_range":
       if (!exact(value, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]) ||
@@ -602,7 +602,7 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
         const optional = to.type === "onscreen_placeholder" ? "text" : "description";
         if (!exact(to, Object.hasOwn(to, optional) ? ["type", optional] : ["type"]) ||
             (Object.hasOwn(to, optional) && (typeof to[optional] !== "string" || to[optional].length > 4096))) return null;
-      } else if (to.type === "still_image") {
+      } else if (to.type === "still_image" || to.type === "web_capture") {
         // A Still Image with no picture chosen yet (#1131): the model keeps it as an unresolved
         // visual that wants an image. Picking the image waits for the media-picker issues.
         if (!exact(to, ["type"])) return null;
@@ -653,7 +653,7 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
       if (!exact(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) ||
           !uuid(value.rowId) || !uuid(value.payloadId) || !uuid(value.slotId) ||
           (value.visualType !== "onscreen_placeholder" && value.visualType !== "need_to_find" &&
-            value.visualType !== "wall_of_text")) return null;
+            value.visualType !== "wall_of_text" && value.visualType !== "web_capture")) return null;
       break;
     case "set_wall_of_text_copy":
       if (!exact(value, ["kind", "rowId", "payloadId", "text"]) ||
@@ -1087,7 +1087,7 @@ export function createAuthoringHandler(
     const sortingRoute = SORTING_TRIAL.exec(path);
     const isSortingTrial = !!sortingRoute && request.method === "POST";
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
-    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview|saved-page)$/iu.test(path) && request.method === "POST";
+    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview|current|saved-page)$/iu.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isScriptPreview = url.pathname === PREVIEW_ROUTE && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";

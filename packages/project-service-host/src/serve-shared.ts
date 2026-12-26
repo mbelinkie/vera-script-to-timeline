@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { readFrontDoorSecret } from "./front-door.js";
 import { verifySharedCatalogStartup } from "./migrate.js";
 import { createSharedCatalogPgPool } from "./pg-pool.js";
+import { loadPageCaptureConfig, type PageCaptureConfig } from "./page-capture.js";
 import { parseSharedCatalogConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { readPrivateFile } from "./qa-identity.js";
 import { protectedCheckoutRoots, RELEASE_MANIFEST, startSharedCatalogServer, type QaRunningServer,
@@ -32,7 +33,7 @@ const INTAKE_TOKEN = /^[A-Za-z0-9_]{20,255}$/u;
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/u, "");
 const ALLOWED = new Set(["MODE", "SHARED_HOST", "SHARED_PORT", "SOURCE_SHA", "SHARED_CONTRACT", "SHARED_DATABASE_PORT",
   "SHARED_PASSWORD_FILE", "SHARED_FRONT_DOOR_SECRET_FILE", "SHARED_COUNTDOWN_ROOT", "SHARED_ADMISSION_ROOT",
-  "SHARED_IDENTITY", "SHARED_PENDING_FILE", "SHARED_INTAKE_TOKEN_FILE", "SHARED_RESEARCH_ORIGIN",
+  "SHARED_IDENTITY", "SHARED_PENDING_FILE", "SHARED_INTAKE_TOKEN_FILE", "SHARED_PAGE_CAPTURE_FILE", "SHARED_RESEARCH_ORIGIN",
   "SHARED_RESEARCH_MEDIA_ROOT", "SHARED_RESEARCH_EXPORT_ROOT", "SHARED_RESEARCH_PYTHON",
   "SHARED_RESEARCH_PREPARED_ROOT"].map(name => "VERA_STT_" + name));
 
@@ -91,7 +92,9 @@ const portIsFree = (port: number) => new Promise<boolean>(done => {
   probe.listen(port, "127.0.0.1", () => { probe.close(() => { done(true); }); });
 });
 
-export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = ROOT): Promise<{
+export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = ROOT,
+  pageInfrastructure: Pick<SharedCatalogHostInfrastructure, "pageAuthoring" | "pageAuthoringPort"> = {},
+): Promise<{
   config: SharedCatalogConfig; infrastructure: SharedCatalogHostInfrastructure;
 }> {
   const problems: string[] = [];
@@ -158,6 +161,11 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
     if (!INTAKE_TOKEN.test(read)) throw new Error();
     return read;
   });
+  // Optional in the same way: without it a page can't be captured.
+  const captureFile = env.VERA_STT_SHARED_PAGE_CAPTURE_FILE;
+  let pageCapture: PageCaptureConfig | undefined;
+  if (captureFile !== undefined) try { pageCapture = await loadPageCaptureConfig(captureFile, roots); }
+  catch { problems.push("the page capture file, or the private folder it names, is missing or not usable (chmod 600 and 700, outside both checkouts)"); }
   if (countdownRoot) try {
     const info = lstatSync(countdownRoot);
     if (!info.isDirectory() || (info.mode & 0o777) !== 0o700 || realpathSync(countdownRoot) !== countdownRoot) throw new Error();
@@ -197,7 +205,8 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
       new SharedStartRefusal(["the database's migrations or privileges are not the ones this Authoring release needs"]);
   } finally { await pool.close(); }
   const pendingFile = env.VERA_STT_SHARED_PENDING_FILE;
-  return { config, infrastructure: { countdownRoot, frontDoorSecretFile: secretFile, ...research,
+  return { config, infrastructure: { ...(pageCapture && { pageCapture }), ...pageInfrastructure,
+    countdownRoot, frontDoorSecretFile: secretFile, ...research,
     admission: { root: admissionRoot, identity }, ...(pendingFile !== undefined && { pendingFile }),
     ...(intakeToken && { problemReports: { token: intakeToken } }) } };
 }

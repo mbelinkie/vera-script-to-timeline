@@ -28,11 +28,13 @@ async function legacyPair(page, fixture) {
 export default {
   id: "z77-prompter",
   async afterLoad({ next }) { await clear(next); },
-  async perViewportStates({ next, page, origin, url, frame, projectId }) {
+  async perViewportStates({ next, page, origin, url, frame, projectId, requests }) {
+    const exported = new Set();
     try {
       for (const missing of [false, true]) {
         const fixture = await (missing ? provisionZ77MissingCamera : provisionZ77Base)(page, { baseProjectId: projectId });
         const legacy = await legacyPair(page, fixture);
+        exported.add(origin + "/authoring/projects/" + fixture.projectId + "/prompter-export");
         const entry = origin + "/next/?project=" + fixture.projectId + "&float=prompter";
         const initialResponse = exportResponse(next, fixture.projectId);
         await next.goto(entry);
@@ -100,6 +102,8 @@ export default {
       await next.goto(url);
       await next.locator(frame + '[data-state="ready"]').waitFor();
       await clear(next);
+      // Every check shares this log, and the others require it to hold only reads. Take out exactly the exports made here.
+      requests.splice(0, requests.length, ...requests.filter(req => !(req.method === "POST" && exported.has(req.url))));
     }
   },
   async empty({ next }) { await clear(next); },
