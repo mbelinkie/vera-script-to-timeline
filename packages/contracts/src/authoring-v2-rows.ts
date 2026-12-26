@@ -342,7 +342,7 @@ export type RowEditCommandV2 =
   | { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] }
   | { kind: "set_visual_only_hold"; rowId: string; payloadId: string; holdSeconds: number }
   /** Add a new source-free picture or promote an empty narration row, in one saved revision. */
-  | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" }
+  | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" | "web_capture" }
   /** Save the plain copy of one exclusive Wall of Text, without normalization. */
   | { kind: "set_wall_of_text_copy"; rowId: string; payloadId: string; text: string }
   /** Move one whole wordless placement. A narrated target receives it waiting for words. */
@@ -759,7 +759,7 @@ function validVisualOnlyCommand(value: unknown): boolean {
   if (value.kind === "add_visual_to_wordless_row") {
     return exactKeys(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) &&
       uuid(value.rowId) && uuid(value.payloadId) && uuid(value.slotId) &&
-      (value.visualType === "onscreen_placeholder" || value.visualType === "need_to_find" || value.visualType === "wall_of_text");
+      (value.visualType === "onscreen_placeholder" || value.visualType === "need_to_find" || value.visualType === "wall_of_text" || value.visualType === "web_capture");
   }
   if (value.kind === "set_wall_of_text_copy") {
     return exactKeys(value, ["kind", "rowId", "payloadId", "text"]) &&
@@ -1857,10 +1857,39 @@ function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>,
   });
 }
 
-/** #1100: a role-less Library sound is a Music cue, except on a row that
- * already has a Music bed, where it is placed as an Effects cue instead. */
+// Authored row coverage, not structural references or measured frame times.
+// Match moveMusicCueEndpointV2's timed row order and half-open row edges.
+function musicPinIntervalCoversRow(document: ScriptDocumentV2, rowId: string): boolean {
+  const rows = document.activeDraft.blocks.filter((row) => row.type === "visual_only" ||
+    row.type === "narration" && row.state === "active" && row.plainDirection !== true && spokenTokensV2(row).length > 0);
+  const index = rows.findIndex((row) => row.id === rowId);
+  if (index < 0) return false;
+  type Order = readonly [number, number];
+  const compare = (a: Order, b: Order) => a[0] - b[0] || a[1] - b[1];
+  const boundary = (point: MusicCueTimingV2["timelineIn"]): Order | undefined => {
+    if (!point || point.kind === "frame") return undefined;
+    const rowIndex = rows.findIndex((row) => row.id === (point.kind === "word" ? point.anchor.blockId : point.blockId));
+    const row = rows[rowIndex];
+    if (!row || !isMusicCuePointCurrentV2(point, row)) return undefined;
+    if (point.kind === "row_edge") return point.edge === "start" ? [rowIndex, 0] : [rowIndex + 1, 0];
+    if (row.type !== "narration") return undefined;
+    const order = wordBoundaryOrderV2(point.anchor, row);
+    return order === null ? undefined : [rowIndex, order + 1];
+  };
+  const rowStart: Order = [index, 0], rowEnd: Order = [index + 1, 0];
+  return (document.rowAudioSpans ?? []).some((span) => {
+    if ((span.role ?? "music") !== "music") return false;
+    const start = boundary(span.timing?.timelineIn), end = boundary(span.timing?.timelineOut);
+    return start !== undefined && end !== undefined && compare(start, end) < 0 &&
+      compare(start, rowEnd) < 0 && compare(rowStart, end) < 0;
+  });
+}
+
+/** #1100/#1188: a role-less Library sound becomes Effects over a Music bed,
+ * including intermediate timed rows reached by its moved brackets. */
 export function roleLessRowAudioRoleV2(document: ScriptDocumentV2, rowId: string): "music" | "effects" {
-  return audioSpanTouchesRows(document, new Set([rowId]), true) ? "effects" : "music";
+  return audioSpanTouchesRows(document, new Set([rowId]), true) ||
+    musicPinIntervalCoversRow(document, rowId) ? "effects" : "music";
 }
 
 function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: { attachedClipIds: string[] }): { rows: Row[] } | AuthoringDiagnosticV2 {

@@ -9,7 +9,9 @@ import {
   applyProjectBuildsMigration,
   BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
   CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
+  PRODUCTION_NOTES_MIGRATION, PRODUCTION_NOTES_MIGRATION_DIGEST,
   FROZEN_BUILD_SOURCE_MIGRATION, FROZEN_BUILD_SOURCE_MIGRATION_DIGEST,
+  SUBMITTER_ACCESS_MIGRATION, SUBMITTER_ACCESS_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION,
   RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION_DIGEST,
@@ -124,13 +126,36 @@ describe("forward-only checksum-pinned build schema", () => {
       "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
       [FROZEN_BUILD_SOURCE_MIGRATION],
     );
+    const accessReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
+      [SUBMITTER_ACCESS_MIGRATION],
+    );
+    expect(accessReceipt.rows[0]?.checksum).toBe(SUBMITTER_ACCESS_MIGRATION_DIGEST);
     expect(sourceReceipt.rows[0]?.checksum).toBe(FROZEN_BUILD_SOURCE_MIGRATION_DIGEST);
     const inventoryReceipt = await db.query<{ checksum: string }>(
       "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations " +
         "WHERE migration_name=$1", [RESOLVE_INVENTORY_MIGRATION],
     );
     expect(inventoryReceipt.rows[0]?.checksum).toBe(RESOLVE_INVENTORY_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(15);
+    const notesReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations WHERE migration_name=$1",
+      [PRODUCTION_NOTES_MIGRATION],
+    );
+    expect(notesReceipt.rows[0]?.checksum).toBe(PRODUCTION_NOTES_MIGRATION_DIGEST);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(17);
+  });
+
+  it("adds production notes to an existing database without touching old builds", async () => {
+    const db = await migrated();
+    await db.exec("ALTER TABLE stt_build_submissions DROP COLUMN production_notes_json");
+    await db.query("DELETE FROM vera_schema_migrations WHERE migration_name=$1", [PRODUCTION_NOTES_MIGRATION]);
+    const { actor, project } = await actorAndProject(db);
+    const id = await submission(db, project, actor);
+    const before = (await db.query<object>("SELECT * FROM stt_build_submissions")).rows[0]!;
+    await applyProjectBuildsMigration(db);
+    expect((await db.query("SELECT * FROM stt_build_submissions")).rows).toEqual([{ ...before, production_notes_json: null }]);
+    await expect(db.query("UPDATE stt_build_submissions SET production_notes_json='[{}]' WHERE id=$1", [id]))
+      .rejects.toThrow("append-only");
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {
@@ -248,6 +273,35 @@ describe("forward-only checksum-pinned build schema", () => {
       .toEqual([{ ...before, source_kind: null, checkpoint_id: null }]);
     await expect(db.query("UPDATE stt_build_submissions SET source_kind='saved_head' WHERE id=$1", [id]))
       .rejects.toThrow("append-only");
+  });
+
+  it("adds the submitter's membership to an existing database without rewriting or guessing old rows", async () => {
+    const db = await migrated();
+    // Simulate a database that applied 008 and 009 before 007, then store a legacy row.
+    await db.exec("ALTER TABLE stt_build_submissions DROP COLUMN submitter_membership_version," +
+      "DROP COLUMN submitter_admission_generation");
+    await db.query("DELETE FROM vera_schema_migrations WHERE migration_name=$1", [SUBMITTER_ACCESS_MIGRATION]);
+    const { actor, project } = await actorAndProject(db);
+    const id = await submission(db, project, actor);
+    const before = (await db.query<object>("SELECT * FROM stt_build_submissions")).rows[0]!;
+    await applyProjectBuildsMigration(db);
+    expect((await db.query("SELECT * FROM stt_build_submissions")).rows)
+      .toEqual([{ ...before, submitter_membership_version: null, submitter_admission_generation: null }]);
+    await expect(db.query("UPDATE stt_build_submissions SET submitter_membership_version=1 WHERE id=$1", [id]))
+      .rejects.toThrow("append-only");
+    // Copy the row with other values: only a complete, positive record is storable.
+    const copy = (version: number | null, admission: number | null) => db.query(
+      "INSERT INTO stt_build_submissions(id,project_id,target_id,submitted_by,idempotency_key,request_digest,build_class," +
+        "mode,expected_revision,document_id,document_json,document_digest,settings_revision,settings_json,settings_digest," +
+        "snapshot_digest,submitter_membership_version,submitter_admission_generation) " +
+        "SELECT $1,project_id,$2,submitted_by,$3,request_digest,build_class,mode,expected_revision,document_id," +
+        "document_json,document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,$4,$5 " +
+        "FROM stt_build_submissions WHERE id=$6", [randomUUID(), randomUUID(), randomUUID(), version, admission, id]);
+    await copy(1, null);
+    await copy(1, 0);
+    for (const [version, admission] of [[0, null], [-1, 0], [null, 0], [1, -1]] as const) {
+      await expect(copy(version, admission)).rejects.toThrow("stt_build_submitter_access");
+    }
   });
 
   it("stores a Release source only for an approved checkpoint with the same project, revision and digest", async () => {

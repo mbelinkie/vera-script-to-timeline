@@ -8,6 +8,8 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { tableAction } from "./z73-table-model.js";
+import { lowerThirdCommand } from "./z72-lower-third-action.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
@@ -240,11 +242,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // the shared script moves on to the restored one before its receipt is checked.
   let restoring = null;
   const readLive = () => {
-    if (restoreLock) return { ...restoring, writable: false, restoreLocked: true, restoreVerified };
+    if (restoreLock) return { ...restoring, writable: false, draftReadRetry: false, restoreLocked: true, restoreVerified };
     const state = live.state();
     return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
       save: queued && state.save === "saved" ? "saving" : state.save,
+      restoreDraftReadState: state.restoreDraftReadState, draftReadWarning: state.draftReadWarning,
+      draftReadRetry: !disposed && !sortingOwner && state.draftReadRetry === true,
       message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, lock: state.lock, refused: !!state.refused, kept: state.kept, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
   };
   const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
@@ -746,8 +750,90 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return { ok: true, document, focus: entry.focus };
     } finally { trustedPending = false; changed(); }
   }
+  // Page changes are host transactions, never ordinary document PUTs.
+  const pagePath = "/authoring/projects/" + projectId + "/document/page-authoring/";
+  const pageHead = () => live ? takeSettledHead() : acknowledged();
+  const pageMoved = (occurrenceId, expectedPayload) => expectedPayload &&
+    !same(owners(document).find(item => item.payload.payloadId === occurrenceId)?.payload, expectedPayload);
+  const pageRefusal = { 400: "VERA can’t capture that link. Use the address of a public web page.",
+    403: "You can’t capture pages for this script.", 404: "That capture is no longer available.",
+    409: "This placement changed. Open it again.", 503: "Page capture isn’t set up here, or isn’t running." };
+  async function pageAnswer(route, body) {
+    const response = await send(pagePath + route, "POST", body, undefined, 40_000);
+    const value = await response.json();
+    return response.ok ? { ok: true, value } : { ok: false, status: response.status, code: value.operationCode,
+      message: pageRefusal[response.status] ?? "The page capture request was refused." };
+  }
+  // A capture changes nothing in the script. Only its basis waits in the command queue, so
+  // typing and saving go on while the host answers.
+  async function captureRequest(route, occurrenceId, command, expectedPayload) {
+    const basis = await run(async () => {
+      if (blocked() || !await pageHead()) return { ok: false, message: "Finish saving before changing this page." };
+      if (pageMoved(occurrenceId, expectedPayload)) return { ok: false, message: pageRefusal[409] };
+      return { ok: true, body: { occurrenceId, expectedRevision: revision, expectedDigest: digest, command } };
+    });
+    if (!basis.ok) return basis;
+    try { return await pageAnswer(route, basis.body); }
+    catch { return { ok: false, message: "The page capture could not be confirmed." }; }
+  }
+  async function pageRequest(route, occurrenceId, command, mutationId, expectedPayload) {
+    if (blocked() || !await pageHead()) return refuse("Finish saving before changing this page.");
+    if (pageMoved(occurrenceId, expectedPayload)) return refuse(pageRefusal[409]);
+    const body = { occurrenceId, expectedRevision: revision, expectedDigest: digest, command,
+      ...(mutationId ? { clientMutationId: mutationId } : {}) };
+    for (let attempt = 0; attempt < (mutationId ? 2 : 1); attempt++) {
+      try { return await pageAnswer(route, body); }
+      catch { /* An operation replays only with the same mutation ID and basis. */ }
+    }
+    return mutationId ? refuse("Page save could not be confirmed. Reload the saved script.", true) :
+      { ok: false, message: "The page capture could not be confirmed." };
+  }
+  async function pageWrite(occurrenceId, command, expectedPayload) {
+    group = null;
+    trustedPending = true; changed();
+    try {
+      const mutationId = newId();
+      const result = await pageRequest("operations", occurrenceId, command, mutationId, expectedPayload);
+      if (!result.ok) return result;
+      const originalRevision = revision;
+      const receipt = result.value;
+      if (receipt.revision !== originalRevision + 1 || !savedDigest.test(receipt.digest))
+        return refuse("Page save could not be confirmed. Reload the saved script.", true);
+      if (live) {
+        await live.arrived(receipt.revision);
+        document = latest();
+      } else if (!await adoptRange(receipt)) {
+        return refuse("Page save could not be confirmed. Reload the saved script.", true);
+      }
+      return { ok: true, originalRevision, mutationId, digest: receipt.digest };
+    } finally { trustedPending = false; changed(); }
+  }
+  async function replayPage(entry, direction) {
+    if (!await pageHead()) return refuse("Finish saving before changing page history.");
+    if (digest !== entry.page.digest) return { ...refuse("The script changed after this page choice."), incompatible: true };
+    const page = entry.page;
+    let command;
+    if (direction === "undo") {
+      command = { kind: "undo", originalRevision: page.originalRevision, originalMutationId: page.mutationId,
+        originalCommand: page.command };
+    } else {
+      const preview = await pageRequest("preview", page.occurrenceId, { kind: "preview", jobId: page.command.jobId });
+      if (!preview.ok || preview.value.identity?.revisionId !== page.command.revisionId ||
+          preview.value.identity?.rasterDigest !== page.command.rasterDigest)
+        return refuse("The exact capture is no longer available.");
+      command = { ...page.command, expectedPreviousSelectionId: preview.value.expectedPreviousSelectionId };
+    }
+    const result = await pageWrite(page.occurrenceId, command);
+    if (result.ok) entry.page = { ...page, ...result, command: direction === "undo" ? page.command : command };
+    return result;
+  }
   async function historyStep(from, to) {
     const entry = from.at(-1);
+    if (entry.page) {
+      const result = await replayPage(entry, from === undo ? "undo" : "redo");
+      if (result.ok) { from.pop(); to.push(entry); historyChanged(); changed(); }
+      return { ...result, focus: entry.focus };
+    }
     if (entry.range) return rangeHistory(from, to, entry);
     if (!entry.presentation) return swap(from, to, from.length - 1);
     if (!await acknowledged()) return refuse("Finish saving before changing presentation history.");
@@ -1041,6 +1127,33 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           rememberPresentation(target, basis, edit.kind, prior, label || "Edit YouTube presentation", focus);
           return { ...result, undoToken: undoEpoch };
         }
+        return result;
+      });
+    },
+    pageCapture(occurrenceId, command, expectedPayload) {
+      const route = ["job", "preview", "current"].includes(command.kind) ? command.kind : "acquire";
+      return captureRequest(route, occurrenceId, command, expectedPayload);
+    },
+    pagePlace(occurrenceId, command, focus, expectedPayload) {
+      return run(async () => {
+        let result;
+        // Someone else's words, saved while the host checks the picture, do not change this
+        // placement. Choose it again on the newest script, and stop if the placement did change.
+        for (let attempt = 1; ; attempt++) {
+          result = await pageWrite(occurrenceId, command, expectedPayload);
+          if (result.ok) break;
+          const basis = digest;
+          if (result.status !== 409 || attempt === savedAttempts || !await pageHead() || digest === basis ||
+              pageMoved(occurrenceId, expectedPayload)) return result;
+          const preview = await pageRequest("preview", occurrenceId, { kind: "preview", jobId: command.jobId }, undefined, expectedPayload);
+          if (!preview.ok || preview.value.identity?.revisionId !== command.revisionId ||
+              preview.value.identity?.rasterDigest !== command.rasterDigest) return result;
+          command = { ...command, expectedPreviousSelectionId: preview.value.expectedPreviousSelectionId };
+        }
+        const entry = { focus, label: "Use page capture", page: { occurrenceId, command, ...result } };
+        if (live) live.recordSaved(entry.label, { ...entry, replay: direction => replayPage(entry, direction) });
+        else { undo.push(entry); redo.length = 0; }
+        historyChanged(); changed();
         return result;
       });
     },
@@ -1480,6 +1593,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     visual(rowId, command, label, focus) {
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
+      const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
+      const lowerThirdAction = command?.kind === "lower_third_action";
+      const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
       const selected = command?.kind === "selected_words_visual";
@@ -1489,6 +1605,26 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (tableIntent) {
+          while (saving) await saving;
+          if (failure || dirty || pending || trustedPending || placementPending || !read().writable)
+            return refuse("Finish saving the script before editing the Table.");
+          if ((tableIntent.snapshot?.rowId ?? tableIntent.basis?.rowId) !== rowId)
+            return refuse("The Table belongs to a different row.");
+          const plan = tableAction(document, tableIntent, command.schema, newId);
+          if (!plan.ok) return refuse(plan.message);
+          let next;
+          try {
+            // The host takes edit_row with no revision; tableAction has checked the row and Table.
+            next = await apply(document, plan.command, plan.command.kind === "edit_row" ? {}
+              : { expectedRowEditRevision: document.rowEditRevision ?? 0 });
+          } catch (error) {
+            return refuse(error.message || "The Table could not be saved.");
+          }
+          commit({ document, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, overlayId: plan.overlayId, message: read().message };
+          return { ok: true, focus, overlayId: plan.overlayId, undoToken: undoEpoch };
+        }
         if (reselect) {
           // Never implicitly retry a failed preceding PUT or retarget after
           // an intervening queued document edit.
@@ -1514,6 +1650,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
           return { ok: true, focus, undoToken: undoEpoch };
         }
+        if (lowerThirdAction) {
+          command = lowerThird?.basis?.rowId === rowId ? lowerThirdCommand(document, lowerThird, newId) : null;
+          if (!command) return refuse("The lower third or selected words changed. Reopen its fields.");
+        }
         if (selected || command?.kind === "add_visual_on_selection") {
           const picked = selected && snapshot?.rowId === rowId ? selectionAction(type, document, snapshot, newId) : null;
           if (!picked) {
@@ -1530,7 +1670,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         let next;
         try {
           // As the classic editor sends it: the version the edit was made on.
-          next = await apply(document, command, rowCommand ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
+          // The host takes edit_row with no revision; lowerThirdCommand has checked the row and graphic.
+          next = await apply(document, command, lowerThirdAction ? {} : rowCommand ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
             : { expectedSequenceVersion: row.primaryVisualSequence.version });
         } catch (error) {
           refusal = error.message || "Edit could not be applied.";
@@ -1539,6 +1680,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document, label, focus }, next);
         changed();
+        if (lowerThirdAction && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
         return { ok: true, focus, undoToken: undoEpoch };
       });
     },
@@ -1616,7 +1758,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const index = undo.length - steps;
         if (index < 0 || steps < 1 || blocked()) return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
-        if (!undo.slice(index).some(entry => entry.presentation || entry.range)) return swap(undo, redo, index);
+        if (!undo.slice(index).some(entry => entry.presentation || entry.range || entry.page)) return swap(undo, redo, index);
         let result;
         const redoStart = redo.length;
         for (let i = 0; i < steps; i++) {
@@ -1663,6 +1805,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
+    retryRestoreDraftLoad() {
+      if (live && readLive().draftReadRetry) live.retryRestoreDraftLoad();
+    },
     retry() {
       if (live) { live.retry(); return Promise.resolve(); }
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();

@@ -161,6 +161,9 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
         await discussion.locator("[data-cmt-composer]").fill(words);
         await discussion.locator("[data-cmt-post]").click();
         await expect.poll(async () => JSON.stringify(await h.comments.getComments(h.projectId, h.as("owner")))).toContain(words);
+        // The server has the words before the page has its answer, and until then the page takes no other change.
+        await expect.poll(() => discussion.locator("[data-cmt-composer]").inputValue()).toBe("");
+        expect(await discussion.innerText()).toContain(words);
         // Resolving checks the person's own role again, which came back with the project.
         if (index > 0) {
           const resolved = async () => (await h.comments.getComments(h.projectId, h.as("owner"))).threads.find(thread => thread.id === threadId)?.resolved;

@@ -213,7 +213,7 @@ jobs:
         run: uv run --frozen python scripts/check_media_qualification.py
 
   service-host:
-    name: Service host tests (${{ matrix.shard }}/3)
+    name: Service host tests (${{ matrix.shard }}/4)
     needs: [classify, gate]
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.service_host == 'true' }}
     runs-on: ubuntu-24.04
@@ -221,7 +221,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -230,7 +230,7 @@ jobs:
         with:
           chromium: "true"
       - name: Run this share of the service-host tests
-        run: VITEST_MAX_WORKERS=1 npm run test -w @vera/project-service-host -- --shard=${{ matrix.shard }}/3
+        run: VITEST_MAX_WORKERS=1 npm run test -w @vera/project-service-host -- --shard=${{ matrix.shard }}/4
 
   python:
     name: Python tests (${{ matrix.shard }}/6)

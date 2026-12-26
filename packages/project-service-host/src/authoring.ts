@@ -1,4 +1,5 @@
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
+import { isPresenterImportRoute } from "./presenter-import.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -73,6 +74,7 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
   ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
   ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
+  ["/table-paste.js", ["table-paste.js", "text/javascript; charset=utf-8"]],
   ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/row-model.js", ["row-model.js", "text/javascript; charset=utf-8"]],
@@ -564,7 +566,7 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "add_visual_on_selection":
       if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "startTokenId", "endTokenId", "visualType"]) ||
           !id(value.payloadId) || !id(value.startTokenId) || !id(value.endTokenId) ||
-          !["onscreen_placeholder", "need_to_find", "visual_undefined"].includes(String(value.visualType))) return null;
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"].includes(String(value.visualType))) return null;
       break;
     case "set_visual_range":
       if (!exact(value, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]) ||
@@ -600,7 +602,7 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
         const optional = to.type === "onscreen_placeholder" ? "text" : "description";
         if (!exact(to, Object.hasOwn(to, optional) ? ["type", optional] : ["type"]) ||
             (Object.hasOwn(to, optional) && (typeof to[optional] !== "string" || to[optional].length > 4096))) return null;
-      } else if (to.type === "still_image") {
+      } else if (to.type === "still_image" || to.type === "web_capture") {
         // A Still Image with no picture chosen yet (#1131): the model keeps it as an unresolved
         // visual that wants an image. Picking the image waits for the media-picker issues.
         if (!exact(to, ["type"])) return null;
@@ -651,7 +653,7 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
       if (!exact(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) ||
           !uuid(value.rowId) || !uuid(value.payloadId) || !uuid(value.slotId) ||
           (value.visualType !== "onscreen_placeholder" && value.visualType !== "need_to_find" &&
-            value.visualType !== "wall_of_text")) return null;
+            value.visualType !== "wall_of_text" && value.visualType !== "web_capture")) return null;
       break;
     case "set_wall_of_text_copy":
       if (!exact(value, ["kind", "rowId", "payloadId", "text"]) ||
@@ -1084,7 +1086,7 @@ export function createAuthoringHandler(
     const sortingRoute = SORTING_TRIAL.exec(path);
     const isSortingTrial = !!sortingRoute && request.method === "POST";
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
-    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview|saved-page)$/iu.test(path) && request.method === "POST";
+    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview|current|saved-page)$/iu.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isScriptPreview = url.pathname === PREVIEW_ROUTE && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
@@ -1114,7 +1116,7 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1544,14 +1546,18 @@ export function createAuthoringHandler(
       const requestedSettings = body.settings;
       if (requestedSettings !== undefined &&
           (!record(requestedSettings) ||
-            !exact(requestedSettings, ["includeSectionNavigation", "includeBeatNumbers"]) ||
+            !exact(requestedSettings, Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") ?
+              ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations"] :
+              ["includeSectionNavigation", "includeBeatNumbers"]) ||
             typeof requestedSettings.includeSectionNavigation !== "boolean" ||
-            typeof requestedSettings.includeBeatNumbers !== "boolean")) {
+            typeof requestedSettings.includeBeatNumbers !== "boolean" ||
+            (Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") &&
+              typeof requestedSettings.includeNonSpokenAnnotations !== "boolean"))) {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
       }
       const settings = requestedSettings === undefined ?
         { includeSectionNavigation: false, includeBeatNumbers: false } :
-        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean };
+        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean; includeNonSpokenAnnotations?: boolean };
       try {
         const saved = await projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/document`, {
           method: "GET", headers: { authorization },

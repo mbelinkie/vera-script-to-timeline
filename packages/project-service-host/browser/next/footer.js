@@ -154,6 +154,8 @@ export function footerBindings(document, pace) {
     "0.3.1.1:data-r34rt-sub": "1",
     "0.3.1.1.0.0:text": sub,
     "0.4:data-zone": "5",
+    "0.4.0:data-preview-toggle": "1",
+    "0.4.0.0:text": "▶ Preview",
   };
 }
 

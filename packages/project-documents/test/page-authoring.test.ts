@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { LocalPageCaptureIdentityV2, StandaloneVisualPayloadV2, VisualOnlyBlockV2, ScriptDocumentV2, NarrationBlockV2, ContentSlot, NarratedVisualPayloadV2 } from "@vera/contracts/v2";
 import { pinNewPlacement, applyPageEdit, pageHead } from "@vera/contracts/page-revision";
 import { PageAuthoringService, type PageOperation, type PageAuthoringPort, type PageCaptureCommand } from "../src/page-authoring.js";
@@ -286,6 +286,65 @@ it("restores only the exact saved waiting Page after deletion", async () => {
   } finally { await h.db.close(); }
 }, 30_000);
 
+it("restores only the exact saved Page after its type was changed, and after more changes or a deletion", async () => {
+  const h = await harness();
+  try {
+    const projectId = randomUUID(), researchProjectId = randomUUID(), occurrenceId = randomUUID(), rowId = randomUUID(), slotId = randomUUID();
+    const history = buildBaseHistory(), revision = history.revisions.at(-1)!;
+    const document = documentFor(projectId);
+    document.activeDraft.blocks = [{ type: "narration", id: rowId, orderKey: "1", text: "one two",
+      tokens: [{ id: randomUUID(), value: "one", startOffset: 0, endOffset: 3 }, { id: randomUUID(), value: "two", startOffset: 4, endOffset: 7 }],
+      overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1,
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{ id: slotId, kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval", version: 1,
+        payload: { kind: "visual", payloadId: occurrenceId, pictureKind: "capture", audioPolicy: "mute", sourceUsage: null,
+          framingPolicy: "contain", source: { kind: "url", url: "https://example.com/article" } } }] } }];
+    await h.service.createProject(h.owner, { projectId, title: document.title, document, clientRequestId: randomUUID() });
+    const pages = new PageAuthoringService(h.service, { stageLocal: vi.fn(), readResearch: vi.fn(),
+      latestResearch: vi.fn().mockResolvedValue(revision) });
+    const head = () => h.service.getDocument(projectId, h.owner);
+    const save = async (next: ScriptDocumentV2) => h.service.putDocument(projectId, h.owner, {
+      expectedRevision: (await head()).revision, clientMutationId: randomUUID(), document: next });
+    const first = await head();
+    await pages.apply(projectId, h.owner, { occurrenceId, expectedRevision: first.revision, expectedDigest: first.digest,
+      clientMutationId: randomUUID(), command: { kind: "insert_research", target: { researchProjectId,
+        sourceId: revision.sourceId, pageId: revision.pageId, revision: revision.revision, revisionHash: revision.revisionHash },
+        framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } } });
+    const placed = (await head()).document;
+    const change = (from: ScriptDocumentV2, type: "onscreen_placeholder" | "need_to_find" | "still_image" | "web_capture") => {
+      const edit = applyVisualSequenceEditV2(from, (from.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.version,
+        { kind: "change_visual_type", blockId: rowId, slotId, to: { type } });
+      expect(edit.ok, JSON.stringify(edit.diagnostics)).toBe(true);
+      return edit.document;
+    };
+    for (const type of ["onscreen_placeholder", "need_to_find", "still_image"] as const) {
+      const changed = change(placed, type);
+      await save(changed);
+      for (const kind of ["framing", "slot"] as const) {
+        const forged = structuredClone(placed);
+        const slot = (forged.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0] as ContentSlot;
+        if (kind === "slot") slot.id = randomUUID();
+        else if (slot.payload.kind === "visual") slot.payload.pageFraming = { startPercent: 0, endPercent: 10, target: { kind: "auto" } };
+        await expect(save(forged)).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+      }
+      expect((await head()).document).toEqual(changed);
+      await save(placed);
+      expect((await head()).document).toEqual(placed);
+    }
+    // Undo can go back several changes at once, past the type that asks for a page again and past a deletion.
+    const placeholder = change(placed, "onscreen_placeholder");
+    await save(placeholder);
+    await save(change(placeholder, "web_capture"));
+    await save(placed);
+    await save(placeholder);
+    const deleted = structuredClone(placeholder);
+    ((deleted.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0] as ContentSlot).payload = { kind: "on_camera", presenterChoiceId: null };
+    await save(deleted);
+    await save(placed);
+    expect((await head()).document).toEqual(placed);
+  } finally { await h.db.close(); }
+}, 30_000);
+
 it("CAS switches one Page, preserves historical/sibling pins, rejects bypass, and replays after a lost response", async () => {
   const h = await harness();
   try {
@@ -404,6 +463,11 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
     const next = applyPageEdit(history, pageHead(history), { kind: "remove_group", groupId: ids.revenue }, "2026-12-15T01:00:00.000Z");
     if (!next.ok) throw new Error(next.reason);
     const second = next.history.revisions.at(-1)!;
+    // Two Research writers produce the same next number with different content (#1121).
+    const other = applyPageEdit(history, pageHead(history), { kind: "rename_group", groupId: ids.revenue, name: "Other writer" }, "2026-12-15T01:00:00.000Z");
+    if (!other.ok) throw new Error(other.reason);
+    const competing = other.history.revisions.at(-1)!;
+    expect(competing.revision).toBe(second.revision);
     const key = (r: typeof first) => ({ researchProjectId, sourceId: r.sourceId, pageId: r.pageId, revision: r.revision, revisionHash: r.revisionHash });
     const tokens = ["one", "two"].map((value, i) => ({ id: randomUUID(), value, startOffset: i * 4, endOffset: i * 4 + 3 }));
     const document = documentFor(projectId);
@@ -414,8 +478,10 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
         payload: { kind: "visual", payloadId: occurrenceId, pictureKind: "capture", audioPolicy: "mute", sourceUsage: null,
           framingPolicy: "contain", source: { kind: "url", url: "https://example.com/article" } } }] } }];
     await h.service.createProject(h.owner, { projectId, title: document.title, document, clientRequestId: randomUUID() });
+    const readResearch = vi.fn().mockImplementation((_actor: unknown, k: ReturnType<typeof key>) =>
+      Promise.resolve([first, second, competing].find(r => r.revisionHash === k.revisionHash)));
     const pages = new PageAuthoringService(h.service, { stageLocal: vi.fn(), latestResearch: vi.fn().mockResolvedValue(first),
-      readResearch: vi.fn().mockImplementation((_actor: unknown, k: ReturnType<typeof key>) => Promise.resolve(k.revision === first.revision ? first : second)) });
+      readResearch });
     const head = () => h.service.getDocument(projectId, h.owner);
     const execute = async (command: PageOperation["command"]) => {
       const saved = await head();
@@ -432,6 +498,11 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
       return { revision, revisionHash, placementVersion, cuedGroupIds };
     };
     const pin = await expectation();
+    // An approval of the losing revision never lands on the winner with the same number.
+    const beforeLoser = await head();
+    readResearch.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    await expect(execute({ kind: "apply", expectedPin: pin, target: key(competing) })).rejects.toMatchObject({ status: 409 });
+    expect(await head()).toEqual(beforeLoser);
     const cue = { id: randomUUID(), anchor: { blockId: rowId, tokenId: tokens[0]!.id, affinity: "before" as const,
       quotedWord: "one", anchorVersion: 1 }, changes: [{ groupId: ids.revenue, direction: "on" as const }] as [{ groupId: string; direction: "on" }] };
     await execute({ kind: "cues", expectedPin: pin, cues: [cue] });
@@ -441,6 +512,8 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
     await expect(execute({ kind: "cues", expectedPin: pin, cues: [] })).rejects.toMatchObject({ status: 409 });
     await expect(execute({ kind: "cues", expectedPin: cued, cues: [{ ...cue, anchor: { ...cue.anchor, quotedWord: "wrong" } }] })).rejects.toMatchObject({ status: 400 });
     const saved = await head();
+    const oldApproval: PageOperation = { occurrenceId, expectedRevision: saved.revision, expectedDigest: saved.digest,
+      clientMutationId: randomUUID(), command: { kind: "apply", expectedPin: cued, target: key(competing) } };
     const rowEdit = applyRowEditV2(saved.document, saved.document.rowEditRevision ?? 0, {
       kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 3, insertedText: "new", editId: randomUUID(),
     });
@@ -469,6 +542,10 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
     expect(await head()).toEqual(pruned);
     await save(saved.document, pruned.revision);
     expect(payloadOf((await head()).document)).toEqual(payloadOf(saved.document));
+    // Text Undo restores the same pin version, but not an approval made before the edit.
+    expect(await expectation()).toEqual(cued);
+    await expect(pages.apply(projectId, h.owner, oldApproval)).rejects.toMatchObject({ status: 409 });
+    expect(await expectation()).toEqual(cued);
     await save(rowEdit.document, (await head()).revision);
     expect(await expectation()).toMatchObject({ placementVersion: 3, cuedGroupIds: [] });
     await expect(execute({ kind: "cues", expectedPin: cued, cues: [] })).rejects.toMatchObject({ status: 409 });

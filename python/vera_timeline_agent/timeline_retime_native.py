@@ -18,6 +18,7 @@ import itertools
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
+from .production_notes import NoteChanges
 from .timeline_update_native import (
     NativeUpdateError,
     _hand_markers,
@@ -57,6 +58,7 @@ def precheck(
     placed: Sequence[Mapping[str, Any]] = (),
     copies: Collection[str] = (),
     rulers: Mapping[int, int] | None = None,
+    freed: Collection[int] = (),
 ) -> dict[str, Any]:
     """Read-only checks before the first write. Returns what to expect after.
 
@@ -67,6 +69,7 @@ def precheck(
     any clip will reach. ``removed`` clips leave and ``placed`` ones arrive;
     a placed clip's track is given as ``slot``. ``copies`` are his clips that
     get a new VERA marker, and ``rulers`` the new frames of his own markers.
+    ``freed`` are frames where production-note markers will be taken off.
     """
     items = live_items(timeline)
     by_uid = {op["resolveItemId"]: op for op in ops}
@@ -220,6 +223,7 @@ def precheck(
         (rulers or {}).get(int(frame), int(frame))
         for frame, present in live_markers.items()
         if isinstance(present, Mapping)
+        and int(frame) not in freed
         and not (int(frame) in ours and present.get("customData") == ours[int(frame)])
     ]
     if len(set(his)) != len(his):
@@ -359,6 +363,7 @@ def apply(
     place: Callable[[Mapping[str, Any]], Any] | None = None,
     copies: Mapping[str, str | None] | None = None,
     rulers: Mapping[int, int] | None = None,
+    notes: NoteChanges | None = None,
 ) -> dict[str, Any]:
     """Carry out a prechecked retime. Returns the new clips it had to create.
 
@@ -540,7 +545,10 @@ def apply(
         restamp(items[op["resolveItemId"]], op["eventId"], stamps[op["eventId"]])
     restamp_copies(items, copies or {}, stamps)
 
-    # 7. The timeline's markers, his and the script's, follow their rows.
+    # 7. The script's own timeline markers follow their rows. Production notes
+    # that change come off first and go on last, on frames the others leave free.
+    if notes is not None:
+        notes.take_off(timeline)
     live = timeline.GetMarkers()
     _require(isinstance(live, Mapping), "timeline markers are unreadable")
     for marker in old_markers:
@@ -583,6 +591,8 @@ def apply(
             ),
             "could not put your marker back",
         )
+    if notes is not None:
+        notes.put_on(timeline)
     return {"created": created, "transitions": restored, "placed": arrived}
 
 

@@ -14,17 +14,41 @@ const validClipPicturePath = path => {
   return Boolean(match && match[0] === path && Number.isSafeInteger(Number(match[1])));
 };
 
-export function createCardPictures({ headers, request = fetch, timeoutMs = 45_000 }) {
+// Decode before publishing: a declared MIME type is not proof of a raster.
+async function decodeRaster(blob) {
+  const bitmap = await createImageBitmap(blob);
+  try { return bitmap.width > 0 && bitmap.height > 0; }
+  finally { bitmap.close(); }
+}
+
+// Native decoding cannot be cancelled, but an optional picture must not hold
+// its caller past the request deadline or the lifetime of its project.
+function decodeBeforeAbort(decode, blob, signal) {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const finish = ok => {
+      signal.removeEventListener("abort", abort);
+      resolve(ok);
+    };
+    const abort = () => finish(false);
+    signal.addEventListener("abort", abort, { once: true });
+    Promise.resolve().then(() => signal.aborted ? false : decode(blob))
+      .then(ok => finish(!signal.aborted && ok === true), () => finish(false));
+  });
+}
+
+export function createCardPictures({ headers, request = fetch, timeoutMs = 45_000, decode = decodeRaster }) {
   const cache = new Map();
   const controller = new AbortController();
   async function fetchPicture(path, body, method = "POST") {
     try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]);
       const response = await request(path, {
         method,
         headers: method === "POST" ? { ...headers, "Content-Type": "application/json" } : { ...headers },
         ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
         credentials: "same-origin", cache: "no-store", redirect: "error",
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
+        signal,
       });
       const type = (response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
       if (!response.ok || !pictureTypes.has(type)) {
@@ -33,11 +57,13 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
         return null;
       }
       const blob = await response.blob();
-      if (controller.signal.aborted || blob.size === 0) return null;
+      if (signal.aborted || blob.size === 0) return null;
+      const raster = blob.type === type ? blob : blob.slice(0, blob.size, type);
+      if (!(await decodeBeforeAbort(decode, raster, signal))) return null;
       // A data: URL, not a blob: URL: painting a blob: background shows up as a
       // request, and /next/ keeps its requests to the ones it really makes.
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      if (controller.signal.aborted) return null;
+      if (signal.aborted) return null;
       let binary = "";
       for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
       return `data:${type};base64,${btoa(binary)}`;

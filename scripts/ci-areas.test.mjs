@@ -202,7 +202,7 @@ test("lift is classified from the pull request diff and always runs on a push", 
 
 // Paths the design jobs run for that cannot reach the compared pictures.
 const NOT_DRAWN = [
-  "python/vera_timeline_agent/inbound_write.py", "python/vera_timeline_agent/presenter_pairing.py",
+  "python/vera_timeline_agent/inbound_write.py", "python/vera_timeline_agent/presenter_conform.py",
   "python/vera_timeline_agent/timeline_mixed.py", "python/vera_timeline_agent/changed_rows_cli.py",
   "python/vera_timeline_agent/review_target_rules.py", "python/vera_timeline_agent/build_composition.py",
   "python/vera_timeline_agent/prep_media.py", "python/vera_timeline_agent/narration/fish.py",
@@ -216,9 +216,12 @@ const DRAWN = [
   "packages/project-service-host/browser/next/z56-sorting.js", "packages/project-service-host/browser/next/z56-sort-bar.generated.js",
   "design/fidelity/regions.json", "scripts/df-lift/measure-seed.mjs", "scripts/visual-fidelity-capture.mjs", "scripts/seed-design-script.mjs",
   "packages/project-service-host/test/fidelity-app-host.ts", "packages/contracts/test/issue-367-fixture.ts",
+  "packages/project-service-host/test/page-capture-worker-fixture.ts", "packages/project-service-host/test/page-capture-seed-fixture.ts",
+  "tests/data/issue_39_public_page_capture/provenance-revision-observation.json",
   "packages/project-service-host/src/serve.ts", "packages/project-documents/src/service.ts", "packages/contracts/src/authoring-v2.ts",
   "packages/project-documents/migrations/001_stt_projects_documents.sql", "contracts/script-document-v2.schema.json",
   "python/vera_timeline_agent/research_authoring_media.py", "python/vera_timeline_agent/prep_media_research.py",
+  "python/vera_timeline_agent/presenter_pairing.py", "python/vera_timeline_agent/review_proxy.py",
   "tests/data/authoring_v2/x.json", "packages/contracts/package.json", "package-lock.json",
   ".github/workflows/validate.yml", "scripts/ci-areas.mjs", "something-new.txt", "python/vera_timeline_agent/something_new.py",
 ];

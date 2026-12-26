@@ -196,6 +196,24 @@ it("files the description exactly as typed, fenced so it cannot hide the context
   } finally { await h.stop(); }
 }, 90_000);
 
+it("preserves pasted indentation and outer whitespace without blanking the title", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    for (const typed of ["    indented\n  next\n", "\n  \n    indented\n  next\n "]) {
+      expect((await send("editor", { description: typed })).status).toBe(201);
+      const issue = github.issues.at(-1)!;
+      expect(issue.title).toBe("indented");
+      expect(issue.body).toBe([
+        "```text", typed, "```", "", "---", "```text",
+        "mode: authoring", "page: /next", "app version: abc123", "role: editor",
+        `project ID: ${h.projectId}`, `reporter account ID: ${h.actors.editor!.principalId}`, "```",
+      ].join("\n"));
+    }
+    expect((await send("editor", { description: " \t\n " })).status).toBe(400);
+    expect(github.issues).toHaveLength(2);
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("counts the 5,000-character limit in characters, as typed", async () => {
   const { h, github, send } = await reportFixture();
   try {

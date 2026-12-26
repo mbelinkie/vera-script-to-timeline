@@ -31,8 +31,20 @@ from .build_timeline_once import (
 from .observe_timeline_cli import observe_current
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
+from .production_notes import (
+    NOTES_ROW,
+    NoteChanges,
+    live_note_markers,
+    omitted_note_warnings,
+    plan_note_changes,
+    same_timing,
+    split_markers,
+    without_notes,
+)
 from .three_way_compare import _document_rows, compare_three_way_rows
 from .timeline_baseline import (
+    Baseline,
+    _with_note_markers,
     compose,
     finished_row_audio_treatment,
     load_baseline,
@@ -145,6 +157,52 @@ def _batch(
     return batch
 
 
+def _knows_notes(package: VerifiedPackageV2) -> bool:
+    """Whether the build was told about production notes, even that there are none.
+
+    Prepared inputs from before #1280 say nothing. Reading that as "no notes"
+    would take every note marker off the timeline.
+    """
+    path = (
+        package.root
+        / "Builds"
+        / package.manifest["buildId"]
+        / "compiler-dependencies.json"
+    )
+    return path.is_file() and "productionNotes" in _read_json(path)
+
+
+def _note_changes(
+    baseline: Baseline,
+    current: VerifiedPackageV2,
+    live: Any,
+    *,
+    script_markers: Sequence[Mapping[str, Any]] | None = None,
+    rulers: Mapping[int, int] | None = None,
+) -> NoteChanges:
+    """Plan notes around the other markers at their final frames."""
+    old, old_script = split_markers(baseline.view)
+    new, _ = split_markers(current.view)
+    taken = {int(float(frame)): marker for frame, marker in without_notes(live).items()}
+    if script_markers is not None:
+        stamps = {marker["frame"]: _marker_stamp(marker) for marker in old_script}
+        taken = {
+            (rulers or {}).get(frame, frame): marker
+            for frame, marker in taken.items()
+            if marker.get("customData") != stamps.get(frame)
+        }
+        taken.update({marker["frame"]: marker for marker in script_markers})
+    return plan_note_changes(
+        live,
+        old,
+        new,
+        stamps={marker["id"]: _marker_stamp(marker) for marker in new},
+        duration=current.view["timeline"]["durationFrames"],
+        taken=taken.keys(),
+        retiming=script_markers is not None,
+    )
+
+
 def update_once(
     options: UpdateOptions,
     choose: Chooser,
@@ -227,6 +285,30 @@ def update_once(
                 )
 
         manager, timeline, observation, before = read(first=True)
+        if not isinstance(before["markers"], Mapping):
+            raise NeedsAction("Resolve did not return this timeline's markers")
+        old_notes, old_script = split_markers(baseline.view)
+        new_notes, _ = split_markers(current.view)
+        base_manifest, base_view = (
+            _with_note_markers(baseline.manifest, baseline.view, [])
+            if old_notes
+            else (baseline.manifest, baseline.view)
+        )
+        next_manifest, next_view = (
+            _with_note_markers(current.manifest, current.view, [])
+            if new_notes
+            else (current.manifest, current.view)
+        )
+        knows_notes = _knows_notes(current)
+        steady_notes = None
+        note_gap = None
+        if not knows_notes:
+            if live_note_markers(before["markers"]) or old_notes:
+                note_gap = "these inputs do not say which notes the script has"
+        elif same_timing(baseline.manifest, current.manifest):
+            steady_notes = _note_changes(baseline, current, before["markers"])
+        elif old_notes or new_notes or live_note_markers(before["markers"]):
+            note_gap = "the script's timing changed and is not updated here"
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
         def make_plan(
@@ -269,13 +351,15 @@ def update_once(
             return comparison, plans
 
         script_stamps = {
-            marker["frame"]: _marker_stamp(marker)
-            for marker in baseline.view.get("markers", [])
+            marker["frame"]: _marker_stamp(marker) for marker in old_script
         }
         row_edits = row_changes(baseline_document, current_document)
         comparison, plans = make_plan(
             current.manifest, current.view, current_document, row_edits
         )
+        note_plan = planning.plan_notes_row(steady_notes) if steady_notes else None
+        if note_plan:
+            plans.append(note_plan)
         # Rows that only swap a picture. Nothing moves, so what they leave is
         # known exactly and the rules for a changed layout do not apply.
         swaps = {
@@ -360,8 +444,8 @@ def update_once(
         together_reason = (
             "markers or clips that belong to no row sit at fixed frames "
             "and follow the whole timeline's length"
-            if timeline_wide(baseline.manifest, baseline.view)
-            or timeline_wide(current.manifest, current.view)
+            if timeline_wide(base_manifest, base_view)
+            or timeline_wide(next_manifest, next_view)
             else None
         )
 
@@ -387,29 +471,30 @@ def update_once(
                 and plan["rowId"] not in idle
                 and plan.get("selection", {}).get("kind") != "follows"
             }
-            swapped = bool(chosen) and chosen <= swaps
+            rows = chosen - {NOTES_ROW}
+            swapped = bool(chosen) and rows <= swaps
             document = (
-                swapped_document(baseline_document, current_document, sorted(chosen))
+                swapped_document(baseline_document, current_document, sorted(rows))
                 if swapped
-                else mixed_document(baseline_document, current_document, chosen)
+                else mixed_document(baseline_document, current_document, rows)
             )
-            changes = row_edits.only(chosen)
+            changes = row_edits.only(rows)
             try:
                 manifest, view = (
                     compose(
-                        baseline.manifest,
-                        baseline.view,
-                        current.manifest,
-                        current.view,
-                        sorted(chosen),
+                        base_manifest,
+                        base_view,
+                        next_manifest,
+                        next_view,
+                        sorted(rows),
                     )
                     if swapped
                     else project_mixed(
-                        baseline.manifest,
-                        baseline.view,
-                        current.manifest,
-                        current.view,
-                        chosen,
+                        base_manifest,
+                        base_view,
+                        next_manifest,
+                        next_view,
+                        rows,
                         old_order,
                         current_order=new_order,
                         blocks=[
@@ -421,7 +506,7 @@ def update_once(
                 # Only a timeline that is exactly the current build's may be
                 # recorded as the whole script; a row that was not chosen can
                 # never be swept in by the rows that were.
-                full = same_timeline(manifest, view, current.manifest, current.view)
+                full = same_timeline(manifest, view, next_manifest, next_view)
                 if (
                     not full
                     and chosen >= changing
@@ -439,12 +524,14 @@ def update_once(
                     return planning.Evaluation([], [str(error)], chosen)
                 full = True
             if full:
-                manifest, view = current.manifest, current.view
+                manifest, view = next_manifest, next_view
                 document = current_document
             chosen_comparison, chosen_plans = make_plan(
                 manifest, view, document, changes
             )
             structural = any(p["group"] == planning.ROUTE_RETIME for p in chosen_plans)
+            notes = steady_notes if NOTES_ROW in chosen else None
+            kept_notes = new_notes if notes is not None else old_notes
             extra: dict[str, Any] = {
                 "full": full,
                 "swapped": swapped,
@@ -461,8 +548,17 @@ def update_once(
             if structural:
                 editor, problems = planning.editor_moves(observation, chosen_comparison)
                 rulers, lost = planning.ruler_moves(
-                    before["markers"], script_stamps, chosen_comparison
+                    without_notes(before["markers"]), script_stamps, chosen_comparison
                 )
+                if full and knows_notes:
+                    notes = _note_changes(
+                        baseline,
+                        current,
+                        before["markers"],
+                        script_markers=view.get("markers", []),
+                        rulers=rulers,
+                    )
+                    kept_notes = new_notes
                 problems += lost
                 blockers += problems + planning.global_gaps_for_group(chosen_comparison)
                 blockers += misplaced_hand_moves(observation, chosen_comparison, saved)
@@ -492,11 +588,12 @@ def update_once(
                             editor,
                             batch.transitions,
                             view.get("markers", []),
-                            baseline.view.get("markers", []),
+                            old_script,
                             removed=batch.removed,
                             placed=batch.placed,
                             copies=extra["copies"],
                             rulers=rulers,
+                            freed=notes.remove if notes is not None else (),
                         )
                         extra.update(batch=batch, editor=editor, rulers=rulers)
                     except retime.RetimePrecheckError as error:
@@ -515,6 +612,19 @@ def update_once(
                         retime_editor_moves=editor,
                     )
                     extra["comparison"] = chosen_comparison
+            if note_plan is not None and NOTES_ROW in chosen and not structural:
+                chosen_plans.append(note_plan)
+            if old_notes or new_notes:
+                manifest, view = _with_note_markers(manifest, view, kept_notes)
+            extra.update(
+                manifest=manifest,
+                view=view,
+                notes=notes,
+                kept_notes=kept_notes
+                if (old_notes or new_notes)
+                and ((structural and not full) or (full and kept_notes != new_notes))
+                else None,
+            )
             for plan in chosen_plans:
                 row = plan["rowId"]
                 if row in chosen and plan["refusal"] is not None and not structural:
@@ -589,9 +699,19 @@ def update_once(
                     "Section headings or other script markers changed. They are "
                     "updated only when every changed row is."
                 ]
-                if planning.markers_reworded(baseline.view, current.view)
+                if planning.markers_reworded(base_view, next_view)
                 else []
             )
+        preview_notes = (
+            evaluate(frozenset(safe)).extra.get("notes") if lengthy and safe else None
+        )
+        if note_gap and preview_notes is None:
+            gaps.append(f"Production-note markers stay as they are: {note_gap}.")
+        if preview_notes is not None:
+            for line in preview_notes.lines:
+                emit(f"Production note. {line}")
+            for title in preview_notes.reworded:
+                emit(f"Your wording in {title} is replaced. The archive keeps it.")
         emit(planning.render_plan(plans, gaps))
         # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
@@ -599,6 +719,8 @@ def update_once(
             build_report = _read_json(report_path)
             for warning in narration_trim_warnings(build_report):
                 emit(f"Narration trim not used: {warning}")
+            for warning in omitted_note_warnings(build_report):
+                emit(f"Production note omitted: {warning}")
             for diagnostic in build_report.get("diagnostics", []):
                 if diagnostic.get("code") in {
                     "MUSIC_FILE_MISSING",
@@ -612,6 +734,7 @@ def update_once(
         chosen_rows: tuple[str, ...] = ()
         moved_rows: Sequence[Mapping[str, str]] = ()
         baseline_saved = True
+        applied_notes: NoteChanges | None = None
 
         def finish(
             attempt: Mapping[str, Any] | None, archive: str | None, status: str
@@ -638,6 +761,8 @@ def update_once(
                 moved_along=moved_rows,
                 baseline_saved=baseline_saved,
             )
+            if status == "updated" and applied_notes:
+                report["noteChanges"] = applied_notes.lines
             publish(output / "update-report.json", report)
             emit(planning.render_report(report))
             return report
@@ -667,6 +792,7 @@ def update_once(
         moved_rows = evaluation.moved_along
         shape = evaluation.extra
         structural = bool(shape["structural"])
+        applied_notes = shape["notes"]
         if shape["full"]:
             # Rows with no clip to change are at the script now as well.
             plans = [plan for plan in plans if plan["rowId"] not in idle]
@@ -679,6 +805,9 @@ def update_once(
                 plans, selected, shape["manifest"], current.manifest
             )
         )
+
+        if note_gap and applied_notes is None:
+            gaps.append(f"Production-note markers stay as they are: {note_gap}.")
 
         # He may have kept working while the plan was on screen.
         manager, timeline, observation_now, now_snapshot = read()
@@ -698,7 +827,12 @@ def update_once(
         attempt = planning.start_attempt(frozen)
         publish(output / "update-plan.json", frozen)
         publish(output / "update-attempt.json", attempt)
-        edits = [edit for plan in evaluation.plans for edit in plan["edits"]]
+        edits = [
+            edit
+            for plan in evaluation.plans
+            for edit in plan["edits"]
+            if edit["route"] != planning.ROUTE_NOTES
+        ]
         sources = {source["id"]: source for source in current.view["sources"]}
         paths = {
             edit["sourceId"]: _package_path(
@@ -766,6 +900,7 @@ def update_once(
                     shape["view"],
                     updated_rows=None if shape["full"] else selected,
                     swapped=shape["swapped"],
+                    kept_note_markers=shape["kept_notes"],
                     uid_by_event=uid_by_event,
                     changed_events=changed_events,
                     items=native.live_items(timeline),
@@ -809,8 +944,8 @@ def update_once(
                     media=media,
                     stamps=stamps,
                     uid_by_event=uid_by_event,
-                    old_markers=baseline.view.get("markers", []),
-                    new_markers=shape["view"].get("markers", []),
+                    old_markers=old_script,
+                    new_markers=split_markers(shape["view"])[1],
                     bonds=checked["bonds"],
                     removed=batch.removed,
                     placed=batch.placed,
@@ -821,6 +956,7 @@ def update_once(
                     else None,
                     copies=shape["copies"],
                     rulers=shape["rulers"],
+                    notes=applied_notes,
                 )
                 uid_by_event.update(made["placed"])
                 for old_uid, new_uid in made["created"].items():
@@ -847,6 +983,12 @@ def update_once(
                         },
                         rulers=shape["rulers"],
                     )
+                    if applied_notes is not None:
+                        problems += applied_notes.problems(seen["markers"])
+                    elif live_note_markers(before["markers"]) != live_note_markers(
+                        seen["markers"]
+                    ):
+                        problems.append("production-note markers changed")
                     live = native.live_items(target)
                     for op in (*ops, *batch.placed):
                         if op.get("slide"):
@@ -901,6 +1043,7 @@ def update_once(
             return finish(attempt, archive_name, "updated")
 
         replaced: dict[str, bool] = {}
+        wrote_notes = False
         final: tuple[str, str] | None = None
         try:
             for position, row_id in enumerate(selected):
@@ -913,9 +1056,15 @@ def update_once(
                         {uid: items[uid][2] for uid in copied}, copied, stamps
                     )
                     replaced.update(dict.fromkeys(copied, False))
+                if row_id == NOTES_ROW and applied_notes is not None:
+                    applied_notes.take_off(timeline)
+                    applied_notes.put_on(timeline)
+                    wrote_notes = True
                 for edit in next(p for p in evaluation.plans if p["rowId"] == row_id)[
                     "edits"
                 ]:
+                    if edit["route"] == planning.ROUTE_NOTES:
+                        continue
                     item = items[edit["resolveItemId"]][2]
                     if edit["swapPicture"]:
                         native.swap_picture(
@@ -927,7 +1076,11 @@ def update_once(
                     native.restamp(item, edit["eventId"], stamps[edit["eventId"]])
                     replaced[edit["resolveItemId"]] = edit["swapPicture"]
                 after = native.snapshot(timeline)
-                problems = native.unexpected_changes(before, after, replaced)
+                problems = native.unexpected_changes(
+                    before, after, replaced, notes_changed=wrote_notes
+                )
+                if wrote_notes and applied_notes is not None:
+                    problems += applied_notes.problems(after["markers"])
                 if problems:
                     raise native.NativeUpdateError("; ".join(problems))
                 if position == len(selected) - 1:
@@ -951,7 +1104,11 @@ def update_once(
                 raise native.NativeUpdateError("the archive copy changed")
             native.select(project, timeline)
             reopened = native.snapshot(timeline)
-            problems = native.unexpected_changes(before, reopened, replaced)
+            problems = native.unexpected_changes(
+                before, reopened, replaced, notes_changed=wrote_notes
+            )
+            if wrote_notes and applied_notes is not None:
+                problems += applied_notes.problems(reopened["markers"])
             items = native.live_items(timeline)
             for edit in edits:
                 kind, _, item = items[edit["resolveItemId"]]

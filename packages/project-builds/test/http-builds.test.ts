@@ -28,6 +28,7 @@ function harness() {
   const latestMusicWarnings = vi.fn(async () => null);
   const publishMusicWarnings = vi.fn(async () => undefined);
   const cancel = vi.fn(async () => "cancelled");
+  const resume = vi.fn(async () => "queued");
   const pollQueued = vi.fn(async () => [jobId]);
   const claim = vi.fn(async () => ({ jobId, leaseEpoch: 1 }));
   const frozenForAgent = vi.fn(async () => ({ jobId, documentJson: "{}" }));
@@ -38,7 +39,7 @@ function harness() {
     resolveInventory: {} as ProjectResolveInventoryService,
     identity: { authenticate: async () => ({ issuer: "test", subject: "synthetic" }) },
     authorization: { authenticateRequest } as unknown as ProjectAuthorizationService,
-    submissions: { submit } as unknown as ProjectBuildSubmissionService,
+    submissions: { submit, resume } as unknown as ProjectBuildSubmissionService,
     status: { get, cancel, pollQueued, claim, frozenForAgent, appendProgress,
       latestDisplay, latestMusicWarnings, publishMusicWarnings,
       inspectEvidence, reportBarResults } as unknown as ProjectBuildStatusService,
@@ -52,7 +53,7 @@ function harness() {
       ...(body ? { body } : {}),
     }));
   }
-  return { send, authenticateRequest, submit, get, cancel, pollQueued, claim, frozenForAgent,
+  return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent,
     appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings };
 }
 
@@ -80,6 +81,26 @@ describe("#382 private build transport boundary", () => {
     expect(h.cancel).toHaveBeenCalledWith(projectId, principal, jobId);
     expect((await h.send(`/v1/projects/${projectId}/builds/${jobId}?spoof=1`)).status).toBe(400);
     expect((await h.send(`/v1/projects/${projectId}/builds/${jobId}`, "GET", machineToken)).status).toBe(401);
+  });
+
+  it("retries a build only through an exact, authenticated, bodyless POST", async () => {
+    const h = harness();
+    const route = `/v1/projects/${projectId}/builds/${jobId}/resume`;
+    expect((await h.send(route, "POST", machineToken)).status).toBe(401);
+    expect((await h.send(route, "POST", "wrong")).status).toBe(401);
+    expect((await h.send(route)).status).toBe(404);
+    expect((await h.send(route, "POST", userToken, { force: true })).status).toBe(404);
+    expect((await h.send(route + "?force=1", "POST")).status).toBe(400);
+    expect(h.resume).not.toHaveBeenCalled();
+    const response = await h.send(route, "POST");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "queued" });
+    expect(h.resume).toHaveBeenCalledWith(projectId, principal, jobId);
+    h.resume.mockRejectedValueOnce(new BuildServiceError("submitter_access_changed", 409));
+    const refusal = await h.send(route, "POST");
+    expect(refusal.status).toBe(409);
+    expect(await refusal.json()).toEqual({ error: "submitter_access_changed" });
+    expect(h.cancel).not.toHaveBeenCalled();
   });
 
   it("routes only exact authorized GET to the passive display projection", async () => {
