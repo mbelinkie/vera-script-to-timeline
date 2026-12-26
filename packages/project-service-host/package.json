@@ -14,6 +14,7 @@
     "test:fast": "vitest run --maxWorkers=1 --exclude test/postgres.integration.test.ts --exclude test/authoring.browser.test.ts",
     "serve:qa": "tsx src/serve.ts",
     "serve:shared": "node --import tsx src/serve-shared.ts",
+    "page-capture:setup": "tsx src/page-capture.ts",
     "shared:migrate": "tsx src/migrate-shared.ts",
     "export:script": "tsx src/export-authoring.ts",
     "measure:preview": "tsx test/preview-player-measure.ts",

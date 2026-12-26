@@ -38,6 +38,10 @@ export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: fals
 export const jumpCutsKind = settingKind({ key: "allowJumpCuts", effective: true, defaultValue: false, label: onOffLabel,
   valid: value => typeof value === "boolean" });
 
+export const lowAudioLabel = value => (value ?? -15) + " dB";
+export const lowAudioKind = settingKind({ key: "rowAudioLowAttenuationDb", effective: true, defaultValue: -15,
+  valid: value => Number.isFinite(value) && value >= -60 && value <= 0, label: lowAudioLabel, note: nextBuild });
+
 const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
 /** The project's own name has its own address and version, not a key in the settings document. */
@@ -96,7 +100,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
@@ -110,6 +114,7 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     motion: createSettingController(motionKind, access),
     bars: createSettingController(barsKind, access),
     jumpCuts: createSettingController(jumpCutsKind, access),
+    lowAudio: createSettingController(lowAudioKind, access),
   };
   const lifetime = new AbortController();
   const follow = (controller, hear) => {
@@ -122,6 +127,14 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   };
   follow(settings.title, onTitle);
   follow(settings.pace, onPace);
+  // A change of artwork the server has confirmed; the first read only says what it was.
+  let artwork;
+  if (onCountdown) settings.countdown.subscribe(({ phase, current }) => {
+    if (phase !== "ready" || !current) return;
+    const next = current.value?.assetId ?? null, before = artwork;
+    artwork = next;
+    if (before !== undefined && before !== next) onCountdown();
+  });
   const get = async path => {
     const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
       method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
@@ -130,6 +143,9 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     if (!response.ok) throw new Error("Unavailable");
     return response.json();
   };
+  // The name is explicitly saved, unlike fields that save on blur. Keep the raw input
+  // with the project lifetime so the navigation guard can see it even after a role redraw.
+  let nameDraft;
   let view = { open: false, section: "general", sub: null };
   const listeners = new Set();
   const emit = patch => {
@@ -142,6 +158,9 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     get writable() { return access.role === "producer"; },
     get archived() { return access.archived === true; },
     sharedCatalog,
+    get nameDraft() { return nameDraft; },
+    setNameDraft(value) { nameDraft = value; },
+    hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,
     /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
     closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
     onClosed: left => onClosed?.(left),

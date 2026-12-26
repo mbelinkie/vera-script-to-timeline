@@ -35,8 +35,9 @@ test("every workspace with a test script is covered by exactly one CI job group"
   assert.deepEqual(excluded, [HOST], "only service-host may be excluded from the catch-all job");
   // service-host is covered by the sharded job, once per shard, and not by the catch-all.
   const sharded = job("service-host");
-  assert.match(sharded, /shard: \[1, 2, 3\]/);
-  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/3`));
+  assert.match(sharded, /^ {4}name: Service host tests \(\$\{\{ matrix\.shard \}\}\/4\)$/m);
+  assert.match(sharded, /^ {8}shard: \[1, 2, 3, 4\]$/m);
+  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/4$`, "m"));
   assert.doesNotMatch(others, /project-service-host/);
 });
 
@@ -46,8 +47,8 @@ test("the service-host shards together run every test file exactly once", async 
   const files = readdirSync(`${host}/test`, { recursive: true }).filter((name) => name.endsWith(".test.ts"))
     .map((name) => ({ moduleId: `${host}/test/${name}` }));
   assert.ok(files.length > 50);
-  const shards = await Promise.all([1, 2, 3].map((index) =>
-    new BalancedSequencer({ config: { root: host, shard: { index, count: 3 } } }).shard(files)));
+  const shards = await Promise.all([1, 2, 3, 4].map((index) =>
+    new BalancedSequencer({ config: { root: host, shard: { index, count: 4 } } }).shard(files)));
   assert.ok(shards.every((shard) => shard.length));
   assert.deepEqual(shards.flat().map((file) => file.moduleId).sort(), files.map((file) => file.moduleId).sort());
 });
@@ -109,6 +110,8 @@ test("the required job's script fails whenever the gate did not succeed", () => 
   for (const FIDELITY of ["skipped", "failure", "cancelled", ""]) assert.equal(status({ FIDELITY }), 1, `selected but ${FIDELITY}`);
   for (const FIDELITY of ["failure", "cancelled", ""]) assert.equal(status({ ...pictures, FIDELITY }), 1, `deselected but ${FIDELITY}`);
   for (const SEED of ["skipped", "failure", "cancelled"]) assert.equal(status({ ...pictures, SEED }), 1, `the design seed still counts: ${SEED}`);
+  // GitHub reports the service-host matrix as one result: success only when every share succeeded.
+  for (const SERVICE_HOST of ["skipped", "failure", "cancelled", ""]) assert.equal(status({ SERVICE_HOST }), 1, `a service-host share: ${SERVICE_HOST}`);
   assert.equal(status({ ...main, ...pictures }), 1, "main may not skip design fidelity");
   assert.equal(status({ ...main, ...behind, ...deselected, CHECKS: "success", MEDIA_QUALIFICATION: "success" }), 1, "main may not deselect an area");
 });

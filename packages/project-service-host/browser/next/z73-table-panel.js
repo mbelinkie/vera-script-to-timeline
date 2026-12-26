@@ -95,6 +95,8 @@ function createSession(document, schema) {
       if (input.dataset.z73Key === "title" && input.value === state.refused) keepWords(state);
       else input.dispatchEvent(new view.Event("change"));
     }
+    // A pasted table closed before it was placed is there the next time. Cancel gives it up.
+    if (!state.overlayId && state.values.tableData.length) { const { highlightWord: _, ...kept } = state.values; draft = kept; }
     active = null;
     panel?.remove(); shade?.remove();
     panel = shade = null;
@@ -132,7 +134,8 @@ function createSession(document, schema) {
     const found = tableOccurrence(model(), state.rowId, state.overlayId);
     if (!found) return false;
     state.basis = tableBasis(model(), state.rowId, state.overlayId);
-    state.values = structuredClone(found.event.table.values);
+    // Changes still waiting their turn stay shown, so the next one builds on them.
+    if (!state.later?.length) state.values = structuredClone(found.event.table.values);
     return true;
   }
 
@@ -265,8 +268,10 @@ function createSession(document, schema) {
       render();
       return;
     }
+    draft = null;
     if (active !== state) return;
     close(false);
+    draft = null;
     cardOf(result.overlayId)?.querySelector("button")?.focus({ preventScroll: true });
   }
   function remove() {
@@ -478,7 +483,7 @@ function createSession(document, schema) {
     }
     const unfit = !rows ? "Paste table data to place it." : !check.ok ? "Fix the table to place it." : state.fit && !state.fit.ok ? "Fix the fit to place it." : "";
     const footer = state.overlayId ? el(document, "div", "z73-footer z73-note", "Changes apply as you make them. Each one is a single Undo.")
-      : row("z73-footer", text("z73-note z73-grow", unfit || "Places the table over the selected words. One Undo."), button("Cancel", () => close(), "cancel"),
+      : row("z73-footer", text("z73-note z73-grow", unfit || "Places the table over the selected words. One Undo."), button("Cancel", () => { close(); draft = null; }, "cancel"),
         button("Place table", () => void place(), "place", { className: "z73-place", disabled: !!unfit || busy }));
     return { drawn, nodes: [header(heading, "Close", () => close()), body, footer] };
   }
@@ -512,6 +517,8 @@ function createSession(document, schema) {
     // While it is being placed, nothing in it can change under it.
     if (busy && !state.overlayId) next.querySelector(".z73-body").inert = true;
     next.addEventListener("pointerdown", () => { pressed = true; });
+    // Tab leaves a changed field for the next control; that control has to be there to take the focus.
+    next.addEventListener("keydown", event => { if (event.key === "Tab") { pressed = true; view.setTimeout(flush); } });
     next.addEventListener("paste", event => {
       const target = event.target.closest?.("input");
       if (target || !event.clipboardData || state.expanded) return;
@@ -551,6 +558,8 @@ function createSession(document, schema) {
 
   function keydown(event) {
     if (!active || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    // In the script's own text, Escape is the script's.
+    if (!active.picking && !active.expanded && event.target.closest?.("[data-prose]")) return;
     event.preventDefault(); event.stopPropagation();
     if (active.picking) { active.picking = false; render("pick"); } else if (active.expanded) collapse(); else close();
   }

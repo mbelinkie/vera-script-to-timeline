@@ -60,8 +60,8 @@ function narration(id: number, text: string): NarrationBlockV2 {
 const trimmed = (id: number) => createResearchClipOccurrenceV2({ rowId: researchId(id), payloadId: researchId(id + 1),
   orderKey: "clip-" + id, candidate: loggedRange, frameBinding: binding(3), selectedRange: { startFrame: 48, endFrame: 144 } });
 
-/** A real host with one trimmed narrated use and a second, separate use of the same clip. */
-export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean } = {}) {
+/** A real host with a trimmed narrated use; behavior tests also have a second separate use. */
+export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean; singleUse?: boolean } = {}) {
   let current = loggedRange;
   let allowed = true, reads = 0;
   const read = () => {
@@ -108,7 +108,7 @@ export async function researchRangeFixture(options: { rows?: string[]; signedIn?
   if (!("value" in placed) || slot.kind !== "content") throw new Error("Expected a narrated clip");
   slot.payload = placed.value;
   const other = trimmed(880000);
-  document.activeDraft.blocks = [...rows, other];
+  document.activeDraft.blocks = [...rows, ...(options.singleUse ? [] : [other])];
   const valid = validateScriptDocumentV2(document);
   if (!valid.valid) throw new Error(JSON.stringify(valid));
   await host.documents.putDocument(host.projectId, owner, { expectedRevision: 0, clientMutationId: randomUUID(), document });

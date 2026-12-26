@@ -208,6 +208,53 @@ test("a saved row is a short item named by r36's stName, drawn in the note text 
   }
 });
 
+test("saved row names cap long tokens and cue-only titles without changing saved content", () => {
+  const saved = sample();
+  const doc = saved.head.document;
+  doc.stash[0].rows.push(note("long-word", "W".repeat(200)), note("cue-title", "[cue]", { title: "T".repeat(200) }),
+    note("ordinary", "One two three four five six"));
+  doc.stashOutline.push(...["long-word", "cue-title", "ordinary"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+  doc.stashGroups = [{ id: "g", rowIds: ["long-word", "cue-title"] }];
+  const before = structuredClone(saved);
+  const [word, cue, normal] = projectZ44(doc).sections[0].entries.filter(entry => entry.kind === "row");
+  for (const [entry, char] of [[word, "W"], [cue, "T"]]) {
+    for (const max of [40, 50, 60, 80, 140]) assert.equal(stashName(entry, max), char.repeat(max - 1) + "…");
+    for (const viewport of sizes) {
+      const root = renderZ44Shell(dom, viewport, saved, populated);
+      const item = root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === entry.rowId);
+      assert.equal(item.getAttribute("aria-label"), "Saved row: " + char.repeat(79) + "…");
+      assert.equal(item.one("[data-open]").textContent, "Saved group row · " + char.repeat(79) + "…");
+      assert.equal(item.one("[data-done]").getAttribute("aria-label"), "Not completed: " + char.repeat(49) + "…");
+      assert.equal(item.one("[data-more]").getAttribute("aria-label"), "Actions for saved row “" + char.repeat(39) + "…”");
+      assert.equal(item.getAttribute("data-z44-group-id"), "g");
+    }
+  }
+  assert.equal(stashName(normal), "One two three four five…");
+  assert.deepEqual(saved, before);
+});
+
+test("a cut saved row name keeps the words that tell it from a similar row, and whole characters", () => {
+  const saved = sample();
+  const doc = saved.head.document, shared = "Environmental commissioners investigating the harbor ";
+  doc.stash[0].rows.push(note("collapse", shared + "collapse"), note("closure", shared + "closure"),
+    note("tail", shared + "x".repeat(200)), note("film", "🎬".repeat(60)), note("word", "W".repeat(200)));
+  doc.stashOutline.push(...["collapse", "closure", "tail", "film", "word"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+  const [collapse, closure, tail, film] = projectZ44(doc).sections[0].entries.filter(entry => entry.kind === "row");
+  assert.equal(stashName(collapse, 80), "Environmental commissioners investigating… collapse");
+  assert.equal(stashName(collapse, 40), "Environmental commissioners in… collapse");
+  assert.equal(stashName(closure, 40), "Environmental commissioners inv… closure");
+  assert.equal(stashName(tail, 40), "Environm… " + "x".repeat(29) + "…");
+  assert.equal(stashName(film, 40), "🎬".repeat(39) + "…");
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated);
+    const longName = id => root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === id)
+      .one("[data-z44-saved-row]").getAttribute("data-z44-long-name");
+    // Only a name that cannot be shown whole, and has no telling words, is held to one line.
+    assert.equal(longName("word"), "");
+    for (const id of ["collapse", "closure", "tail", "film"]) assert.ok(longName(id) == null, id);
+  }
+});
+
 const picture = "data:image/png;base64,iVBORw0KGgo=";
 const timeline = "00000000-0000-4000-8000-000000000001";
 const research = "00000000-0000-4000-8000-000000000002";
@@ -280,7 +327,7 @@ test("Openings accounts for the 21 reference-only elements and every saved resea
     const root = renderZ44Shell(dom, viewport, saved, populated);
     assert.deepEqual(root.querySelectorAll("[data-z44-research-id]").map(node => [
       node.getAttribute("data-z44-research-id"), node.textContent]), [
-      ["q", "Quote · A real quote · Reader · Page 5"], ["s", "Still image · A real still · Archive"], ["a", "Music · A real track"]]);
+      ["q", "Quote · A real quote · Reader · Page 5"], ["s", "Still image · A real still · Archive"], ["a", "Audio · A real track"]]);
     assert.equal(root.querySelectorAll("[data-sitem]")[2].one("[data-z44-research-id]").getAttribute("data-z44-research-id"), "q");
     assert.deepEqual(root.querySelectorAll("[data-sechead]").map(node => node.textContent), ["▾Firsts8", "▾Lasts1"]);
     for (const marker of Object.keys(omissions)) assert.equal(root.querySelectorAll("[" + marker + "]").length, 0);

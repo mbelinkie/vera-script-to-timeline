@@ -431,9 +431,9 @@ export default {
     assert.deepEqual(regions.map(region => region.id), [
       "return.default", "addzone.default", "return.role-viewer", "addzone.role-viewer", "addzone.add-visual",
     ].map(id => z35RegionPrefix + id));
-    // Default chip and add zone, plus the measured Viewer spacer, are locked; Viewer chip (#1559) and menu stay pending.
+    // Both chips and both at-rest add zones are locked; the open menu stays pending.
     assert.deepEqual(regions.map(region => region.status),
-      ["locked", "locked", "pending", "locked", "pending"]);
+      ["locked", "locked", "locked", "locked", "pending"]);
     console.log("Z35 canonical saved all-row compact appearances:", JSON.stringify(expected));
     return { expected, cardOrder, regions, first: first.id };
   },

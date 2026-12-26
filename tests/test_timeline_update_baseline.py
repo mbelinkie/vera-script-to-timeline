@@ -189,6 +189,8 @@ def test_a_stopped_update_gives_the_same_way_back_everywhere(
     for message in (str(stopped.value), report, str(rerun.value)):
         assert steps in message
         assert timeline_update.AFTER_A_STOP in message
+        # Not proven with Live Save on (#2148), so no message may promise it.
+        assert "may not undo that update: Live Save may already have kept" in message
         assert "way back" not in message and "o not run" not in message
 
 

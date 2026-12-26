@@ -193,7 +193,7 @@ def _manifest(
                 "startFrame": record["startFrame"] - origin,
                 "endFrame": record["endFrame"] - origin,
             }
-            if item["kind"] == "music":
+            if item["kind"] in {"music", "row_audio"}:
                 music = _object(item.get("music"), "compiled music span")
                 if "requestedEndFrame" in music:
                     local_event["music"] = {
@@ -650,7 +650,7 @@ def _dependency_facts(
 
     for raw in _array(manifest.get("events"), "compiled events"):
         event = _object(raw, "compiled event")
-        if event.get("kind") != "music":
+        if event.get("kind") not in {"music", "row_audio"}:
             continue
         music = _object(event.get("music"), "compiled music span")
         span_id = _id(music.get("spanId"), "music span ID")
@@ -739,7 +739,7 @@ def _row_clip_ranges(manifest: Mapping[str, Any], row_id: str) -> list[tuple[int
     ranges: list[tuple[int, int]] = []
     for raw in manifest["events"]:
         event = _object(raw, "compiled event")
-        if event["kind"] in {"script_marker", "music"}:
+        if event["kind"] in {"script_marker", "music", "row_audio"}:
             continue  # Music is coupled explicitly, not a fake row-wide clip.
         if event["provenance"]["blockId"] != row_id:
             continue
@@ -762,7 +762,8 @@ def _dependency_clip_ranges(
     return [
         (item["recordRange"]["startFrame"], item["recordRange"]["endFrame"])
         for item in manifest["events"]
-        if item["kind"] == "music" and item["music"]["spanId"] == identity
+        if item["kind"] in {"music", "row_audio"}
+        and item["music"]["spanId"] == identity
     ]
 
 

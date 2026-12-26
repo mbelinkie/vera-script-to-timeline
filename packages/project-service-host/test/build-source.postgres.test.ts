@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import { ProjectAuthorizationService, type SqlPool } from "@vera/project-authorization";
-import { FROZEN_BUILD_SOURCE_MIGRATION, ProjectBuildSubmissionService, type SavedHeadBuildGuard } from "@vera/project-builds";
+import { FROZEN_BUILD_SOURCE_MIGRATION, ProjectBuildSubmissionService, SUBMITTER_ACCESS_MIGRATION,
+  type SavedHeadBuildGuard } from "@vera/project-builds";
 import { CollaborationClient, CollaborationHub, ProjectCollaborationService } from "@vera/project-collaboration";
 import { ProjectDocumentService, sha256 } from "@vera/project-documents";
 import pg from "pg";
@@ -187,7 +188,8 @@ describe.skipIf(!hasPostgres)("one request sent more than once, on real PostgreS
 describe.skipIf(!hasPostgres)("a shared database that already holds archived builds", () => {
   it("takes the later build migrations without touching a row or loosening the restricted login", async () => {
     // What each migration after the shared catalog's own 005 added, so it can be taken away again.
-    const later = [{ migration: FROZEN_BUILD_SOURCE_MIGRATION, columns: ["source_kind", "checkpoint_id"] }];
+    const later = [{ migration: FROZEN_BUILD_SOURCE_MIGRATION, columns: ["source_kind", "checkpoint_id"] },
+      { migration: SUBMITTER_ACCESS_MIGRATION, columns: ["submitter_membership_version", "submitter_admission_generation"] }];
     const postgres = await startDisposablePostgres();
     const name = "vera_catalog_archived_builds";
     const bootstrap = new pg.Client({ connectionString: postgres.url("operator", "postgres") });

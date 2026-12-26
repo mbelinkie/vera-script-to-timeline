@@ -63,15 +63,15 @@ export async function loadResearchReaders(
  * Research decides access each time. Nobody ever borrows another credential:
  * a person without one is refused before Research is contacted.
  */
-export function createResearchReaderPort(
-  config: ResearchReaders, pool: SqlPool, request?: typeof fetch,
-): ResearchAuthorizedReadPort {
+/** Each person's own Research client, never another person's and never the host's. */
+export function researchClientFor(config: ResearchReaders, pool: SqlPool, request?: typeof fetch):
+  (principal: PrincipalRef) => Promise<ReturnType<typeof createResearchClient>> {
   const clients = config.readers.map(({ issuer, subject, bearer }) => ({
     issuer, subject, client: createResearchClient({
       bearer, ...(config.url === undefined ? {} : { url: config.url }), ...(request ? { request } : {}),
     }),
   }));
-  const clientFor = async (principal: PrincipalRef) => {
+  return async (principal: PrincipalRef) => {
     if (principal.principalKind !== "user") throw new ResearchReadDeniedError();
     const db = await pool.connect();
     try {
@@ -87,6 +87,12 @@ export function createResearchReaderPort(
       db.release?.();
     }
   };
+}
+
+export function createResearchReaderPort(
+  config: ResearchReaders, pool: SqlPool, request?: typeof fetch,
+): ResearchAuthorizedReadPort {
+  const clientFor = researchClientFor(config, pool, request);
   return {
     async readCurrentClip(principal, researchProjectId, clipId) {
       const client = await clientFor(principal);
