@@ -1,0 +1,206 @@
+/* #1921: the script preview. Sizes and colors are the approved mock's (1280 x 800 and 1024 x 768): a 16:9 picture as wide
+   as the panel, a scrub bar and one row of buttons. The region sets --preview-width and --preview-room. */
+#next-frame[data-preview] {
+  --preview-height: calc(var(--preview-width) * 9 / 16 + 60.5px);
+}
+#next-frame[data-preview="docked"] > #next-body-row > #next-side-panel {
+  margin-bottom: var(--preview-height);
+}
+#next-preview {
+  position: relative;
+  z-index: 6;
+  flex: 0 0 0;
+  height: 0;
+  font: 500 12px/1.3 Inter, sans-serif;
+  color: #e7e4dd;
+}
+#next-preview .preview-box {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: var(--preview-width);
+  height: var(--preview-height);
+  overflow: hidden;
+  border-top: 1px solid #333a44;
+  background: #15181c;
+}
+#next-frame[data-preview="floating"] > #next-preview,
+#next-frame[data-preview="large"] > #next-preview {
+  z-index: 69;
+}
+#next-frame[data-preview="floating"] .preview-box {
+  right: 14px;
+  bottom: 14px;
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 45%);
+}
+#next-frame[data-preview="large"] .preview-box {
+  left: 0;
+  width: auto;
+  height: var(--preview-room);
+  align-items: center;
+  border-top: 0;
+  background: #0b0d10;
+}
+#next-preview .preview-picture {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #000;
+}
+/* As large as fits above the controls. */
+#next-frame[data-preview="large"] .preview-picture {
+  width: min(100%, calc((var(--preview-room) - 59.5px) * 16 / 9));
+  margin-block: auto;
+}
+#next-preview .preview-note {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 6px 10px;
+  background: rgb(16 19 24 / 92%);
+  color: #f0d39b;
+  font: 500 11.5px/1.35 Inter, sans-serif;
+  text-align: center;
+}
+#next-preview .preview-note:empty {
+  display: none;
+}
+#next-preview .preview-lower {
+  flex: 0 0 59.5px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 960px;
+}
+#next-preview .preview-scrub {
+  display: block;
+  appearance: none;
+  box-sizing: border-box;
+  width: calc(100% - 20px);
+  height: 16px;
+  margin: 0 10px;
+  background: transparent;
+  cursor: pointer;
+}
+#next-preview .preview-scrub::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, #c49b50 var(--played, 0%), #3a4048 var(--played, 0%));
+}
+#next-preview .preview-scrub::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: #f4e1b9;
+}
+#next-preview .preview-scrub::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: #3a4048;
+}
+#next-preview .preview-scrub::-moz-range-progress {
+  height: 4px;
+  border-radius: 2px;
+  background: #c49b50;
+}
+#next-preview .preview-scrub::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  background: #f4e1b9;
+}
+#next-preview .preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 10px 2px;
+}
+#next-preview button {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 28px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: transparent;
+  color: #e7e4dd;
+  font: 700 12px/1 Inter, sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#next-preview button:hover:enabled {
+  border-color: #5a616b;
+  background: #1c2028;
+}
+#next-preview button.preview-play {
+  width: 68px;
+  padding: 0;
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+}
+#next-preview button.preview-play:hover:enabled {
+  background: #d8bd86;
+}
+#next-preview button.preview-play > span {
+  margin-right: 5px;
+  font-size: 9px;
+  letter-spacing: -1px;
+  vertical-align: 1px;
+}
+#next-preview button.preview-icon {
+  width: 26px;
+  padding: 0;
+}
+#next-preview :is(button, input):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#next-preview :is(button, input):focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+#next-preview .preview-time {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: #9aa1ab;
+  font: 600 11px/1 Inter, sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* The footer button, gold while the panel is open. Hover and focus are r36's for the runtime button beside it. */
+#next-footer [data-preview-toggle]:hover {
+  border-color: #5a616b;
+  background: #1c2028;
+}
+#next-footer [data-preview-toggle]:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+#next-footer [data-preview-toggle][aria-expanded="true"] {
+  border-color: #d1ad67;
+  background: #c49b50;
+  color: #17120a;
+}
+
+/* The row being previewed. */
+#z20-script [data-rowband][data-preview-row] {
+  background-color: #fffaf0;
+  box-shadow: inset 4px 0 0 #c49b50;
+}

@@ -1355,6 +1355,67 @@
           }
         }
       }
+    },
+    {
+      "id": "s03-r36-1921-preview-button",
+      "title": "S03 r36 with the approved Preview button (#1921)",
+      "role": "core",
+      "carries": [
+        "s03-r36",
+        "s03-r29",
+        "s03-r30"
+      ],
+      "accepted": {
+        "by": "Producer",
+        "on": "2026-12-21",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1918",
+        "note": "Matthew approved a Preview button in the footer, right of the runtime estimate, 89 x 38 at both sizes (#1918, #1921). The clickable mock is not in the repository; this file adds that button to r36 from the written measurements. Matthew has not looked at this file."
+      },
+      "authority": [
+        "The Preview button in the footer, and the footer spacing that makes room for it"
+      ],
+      "background": [
+        "Everything else in this file is r36, unchanged, and r36 keeps its authority"
+      ],
+      "source": {
+        "kind": "repo-zip",
+        "path": "docs/prototypes/issue-1921/s03-r36-preview-button.zip",
+        "size": 3223489,
+        "sha256": "2e94ed361ffb713822f87d625906cacfa03dc5767b13f9e78c75d6a136df2478",
+        "members": {
+          "source/S03 Integrated Authoring r36 - 1921 preview button.dc.html": {
+            "size": 5019029,
+            "sha256": "d9d80fe19927e3926e371baa1e0d5152ab8b7069a472e3eb02ccdcfc7e7ccc40"
+          },
+          "source/support.js": {
+            "size": 69150,
+            "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+          },
+          "source/r30-checks.js": {
+            "size": 37554,
+            "sha256": "33d6a1e2d90f086fc56cbfd6390327fdb384f3b4d3b86f3803ef783c71b76bc6"
+          },
+          "source/assets/scratch_article_capture.png": {
+            "size": 92241,
+            "sha256": "3a0560b46cfb242a61c22cefa2cc540f68138a641b7930e15be44c132d54636f"
+          }
+        }
+      },
+      "entries": {
+        "default": "source/S03 Integrated Authoring r36 - 1921 preview button.dc.html"
+      },
+      "supplements": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-59/r36/supplement",
+        "note": "r36 imports S03 Comment Discussion r32; the handoff zip left it out. Same file, unchanged, from the design archive (claude-design-export-2026-12-03.zip member S03 Comment Discussion r32.dc.html). #1165",
+        "files": {
+          "S03 Comment Discussion r32.dc.html": {
+            "size": 10464,
+            "sha256": "d1c0ccc1faa8da805ecae3ef331cbb34e88d5b61d34c0faf3896468ed31ed45c",
+            "stageAs": "source/S03 Comment Discussion r32.dc.html"
+          }
+        }
+      }
     }
   ]
 }

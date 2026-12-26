@@ -3202,10 +3202,10 @@
       "status": "locked",
       "authority": "s03-r36",
       "reference": {
-        "design": "s03-r36",
+        "design": "s03-r36-1921-preview-button",
         "entry": "default"
       },
-      "state": "s03.default",
+      "state": "s03.1921-preview-button",
       "viewports": [
         "1280x800",
         "1024x768"
