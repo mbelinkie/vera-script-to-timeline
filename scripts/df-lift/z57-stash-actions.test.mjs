@@ -411,6 +411,12 @@ test("inline menu, Escape and modal cancel restore the trigger; only a confirmed
   assert.equal(stash.querySelector("[data-smenu]"), null);
   click(trigger); click(stash.querySelector('[data-sact="delete"]'));
   assert.ok(frame.querySelector("dialog"));
+  const deleteDialog = frame.querySelector("dialog");
+  assert.equal(deleteDialog.children[0].className, "z57-dialog-heading");
+  const deleteFooter = deleteDialog.children.at(-1);
+  assert.equal(deleteFooter.className, "z57-dialog-footer");
+  assert.equal(deleteFooter.children[1].className, "z57-dialog-primary");
+  assert.equal(deleteFooter.children[0].textContent, "Cancel");
   frame.querySelector("dialog").fire("cancel");
   assert.equal(frame.querySelector("dialog"), null);
   assert.equal(document.activeElement, trigger);

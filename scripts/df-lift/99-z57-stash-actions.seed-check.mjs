@@ -705,7 +705,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   const menuAction = async (id, action) => {
     await next.locator('[data-cmt-stash] [data-more="' + id + '"]').click();
     await next.locator('[data-smenu] [data-sact="' + action + '"]').click();
-    const auxiliary = next.locator("dialog.z57-stash-dialog");
+    const auxiliary = next.locator(action === "open" ? ".z55-player[data-z55-stash-player]" : "dialog.z57-stash-dialog");
     await auxiliary.waitFor();
     return auxiliary;
   };
@@ -765,7 +765,9 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     await auxiliary.getByText(response.ok() ? "The saved clip version is unavailable from Research." : "Research could not load this saved clip.", { exact: true }).waitFor();
     assert.equal(await auxiliary.locator("[data-footage-play]").isVisible(), false);
   }
-  await auxiliary.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(await auxiliary.getByRole("button", { name: /close/i }).count(), 1);
+  assert.equal(await auxiliary.getByRole("button", { name: "Set in", exact: true }).isDisabled(), true);
+  await auxiliary.getByRole("button", { name: "Close the clip player", exact: true }).click();
   assert.deepEqual(await fixture(page, path), commandHead);
   auxiliary = await menuAction(parent.id, "move");
   const radios = auxiliary.getByRole("radio");

@@ -11,7 +11,7 @@ import { createPlacementChooser, filterChoices, placementIntent, placementFocus,
 import { createStashActions, documentStashSnapshot } from "../stash-actions.js";
 import { sameExtraSource } from "./z68-extras-model.js";
 import { mountStashRowEditor } from "../stash-row-editor.js";
-import { mountFootagePlayer } from "../footage-player.js";
+import { mountStashClipPlayer } from "./z55-library-player.js";
 
 // Direct Restore is a captured choice just like a placement dialog. Never
 // derive its destination again on a later head or dispatch in read-only mode.
@@ -264,7 +264,9 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     const dialog = html(document, "dialog");
     dialog.className = "z57-stash-dialog";
     dialog.setAttribute("aria-label", title);
-    dialog.append(html(document, "h2", title));
+    const heading = html(document, "h2", title);
+    heading.className = "z57-dialog-heading";
+    dialog.append(heading);
     frame.append(dialog);
     let cleanup;
     auxiliary = { id, destroy: () => { cleanup?.(); dialog.remove(); } };
@@ -279,6 +281,13 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     node.type = "button";
     node.addEventListener("click", action);
     return node;
+  }
+  function appendAuxiliaryFooter(dialog, close, go) {
+    const footer = html(document, "div");
+    footer.className = "z57-dialog-footer";
+    go.className = "z57-dialog-primary";
+    footer.append(button("Cancel", close), go);
+    dialog.append(footer);
   }
   const focusFor = id => ({ selector: '[data-more=' + JSON.stringify(id) + ']' });
   async function mutate(basis, resolve, label, research = false) {
@@ -320,7 +329,8 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         group.append(label);
       }
       if (!choices.length) status.textContent = "No eligible saved items are available.";
-      dialog.append(group, status, button("Cancel", close), go);
+      dialog.append(group, status);
+      appendAuxiliaryFooter(dialog, close, go);
     });
   }
   function showFootageChooser(basis, actions, replace) {
@@ -381,7 +391,8 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         } catch { if (!closed && started === generation) render([], "Research footage is unavailable."); }
       }
       source.addEventListener("change", () => void load());
-      dialog.append(source, list, status, button("Cancel", close), go);
+      dialog.append(source, list, status);
+      appendAuxiliaryFooter(dialog, close, go);
       render(saved, "No eligible independent clips in Stash.");
       if (edits.stashCatalog) void Promise.resolve(edits.stashCatalog()).then(projects => {
         if (closed || disposed) return;
@@ -416,32 +427,16 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   function openClip(basis) {
     const pin = basis.entry.row.researchClip;
     if (!pin) return;
-    showAuxiliary(basis, "Clip player", (dialog, close) => {
-      const root = html(document, "section");
-      const fields = [["h3", "preview-title"], ["p", "preview-range"], ["div", "player-mount"],
-        ["p", "player-status"], ["button", "play"], ["button", "replay"], ["button", "preview-close"]];
-      for (const [tag, key] of fields) {
-        const node = html(document, tag);
-        node.setAttribute("data-footage-" + key, "");
-        if (tag === "button") node.type = "button";
-        root.append(node);
-      }
-      root.querySelector("[data-footage-preview-close]").textContent = "Close preview";
-      root.querySelector("[data-footage-play]").textContent = "Play saved range";
-      root.querySelector("[data-footage-replay]").textContent = "Replay from start";
-      const status = html(document, "p", "Checking saved clip…");
-      status.setAttribute("role", "status");
-      dialog.append(status, root, button("Close", close));
-      root.hidden = true;
-      const player = mountFootagePlayer(root, { onClose: close });
-      void Promise.resolve(edits.stashClip(pin)).then(clip => {
-        if (disposed || !dialog.isConnected) return;
-        if (!clip) { status.textContent = "The saved clip version is unavailable from Research."; return; }
-        status.textContent = "";
-        player.show(clip);
-      }).catch(() => { if (dialog.isConnected) status.textContent = "Research could not load this saved clip."; });
-      return () => player.hide();
-    });
+    const id = basis.entry.rowId;
+    const opener = findTrigger(host, id);
+    const anchor = opener?.closest("[data-cmt-stash]");
+    if (!opener || !anchor) return;
+    const row = opener.closest("[data-sitem]");
+    const picture = row?.querySelector("[data-z44-picture]");
+    const player = mountStashClipPlayer({ frame, viewport, anchor, opener,
+      title: pin.video?.title || "Saved clip", picture: picture?.style.backgroundImage,
+      loadClip: () => edits.stashClip(pin), onClose: () => closeAuxiliary() });
+    auxiliary = { id, destroy: player.destroy, resize: player.resize };
   }
   function dispatch(id, action) {
     if (["place", "copy"].includes(action.key)) { showModal(id, action.key === "copy"); return; }
@@ -477,7 +472,8 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
             } catch (error) { status.textContent = error.message || "The saved item was not changed."; }
             finally { go.disabled = false; }
           });
-          dialog.append(status, button("Cancel", close), go);
+          dialog.append(status);
+          appendAuxiliaryFooter(dialog, close, go);
         });
         break;
     }
@@ -594,6 +590,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   onResize(() => {
     clearPress();
     closeMenu();
+    auxiliary?.resize?.();
     if (!pending) { closeModal(); return; }
     if (!modal) return;
     // A compact resize can replace frame children while the save is in flight.
