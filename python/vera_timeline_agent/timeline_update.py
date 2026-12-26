@@ -238,7 +238,13 @@ def _retime_row(
             if old["v2Event"] == new["v2Event"]:
                 continue
             kind = new["v2Event"]["kind"]
-            if kind == "row_audio":
+            # The in-place sound path has been measured on A5 only.
+            if kind == "row_audio" and not any(
+                track["id"] == new["trackId"]
+                and track["kind"] == "audio"
+                and track["index"] == 5
+                for track in current_view.get("tracks", ())
+            ):
                 return (
                     "This row changes a sound that VERA cannot yet move or "
                     "resize in place. Build the timeline afresh.",

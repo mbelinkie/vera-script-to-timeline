@@ -2074,6 +2074,7 @@ def test_update_refuses_to_move_a_placed_effect() -> None:
             "recordRange": {"startFrame": start, "endFrame": start + 6},
         }
         return {
+            "tracks": [{"id": "effects-a7", "kind": "audio", "index": 7}],
             "sources": [{"id": "hit", "kind": "audio", "contentHash": "h"}],
             "events": [
                 {
