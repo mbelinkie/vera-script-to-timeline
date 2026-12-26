@@ -91,7 +91,8 @@ async function assertFrame(next, viewport, catalog = true) {
   assert.equal(await panel.getAttribute("data-df-variant"), viewport);
   assert.equal(await panel.locator(controls).count(), 1);
   const { count, ...state } = await controlState(panel);
-  assert.deepEqual(state, defaults);
+  assert.deepEqual({ ...state, logger: [state.logger[0], state.logger[1], state.logger[2].slice(0, 1)],
+    label: [state.label[0], state.label[1], state.label[2].slice(0, 1)] }, defaults);
   if (catalog) await assertCatalog(panel);
   else assert.ok(count.length > 0);
   assert.match(await panel.locator("[data-fp-short]").innerText(), /saved in this browser/);
@@ -103,25 +104,19 @@ async function assertFrame(next, viewport, catalog = true) {
   const close = next.locator('#next-side-panel > [data-df-lift="z40-library-header"] button');
   if (await close.count()) {
     assert.equal(await close.count(), 1);
-    assert.equal(await close.getAttribute("data-z40-unwired"), "");
+    assert.equal(await close.getAttribute("data-z40-unwired"), null);
   }
   // The frame never invents cards or catalog states of its own.
   assert.equal(await panel.locator(controls + " [data-fitem], " + controls + " [data-q30card]").count(), 0);
   assert.equal(await panel.locator("[data-q30state], [data-fp-empty]").count(), 0);
 }
 
-const note = (locator, pseudoOwner) => locator.evaluate((node, owner) => {
-  const target = owner ? node.closest(owner) : node;
-  const after = getComputedStyle(target, "::after");
-  return after.display === "none" || after.content === "none" ? null : after.content;
-}, pseudoOwner);
-
-// Show, search, Usage and Sort filter the real cards; the unwired controls
-// change nothing and say so on hover or focus. No request, no navigation.
+// Personal display settings and real catalog filters do not write the script.
 async function assertBehaviour(next, requests) {
   const panel = next.locator(library);
   const before = requests.length, url = next.url();
   const all = await shown(panel);
+  const { count: initialCount, ...initialState } = await controlState(panel);
   const click = selector => panel.locator(selector).click();
 
   await click('[data-q30kind="quotes"]');
@@ -187,30 +182,22 @@ async function assertBehaviour(next, requests) {
   await panel.locator("[data-fp-sort]").selectOption("new");
   assert.deepEqual((await shown(panel)).footage, all.footage);
 
-  // Unwired: the designed value stays; hover or focus shows the note.
   await panel.locator("[data-fp-shortcb]").press("Space");
-  assert.equal(await panel.locator("[data-fp-shortcb]").isChecked(), false);
+  assert.equal(await panel.locator("[data-fp-shortcb]").isChecked(), true);
   await panel.locator("[data-fp-thumb]").press("ArrowRight");
-  assert.equal(await panel.locator("[data-fp-thumb]").inputValue(), "40");
+  assert.equal(await panel.locator("[data-fp-thumb]").inputValue(), "45");
+  assert.equal(await panel.getAttribute("data-z40-thumb"), "45");
+  await panel.locator("[data-fp-thumb]").press("Home");
+  assert.equal(await panel.locator("[data-fp-thumb]").inputValue(), "0");
+  for (const node of await panel.locator("[data-fthumb], [data-q30cardpic]").all()) assert.equal(await node.isVisible(), false);
+  await panel.locator("[data-fp-thumb]").fill("40");
   await click("[data-fp-shortcb]");
   assert.equal(await panel.locator("[data-fp-shortcb]").isChecked(), false);
-  await panel.locator("[data-fp-logger]").hover();
-  assert.equal(await note(panel.locator("[data-fp-logger]"), "[data-z40-note-select]"), '"Not available yet"');
-  await panel.locator("[data-fp-thumb]").hover();
-  assert.equal(await note(panel.locator("[data-fp-thumb]"), "[data-z40-note]"), '"Not available yet"');
-  const close = next.locator('#next-side-panel > [data-df-lift="z40-library-header"] button');
-  if (await close.count()) {
-    await close.hover();
-    assert.equal(await note(close), '"Not available yet"');
-    await close.click();
-  }
-  await next.mouse.move(0, 0);
-  await panel.locator("[data-fp-q]").focus();
-  assert.equal(await note(panel.locator("[data-fp-logger]"), "[data-z40-note-select]"), null);
   await panel.locator("[data-fp-q]").blur();
 
   const { count, ...state } = await controlState(panel);
-  assert.deepEqual(state, defaults);
+  assert.deepEqual(state, initialState);
+  assert.equal(count, initialCount);
   assert.equal(count, expectedCount("all", all, all.footage.length));
   assert.deepEqual(await shown(panel), all);
   assert.equal(next.url(), url);

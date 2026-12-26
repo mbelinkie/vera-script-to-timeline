@@ -7,7 +7,7 @@ import * as quotes from "../../packages/project-service-host/browser/next/z40-li
 import * as footage from "../../packages/project-service-host/browser/next/z40-library-footage-list.generated.js";
 import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
 import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
-import { mountLibraryQuotes } from "../../packages/project-service-host/browser/next/z42-quotes.js";
+import { mountLibraryQuotes, renderQuoteCard } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
 import { discoverStateHooks, resolveState, withMeasurementState } from "./measure-region.mjs";
 
@@ -48,7 +48,7 @@ const document = {
   }),
 };
 
-test("Z40 binds the design's chrome; unwired controls are marked, never disabled", () => {
+test("Z40 binds the design's chrome; all filter controls are available", () => {
   for (const viewport of ["1280x800", "1024x768"]) {
     for (const [kind, template] of Object.entries(controlTemplates)) {
       const root = renderLibraryControls(document, viewport, template, { kind, query: "", use: "all", sort: "new" });
@@ -77,7 +77,7 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
       assert.equal(root.querySelector("[data-fp-use]").parentElement.attrs.role, "radiogroup");
       for (const node of root.querySelectorAll("input, select, button")) assert.equal(node.attrs.disabled, undefined);
       assert.deepEqual(root.querySelectorAll("[data-z40-unwired]").map(node => Object.keys(node.attrs).find(key => key.startsWith("data-fp-"))),
-        ["data-fp-shortcb", "data-fp-logger", "data-fp-label", "data-fp-thumb"]);
+        []);
       for (const node of root.querySelectorAll("[data-z40-unwired]")) assert.equal(node.attrs["aria-disabled"], undefined);
       for (const key of ["data-q30kind", "data-fp-use"]) {
         assert.deepEqual(root.querySelectorAll("[" + key + "]").map(node => node.tabIndex ?? Number(node.attrs.tabindex)),
@@ -152,7 +152,7 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
   assert.equal(panel.querySelectorAll("[data-z40-side-close]").length, 1);
   assert.equal(panel.querySelectorAll("[data-cmt-side-close]").length, 1);
   assert.equal(panel.querySelector("[data-cmt-side-close]"), panel.querySelector("[data-z40-side-close]"));
-  assert.equal(panel.querySelector("[data-cmt-side-close]").attrs["data-z40-unwired"], "");
+  assert.equal(panel.querySelector("[data-cmt-side-close]").attrs["data-z40-unwired"], undefined);
   // A close inside a future list belongs to that list, not to the panel owner.
   futureCard.setAttribute("data-cmt-side-close", "1");
   const resize = size => {
@@ -626,8 +626,10 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
       if (status === "empty") assert.equal(quote.hasAttribute("data-z40-hidden"), true);
     }
     if (status === "empty") {
-      const card = document.createElementNS("", "article");
-      card.setAttribute("data-z42-card", "new-quote");
+      const card = renderQuoteCard(document, viewport, {
+        itemId: "new-quote", title: "New", text: "New quote", citation: "", speaker: "", useCount: 0,
+        presentationKind: "article",
+      });
       quote.append(card);
       resize.forEach(fn => fn());
       assert.equal(quote.hasAttribute("data-z40-hidden"), false);

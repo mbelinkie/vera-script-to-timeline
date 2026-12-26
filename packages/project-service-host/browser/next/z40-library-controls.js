@@ -1,11 +1,7 @@
 import { initialFilters, SORTS } from "./z40-library-filter.js";
 
 export const COUNT_UNAVAILABLE = "Library count unavailable";
-// Bind the Library's filter chrome (S03 r30, carried in r36). Show, search,
-// Sort and Usage are wired by z40-library.js; Short transcripts, Logged by,
-// Label, Thumbnails and Close look as designed and are marked unwired: they
-// say "Not available yet" on hover or focus (z40-library.css) and do nothing.
-// The catalog has no loggers or labels yet, so those selects hold only "Any".
+// Bind the Library filter chrome from the approved lift. Dynamic options are authorized catalog values.
 const children = node => node.children?.filter(child => child.tag) ?? [];
 const walk = node => [node, ...children(node).flatMap(walk)];
 const marked = (root, marker) => walk(root).filter(node => Object.hasOwn(node.attrs ?? {}, marker));
@@ -42,13 +38,6 @@ function controlGroup(values, root, key, names, label, markerName) {
     attr(values, node, key, names[index][0]);
     text(values, node, names[index][1]);
   });
-}
-
-// Not disabled: a disabled control renders differently from the design and
-// cannot take focus. As in Z11, nothing else about it changes (the gate
-// compares aria too); z40-library.js keeps its value from changing.
-function unwire(control) {
-  control.setAttribute("data-z40-unwired", "");
 }
 
 // The captured default control tree includes options from the design's sample
@@ -130,13 +119,13 @@ export function renderLibraryControls(document, viewport, template, filters = in
   input.value = filters.query;
   const checkbox = element.querySelector("[data-fp-shortcb]");
   checkbox.type = "checkbox";
-  checkbox.checked = false;
+  checkbox.checked = filters.short === true;
   const range = element.querySelector("[data-fp-thumb]");
   range.type = "range";
   range.min = "0";
   range.max = "100";
   range.step = "5";
-  range.value = "40";
+  range.value = String(filters.thumb ?? 40);
   element.querySelector("[data-fp-logger]").value = "";
   element.querySelector("[data-fp-label]").value = "";
   element.querySelector("[data-fp-sort]").value = filters.sort;
@@ -150,14 +139,29 @@ export function renderLibraryControls(document, viewport, template, filters = in
   }
   // The lift disables every form control; the design's are enabled.
   for (const control of element.querySelectorAll("input, select")) control.removeAttribute("disabled");
-  for (const control of [checkbox, range, element.querySelector("[data-fp-logger]"), element.querySelector("[data-fp-label]")]) {
-    unwire(control);
-  }
-  // A select or input draws no ::after; its wrapper carries the note.
-  element.querySelector("[data-fp-short]").setAttribute("data-z40-note", "");
-  range.parentElement.setAttribute("data-z40-note", "");
-  element.querySelector("[data-fp-logger]").parentElement.setAttribute("data-z40-note-select", "");
   return element;
+}
+
+
+// Keep the same select node while the catalog settles. Rebuild only when
+// the authorized option inventory changes (including roster name changes).
+export function updateLibraryOptions(element, options, filters, document) {
+  for (const [key, marker] of [["logger", "data-fp-logger"], ["label", "data-fp-label"]]) {
+    const select = element.querySelector("[" + marker + "]");
+    const entries = options[key];
+    const signature = JSON.stringify(entries);
+    if (select.getAttribute("data-z40-options") !== signature) {
+      for (const option of [...select.children].slice(1)) option.remove();
+      for (const [value, name] of entries) {
+        const option = document.createElementNS("http://www.w3.org/1999/xhtml", "option");
+        option.setAttribute("value", value);
+        option.append(document.createTextNode(name));
+        select.append(option);
+      }
+      select.setAttribute("data-z40-options", signature);
+    }
+    select.value = entries.some(([value]) => value === filters[key]) ? filters[key] : "";
+  }
 }
 
 export function renderSidePanelHeader(document, viewport, template, title) {

@@ -5,7 +5,7 @@ import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 // Never use this state as an authorization role.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
-  return value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
+  return value === "viewer-closed" || value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
 }
 
 /** What an address asks for. VERA's own address names the project in its path (Research #287); /next/ keeps the query. */
@@ -32,6 +32,7 @@ export function sidebarPanel(params) {
 // receipts render the conservative Library chrome, without granting a tab.
 export function row2Selected(role, requested) {
   if (isAuthoringReadOnly(role)) {
+    if (isAuthoringRole(role) && requested === "closed") return "viewer-closed";
     return isAuthoringRole(role) && (requested === "comments" || requested === "recording") ? "viewer-" + requested : "role-viewer";
   }
   if (["stash", "comments", "recording", "closed"].includes(requested)) return requested;
@@ -45,7 +46,7 @@ export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-un
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
-  if (state === "closed") return null;
+  if (state === "closed" || state === "viewer-closed") return null;
   if (state === "viewer-comments" || state === "viewer-recording") return state.slice("viewer-".length);
   return state === "stash" || state === "comments" || state === "recording" ? state : "library";
 }
@@ -59,16 +60,23 @@ export function tabAddress(href, tab) {
   return url.href;
 }
 
-// Only Extras wires this close action. Keep its picker selection in the address
-// so opening Stash again returns to the same view, not to Notes.
+// Keep the Stash picker selection in the address when closing any sidebar.
 export function closeExtrasAddress(href) {
   const url = new URL(href);
   url.searchParams.set("panel", "closed");
   return url.href;
 }
 
+export function closeSidebar(ctx, tab) {
+  const view = ctx.document.defaultView;
+  if (!view) return;
+  const destination = closeExtrasAddress(view.location.href);
+  rememberArrival(view, tab, destination);
+  openAddress(ctx.savedProject, view, destination);
+}
+
 export function sidebarClosed(role, params) {
-  return row2Selected(role, sidebarPanel(params)) === "closed";
+  return row2Tab(row2Selected(role, sidebarPanel(params))) === null;
 }
 
 export function shouldMountLibrary(ctx) {

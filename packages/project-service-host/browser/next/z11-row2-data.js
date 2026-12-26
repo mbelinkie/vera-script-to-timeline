@@ -70,7 +70,7 @@ const plural = (count, one, many = one + "s") => count + " " + (count === 1 ? on
 // Viewer has fewer controls, so its History, Contributions and tab paths differ.
 // Labels are r36's own wording (fpBtnAria, stashBtnAria, cmViewBtnAria, cxBtnAria).
 export function row2Bindings(state, counts) {
-  const viewer = state === "role-viewer" || state === "viewer-comments" || state === "viewer-recording";
+  const viewer = state === "role-viewer" || state.startsWith("viewer-");
   const tab = row2Tab(state);
   const history = viewer ? "0.1" : "0.3";
   const contributions = viewer ? "0.2" : "0.4";

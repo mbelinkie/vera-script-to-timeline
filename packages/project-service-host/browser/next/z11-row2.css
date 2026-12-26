@@ -56,7 +56,7 @@
   display: block;
 }
 
-#next-z11-row2 :is([data-z11-viewer-comments], [data-z11-viewer-recording]) [data-foot-btn] {
+#next-z11-row2 :is([data-z11-viewer-comments], [data-z11-viewer-recording], [data-z11-viewer-closed]) [data-foot-btn] {
   background: transparent;
   border-top-color: transparent;
 }

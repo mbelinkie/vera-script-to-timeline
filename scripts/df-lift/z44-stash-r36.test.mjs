@@ -301,7 +301,7 @@ function mountedBody(slot) {
   const [title, body] = slot.nodes;
   assert.equal(title.getAttribute("data-df-lift"), "z40-library-header");
   assert.match(title.textContent, /Stash/);
-  assert.equal(title.one("[data-cmt-side-close]").getAttribute("data-z40-unwired"), "");
+  assert.equal(title.one("[data-cmt-side-close]").getAttribute("data-z40-unwired"), null);
   assert.equal(body.getAttribute("data-df-lift"), "z44-stash-populated");
   return body;
 }

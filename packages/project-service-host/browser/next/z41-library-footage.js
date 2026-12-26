@@ -24,8 +24,8 @@ export function cardText(card) {
   return {
     aria: title + ". " + (count ? usedLabel(count) : "Not in the script yet") + ". " +
       (labels.length ? "Labels: " + labels.join(", ") : "No labels") + ".",
-    // r36 also names who logged it; the catalog has only their Research id.
-    meta: [seconds, date ? "logged " + date : null].filter(Boolean).join(" · "),
+    // Use only the authorized roster display name.
+    meta: [seconds, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
     preview: "Preview " + title + " at its logged range",
     used: usedLabel(count),
     goAria: count === 1 ? "Used once. Go to it in the script" : "Used " + count + " times. Show the " + count + " script locations",
@@ -89,7 +89,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     if (node.tag === "button") {
       if (own === "data-fpill") {
         if (count > 1) part.setAttribute("aria-expanded", "false");
-      } else if (own !== "data-fplace" && !(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
+      } else if (own !== "data-fplace" && !Object.hasOwn(node.attrs ?? {}, "data-flabfilter") && !(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
     }
     if (node.path === LABEL + ".0") part.style?.setProperty("background-color", colors.get(label) ?? "");
     for (const child of node.children ?? []) {

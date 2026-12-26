@@ -206,7 +206,7 @@ export default {
         await next.keyboard.press("ArrowRight");
         await next.locator('[data-df-family="z44-stash"]').first().waitFor();
         assert.equal(await next.locator(headerSelector).count(), 1);
-        assert.equal(await next.locator(`${headerSelector} [data-cmt-side-close]`).getAttribute("data-z40-unwired"), "");
+        assert.equal(await next.locator(`${headerSelector} [data-cmt-side-close]`).getAttribute("data-z40-unwired"), null);
         assert.equal(new URL(next.url()).searchParams.get("project"), fixture.projectId);
         await assertReceipt(next, fixture.projectId, fixture.saved);
         await next.goto(selectedUrl.href);

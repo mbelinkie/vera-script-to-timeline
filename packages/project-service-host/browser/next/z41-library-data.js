@@ -7,6 +7,18 @@ export { savedLibraryUses } from "./saved-research-uses.js";
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
 const key = value => value.toLowerCase();
 const text = value => typeof value === "string" ? value.trim() : "";
+// Optional catalog metadata is bounded independently of the core card identity.
+export function libraryLogger(id, name) {
+  const loggerId = validId(id) ? key(id) : null;
+  const clean = text(name);
+  return { loggerId, loggerName: loggerId && clean.length <= 80 && clean && !validId(clean) &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(name) ? clean : null };
+}
+export function libraryLabels(values, maxCount = 40, maxLength = 80) {
+  if (!Array.isArray(values) || values.length > maxCount || !values.every(value =>
+    text(value) && text(value).length <= maxLength && !/[\p{Cc}\p{Surrogate}]/u.test(value))) return [];
+  return [...new Set(values.map(text))];
+}
 const unavailable = () => ({ status: "unavailable", projectId: null, cards: null });
 /** Refresh counts from the committed document without expanding catalog authorization. */
 export function refreshLibraryUses(catalog, document) {
@@ -47,7 +59,7 @@ export function footageCatalogCards(projectId, clips, uses = []) {
       transcript: text(clip.englishText) || text(clip.selection?.text) || "No saved transcript",
       startMs: validRange ? start : null, endMs: validRange ? end : null,
       loggedAt: Number.isFinite(created) ? new Date(created).toISOString() : null,
-      labels: Array.isArray(clip.tags) && clip.tags.every(tag => text(tag)) ? clip.tags.map(text) : [],
+      ...libraryLogger(clip.createdBy, clip.createdByName), labels: libraryLabels(clip.tags),
       scriptCount: matching.filter(u => u.surface === "script").length,
       stashCount: matching.filter(u => u.surface === "stash").length,
       approximateTimes: hasApproximateTimes(clip.selection), mediaUnavailable: true,

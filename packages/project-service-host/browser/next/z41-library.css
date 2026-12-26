@@ -123,3 +123,35 @@
 [data-fuselist] button span:first-child { font: 600 12px/1.3 Inter, sans-serif; color: #16181c; }
 [data-fuselist] button span:last-child { font: 400 11px/1.3 Inter, sans-serif; color: #5b636e; overflow-wrap: anywhere; }
 [data-z41-use-status] { font: 400 12px/1.3 Inter, sans-serif; color: #5b636e; }
+
+/* r36 thumbnail sizing: 48 + 1.12*percent, then stacked at 60%.
+   Leave the lifted 40% default alone. The title remains a preview button. */
+#next-side-panel [data-fpanel][data-z40-thumb]:not([data-z40-thumb="40"]) [data-z41-card] [data-fthumb] {
+  width: var(--z40-footage-width);
+  height: var(--z40-footage-height);
+}
+#next-side-panel [data-fpanel][data-z40-stack] [data-z41-card] > [data-df-node="0.0"] {
+  flex-direction: column;
+}
+#next-side-panel [data-fpanel][data-z40-stack] [data-z41-card] [data-fthumb] {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+#next-side-panel [data-fpanel][data-z40-stack] [data-z41-card] [data-df-node="0.0.1"],
+#next-side-panel [data-fpanel][data-z40-thumb="0"] [data-z41-card] [data-df-node="0.0.1"] {
+  width: 100%;
+}
+#next-side-panel [data-z41-card] [data-fexp] {
+  border: none;
+  background: transparent;
+  color: #3f4650;
+  font: 600 11px/1.3 Inter, sans-serif;
+  text-decoration: underline;
+  padding: 0;
+  cursor: pointer;
+}
+#next-side-panel [data-z41-card] [data-fexp]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}

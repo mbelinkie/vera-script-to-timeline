@@ -37,8 +37,9 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
   createdAt: "2026-11-25T16:00:00.000Z", logger: randomUUID(), topics: ["Harbor"], credit: "Synthetic quote credit",
   sourceKind: "web_page" as const };
 
+const longTranscript = "A documentary transcript about the harbor. ".repeat(12) + "Hidden lighthouse discovery.";
 let granted = true;
-async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText) {
+async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
@@ -46,7 +47,13 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
     const [project] = await researchCatalog!.projects();
     const quotes = [{ ...quote, text: said, displayText: said, researchProjectId: project!.id }];
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
-      quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null) };
+      quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null),
+      ...(metadata ? {
+        clips: async (projectId: string, signal?: AbortSignal) => (await researchCatalog!.clips(projectId, signal))
+          .map(clip => ({ ...clip, englishText: longTranscript, tags: ["Harbor", "Fog"] })),
+        members: async () => [{ userId: researchCandidate().createdBy!, displayName: "Clip Logger" },
+          { userId: quote.logger, displayName: "Quote Logger" }],
+      } : {}) };
     if (!bound) {
       const { id: rowId, orderKey, payload: { payloadId } } = clipOf(seed.document);
       seed.document.activeDraft.blocks[1] = createResearchClipOccurrenceV2({ rowId, orderKey, payloadId: payloadId, candidate: researchCandidate() });
@@ -93,6 +100,90 @@ it("explains Library search and filter misses and clears them at both viewports 
       expect(await search.evaluate(node => node === document.activeElement)).toBe(true);
     }
   });
+}, 120_000);
+
+it("filters real Library metadata and keeps display preferences private to the actor (#2227)", async () => {
+  await footage(true, async ({ h, open }) => {
+    const page = await open("owner", "&panel=library");
+    const clip = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
+    const cited = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    const logger = page.locator("[data-fp-logger]"), label = page.locator("[data-fp-label]");
+    const search = page.locator("[data-fp-q]"), short = page.locator("[data-fp-shortcb]");
+    const thumb = page.locator("[data-fp-thumb]"), sort = page.locator("[data-fp-sort]");
+    const transcript = clip.locator("[data-ftr]");
+    const pictures = [clip.locator("[data-fthumb]"), cited.locator("[data-q30cardpic]")];
+    const original = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const visible = async (c: boolean, q: boolean) => {
+      await expect.poll(() => clip.isVisible()).toBe(c);
+      await expect.poll(() => cited.isVisible()).toBe(q);
+    };
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      await visible(true, true);
+      await logger.selectOption({ label: "Clip Logger" });
+      await visible(true, false);
+      await logger.selectOption({ label: "Quote Logger" });
+      await visible(false, true);
+      await label.selectOption("Fog");
+      await page.locator("[data-fp-none]").getByRole("button", { name: "Clear search and filters" }).click();
+      expect([await logger.inputValue(), await label.inputValue()]).toEqual(["", ""]);
+      await visible(true, true);
+      await clip.locator('[data-flabfilter="Fog"]').click();
+      expect(await label.inputValue()).toBe("Fog");
+      await visible(true, false);
+      await label.selectOption("Harbor");
+      await visible(true, true);
+      await label.selectOption("");
+      expect(await transcript.innerText()).toContain("Hidden lighthouse discovery.");
+      await short.check();
+      expect(await transcript.innerText()).not.toContain("Hidden lighthouse discovery.");
+      await search.fill("Hidden lighthouse");
+      await visible(true, false);
+      await search.fill("");
+      await clip.locator("[data-fexp]").press("Enter");
+      expect(await transcript.innerText()).toContain("Hidden lighthouse discovery.");
+      await clip.locator("[data-fexp]").press("Enter");
+      expect(await transcript.innerText()).not.toContain("Hidden lighthouse discovery.");
+      await short.uncheck();
+      const defaultWidths = await Promise.all(pictures.map(async pic => (await pic.boundingBox())!.width));
+      await thumb.press("Home");
+      expect(await thumb.inputValue()).toBe("0");
+      for (const pic of pictures) expect(await pic.isVisible()).toBe(false);
+      await thumb.press("End");
+      expect(await thumb.inputValue()).toBe("100");
+      for (const [i, pic] of pictures.entries()) {
+        expect((await pic.boundingBox())!.width).toBeGreaterThan(defaultWidths[i]!);
+      }
+      await thumb.press("Home");
+      for (let i = 0; i < 8; i++) await thumb.press("ArrowRight");
+      expect(await thumb.inputValue()).toBe("40");
+    }
+    await short.check();
+    await thumb.press("End");
+    await sort.selectOption("old");
+    await logger.selectOption({ label: "Clip Logger" });
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await visible(true, true);
+    expect([await short.isChecked(), await thumb.inputValue(), await sort.inputValue(), await logger.inputValue()]).toEqual([true, "100", "old", ""]);
+    // Same storage, different verified identity; a reload cannot inherit another actor's settings.
+    const signIn = async (who: string) => {
+      await page.context().addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=library");
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await visible(true, true);
+    };
+    await signIn("viewer");
+    expect([await short.isChecked(), await thumb.inputValue()]).toEqual([false, "40"]);
+    const close = page.locator("#next-side-panel [data-cmt-side-close]");
+    await close.press("Enter");
+    await expect.poll(() => page.locator("#next-side-panel").isVisible()).toBe(false);
+    await expect.poll(() => page.locator("[data-foot-btn]").evaluate(node => node === document.activeElement)).toBe(true);
+    expect(await page.locator("[data-otosort]").count()).toBe(0);
+    await signIn("owner");
+    expect([await short.isChecked(), await thumb.inputValue()]).toEqual([true, "100"]);
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).revision).toBe(original.revision);
+  }, quoteText, true);
 }, 120_000);
 
 it("places Library footage at exact destinations and jumps to each saved use (#2227)", async () => {

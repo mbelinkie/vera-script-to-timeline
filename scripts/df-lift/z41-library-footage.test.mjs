@@ -39,7 +39,7 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   const uses = savedLibraryUses(doc);
   const cards = footageCatalogCards(a,[clip,{...clip,id:d}],uses);
   assert.deepEqual(cards[0], {projectId:a,clipId:c,clipVersion:2,title:"Actual source",transcript:"<saved text>",startMs:100,endMs:2300,
-    loggedAt:null,labels:[],scriptCount:2,stashCount:1,approximateTimes:false,mediaUnavailable:true});
+    loggedAt:null,loggerId:null,loggerName:null,labels:[],scriptCount:2,stashCount:1,approximateTimes:false,mediaUnavailable:true});
   assert.equal(cards[1].scriptCount,0);
   assert.equal(cards[1].stashCount,0);
   assert.deepEqual(footageCatalogCards(a,[clip,{...clip,id:d,createdAt:"2026-01-01T12:00:00Z"}]).map(c=>c.clipId),[d,c]);
@@ -93,9 +93,16 @@ test("optional logger name leaves existing Library cards and availability unchan
   const named = {...baseline,createdByName:"Dana Pell"};
   const result = await read(named);
   assert.equal(result.status,"available");
-  assert.deepEqual(result,await read(baseline));
-  assert.deepEqual(footageCatalogCards(a,[named],savedLibraryUses(doc)),
-    footageCatalogCards(a,[baseline],savedLibraryUses(doc)));
+  const unnamed = await read(baseline);
+  assert.equal(result.cards[0].loggerName, "Dana Pell");
+  assert.equal(result.cards[0].loggerId, d);
+  assert.deepEqual({...result.cards[0], loggerName: null}, unnamed.cards[0]);
+  for (const invalid of [d, "Bad\nName", "x".repeat(81), 7]) {
+    assert.equal(footageCatalogCards(a,[{...named,createdByName:invalid}])[0].loggerName,null);
+  }
+  assert.equal(footageCatalogCards(a,[{...named,createdBy:"invalid"}])[0].loggerName,null);
+  assert.deepEqual(footageCatalogCards(a,[{...named,tags:["Harbor","Harbor","Fog"]}])[0].labels,["Harbor","Fog"]);
+  assert.deepEqual(footageCatalogCards(a,[{...named,tags:["x".repeat(81)]}])[0].labels,[]);
 });
 
 test("attachment mirror counts once; independent attachment and audio count separately", () => {
@@ -345,7 +352,7 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
       if(n.tag==="button"){
         assert.equal(n.attrs.disabled,undefined);
         // Place and every used pill are live; other nested controls remain unwired.
-        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(Object.hasOwn(n.attrs,"data-fpill") || Object.hasOwn(n.attrs,"data-fplace")));
+        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(Object.hasOwn(n.attrs,"data-fpill") || Object.hasOwn(n.attrs,"data-fplace") || Object.hasOwn(n.attrs,"data-flabfilter")));
       }
       assert.ok(!["img","video","audio","a"].includes(n.tag));
       assert.ok(Object.keys(n.attrs??{}).every(k=>!/^on|src|href|draggable/u.test(k)));
@@ -483,7 +490,7 @@ test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-
   assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
   assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
   assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
-    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after", "[data-fuselist] button:focus"].sort(),
+    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after", "[data-fuselist] button:focus", prefix + "[data-fexp]:focus-visible"].sort(),
   "no unconditional keyboard ring or unavailable tooltip");
 });
 

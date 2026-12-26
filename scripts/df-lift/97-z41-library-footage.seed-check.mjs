@@ -30,7 +30,7 @@ async function assertCards(next, viewport, expected) {
     inert: [...node.querySelectorAll("button")].every(b => !b.disabled &&
       b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
         (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
-        (b.hasAttribute("data-fpill") || b.hasAttribute("data-fplace")))),
+        (b.hasAttribute("data-fpill") || b.hasAttribute("data-fplace") || b.hasAttribute("data-flabfilter")))),
     unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true]") ||
       node.querySelector("[data-ftrmark]").textContent !== "",
   })));

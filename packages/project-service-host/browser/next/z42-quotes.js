@@ -39,6 +39,9 @@ function pictureCaption(picture, shared, template) {
   return "Picture unavailable";
 }
 
+const cardOwners = new WeakMap();
+export const ownedQuoteCard = node => cardOwners.get(node);
+
 export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, readOnly = false, current = () => false } = {}) {
   const template = quoteTemplate(card, picture, shared);
   const usage = card.useCount === 1 ? "Used once" : "Used " + card.useCount + " times";
@@ -101,6 +104,7 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
     "data-z42-text": card.text, "data-z42-use-count": card.useCount,
     "data-z42-picture": picture, "data-z42-kind": card.presentationKind,
   })) root.setAttribute(key, String(value));
+  cardOwners.set(root, card);
   return root;
 }
 
