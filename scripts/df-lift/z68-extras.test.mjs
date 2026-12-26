@@ -579,7 +579,15 @@ test("visual choice captures exact spoken IDs and refuses a changed row or missi
   assert.deepEqual(batch.operations.map(item => item.command.kind), ["insert_stash_visual", "attach_visual_to_words"]);
   assert.equal(batch.operations[1].expectedSequenceVersion, 2);
   assert.equal(batch.operations[1].command.endTokenId, "two");
-  assert.equal(extraTransferOperations(doc, source, { gap: { sectionId: "h3", afterRowId: null, beforeRowId: null } }, () => "slot"), null);
+  const gap = { sectionId: "h3", afterRowId: null, beforeRowId: null };
+  assert.equal(extraTransferOperations(doc, source, { gap }, () => "slot"), null);
+  const row = doc.stash.flatMap(bundle => bundle.rows).find(row => row.id === "v1");
+  row.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 2, durationFrames: 12 } };
+  const bounded = captureExtraSource(doc, "v1");
+  assert.equal(extraTransferOperations(doc, bounded, { gap }, () => "slot")?.command.kind, "place_stash_rows");
+  row.visualOnlyTiming.selectedSourceRange.durationFrames = 0;
+  assert.equal(extraTransferOperations(doc, captureExtraSource(doc, "v1"), { gap }, () => "slot"), null);
+  delete row.visualOnlyTiming;
   target.version++;
   assert.equal(extraTransferOperations(doc, source, { cue }, () => "slot"), null);
   target.tokens[1].spoken = false;

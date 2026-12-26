@@ -420,7 +420,7 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     await next.locator('[data-cmt-rm-item="stash"]').click();
     await savedAfter(next, from);
     await restyles("Stash");
-    const head = await fixture(page, `/authoring/projects/${copyId}/document`);
+    let head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.ok(!head.document.activeDraft.blocks.some(block => block.id === row.id));
     assert.ok(head.document.stash.some(bundle => bundle.rows.some(saved => saved.id === row.id)));
     await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).waitFor({ state: "detached" });
@@ -431,6 +431,34 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
 
     // All return actions use this synthetic copy, never the common seed.
     const trigger = next.locator(`[data-cmt-stash] [data-more="${row.id}"]`);
+    const edit = async () => {
+      await trigger.click();
+      await next.locator('[data-smenu] [data-sact="edit"]').click();
+      const modal = next.locator("dialog.stash-row-editor");
+      await modal.waitFor();
+      const prose = modal.locator("[data-narration-editor]").first();
+      await prose.waitFor();
+      await prose.press("End");
+      await next.keyboard.type(" extra words");
+      return modal;
+    };
+    let editor = await edit();
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await editor.getByRole("button", { name: "Don’t save", exact: true }).click();
+    await editor.waitFor({ state: "detached" });
+    assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), head);
+    editor = await edit();
+    await editor.locator(".stash-row-editor__save").click();
+    await savedAfter(next, head.revision);
+    const edited = await fixture(page, "/authoring/projects/" + copyId + "/document");
+    const changedRow = edited.document.stash.flatMap(bundle => bundle.rows).find(saved => saved.id === row.id);
+    assert.ok(changedRow.text.includes(" extra words"));
+    assert.deepEqual(edited.document.activeDraft, head.document.activeDraft);
+    await next.locator("#next-z11-row2 [data-undo]").click();
+    await savedAfter(next, edited.revision);
+    const editUndone = await fixture(page, "/authoring/projects/" + copyId + "/document");
+    assert.deepEqual(editUndone.document, head.document);
+    head = editUndone;
     const dialog = next.locator("[data-place]");
     const openChooser = async action => {
       await trigger.focus();
@@ -693,7 +721,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.ok(rows(detached.document).has(parent.attachedFootage.clip.id));
   for (const id of [child.rowId, grandchild.rowId, clip.rowId]) assert.deepEqual(rows(detached.document).get(id), sourceRows.get(id));
   let commandHead = await undo(detached.revision);
-  const clipTitle = sourceRows.get(clip.rowId).researchClip?.video?.title ?? sourceRows.get(clip.rowId).payload?.displayName;
+  const clipTitle = sourceRows.get(clip.rowId).payload?.displayName || sourceRows.get(clip.rowId).researchClip?.video?.title || sourceRows.get(clip.rowId).title;
   assert.ok(clipTitle, "independent saved clip has a title");
   const chooseClip = async (id, action, confirm) => {
     const modal = await menuAction(id, action);
@@ -712,6 +740,33 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.ok(rows(replaced.document).has(parent.attachedFootage.clip.id));
   assert.deepEqual(replaced.document.activeDraft, original.document.activeDraft);
   commandHead = await undo(replaced.revision);
+  const savedClip = sourceRows.get(clip.rowId);
+  const pin = savedClip.researchClip;
+  assert.ok(pin?.clipId && pin.clipVersion, "seed has a versioned Research clip");
+  const catalogURL = "/authoring/research/" + copyId + "/projects/" + pin.researchProjectId + "/clips/" + pin.clipId;
+  const catalogResponse = next.waitForResponse(response => new URL(response.url()).pathname === catalogURL);
+  auxiliary = await menuAction(clip.rowId, "open");
+  const response = await catalogResponse;
+  const source = response.ok() ? (await response.json()).clip : null;
+  if (source?.id === pin.clipId && source.projectId === pin.researchProjectId && source.version === pin.clipVersion) {
+    await auxiliary.locator("[data-footage-preview-title]").waitFor();
+    assert.equal(await auxiliary.locator("[data-footage-preview-title]").innerText(), "Preview: " + source.video.title);
+    const range = source.selection;
+    if (/^[A-Za-z0-9_-]{11}$/u.test(source.video?.youtubeVideoId ?? "") &&
+        Number.isSafeInteger(range?.exportStartMs) && Number.isSafeInteger(range?.exportEndMs) &&
+        range.exportStartMs >= 0 && range.exportEndMs > range.exportStartMs && range.exportEndMs <= 86400000) {
+      assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(),
+        "Saved range: " + (range.exportStartMs / 1000).toFixed(3) + "–" + (range.exportEndMs / 1000).toFixed(3) + " s");
+    } else {
+      assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(), "No supported YouTube video and saved export range.");
+      assert.equal(await auxiliary.locator("[data-footage-play]").isDisabled(), true);
+    }
+  } else {
+    await auxiliary.getByText(response.ok() ? "The saved clip version is unavailable from Research." : "Research could not load this saved clip.", { exact: true }).waitFor();
+    assert.equal(await auxiliary.locator("[data-footage-play]").isVisible(), false);
+  }
+  await auxiliary.getByRole("button", { name: "Close", exact: true }).click();
+  assert.deepEqual(await fixture(page, path), commandHead);
   auxiliary = await menuAction(parent.id, "move");
   const radios = auxiliary.getByRole("radio");
   await radios.first().check();

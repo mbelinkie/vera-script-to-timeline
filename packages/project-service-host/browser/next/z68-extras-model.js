@@ -283,8 +283,9 @@ export function extraTransferOperations(document, source, choice, makeId) {
   if (!choice?.gap) return null;
   if (source.kind === "clip") {
     const range = row.visualOnlyTiming?.selectedSourceRange;
-    if (!range || !Number.isSafeInteger(range.startFrame) || !Number.isSafeInteger(range.endFrame) ||
-        range.endFrame <= range.startFrame) return null;
+    if (!range || !Number.isSafeInteger(range.startFrame) || range.startFrame < 0 ||
+        !Number.isSafeInteger(range.durationFrames) || range.durationFrames <= 0 ||
+        !Number.isSafeInteger(range.startFrame + range.durationFrames)) return null;
   }
   if (source.groupId) {
     const intent = captureStashGroupPlacement(document, source.groupId, choice.gap);
