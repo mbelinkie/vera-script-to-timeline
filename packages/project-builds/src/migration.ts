@@ -38,7 +38,13 @@ const FROZEN_BUILD_SOURCE_SQL = readFileSync(
 export const FROZEN_BUILD_SOURCE_MIGRATION_DIGEST =
   createHash("sha256").update(FROZEN_BUILD_SOURCE_SQL).digest("hex");
 
-// 007 is left for #76.
+export const SUBMITTER_ACCESS_MIGRATION = "stt_project_builds_007_submitter_access";
+const SUBMITTER_ACCESS_SQL = readFileSync(
+  new URL("../migrations/007_submitter_access.sql", import.meta.url), "utf8",
+);
+export const SUBMITTER_ACCESS_MIGRATION_DIGEST =
+  createHash("sha256").update(SUBMITTER_ACCESS_SQL).digest("hex");
+
 export const RESOLVE_INVENTORY_MIGRATION = "stt_project_builds_008_resolve_inventory";
 const RESOLVE_INVENTORY_SQL = readFileSync(
   new URL("../migrations/008_resolve_inventory.sql", import.meta.url), "utf8",
@@ -76,6 +82,8 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
       { name: FROZEN_BUILD_SOURCE_MIGRATION, sql: FROZEN_BUILD_SOURCE_SQL,
         digest: FROZEN_BUILD_SOURCE_MIGRATION_DIGEST },
+      { name: SUBMITTER_ACCESS_MIGRATION, sql: SUBMITTER_ACCESS_SQL,
+        digest: SUBMITTER_ACCESS_MIGRATION_DIGEST },
       { name: RESOLVE_INVENTORY_MIGRATION, sql: RESOLVE_INVENTORY_SQL,
         digest: RESOLVE_INVENTORY_MIGRATION_DIGEST },
       { name: PRODUCTION_NOTES_MIGRATION, sql: PRODUCTION_NOTES_SQL,

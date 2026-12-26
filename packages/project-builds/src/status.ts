@@ -10,8 +10,9 @@ import {
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
-  appendEvent, assertReleaseSource, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
-  stillCurrent, authorizeJobSubmitter, type AcceptedSourceAuthority, type BuildStatus, verifiedPins,
+  appendEvent, assertReleaseSource, assertSubmitter, authorizeSubmitter, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
+  stillCurrent, type AcceptedSourceAuthority, type BuildStatus, verifiedPins,
+  withBuildParticipants,
 } from "./submission.js";
 
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -296,6 +297,17 @@ export class ProjectBuildStatusService {
           "JOIN stt_build_submissions s ON s.project_id=d.project_id AND s.id=d.job_id " +
           "WHERE d.project_id=$1 AND (s.build_class='preview' OR s.source_kind='approved_checkpoint') " +
           "AND d.status='queued' AND d.assigned_agent_id IS NULL AND d.lease_expires_at IS NULL " +
+          // Nor can a build whose submitter's membership has changed. Listing one
+          // would hide newer work behind it.
+          (this.auth.sharedCatalog
+            ? "AND EXISTS (SELECT 1 FROM public.project_members m JOIN public.users u ON u.id=m.user_id " +
+              "WHERE m.project_id=s.project_id AND m.user_id=s.submitted_by AND u.admission_disabled=false " +
+              "AND m.version=s.submitter_membership_version " +
+              "AND u.admission_generation=s.submitter_admission_generation) "
+            : "AND EXISTS (SELECT 1 FROM vera_project_members m JOIN vera_identity_actors a ON a.id=m.actor_id " +
+              "WHERE m.project_id=s.project_id AND m.actor_id=s.submitted_by AND m.active=true " +
+              "AND a.disabled_at IS NULL " +
+              "AND (s.submitter_membership_version IS NULL OR m.version=s.submitter_membership_version)) ") +
           "ORDER BY d.updated_at,d.job_id LIMIT 50",
         [input.projectId],
       );
@@ -409,7 +421,7 @@ export class ProjectBuildStatusService {
           dispatch.lease_expires_at !== null) {
         throw new BuildServiceError("invalid_transition", 409);
       }
-      await authorizeJobSubmitter(db, this.auth, frozen.row, jobId);
+      await assertSubmitter(db, this.auth, frozen.row);
       const available = await stillCurrent(db, frozen.row);
       const sourcesVerified = available && await verifiedPins(db, projectId, frozen.pins, this.sources);
       if (!available || !sourcesVerified) {
@@ -457,7 +469,7 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await authorizeJobSubmitter(db, this.auth, frozen.row, jobId);
+      await assertSubmitter(db, this.auth, frozen.row);
       // Recheck mutable head + selected accepted pins immediately before worker materialization.
       if (!await stillCurrent(db, frozen.row) ||
           !await verifiedPins(db, projectId, frozen.pins, this.sources)) {
@@ -500,9 +512,11 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, report.leaseEpoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await authorizeJobSubmitter(db, this.auth, frozen.row, jobId);
-      // Trouble may always be recorded; only provable work may go on.
-      if (report.status === "running") await assertReleaseSource(db, frozen.row);
+      // Trouble may be recorded; only provable work may go on.
+      if (report.status === "running") {
+        await assertSubmitter(db, this.auth, frozen.row);
+        await assertReleaseSource(db, frozen.row);
+      } else await authorizeSubmitter(db, this.auth, frozen.row);
       const expires = report.status === "running"
         ? new Date(new Date(now).getTime() + LEASE_MS).toISOString() : null;
       await db.query(
@@ -524,7 +538,7 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await authorizeJobSubmitter(db, this.auth, frozen.row, jobId);
+      await assertSubmitter(db, this.auth, frozen.row);
       await assertReleaseSource(db, frozen.row);
       const settings = JSON.parse(frozen.row.settings_json) as ProjectSettings;
       if (settings.hideEncodedBars !== true) throw new BuildServiceError("invalid_transition", 409);
@@ -563,7 +577,7 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await authorizeJobSubmitter(db, this.auth, frozen.row, jobId);
+      await assertSubmitter(db, this.auth, frozen.row);
       // Revalidate the authority that the local agent was required to retain
       // before every stage. Revoked sources or an advanced head cannot elevate
       // an old untrusted receipt, even if an inspector is installed later.
@@ -629,14 +643,15 @@ export class ProjectBuildStatusService {
   async cancel(projectId: string, user: UserPrincipal, jobId: string): Promise<BuildStatus> {
     if (!validId(projectId) || !validId(jobId)) return invalid();
     return await retrySerializable(async () =>
-      await this.auth.withAuthorizedMutation(projectId, user, "preview_build", async (db, actor, { role }) => {
+      await withBuildParticipants(this.pool, this.auth, projectId, user, jobId, async (db) => {
+        const { role } = await this.auth.authorizeInTransaction(db, projectId, user, "preview_build");
         const frozen = await loadFrozen(db, projectId, jobId);
         if (role !== "producer") {
-          if (actor !== frozen.row.submitted_by &&
+          if (user.principalId !== frozen.row.submitted_by &&
               !(frozen.row.build_class === "preview" && frozen.row.mode === "free")) {
             throw new ProjectAuthError("action_not_allowed", 403);
           }
-          await authorizeJobSubmitter(db, this.auth, frozen.row, jobId);
+          await authorizeSubmitter(db, this.auth, frozen.row);
         }
         const dispatch = await dispatchForUpdate(db, projectId, jobId);
         if (!["blocked", "queued", "leased", "running", "needs_action",

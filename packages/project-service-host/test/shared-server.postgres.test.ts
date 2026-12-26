@@ -25,6 +25,7 @@ import { startSharedCatalogServer, type QaRunningServer } from "../src/serve.js"
 import { SharedAdmissionGate } from "../src/shared-admission-fence.js";
 import { browserCommands, projectWrites } from "./project-writes.js";
 import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
+import { allRows, refusedWithoutChange } from "../../project-builds/test/all-rows.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { migrateShared, ownAuthoringSchema, provisionCatalog, seedPerson } from "./shared-postgres-fixture.js";
 
@@ -872,6 +873,101 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       documentDigest: checkpoint.sourceDigest, source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId } });
   });
 
+  it("never revives a removed or disabled member's builds under the restricted login", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const person = (who: Person) => ({ principalKind: "user" as const, principalId: ids[who] });
+    const pin = { sourceId: randomUUID(), revision: "v1", sha256: "sha256:" + "b".repeat(64) };
+    let accepted = false;
+    const sources = { verifySelected: () => Promise.resolve(accepted ? [pin] : null) };
+    const submissions = new ProjectBuildSubmissionService(runtime, shared, () => Promise.resolve(), sources);
+    const head = await documents.getDocument(projectId, person("owner"));
+    const intent = (selectedSources: typeof pin[] = []) => ({ buildClass: "preview", mode: "free",
+      expectedRevision: head.revision, expectedDigest: head.digest, idempotencyKey: randomUUID(), selectedSources,
+      render: false, delivery: false });
+    const pairing = new ProjectAgentPairingService(runtime, shared);
+    const { offerToken } = await pairing.createOffer(projectId, person("owner"),
+      { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    const agent = await pairing.consumeOffer({ projectId, offerToken, protocolVersion: AGENT_PROTOCOL_VERSION,
+      capabilities: ["free_package_v1"] });
+    const status = new ProjectBuildStatusService(runtime, shared, new ProjectAgentAuthenticationService(runtime, shared), sources);
+    const request = async (label: string, attempt: () => Promise<unknown>, refusal: Record<string, unknown>) =>
+      await refusedWithoutChange(admin, label, attempt, refusal);
+    const changed = { code: "submitter_access_changed", status: 409 };
+
+    const original = intent();
+    const queued = await submissions.submit(projectId, person("editor"), original);
+    const blocked = await submissions.submit(projectId, person("editor"), intent([pin]));
+    accepted = true;
+    const attempts = [
+      ["claim", () => status.claim(agent, queued.jobId)],
+      ["same-key retry", () => submissions.submit(projectId, person("editor"), original)],
+      ["retry by the owner", () => submissions.resume(projectId, person("owner"), blocked.jobId)],
+    ] as const;
+    expect(await status.pollQueued(agent)).toContain(queued.jobId);
+    await remove("editor");
+    expect(await status.pollQueued(agent)).not.toContain(queued.jobId);
+    for (const [label, attempt] of attempts) await request(label, attempt, { status: 403 });
+    await member(projectId, "editor", "editor");
+    expect(await status.pollQueued(agent)).not.toContain(queued.jobId);
+    for (const [label, attempt] of attempts) await request(label, attempt, changed);
+
+    // Disabling and re-enabling the account moves only the admission generation.
+    const beforeDisabling = await submissions.submit(projectId, person("editor"), intent());
+    const admit = (disabled: boolean) => admin.query(
+      "UPDATE public.users SET admission_disabled=$2,admission_generation=admission_generation+1 WHERE id=$1", [ids.editor, disabled]);
+    expect(await status.pollQueued(agent)).toContain(beforeDisabling.jobId);
+    await admit(true);
+    expect(await status.pollQueued(agent)).not.toContain(beforeDisabling.jobId);
+    await request("disabled", () => status.claim(agent, beforeDisabling.jobId), { status: 403 });
+    await admit(false);
+    expect(await status.pollQueued(agent)).not.toContain(beforeDisabling.jobId);
+    await request("enabled again", () => status.claim(agent, beforeDisabling.jobId), changed);
+
+    // Shared mode never accepts a build without the record.
+    const unrecorded = await submissions.submit(projectId, person("editor"), intent());
+    await admin.query("ALTER TABLE stt_authoring.stt_build_submissions DISABLE TRIGGER tr_stt_build_submissions_immutable");
+    await admin.query("UPDATE stt_authoring.stt_build_submissions SET submitter_membership_version=NULL," +
+      "submitter_admission_generation=NULL WHERE id=$1", [unrecorded.jobId]);
+    await admin.query("ALTER TABLE stt_authoring.stt_build_submissions ENABLE TRIGGER tr_stt_build_submissions_immutable");
+    expect(await status.pollQueued(agent)).not.toContain(unrecorded.jobId);
+    await request("no record", () => status.claim(agent, unrecorded.jobId), changed);
+
+    // A current member's blocked build can be retried by someone else and claimed.
+    accepted = false;
+    const waiting = await submissions.submit(projectId, person("editor"), intent([pin]));
+    await request("source not accepted", () => submissions.resume(projectId, person("owner"), waiting.jobId),
+      { code: "source_unverified", status: 409 });
+    accepted = true;
+    // Neither retry nor cancel may hold a membership while it waits for a person's
+    // row: a catalog change to both people would deadlock.
+    const inOrder = async (attempt: () => Promise<unknown>) => {
+      const catalog = new pg.Client({ connectionString: postgres.url("operator", CATALOG) });
+      await catalog.connect();
+      let result: Promise<unknown> | undefined;
+      try {
+        await catalog.query("BEGIN");
+        await catalog.query("SELECT 1 FROM public.users WHERE id=$1 FOR UPDATE", [ids.editor]);
+        result = attempt();
+        await vi.waitFor(async () => {
+          expect((await admin.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' " +
+            "AND query LIKE '%lock_authoring_membership%'")).rows).toHaveLength(1);
+        }, 5000);
+        await catalog.query("SELECT 1 FROM public.project_members WHERE project_id=$1 AND user_id=$2 FOR UPDATE NOWAIT",
+          [projectId, ids.owner]);
+      } finally {
+        await catalog.query("ROLLBACK");
+        await catalog.end();
+        await result?.catch(() => undefined);
+      }
+      return await result;
+    };
+    expect(await inOrder(() => submissions.resume(projectId, person("owner"), waiting.jobId))).toBe("queued");
+    expect(await status.claim(agent, waiting.jobId)).toMatchObject({ leaseEpoch: 1 });
+    const unwanted = await submissions.submit(projectId, person("editor"), intent());
+    expect(await inOrder(() => status.cancel(projectId, person("owner"), unwanted.jobId))).toBe("cancelled");
+  });
+
   it("starts builds through the front door only for the roles that may, and stores nothing for anyone else", async () => {
     const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
     const documents = new ProjectDocumentService(runtime, shared);
@@ -936,6 +1032,43 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       expect(current.request).toMatchObject({ status: "building",
         jobId: (await started.json() as { jobId: string }).jobId });
     }
+  });
+
+  it("retries a waiting build through the front door only for the roles that may start it", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const owner = { principalKind: "user" as const, principalId: ids.owner };
+    const head = await documents.getDocument(rolesId, owner);
+    const checkpoint = await documents.createCheckpoint(rolesId, owner, { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: head.revision, name: "Retried" });
+    await documents.approveCheckpoint(rolesId, owner, checkpoint.checkpointId, { clientMutationId: randomUUID() });
+    // This server has no accepted-source adapter, so a build naming a source waits.
+    const waiting = async (who: Person, extra: object) => {
+      const response = await call(who, `/projects/${rolesId}/builds`, "POST", { buildClass: "preview", mode: "free",
+        expectedRevision: head.revision, expectedDigest: head.digest, idempotencyKey: randomUUID(), render: false, delivery: false,
+        selectedSources: [{ sourceId: randomUUID(), revision: "v1", sha256: "sha256:" + "b".repeat(64) }], ...extra });
+      expect(response.status).toBe(202);
+      return (await response.json() as { jobId: string }).jobId;
+    };
+    const preview = await waiting("editor", {});
+    const release = await waiting("owner", { buildClass: "release", checkpointId: checkpoint.checkpointId });
+    const refused = async (who: Person, jobId: string, action: "resume" | "cancel", status: number, error: string) => {
+      const before = await allRows(admin);
+      const response = await call(who, `/projects/${rolesId}/builds/${jobId}/${action}`, "POST");
+      expect({ status: response.status, body: await response.json() as unknown }, `${who} ${action}`)
+        .toEqual({ status, body: { error } });
+      expect(await allRows(admin), `${who} ${action}`).toEqual(before);
+    };
+    for (const who of ["researcher", "viewer", "outsider"] as const) {
+      for (const jobId of [preview, release]) {
+        await refused(who, jobId, "resume", 403, "action_not_allowed");
+        await refused(who, jobId, "cancel", 403, "action_not_allowed");
+      }
+    }
+    await refused("editor", release, "resume", 403, "action_not_allowed");
+    // Reaching the service's own answer proves that the shared server admits the route.
+    await refused("editor", preview, "resume", 409, "source_unverified");
+    await refused("owner", release, "resume", 409, "source_unverified");
   });
 
   it("lets a catalog Researcher change and delete only their own comment, under the restricted login", async () => {
