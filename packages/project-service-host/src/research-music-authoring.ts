@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isResearchId, ResearchReadError } from "@vera/contracts/research-clip-client";
-import type { RowAudioSourceV2 } from "@vera/contracts/v2";
+import type { RowAudioSourceV2, RowAudioSpanIntentV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { AuthoringResearchAccess } from "./authoring.js";
 import { runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
@@ -8,9 +8,9 @@ import { runResearchMediaWorker, type ResearchMediaConfig } from "./research-med
 export interface PreparedResearchMusic {
   source: RowAudioSourceV2;
   durationSamples: number;
-  /** Set by resolveResearchAudioSource: the saved Library item has no role (#1100). */
-  roleLess?: boolean;
 }
+
+type RowAudioRole = NonNullable<RowAudioSpanIntentV2["role"]>;
 
 /** Resolve a picker candidate inside the authorized cue command. Only this result is trusted. */
 export async function resolveResearchMusicSource(
@@ -77,16 +77,16 @@ export async function resolveResearchAudioSource(
   researchProjectId: string,
   itemId: string,
   itemVersion: number,
-  role: "effects" | "ambience" | "dialogue" | "music",
+  role: RowAudioRole | undefined,
   sourceVersion: number,
-): Promise<PreparedResearchMusic> {
+): Promise<PreparedResearchMusic & { startingLevelRole: RowAudioRole }> {
   const { catalog } = research;
   if (config.projectId !== projectId || !catalog.audioPreparationSelection || !catalog.musicPlayback) {
     throw new ResearchReadError(503, "Research Audio preparation is unavailable.");
   }
   const read = catalog.audioPreparationSelection;
   const playback = catalog.musicPlayback;
-  const namedRole = { effects: "sound_effect", ambience: "ambience", dialogue: "speech", music: "music" } as const;
+  const savedRole = { sound_effect: "effects", ambience: "ambience", speech: "dialogue", music: "music" } as const;
   const readCurrent = async () => {
     await research.authorizeTimelineProject(projectId, "edit_document");
     if (!(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId)) {
@@ -94,8 +94,8 @@ export async function resolveResearchAudioSource(
     }
     const current = await read(researchProjectId, itemId, itemVersion);
     if (current.selection.sourceVersion !== sourceVersion ||
-        current.role !== undefined && current.role !== namedRole[role]) {
-      throw new ResearchReadError(409, "The saved Audio role or source changed. Choose the item again.");
+        role !== undefined && current.role !== undefined && savedRole[current.role] !== role) {
+      throw new ResearchReadError(409, "The saved audio selection changed. Choose the item again.");
     }
     return current;
   };
@@ -117,5 +117,5 @@ export async function resolveResearchAudioSource(
       prepared.durationSamples !== (selection.endMs - selection.startMs) * 48) {
     throw new ResearchReadError(422, "The prepared audio did not match the saved selection.");
   }
-  return { ...prepared, roleLess: current.role === undefined };
+  return { ...prepared, startingLevelRole: current.role === undefined ? "music" : savedRole[current.role] };
 }
