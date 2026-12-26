@@ -8,7 +8,8 @@ const OWN = ["edit", "delete"];
 const denied = () => Object.assign(new Error("Comment editing access changed."), {status: 403});
 
 // In an archived project (Research #286) everyone reads the comments and nobody changes them.
-export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch, capture = captureSavedCommentAnchor}) {
+export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch, capture = captureSavedCommentAnchor,
+  page, onAccessEnded}) {
   if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !isAuthoringRole(access.role) ||
       !Number.isSafeInteger(access.membershipVersion) || access.membershipVersion < 1 ||
       typeof headers?.["X-VERA-CSRF"] !== "string" || !headers["X-VERA-CSRF"]) return null;
@@ -43,6 +44,16 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       throw denied();
     }
   }
+  // A cached page is suspended, not destroyed. Keep the same narrow capability
+  // and check its original authority again on every return, without renewing it.
+  // Real unload and explicit disposal still abort requests and remove these listeners.
+  page?.addEventListener("pagehide", event => { if (!event.persisted) dispose(); }, {signal: lifetime.signal});
+  page?.addEventListener("pageshow", event => {
+    if (!event.persisted) return;
+    // A network failure is not a change of account authority: every operation
+    // still performs its own verification before sending anything.
+    void verify().catch(() => { if (lifetime.signal.aborted) onAccessEnded?.(); });
+  }, {signal: lifetime.signal});
   return Object.freeze({
     get active() { return !lifetime.signal.aborted; },
     projectId,
