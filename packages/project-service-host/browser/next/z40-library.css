@@ -118,3 +118,23 @@
   outline: 2px solid #c49b50;
   outline-offset: 1px;
 }
+
+[data-z51-library-picker] {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  margin-bottom: 6px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  color: inherit;
+}
+[data-z51-stills] { display: grid; gap: 4px; }
+[data-z51-library-picker] button, [data-z51-choose-clip] {
+  color: inherit;
+  background: #20242c;
+  border: 1px solid #3a4048;
+  border-radius: 4px;
+  padding: 4px 8px;
+  text-align: left;
+  cursor: pointer;
+}

@@ -529,7 +529,7 @@ function researchStashRequest(value: unknown) {
 }
 
 const VISUAL_KINDS = new Set([
-  "add_visual_on_selection", "change_visual_type", "delete_visual",
+  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual",
   "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
 const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_visual"]);
@@ -567,7 +567,12 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "add_visual_on_selection":
       if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "startTokenId", "endTokenId", "visualType"]) ||
           !id(value.payloadId) || !id(value.startTokenId) || !id(value.endTokenId) ||
-          !["onscreen_placeholder", "need_to_find", "visual_undefined"].includes(String(value.visualType))) return null;
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture", "on_camera"].includes(String(value.visualType))) return null;
+      break;
+    case "add_waiting_visual":
+      if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "visualType"]) ||
+          !uuid(value.blockId) || !uuid(value.slotId) || !uuid(value.payloadId) ||
+          !["onscreen_placeholder", "need_to_find", "web_capture"].includes(String(value.visualType))) return null;
       break;
     case "set_visual_range":
       if (!exact(value, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]) ||
@@ -603,7 +608,7 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
         const optional = to.type === "onscreen_placeholder" ? "text" : "description";
         if (!exact(to, Object.hasOwn(to, optional) ? ["type", optional] : ["type"]) ||
             (Object.hasOwn(to, optional) && (typeof to[optional] !== "string" || to[optional].length > 4096))) return null;
-      } else if (to.type === "still_image") {
+      } else if (to.type === "still_image" || to.type === "web_capture" || to.type === "on_camera") {
         // A Still Image with no picture chosen yet (#1131): the model keeps it as an unresolved
         // visual that wants an image. Picking the image waits for the media-picker issues.
         if (!exact(to, ["type"])) return null;
@@ -2480,7 +2485,7 @@ export function createAuthoringHandler(
               !validateScriptDocumentV2(document).valid) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
-          if (visual.kind === "set_on_camera_framing" || visual.kind === "set_on_camera_framing_range") {
+          if (["set_on_camera_framing", "set_on_camera_framing_range", "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual"].includes(visual.kind)) {
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
             catch (error) {
               if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
@@ -2509,7 +2514,7 @@ export function createAuthoringHandler(
               item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
-          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "rename_visual_placement" || CARD_STASH_KINDS.has(rowCommand.kind)) {
+          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
             // Refuse preparation as well as persistence for a Viewer.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
             catch (error) {

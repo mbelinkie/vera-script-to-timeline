@@ -177,7 +177,7 @@ function act(
 }
 
 function isVisualCommand(command: VisualSequenceEditCommandV2 | RowEditCommandV2): command is VisualSequenceEditCommandV2 {
-  return ["move_visual_to_row", "attach_visual_to_words", "add_visual_on_selection", "change_visual_type", "delete_visual"].includes(command.kind);
+  return ["move_visual_to_row", "attach_visual_to_words", "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual"].includes(command.kind);
 }
 
 function refusedWith(start: ScriptDocumentV2, command: VisualSequenceEditCommandV2 | RowEditCommandV2, code: string): string {
@@ -870,5 +870,47 @@ describe("#588 a name belongs to one visual placement", () => {
       kind: "change_visual_type", blockId: rowId(1), slotId: slotId(1, "F"), to: { type: "graphic" },
     }).document;
     expect(placed(unsupported, 1, "F")!.payload).not.toHaveProperty("displayName");
+  });
+});
+
+describe("#2226 row-end and selected visual choices", () => {
+  it("parks supported source-free pictures without moving any coverage; one Undo and reload", () => {
+    const start = twoRows();
+    for (const visualType of ["onscreen_placeholder", "need_to_find", "web_capture"] as const) {
+      const command = { kind: "add_waiting_visual" as const, blockId: rowId(2),
+        slotId: slotId(2, "ADD"), payloadId: addedPayloadId, visualType };
+      const result = act(start, command).document;
+      const row = find(result, 2);
+      expect(row.primaryVisualSequence!.slots).toEqual(find(start, 2).primaryVisualSequence!.slots);
+      expect(row.primaryVisualSequence!.version).toBe(2);
+      expect(row.unattachedVisuals).toHaveLength(1);
+      expect(row.unattachedVisuals![0]).toMatchObject({ slotId: command.slotId, payload: { payloadId: addedPayloadId } });
+      if (visualType === "web_capture") expect(row.unattachedVisuals![0]!.payload).toMatchObject({
+        source: { kind: "unresolved_visual", wantedPictureKind: "capture" },
+      });
+      expect(applyVisualSequenceEditV2(result, 1, command).ok).toBe(false);
+      expect(applyVisualSequenceEditV2(result, 2, command).ok).toBe(false);
+    }
+  });
+
+  it("selected capture stores an unresolved wanted capture, never a manufactured source", () => {
+    const start = twoRows();
+    const result = act(start, add(start, 2, 3, 6, "web_capture")).document;
+    expect(placed(result, 2, "ADD")?.payload).toMatchObject({
+      kind: "visual", payloadId: addedPayloadId, source: { kind: "unresolved_visual", wantedPictureKind: "capture" },
+    });
+    expect(cards(result, 2)).toEqual(["S1 0-3", "ADD 3-7", "S2 7-10"]);
+  });
+
+  it("camera selection replaces exactly overlapping edges and parks fully displaced pictures", () => {
+    const start = twoRows();
+    const edge = act(start, add(start, 2, 3, 6, "on_camera")).document;
+    expect(cards(edge, 2)).toEqual(["S1 0-3", "OC wide 3-7", "S2 7-10"]);
+    const entire = act(start, add(start, 2, 0, 4, "on_camera")).document;
+    expect(cards(entire, 2)).toContain("S1 unattached");
+    expect(cards(entire, 2)).toContain("OC wide 0-5");
+    expect(cards(entire, 2)).toContain("S2 5-10");
+    refusedWith(start, add(start, 2, 1, 2, "on_camera"), "CAMERA_INTERIOR_RANGE_UNSUPPORTED");
+    refusedWith(start, add(start, 1, 5, 6, "on_camera"), "RANGE_UNCHANGED");
   });
 });

@@ -194,3 +194,40 @@ it("refuses live script changes from a Researcher or Viewer and never sends them
     await h.stop();
   }
 }, 90_000);
+
+it("#2226 Add visual commands require an Editor's current write session", async () => {
+  const h = await accountFixture();
+  try {
+    await h.addResearcher();
+    const document = structuredClone(h.document);
+    const row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing narration");
+    const token = row.tokens.find(token => token.spoken !== false);
+    if (!token) throw new Error("missing spoken word");
+    const common = { blockId: row.id, slotId: randomUUID(), payloadId: randomUUID() };
+    const commands = [
+      { kind: "add_waiting_visual", ...common, visualType: "web_capture" },
+      { kind: "add_visual_on_selection", ...common, visualType: "visual_undefined", startTokenId: token.id, endTokenId: token.id },
+    ];
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    for (const command of commands) {
+      const body = { document, expectedSequenceVersion: row.primaryVisualSequence.version, command };
+      const post = (who: string, writeSessionId?: string) => h.request("/authoring/command", who, {
+        method: "POST", headers: { "content-type": "application/json",
+          ...(writeSessionId ? { "x-vera-write-session": writeSessionId } : {}) }, body: text(body),
+      });
+      for (const who of readOnly) {
+        const denied = await post(who, lease);
+        expect(denied.status).toBe(403);
+        expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+      }
+      const unleased = await post("editor");
+      expect(unleased.status).toBe(403);
+      const allowed = await post("editor", lease);
+      expect(allowed.status, await allowed.clone().text()).toBe(200);
+      expect(await allowed.json()).toMatchObject({ ok: true });
+    }
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally { await h.stop(); }
+}, 90_000);

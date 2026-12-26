@@ -10,7 +10,7 @@
 
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
-import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
+import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop, resolvePickerTarget, resolveStillCard, resolveMoveRow } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
@@ -60,7 +60,7 @@ import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDest
 import { cameraFramingFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
 import { renameFor, stashFor } from "./z51-card-action-model.js";
-import { captureSelection, selectionAction } from "./z51-selection-model.js";
+import { captureSelection, selectionAction, rowAddAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
 
@@ -1495,6 +1495,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
+      const typeChange = command?.kind === "card_type_intent" ? structuredClone(command) : null;
+      const rowAdd = command?.kind === "row_add_visual" ? structuredClone(command) : null;
       const selected = command?.kind === "selected_words_visual";
       const type = selected ? command.type : null;
       const snapshot = selected && command.snapshot ? { ...command.snapshot, selection: { ...command.snapshot.selection } } : null;
@@ -1597,6 +1599,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           command = lowerThird?.basis?.rowId === rowId ? lowerThirdCommand(document, lowerThird, newId) : null;
           if (!command) return refuse("The lower third or selected words changed. Reopen its fields.");
         }
+        if (rowAdd || selected || typeChange) {
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before adding a visual.");
+          if (live && latest() !== document) throw scriptMoved;
+        }
+        if (typeChange) {
+          const row = typeChange.basis?.rowId === rowId ? resolveMoveRow(document, typeChange.basis) : null;
+          const payload = row?.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === typeChange.slotId)?.payload
+            ?? row?.unattachedVisuals?.find(slot => slot.slotId === typeChange.slotId)?.payload;
+          if (!payload || payload.payloadId !== typeChange.payloadId || payload.researchClip || payload.researchStill)
+            return refuse("The card changed. Choose its type again.");
+          command = { kind: "change_visual_type", blockId: rowId, slotId: typeChange.slotId, to: typeChange.to };
+        }
+        if (rowAdd) {
+          const picked = rowAdd.basis?.rowId === rowId ? rowAddAction(rowAdd.type, document, rowAdd.basis, newId) : null;
+          if (!picked) return refuse("This row changed. Open Add visual again.");
+          ({ command, label } = picked);
+        }
         if (selected || command?.kind === "add_visual_on_selection") {
           const picked = selected && snapshot?.rowId === rowId ? selectionAction(type, document, snapshot, newId) : null;
           if (!picked) {
@@ -1621,9 +1641,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
           return { ok: false, message: refusal };
         }
+        if ((selected || rowAdd || typeChange) && (blocked() || !read().writable || next.id !== document.id || JSON.stringify(next) === JSON.stringify(document)))
+          return refuse("The script changed or the visual edit made no change.");
         commit({ document, label, focus }, next);
         changed();
-        if (lowerThirdAction && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        if ((lowerThirdAction || selected || rowAdd || typeChange) && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
         return { ok: true, focus, undoToken: undoEpoch };
       });
     },
@@ -1633,6 +1655,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * are copies; the host independently authorizes and pins the exact clip.
      */
     drag(intent, focus = null) {
+      // The pending picker owns a single immutable choice. A host response
+      // never changes the original range or the selected source identity.
+      const picker = intent?.kind === "library-picker" ? structuredClone(intent) : null;
       return run(async () => {
         group = null;
         refusal = "";
@@ -1645,10 +1670,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message };
         };
         if (failure === "conflict") return refuse(conflictSave);
+        if (picker && (!await acknowledged() || !read().writable || blocked()))
+          return refuse("Finish saving the script before choosing a visual.");
+        if (picker && live && latest() !== document) throw scriptMoved;
         const before = document;
         let next, label;
         try {
-          if (intent?.kind === "move") {
+          if (picker) {
+            const placement = resolvePickerTarget(before, picker.destination);
+            const identity = picker.media === "clip" ? resolveLibraryCard(before, libraryCatalog(), picker.source)
+              : picker.media === "still" ? resolveStillCard(before, picker.catalog, picker.source) : null;
+            if (!identity || !placement) return refuse("The source or selected words changed. Choose again.");
+            next = await applyDocument(picker.media === "clip" ? "/authoring/research-insert" : "/authoring/research-still-insert", {
+              timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
+              ...identity, placement,
+            });
+            if (!read().writable || blocked() || picker.media === "clip" && !resolveLibraryCard(before, libraryCatalog(), picker.source))
+              return refuse("The source or script access changed before saving.");
+            label = picker.media === "clip" ? "Add footage" : "Add still image";
+          } else if (intent?.kind === "move") {
             const command = planCardMove(before, intent.source, intent.target,
               { beforePayloadId: intent.beforePayloadId ?? null, newId });
             if (!command) return refuse("The card drop is no longer valid or would not change the script.");
@@ -1691,7 +1731,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document: before, label, focus }, next);
         changed();
-        return { ok: true, focus };
+        if (picker && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        return { ok: true, focus, ...(picker ? { undoToken: undoEpoch } : {}) };
       });
     },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */

@@ -10,44 +10,39 @@ import { createScriptWriter, undoTitle } from "../../packages/project-service-ho
 // DF-51 (#1158): the visual menus of S03 r29 as carried in r36 (baseVals menuItems).
 const items = menu => menu.items.map(({ label, meta, action }) => [label, meta ?? null, action]);
 
-test("a Footage card's ⋯ lists r36's actions; only Change type… and Delete are wired", () => {
+test("a Footage card's ⋯ lists only supported actions", () => {
   assert.equal(cardMenu({ kind: "clip", words: true, cutaway: false }).label, "Footage actions");
   assert.deepEqual(items(cardMenu({ kind: "clip", words: true, cutaway: false })), [
-    ["Rename…", "this placement only; the source file keeps its name", null],
-    ["Reselect range", "select new words; the current range stays until you confirm", null],
-    ["Trim", null, null],
     ["Change type…", null, "type"],
-    ["Comment", null, null],
     ["Delete", null, "delete"],
   ]);
 });
 
 test("On Camera and the other kinds keep r36's conditions for each action", () => {
-  // The model refuses to change or delete On Camera (ON_CAMERA_NOT_A_VISUAL): r36's items stay, unwired.
+  // Unsupported On Camera actions are omitted, not inert.
   assert.deepEqual(items(cardMenu({ kind: "oc", words: true, cutaway: false })),
-    [["Change type…", null, null], ["Comment", null, null], ["Delete", null, null]]);
+    []);
   // A plain save cannot change a pinned Research clip in place; deleting it is fine.
   assert.deepEqual(items(cardMenu({ kind: "clip", words: true, pinned: true })).filter(([, , action]) => action),
     [["Delete", null, "delete"]]);
   assert.equal(cardMenu({ kind: "oc", words: true, cutaway: false }).label, "On Camera actions");
   // A Still Image without words has nothing to reselect; it has no media to trim.
   assert.deepEqual(cardMenu({ kind: "still", words: false, cutaway: false }).items.map(item => item.label),
-    ["Rename…", "Change type…", "Comment", "Delete"]);
+    ["Change type…", "Delete"]);
   assert.deepEqual(cardMenu({ kind: "undefined", words: true, cutaway: false }).items.map(item => item.label),
-    ["Change type…", "Comment", "Delete"]);
+    ["Change type…", "Delete"]);
   assert.equal(cardMenu({ kind: "undefined", words: true, cutaway: false }).label, "Visual Undefined actions");
   assert.deepEqual(cardMenu({ kind: "placeholder", words: true, cutaway: false }).items.map(item => item.label),
-    ["Change type…", "Comment", "Delete"]);
+    ["Change type…", "Delete"]);
 });
 
 test("Change type lists every other type; the ones the app can save are wired", () => {
   const menu = typeMenu({ kind: "clip", cutaway: false });
   assert.equal(menu.label, "Change type");
   assert.deepEqual(items(menu), [
-    ["On Camera", null, null],
+    ["On Camera", null, "change:oc"],
     ["Still Image", null, "change:still"],
-    ["Web Capture", null, null],
-    ["Graphic", null, null],
+    ["Web Capture", null, "change:capture"],
     ["Onscreen Placeholder", null, "change:placeholder"],
     ["Need to Find", null, "change:needfind"],
     ["Visual Undefined", null, "change:undefined"],
@@ -58,13 +53,13 @@ test("Change type lists every other type; the ones the app can save are wired", 
 });
 
 test("+ Visual lists the eight types, Footage first; a wordless row can add the source-free ones", () => {
-  const narrated = addMenu({ wordless: false });
+  const narrated = addMenu({ wordless: false, picker: true, range: true, graphics: true });
   assert.equal(narrated.label, "Add a visual");
   assert.deepEqual(items(narrated), [
-    ["Footage", "choose from clips logged in VERA Research", null],
-    ["On Camera", null, null], ["Still Image", null, null], ["Web Capture", null, null], ["Graphic", null, null],
-    ["Onscreen Placeholder", null, null], ["Need to Find", null, null],
-    ["Visual Undefined", "choose the type later", null],
+    ["Footage", "choose from clips logged in VERA Research", "pick:clip"],
+    ["On Camera", null, "range:oc"], ["Still Image", null, "pick:still"], ["Web Capture", null, "add:capture"], ["Graphic", null, "range:graphic"],
+    ["Onscreen Placeholder", null, "add:placeholder"], ["Need to Find", null, "add:needfind"],
+    ["Visual Undefined", "choose the type later", "range:undefined"],
   ]);
   assert.deepEqual(addMenu({ wordless: true }).items.filter(item => item.action).map(item => item.action),
     ["add:placeholder", "add:needfind"]);
@@ -162,7 +157,7 @@ test("the writer saves a visual command as one Undo step with its expected versi
 
 test("Trim is wired only when the actual occurrence controller is supported", () => {
   assert.equal(cardMenu({ kind: "clip", pinned: true, trim: true }).items.find(i => i.label === "Trim").action, "trim");
-  assert.equal(cardMenu({ kind: "clip", pinned: true }).items.find(i => i.label === "Trim").action, null);
+  assert.equal(cardMenu({ kind: "clip", pinned: true }).items.find(i => i.label === "Trim"), undefined);
   assert.deepEqual(cardMenu({ kind: "clip", pinned: true, trim: true, standalone: true }).items.filter(i => i.action).map(i => i.action), ["trim"]);
   assert.equal(menuAction("trim", {}, () => "unused"), null);
 });
@@ -180,7 +175,7 @@ test("waiting cards use the waiting slot ID, never payload ID or narrated words"
   for (const id of ["wp", "w3", "w4", "", undefined]) assert.equal(visualOf(d, "r1", id), null);
   assert.equal(visualOf(d, "other", "w1"), null);
   assert.equal(cardMenu(v).label, "Onscreen Placeholder actions");
-  assert.equal(typeMenu(v).items.find(i => i.label === "Visual Undefined").action, null);
+  assert.equal(typeMenu(v).items.find(i => i.label === "Visual Undefined"), undefined);
   assert.deepEqual(menuAction("delete", { visual: v }, () => "unused").command,
     { kind: "delete_visual", blockId: "r1", slotId: "w1" });
   assert.deepEqual(menuAction("change:needfind", { visual: v }, () => "unused").command,
@@ -298,20 +293,20 @@ test("selection capture snaps partial repeated words, skips directions and produ
 for (const [shape, range, heading] of [
   ["multiple", selected.selection, "Add a visual on “fog” … “rolls”"],
   ["single", { start: 2, end: 3 }, "Add a visual on “😀Fog”"],
-]) test("selected visual menu ends at Need to Find for " + shape + " words", () => {
+]) test("selected visual menu offers all configured choices for " + shape + " words", () => {
   const snapshot = captureSelection(selectionDoc, { ...selected, selection: range });
   const words = resolveSelection(selectionDoc, snapshot);
   assert.ok(words);
-  const menu = selectionMenu(words, "Ctrl+Shift+F");
+  const menu = selectionMenu(words, "Ctrl+Shift+F", true, true);
   assert.equal(menu.label, heading);
   assert.deepEqual(items(menu), [
-    ["Footage", "Ctrl+Shift+F", null], ["On Camera", null, null], ["Still Image", null, null],
-    ["Web Capture", null, null], ["Graphic", null, null], ["Onscreen Placeholder", null, "select:placeholder"],
-    ["Need to Find", null, "select:needfind"],
+    ["Footage", "Ctrl+Shift+F", "select:clip"], ["On Camera", null, "select:oc"], ["Still Image", null, "select:still"],
+    ["Web Capture", null, "select:capture"], ["Graphic", null, "select:graphic"], ["Onscreen Placeholder", null, "select:placeholder"],
+    ["Need to Find", null, "select:needfind"], ["Visual Undefined", null, "select:undefined"],
   ]);
 });
 
-const invalidSelectedTypes = ["undefined", undefined, null, "unknown", "clip", "visual_undefined", "__proto__", "constructor"];
+const invalidSelectedTypes = [undefined, null, "unknown", "clip", "visual_undefined", "__proto__", "constructor"];
 
 test("removed or unknown selected type cannot resolve or allocate IDs", () => {
   const snapshot = captureSelection(selectionDoc, selected);
@@ -341,6 +336,9 @@ test("removed or unknown selected intent cannot allocate IDs, send a command or 
 for (const [type, visualType, label] of [
   ["placeholder", "onscreen_placeholder", "Add Placeholder on selected words"],
   ["needfind", "need_to_find", "Add Need to Find on selected words"],
+  ["undefined", "visual_undefined", "Add Undefined on selected words"],
+  ["capture", "web_capture", "Add Web Capture on selected words"],
+  ["oc", "on_camera", "Add On Camera on selected words"],
 ]) test("selected " + type + " sends exact IDs and sequence version, saves once and undoes exactly", async () => {
   const { writer, calls } = selectionWriter();
   const snapshot = await writer.captureSelection(selected);
@@ -659,7 +657,8 @@ test("standalone menus require an actual action; eligible Trim and narrated menu
   const click = target => listeners.get("click")({ target, detail: 1 });
   try {
     for (const button of buttons.slice(0, 4)) {
-      assert.ok(button.attributes.some(({ name }) => /unwired/u.test(name)));
+      assert.ok(button.hasAttribute("hidden"));
+      assert.ok(!button.attributes.some(({ name }) => /unwired/u.test(name)));
       assert.equal(button.getAttribute("aria-disabled"), "true");
       assert.equal(button.getAttribute("aria-haspopup"), null);
       assert.equal(button.getAttribute("aria-expanded"), null);
@@ -667,7 +666,7 @@ test("standalone menus require an actual action; eligible Trim and narrated menu
       assert.equal(frame.children.length, 0);
     }
     const [trim, waiting, oc] = buttons.slice(4);
-    for (const button of [trim, waiting, oc]) {
+    for (const button of [trim, waiting]) {
       assert.ok(!button.attributes.some(({ name }) => /unwired/u.test(name)));
       assert.equal(button.getAttribute("aria-expanded"), "false");
     }
@@ -680,11 +679,14 @@ test("standalone menus require an actual action; eligible Trim and narrated menu
     assert.equal(footageCalls[0][0].rowId, "clip");
     assert.equal(footageCalls[0][1], true);
     assert.equal(frame.children.length, 0);
+    assert.equal(waiting.getAttribute("aria-label"), "Visual actions: Change type, Delete");
     click(waiting);
     assert.ok(frame.children[0].querySelectorAll("[role=menuitem]").some(n => n.getAttribute("data-z51-action") === "delete"));
     owner.close();
+    assert.equal(oc.getAttribute("aria-disabled"), "true");
+    assert.equal(oc.getAttribute("aria-haspopup"), null);
     click(oc);
-    assert.ok(frame.children[0].querySelectorAll("[role=menuitem]").every(n => !n.hasAttribute("data-z51-action")));
+    assert.equal(frame.children.length, 0);
     assert.deepEqual(calls, []);
   } finally { owner(); }
 });
@@ -835,18 +837,17 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   assert.equal(frame.children[0].style.top, "136px");
   assert.equal(frame.children[0].attrs["aria-label"], "Add a visual on “fog” … “rolls”");
   const items = frame.children[0].querySelectorAll("[role=menuitem]");
-  assert.equal(items.length, 7);
-  listeners.get("click")({ target: items[0], detail: 1 });
-  assert.deepEqual(calls, []);
+  assert.equal(items.length, 5);
+  assert.ok(items.every(item => item.hasAttribute("data-z51-action")));
   owner.openSelection(trigger);
   assert.equal(frame.children.length, 1);
   const current = frame.children[0].querySelectorAll("[role=menuitem]");
   edits.writable = false;
-  listeners.get("click")({ target: current[6], detail: 1 });
+  listeners.get("click")({ target: current[3], detail: 1 });
   assert.deepEqual(calls, []);
   edits.writable = true;
-  listeners.get("click")({ target: current[6], detail: 1 });
-  assert.deepEqual(calls, [["r1", selectionIntent(snapshot), undefined, { rowId: "r1", offset: 24 }]]);
+  listeners.get("click")({ target: current[3], detail: 1 });
+  assert.deepEqual(calls, [["r1", selectionIntent(snapshot), "Add Need to Find on selected words", { rowId: "r1", offset: 24 }]]);
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);
   listeners.get("keydown")({ key: "Escape", preventDefault() {}, stopPropagation() {} });

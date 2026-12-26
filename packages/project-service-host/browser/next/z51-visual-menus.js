@@ -1,3 +1,4 @@
+import { captureMoveRow, resolveMoveRow } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";
 import { capturePlacement, captureStashCard } from "./z51-card-action-model.js";
 import { canReselect } from "./z51-reselect-model.js";
@@ -22,11 +23,11 @@ const KIND_NAME = { undefined: "Visual Undefined", oc: "On Camera", clip: "Foota
 const SHORT_NAME = { clip: "Footage", still: "Still Image", capture: "Web Capture", graphic: "Graphic",
   placeholder: "Placeholder", needfind: "Need to Find", oc: "On Camera", undefined: "Undefined" };
 const ADD_ORDER = ["clip", "oc", "still", "capture", "graphic", "placeholder", "needfind", "undefined"];
-const SELECTION_ADD_ORDER = ["clip", "oc", "still", "capture", "graphic", "placeholder", "needfind"];
+const SELECTION_ADD_ORDER = ADD_ORDER;
 const STASHABLE = ["clip", "still", "capture", "graphic", "placeholder", "needfind"];
 // The types the Authoring host saves without a source picked (authoring.ts visualCommand).
 const CHANGE_TO = { undefined: { type: "visual_undefined" }, placeholder: { type: "onscreen_placeholder" },
-  needfind: { type: "need_to_find" }, still: { type: "still_image" } };
+  needfind: { type: "need_to_find" }, still: { type: "still_image" }, capture: { type: "web_capture" }, oc: { type: "on_camera" } };
 const WORDLESS_ADD = { placeholder: "onscreen_placeholder", needfind: "need_to_find" };
 const R36_KIND = { still: "still", "web-capture": "capture", placeholder: "placeholder", "need-to-find": "needfind", undefined: "undefined" };
 
@@ -81,7 +82,7 @@ export function visualOf(savedDocument, rowId, slotId) {
   const payloadId = payload?.payloadId;
   const renameBasis = (kind === "clip" || kind === "still") && capturePlacement(savedDocument, rowId, slotId, payloadId);
   const stashBasis = STASHABLE.includes(kind) && captureStashCard(savedDocument, rowId, slotId, payloadId);
-  return { rowId, slotId, kind, words, cutaway, pinned: !!pin, placement,
+  return { rowId, slotId, kind, words, cutaway, pinned: !!(pin || payload?.researchStill), placement,
     ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}), ...(stashBasis ? { stashBasis } : {}) };
 }
 
@@ -89,7 +90,7 @@ export function visualOf(savedDocument, rowId, slotId) {
 // including waiting slots, not visual-only rows. Never manufacture such a command.
 const canDelete = visual => !!visual && visual.kind !== "oc" && visual.placement !== "standalone";
 const canChange = (visual, type) => canDelete(visual) && !visual.pinned &&
-  Object.hasOwn(CHANGE_TO, type) && !(visual.placement === "waiting" && type === "undefined");
+  Object.hasOwn(CHANGE_TO, type) && !(visual.placement === "waiting" && ["undefined", "oc"].includes(type)) && !(visual.cutaway && type === "oc");
 
 const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { meta } : {}) });
 
@@ -111,26 +112,31 @@ export function cardMenu({ kind, words, pinned, placement, reselect = false, tri
   if (commentAnchor !== null) items.push(entry("Comment", commentAnchor ? "comment" : null));
   items.push(entry("Delete", visual && !standalone ? "delete" : null));
   return { label: (KIND_NAME[kind] || "Visual") + " actions",
-    items: placement === "standalone" || standalone ? items.filter(item => item.action || item.label === "Comment") : items };
+    items: items.filter(item => item.action) };
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
 export function typeMenu({ kind, cutaway, pinned, placement }) {
   return { label: "Change type", items: ADD_ORDER.filter(type => type !== kind && !(cutaway && type === "oc"))
-    .map(type => entry(KIND_NAME[type], canChange({ kind, pinned, placement }, type) ? "change:" + type : null)) };
+    .filter(type => canChange({ kind, pinned, placement }, type)).map(type => entry(KIND_NAME[type], "change:" + type)) };
 }
 
 /** r36 "add": + Visual. Only a row with no words can save a new visual with no words chosen. */
-export function addMenu({ wordless }) {
-  return { label: "Add a visual", items: ADD_ORDER.map(type => entry(KIND_NAME[type],
-    wordless && WORDLESS_ADD[type] ? "add:" + type : null,
-    type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)) };
+export function addMenu({ wordless, graphics = false, picker = false, range = false }) {
+  return { label: "Add a visual", items: ADD_ORDER.flatMap(type => {
+    const action = wordless ? WORDLESS_ADD[type] && "add:" + type
+      : WORDLESS_ADD[type] || type === "capture" ? "add:" + type
+      : picker && ["clip", "still"].includes(type) ? "pick:" + type
+      : range && (["oc", "undefined"].includes(type) || type === "graphic" && graphics) ? "range:" + type : null;
+    return action ? [entry(KIND_NAME[type], action,
+      type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)] : [];
+  }) };
 }
 
-/** r36 "addsel": the selection heading and the two source-free picks. */
-export function selectionMenu(words, shortcut, graphics = false) {
-  return { label: selectionHeading(words), items: SELECTION_ADD_ORDER.map(type => entry(KIND_NAME[type],
-    (selectionTypeAvailable(type) || (graphics && type === "graphic")) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
+export function selectionMenu(words, shortcut, graphics = false, picker = false) {
+  return { label: selectionHeading(words), items: SELECTION_ADD_ORDER.flatMap(type =>
+    selectionTypeAvailable(type) || graphics && type === "graphic" || picker && ["clip", "still"].includes(type)
+      ? [entry(KIND_NAME[type], "select:" + type, type === "clip" ? shortcut : undefined)] : []) };
 }
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
@@ -188,7 +194,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onStashed, onComment, commentable = () => false }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onStashed, onComment, onPicker, onRange, commentable = () => false }) {
   let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -207,8 +213,12 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (visual) visual.commentAnchor = commentable() ? cardAnchorFor(savedDocument, rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
     // Excluded rows cannot pass liveTrigger; standalone cards only offer a
     // menu when their actual occurrence supports at least one action.
-    if (row.state === "excluded" ||
-        (visual?.placement === "standalone" && !cardMenu(visual).items.some(item => item.action))) {
+    const basis = captureMoveRow(savedDocument, rowId);
+    if (row.state === "excluded" || (visual && !cardMenu(visual).items.length) || (!visual && !basis)) {
+      if (visual && !cardMenu(visual).items.length && row.state !== "excluded") {
+        for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
+        button.setAttribute("hidden", "");
+      }
       button.setAttribute("aria-disabled", "true");
       button.removeAttribute("aria-haspopup");
       button.removeAttribute("aria-expanded");
@@ -221,9 +231,32 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       button.setAttribute("aria-expanded", "false");
       button.setAttribute("aria-label", "Visual actions: " + cardMenu(visual).items.map(item => item.label.replace("…", "")).join(", "));
     }
-    triggers.push({ button, rowId, visual, footage, expands,
+    triggers.push({ button, rowId, visual, footage, expands, basis,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
+  const selects = [...root.querySelectorAll("[data-sel]")].flatMap(control => {
+    const rowId = control.closest("[data-rowid]")?.getAttribute("data-rowid");
+    const visual = visualOf(savedDocument, rowId, control.getAttribute("data-sel"));
+    if (visual?.kind !== "undefined" || visual.placement !== "placed") return [];
+    const basis = captureMoveRow(savedDocument, rowId);
+    if (!basis) return [];
+    const allowed = typeMenu(visual).items.map(item => item.action.slice(7));
+    for (const option of [...control.options]) {
+      if (option.value !== "undefined" && !allowed.includes(option.value)) option.remove();
+    }
+    for (const {name} of [...control.attributes]) if (unwiredMark.test(name)) control.removeAttribute(name);
+    const changeType = () => {
+      const type = control.value;
+      control.value = "undefined";
+      if (!allowed.includes(type) || !edits.writable || !resolveMoveRow(edits.state()?.document, basis)) return;
+      const current = visualOf(edits.state().document, rowId, visual.slotId);
+      if (!current || current.payloadId !== visual.payloadId || current.kind !== "undefined") return;
+      const action = menuAction("change:" + type, { visual: current, rowId }, () => window.crypto.randomUUID());
+      if (action) void edits.visual(rowId, { kind: "card_type_intent", basis, slotId: visual.slotId, payloadId: visual.payloadId, to: action.command.to }, action.label);
+    };
+    control.addEventListener("change", changeType);
+    return [{control, changeType}];
+  });
   let open = null, release = null, pointer = null, cancelTimer = null;
   let pendingPick = null, disposed = false, rename = null;
   const inside = (target) => !!target && !!open && (open.node.contains(target) || open.submenu?.contains(target));
@@ -243,6 +276,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     heading("TRANSPARENT", "over the picture underneath");
     for (const [name, action, detail] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2"], ["EV24 Quote Box", null, "Pinned revision"],
       ["EV24 Table", onTable && "select:table", "Pinned revision 1 · paste from a sheet"]]) {
+      if (!action) continue;
       const choice = element("button", "", "");
       choice.type = "button";
       choice.setAttribute("role", "menuitem");
@@ -295,7 +329,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (state.document.projectId !== savedDocument.projectId || state.document.id !== savedDocument.id ||
         state.document.activeDraft.id !== savedDocument.activeDraft.id) return null;
     const row = state.document.activeDraft.blocks.find(block => block.id === trigger.rowId);
-    if (!row || row.state === "excluded") return null;
+    if (!row || row.state === "excluded" || !trigger.visual && !resolveMoveRow(state.document, trigger.basis)) return null;
     let visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
     if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway", "payloadId"].some(key => visual[key] !== trigger.visual[key]))) return null;
     // The mounted occurrence owns its original version; a changed name, row or
@@ -308,7 +342,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (visual?.stashBasis && JSON.stringify(visual.stashBasis) !== JSON.stringify(trigger.visual.stashBasis)) delete visual.stashBasis;
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
-    return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
+    return { ...trigger, graphics: !!(onLowerThird || onTable), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
   };
   const close = (restore, keepHold = false, leave = true) => {
     releaseOverlay(document, close);
@@ -443,15 +477,19 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         if (openPanel(trigger.snapshot, trigger.prose) && open === selected) close(false, false, false);
         return;
       }
+      if (["clip", "still"].includes(type) && onPicker) {
+        if (onPicker(type, trigger.rowId, trigger.snapshot)) close(false, false, false);
+        return;
+      }
       if (!selectionTypeAvailable(type)) return;
       close(false, false, false);
       void edits.visual(trigger.rowId, { kind: "selected_words_visual", type, snapshot: trigger.snapshot },
-        undefined, { rowId: trigger.rowId, offset: trigger.words.endOffset });
+        "Add " + SHORT_NAME[type] + " on selected words", { rowId: trigger.rowId, offset: trigger.words.endOffset });
       return;
     }
     // A committed action owns a separate blur hold, even after its popover
     // closes. Navigation alone remains tied to the open menu.
-    const intent = { selected, navigation: action === "type" || action === "reselect" || action === "rename" || action === "comment", release: edits.holdBlurRefresh() };
+    const intent = { selected, navigation: action === "type" || action === "reselect" || action === "rename" || action === "comment" || action.startsWith("pick:") || action.startsWith("range:"), release: edits.holdBlurRefresh() };
     pendingPick = intent;
     try {
       await edits.settled();
@@ -481,17 +519,31 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         showRename(trigger, live.visual.renameBasis);
         return;
       }
-      if (intent.navigation) { show(trigger, typeMenu(live.visual), keyboard); return; }
+      if (action === "type") { show(trigger, typeMenu(live.visual), keyboard); return; }
       if (action === "trim" && trigger.footage) {
         // Open before releasing the hold, so a pending blur cannot redraw over it.
         void edits.openFootage(trigger.footage, true);
         if (stillOpen) close(false);
         return;
       }
+      if (action.startsWith("pick:") || action.startsWith("range:")) {
+        const type = action.split(":")[1];
+        const accepted = action.startsWith("pick:") ? onPicker?.(type, live.rowId, null, live.basis)
+          : onRange?.(type, live.basis, trigger.button);
+        if (accepted && stillOpen) close(false);
+        return;
+      }
+      if (action.startsWith("add:") && live.basis) {
+        void edits.visual(live.rowId, { kind: "row_add_visual", type: action.slice(4), basis: live.basis }, "Add " + SHORT_NAME[action.slice(4)], focusFor(trigger));
+        if (stillOpen) close(false);
+        return;
+      }
       const picked = menuAction(action, live, () => window.crypto.randomUUID());
       if (!picked) return;
       // Queue before releasing the hold. Do not steal focus after dismissal.
-      const result = edits.visual(trigger.rowId, picked.command, picked.label,
+      const command = action.startsWith("change:") && live.basis && live.visual?.payloadId
+        ? { kind: "card_type_intent", basis: live.basis, slotId: live.visual.slotId, payloadId: live.visual.payloadId, to: picked.command.to } : picked.command;
+      const result = edits.visual(trigger.rowId, command, picked.label,
         stillOpen ? (action === "stash" ? { selector: "#next-z11-row2 [data-stash-btn]" }
           : focusFor(trigger, action === "delete")) : undefined);
       if (action === "stash") void result.then(saved => { if (saved?.ok) onStashed?.(); });
@@ -597,6 +649,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   document.addEventListener("focusout", focusout);
   const dispose = () => {
     disposed = true;
+    for (const {control, changeType} of selects) control.removeEventListener("change", changeType);
     closeRename(false);
     if (pendingPick) releasePick(pendingPick);
     endPointer();
@@ -612,15 +665,16 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     document.removeEventListener("scroll", scroll, true);
   };
   // Keep the existing callable disposer API; expose the same single owner.
-  dispose.openSelection = ({ snapshot, rect, prose, keyboard }) => {
+  dispose.openSelection = ({ snapshot, rect, prose, keyboard, graphicOnly = false }) => {
     if (disposed || !edits.writable) return false;
     const words = resolveSelection(edits.state().document, snapshot);
     if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
-    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird)), keyboard);
+    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird), !!onPicker), keyboard);
     const graphic = open?.node.querySelector('[data-z51-action="select:graphic"]');
     graphic?.setAttribute("aria-haspopup", "menu");
     graphic?.setAttribute("aria-expanded", "false");
+    if (graphicOnly && graphic) showGraphicMenu(open);
     return true;
   };
   dispose.close = () => { closeRename(false); close(false); };

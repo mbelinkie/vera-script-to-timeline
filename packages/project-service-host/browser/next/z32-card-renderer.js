@@ -173,8 +173,8 @@ export function createZ32Card(document, card, viewport, role) {
     control.setAttribute("data-z32-unwired", "");
     if (control.localName === "input") control.setAttribute("readonly", "");
     if (control.localName === "select") {
-      control.addEventListener("keydown", event => { if (event.key !== "Tab") event.preventDefault(); });
-      control.addEventListener("mousedown", event => event.preventDefault());
+      control.addEventListener("keydown", event => { if (control.hasAttribute("data-z32-unwired") && event.key !== "Tab") event.preventDefault(); });
+      control.addEventListener("mousedown", event => { if (control.hasAttribute("data-z32-unwired")) event.preventDefault(); });
     }
   }
   const mediaSlot = template.variants[viewport].slots.find(slot => slot.kind === "media");

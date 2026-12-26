@@ -1,3 +1,5 @@
+import { beginVisualPicker, cancelVisualPicker } from "./z51-library-picker.js";
+import { resolveMoveRow } from "./z53-card-drag-model.js";
 import { openAddress, tabAddress } from "./sidebar-navigation.js";
 import { pinnedTableSchema } from "./z73-pinned-schema.js";
 import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
@@ -17,7 +19,39 @@ export default {
   mount(ctx) {
     const viewer = isAuthoringReadOnly(scriptPageRole(ctx.savedProject));
     const writable = !viewer && !!ctx.edits?.writable;
-    let toolbar;
+    let toolbar, rangePick, rangeNotice;
+    const clearRange = () => {
+      rangePick = undefined;
+      rangeNotice?.remove();
+      rangeNotice = undefined;
+    };
+    const openRange = (type, basis, button) => {
+      if (!ctx.edits?.writable || !resolveMoveRow(ctx.edits.state()?.document, basis)) return false;
+      clearRange();
+      cancelVisualPicker(ctx.edits, ctx.document);
+      rangePick = { type, basis };
+      rangeNotice = ctx.document.createElement("div");
+      rangeNotice.setAttribute("data-z51-range-pick", "");
+      rangeNotice.setAttribute("role", "status");
+      rangeNotice.textContent = "Select the words in this row, then choose Add visual.";
+      const cancel = ctx.document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "Cancel";
+      cancel.addEventListener("click", () => { clearRange(); button?.focus(); });
+      rangeNotice.append(cancel);
+      ctx.frame.append(rangeNotice);
+      ctx.requireSlot("z20Root").querySelector('[data-prose="' + CSS.escape(basis.rowId) + '"]')?.focus();
+      return true;
+    };
+    const escapeRange = event => {
+      if (rangePick && event.key === "Escape") { clearRange(); event.preventDefault(); }
+    };
+    ctx.document.addEventListener("keydown", escapeRange);
+    ctx.defer(() => { ctx.document.removeEventListener("keydown", escapeRange); clearRange(); });
+    const unsub = ctx.edits?.subscribe?.(() => {
+      if (rangePick && (!ctx.edits.writable || !resolveMoveRow(ctx.edits.state()?.document, rangePick.basis))) clearRange();
+    });
+    if (unsub) ctx.defer(unsub);
     const view = ctx.document.defaultView, address = view.location.href;
     const reselect = writable ? mountReselect({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, onOpen: () => toolbar?.close(),
@@ -25,6 +59,10 @@ export default {
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,
       viewport: ctx.viewport, commentable: () => ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
+      onPicker: (type, rowId, snapshot, basis) => {
+        clearRange();
+        return beginVisualPicker(ctx, type, rowId, snapshot, basis);
+      }, onRange: openRange,
       onComment: anchor => ctx.savedProject.openComment?.(anchor), onStashed: () => {
         if (view.location.href === address && ctx.edits?.state()?.document?.id === ctx.savedProject.head.document.id) {
           const destination = tabAddress(address, "stash");
@@ -37,7 +75,17 @@ export default {
     toolbar = mountSelectionToolbar({ root: ctx.requireSlot("z20Root"),
       scroller: ctx.document.getElementById("next-page-scroller"), viewport: ctx.viewport,
       model: () => ctx.edits?.state()?.document ?? ctx.savedProject.head.document, viewer, writable,
-      capture: target => ctx.edits.captureSelection(target), onAdd: selected => menus?.openSelection(selected),
+      capture: target => ctx.edits.captureSelection(target), onAdd: selected => {
+        if (!rangePick) return menus?.openSelection(selected);
+        const { type, basis } = rangePick;
+        if (selected.snapshot?.rowId !== basis.rowId || !resolveMoveRow(ctx.edits.state()?.document, basis)) return false;
+        clearRange();
+        if (type === "graphic") return menus?.openSelection({ ...selected, graphicOnly: true });
+        void ctx.edits.visual(basis.rowId, { kind: "selected_words_visual", type, snapshot: selected.snapshot },
+          type === "oc" ? "Add On Camera on selected words" : "Add Undefined on selected words",
+          { rowId: basis.rowId, offset: selected.words.endOffset });
+        return true;
+      },
       commentable: () => ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
       onComment: anchor => ctx.savedProject.openComment?.(anchor),
       onSelection: () => menus?.close(), menuOpen: () => menus?.isSelectionOpen(),

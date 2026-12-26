@@ -677,8 +677,12 @@ export function createEdits({ document, status, remount }) {
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
     async drag(intent, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
-      const result = await writer.drag(intent, undoFocus);
+      const owner = writer, picker = intent?.kind === "library-picker";
+      const sequence = picker ? ++receiptSequence : null;
+      const result = await owner.drag(intent, undoFocus);
+      if (owner !== writer) return result;
       await redraw(result.ok ? after : null);
+      if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */

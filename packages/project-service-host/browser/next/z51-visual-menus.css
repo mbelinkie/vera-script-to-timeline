@@ -137,3 +137,18 @@
 #z20-script [data-z51-card-comment-create] { opacity: 0; }
 #z20-script [data-rowband]:hover [data-z51-card-comment-create],
 #z20-script [data-rowband]:focus-within [data-z51-card-comment-create] { opacity: 1; }
+
+[data-z51-range-pick] {
+  position: fixed;
+  z-index: 80;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 12px;
+  background: #171a20;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  color: #f2efe8;
+  font: 500 12px/1.4 var(--font-ui);
+}
+[data-z51-range-pick] button { margin-left: 8px; }
