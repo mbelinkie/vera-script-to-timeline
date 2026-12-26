@@ -4760,14 +4760,16 @@ describe("browser authoring over the local project service", () => {
         const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
         const preparedInputs = join(mediaRoot, "prepared");
         await mkdir(preparedInputs);
-        const wav = Buffer.alloc(44 + 2350 * 48 * 2);
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
         wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
         wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
         wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
         wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
         wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
         // Nonzero PCM lets the preview prove compiler gain, not just a WAV header.
-        for (let offset = 44; offset < wav.length; offset += 2) wav.writeInt16LE(10000, offset);
+        for (let offset = 44; offset < wav.length; offset += 2) {
+          wav.writeInt16LE(((offset - 44) / 2) % 100 < 50 ? 10000 : -10000, offset);
+        }
         audioPlacementWav = wav;
         const narration = seeded.document.activeDraft.blocks[0];
         if (narration?.type !== "narration") throw new Error("Missing saved narration");
@@ -4926,7 +4928,7 @@ describe("browser authoring over the local project service", () => {
         // Full source bypasses cue fades but uses the saved compiler level.
         expect((await readMusic())?.settings.gainDb).toBe(-12);
         const expectedGain = Math.round(10000 * 10 ** (-18 / 20));
-        expect(sourceBytes.readInt16LE(44 + 2000)).toBeCloseTo(expectedGain, -1);
+        expect(Math.abs(sourceBytes.readInt16LE(44 + 2000))).toBeCloseTo(expectedGain, -1);
         await expect.poll(() => field("play").textContent()).toContain("Stop");
         await expect.poll(async () => Number((await field("phlabel").getAttribute("aria-label"))?.split(" ").at(-1)))
           .toBeGreaterThan(1);
