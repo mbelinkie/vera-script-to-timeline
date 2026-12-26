@@ -34,6 +34,7 @@ import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { presenterRecordingStatusV2 } from "@vera/contracts/presenter-recording-status";
 import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
@@ -643,6 +644,49 @@ describe("saved prompter export HTTP boundary", () => {
     const sidecar: unknown = JSON.parse(pair.sidecarJson);
     expect(sidecar).toHaveProperty("settings", { ...settings, includeNonSpokenAnnotations: false });
     expect(projects).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads what still needs recording for a pickup script, of exactly the version on the page (#2012)", async () => {
+    const status = { projectId, script: { documentId: saved.document.id, revision: 7, digest: view.digest }, lastShotOn: null,
+      ...presenterRecordingStatusV2({ document: saved.document, recordings: [], readings: [] }) };
+    let recording: unknown = status, code = 200;
+    const projects = vi.fn((request: Request) => {
+      expect(request.method).toBe("GET");
+      expect(request.headers.get("authorization")).toBe(`Bearer ${privateToken}`);
+      return Promise.resolve(request.url.endsWith("/presenter-recordings/status") ? Response.json(recording, { status: code }) : Response.json(view));
+    });
+    const { authorized } = await authoringRequests(projects);
+    const asked = { ...body, settings: { ...settings, includeNonSpokenAnnotations: true }, pickups: { includeContext: true, choices: {} } };
+    const response = await authorized(path, asked);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const script = await response.json() as { text: string; canCreate: boolean; passages: { id: string; entries: { kind: string }[] }[] };
+    expect(script).toMatchObject({ projectId, revision: 7, digest: view.digest, canCreate: true });
+    expect(script.passages).toHaveLength(status.entries.length);
+    expect(script.passages[0]!.entries[0]!.kind).toBe("never_recorded");
+    expect(script.text).toContain("hello");
+    expect(projects.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
+      `/v1/projects/${projectId}/document`, `/v1/projects/${projectId}/presenter-recordings/status`]);
+    // Leaving every passage out makes nothing.
+    const none = await authorized(path, { ...asked, pickups: { includeContext: true, choices: Object.fromEntries(script.passages.map(({ id }) => [id, { excluded: true }])) } });
+    expect(await none.json()).toMatchObject({ canCreate: false, text: "" });
+
+    const id = script.passages[0]!.id, reads = projects.mock.calls.length;
+    for (const pickups of [null, {}, { includeContext: true }, { includeContext: 1, choices: {} }, { includeContext: true, choices: [] },
+      { includeContext: true, choices: {}, text: "x" }, { includeContext: true, choices: { x: {} } }, { includeContext: true, choices: { [id]: { words: "x" } } },
+      { includeContext: true, choices: { [id]: { before: -1 } } }, { includeContext: true, choices: { [id]: { after: 1e6 } } }, { includeContext: true, choices: { [id]: { excluded: 1 } } }]) {
+      expect((await authorized(path, { ...asked, pickups })).status, JSON.stringify(pickups)).toBe(400);
+    }
+    expect((await authorized(path, { ...asked, settings })).status).toBe(400);
+    expect((await authorized(path, { ...asked, settings: { ...asked.settings, includeBeatNumbers: true } })).status).toBe(400);
+    expect(projects.mock.calls.length).toBe(reads);
+
+    recording = { ...status, script: { ...status.script, revision: 8 } };
+    const later = await authorized(path, asked);
+    expect([later.status, await later.json()]).toEqual([409, { error: "saved_script_changed" }]);
+    [recording, code] = [{ error: "private detail" }, 403];
+    const refused = await authorized(path, asked);
+    expect([refused.status, await refused.json()]).toEqual([403, { error: "saved_script_unavailable" }]);
   });
 
   it("refuses missing enrollment, other origins/sites, wrong paths and forged input before any saved read", async () => {

@@ -1,6 +1,10 @@
 import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName, prompterRequest,
   prompterRows, samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
 import { entryRange } from "./z75-recording.js";
+import { plural } from "./z75-recording-model.js";
+import { recordingRead } from "./recording-read.js";
+import { drawNothingLeft, drawPickups, nothingChosen, placeNodes } from "./z77-pickups.js";
+import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest, readNoMore, readToo, unlabeledPassages } from "./z77-pickups-model.js";
 
 // The toolbar's Prompter button (#2010) opens the project's own address with
 // float=prompter; this region owns the page itself.
@@ -35,14 +39,29 @@ export function mountPrompter(ctx) {
   const scroller = el("div", "z77-scroll"), column = el("div", "z77-column");
   const intro = el("div", "z77-intro"), heading = el("h1", "", "Prompter script");
   heading.tabIndex = -1;
-  intro.append(heading, el("p", "", "Spoken wording in document order; anything not meant to be spoken appears in square brackets on export."));
+  const about = el("p");
+  intro.append(heading, about);
+  // #2012: the whole script, or only what still needs recording. What is left out or added lasts while this page is open.
+  let mode = null, choices = {}, shownPickups = null, warned = "";
+  const pickupsMode = () => mode === "pickups";
+  const modes = el("div", "z77-switch"), fullButton = button("Full script", () => void setMode("full")),
+    pickupsButton = button("Pickups only", () => void setMode("pickups")), modeCount = el("span", "z77-switch-count");
+  modes.setAttribute("role", "group");
+  modes.setAttribute("aria-label", "What to read");
+  pickupsButton.append(modeCount);
+  modes.append(fullButton, pickupsButton);
   const group = el("div", "z77-options");
   group.setAttribute("role", "group");
   group.setAttribute("aria-label", "Prompter options");
   const warnings = el("div", "z77-warnings");
   warnings.hidden = true;
   const paper = el("div", "z77-paper"), paperHead = el("div", "z77-paper-head"), text = el("div", "z77-text");
-  paperHead.append(span("z77-title", span("", saved.project.title)), span("z77-date", span("", "Based on the current script")));
+  const basisText = span(""), chooseAll = button("Choose all", () => {
+    // What was added beside a passage stays; everything left out comes back.
+    choices = Object.fromEntries(Object.entries(choices).map(([id, { before, after }]) => [id, { before, after }]));
+    change("check:" + shownPickups?.passages[0]?.id);
+  }, "z77-all");
+  paperHead.append(span("z77-title", span("", saved.project.title)), span("z77-date", basisText));
   paper.append(paperHead, text);
 
   const footer = el("div", "z77-actions"), facts = el("div", "z77-facts"), row = el("div", "z77-action-row");
@@ -54,8 +73,8 @@ export function mountPrompter(ctx) {
   const noteText = span("", "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
   const note = span("z77-note-line", noteText);
   note.id = "s04-create-note";
-  const createdText = span(""), created = span("z77-created", span("z77-created-when", hidden(span("", "✓")), " ", createdText),
-    span("z77-created-scope", "Current script"));
+  const createdText = span(""), createdScope = span("z77-created-scope"),
+    created = span("z77-created", span("z77-created-when", hidden(span("", "✓")), " ", createdText), createdScope);
   const spacer = span("z77-spacer");
   const download = button("Download prompter text", () => saveFile("text"), "z77-quiet");
   const copy = button("Copy prompter text", () => void copyText(), "z77-quiet");
@@ -68,9 +87,12 @@ export function mountPrompter(ctx) {
   live.setAttribute("role", "status");
   row.append(create, note);
   footer.append(row);
-  column.append(intro, group, warnings, paper);
+  column.append(intro, modes, group, warnings, paper);
   scroller.append(column);
   root.append(bar, scroller, footer, live);
+  const more = new view.ResizeObserver(() => paper.toggleAttribute("data-more", text.scrollHeight > text.clientHeight));
+  more.observe(text);
+  ctx.defer(() => more.disconnect());
   // The script under this page keeps the height it was read at, so it keeps its place too.
   const height = document.getElementById("next-body-row")?.offsetHeight;
   if (height) frame.style.setProperty("--z77-script-height", height + "px");
@@ -102,6 +124,9 @@ export function mountPrompter(ctx) {
   };
   const clearText = () => {
     text.replaceChildren();
+    shownPickups = null;
+    warned = "";
+    chooseAll.remove();
     warnings.replaceChildren();
     warnings.hidden = true;
   };
@@ -134,7 +159,7 @@ export function mountPrompter(ctx) {
     draw();
     holder.append(choice, info, description);
     group.append(holder);
-    return { choice, draw };
+    return { choice, draw, holder };
   }
   function explain(show) {
     explained?.();
@@ -146,20 +171,25 @@ export function mountPrompter(ctx) {
     explain(null);
   });
   function setting(key, name, label, explanation) {
-    const { draw } = option(key, name, label, explanation, () => options[key], () => {
+    const { draw, holder } = option(key, name, label, explanation, () => options[key], () => {
       options[key] = !options[key];
       draw();
       void prepare(false);
     });
+    return holder;
   }
   setting("includeNonSpokenAnnotations", "ann", "Non-spoken annotations",
     "Controls bracketed non-spoken items such as [PAUSE] and [SAY: …]. Spoken wording is identical either way.");
   setting("includeSectionNavigation", "sec", "Section labels",
     "Controls optional bracketed section labels such as [SECTION: Why the Signal Changes]. Spoken wording is identical either way.");
   // Nothing simplifies camera changes yet, so this is S04's own "off" and says so.
-  option("", "simp", "Simplify brief camera changes",
+  const simplify = option("", "simp", "Simplify brief camera changes",
     "Changes only the displayed and exported [OC] and [VO] markers. Narration is never rewritten or deleted and camera assignments in the script do not change. A brief change is an island of five spoken words or fewer that begins and ends inside one sentence and is surrounded by the same camera state; both markers are then omitted and the sentence reads under the surrounding state. Sentence and paragraph boundaries, one-way changes, longer islands, and unassigned states are never simplified.",
-    () => false, undefined).choice.setAttribute("aria-disabled", "true");
+    () => false, undefined);
+  simplify.choice.setAttribute("aria-disabled", "true");
+  // In its place on Pickups only, so there are still three options.
+  const context = setting("includeContext", "ctx", "Lines before and after",
+    "Shows and copies the sentence before and after each passage, so the presenter knows what comes around it. In the copied text they are marked [B: …] and [A: …]. They aren’t read.");
 
   function showText(pair) {
     text.replaceChildren(...prompterRows(pair.text, missingCameraWarnings(pair)).map(parts => {
@@ -173,6 +203,109 @@ export function mountPrompter(ctx) {
       }));
       return line;
     }));
+  }
+
+  function showCount() {
+    const count = shownPickups?.passages.length ?? recording()?.count ?? null;
+    modeCount.textContent = count === null ? "" : String(count);
+    pickupsButton.setAttribute("aria-label", "Pickups only" + (count === null ? "" : ", " + plural(count, "passage")));
+  }
+  /** Everything that depends on which script this is, before its words arrive. */
+  function setMode(next) {
+    if (mode === next) return undefined;
+    mode = next;
+    explain(null);
+    root.toggleAttribute("data-pickups", pickupsMode());
+    fullButton.setAttribute("aria-pressed", String(!pickupsMode()));
+    pickupsButton.setAttribute("aria-pressed", String(pickupsMode()));
+    simplify.holder.remove();
+    context.remove();
+    group.append(pickupsMode() ? context : simplify.holder);
+    group.hidden = false;
+    create.textContent = pickupsMode() ? "Create pickup script" : "Create prompter script";
+    basisText.textContent = pickupsMode() ? "Pickups" : "Based on the current script";
+    describe();
+    clearText();
+    showCount();
+    return prepare(false);
+  }
+  function describe() {
+    const empty = shownPickups?.passages.length === 0;
+    about.textContent = !pickupsMode() ? "Spoken wording in document order; anything not meant to be spoken appears in square brackets on export." :
+      "Only what still needs recording, in script order." + (empty || !options.includeContext ? "" : " Grey lines are for context and aren’t read.");
+    noteText.textContent = empty ? "Nothing to record." : pickupsMode() && shownPickups && nothingChosen(shownPickups) ?
+      "Choose at least one passage to read." :
+      "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.";
+  }
+
+  /** The control to focus once a choice has been drawn: its own successor, or the next best. */
+  let focusNext = null;
+  function change(...keys) {
+    focusNext = keys;
+    void prepare(false);
+  }
+  const act = {
+    choose(id, on) { choices = { ...choices, [id]: { ...choices[id], excluded: !on } }; change("check:" + id); },
+    add(passage, side) {
+      choices = { ...choices, [passage.id]: { ...choices[passage.id], ...readToo(passage, side) } };
+      change("drop:" + passage[side].id, "check:" + passage.id);
+    },
+    drop(passage, id) {
+      choices = { ...choices, [passage.id]: { ...choices[passage.id], ...readNoMore(passage, id) } };
+      change("add:" + id, "check:" + passage.id);
+    },
+  };
+
+  function showPickups(script) {
+    const held = root.contains(document.activeElement) ? document.activeElement : null;
+    const keys = focusNext ?? (held?.dataset.z77Key ? [held.dataset.z77Key] : []), chose = focusNext !== null;
+    // A choice made with the pointer must not leave a keyboard-only button showing.
+    const ringed = !!held?.matches(":focus-visible");
+    focusNext = null;
+    const top = text.scrollTop, none = script.passages.length === 0;
+    shownPickups = script;
+    group.hidden = none;
+    basisText.textContent = "Pickups · " + passageCount(script);
+    if (!none && chosenCount(script) < script.passages.length) paperHead.append(chooseAll); else chooseAll.remove();
+    placeNodes(text, none ? drawNothingLeft(el, script.hasWords) : drawPickups(el, script, text.children, { showContext: options.includeContext, act }));
+    text.scrollTop = top;
+    showPickupWarnings(script);
+    describe();
+    showCount();
+    if (chose) live.textContent = passageCount(script) + " chosen";
+    // Only when the control that was used is gone: someone who has already moved on stays where they are.
+    if (keys.length && !root.contains(document.activeElement)) {
+      const next = keys.map(key => root.querySelector('[data-z77-key="' + CSS.escape(key) + '"]')).find(Boolean) ?? heading;
+      next.focus({ preventScroll: !ringed, focusVisible: ringed });
+    }
+  }
+
+  function showPickupWarnings(script) {
+    const missing = unlabeledPassages(script), others = otherWarnings(script);
+    root.dataset.z77Prompter = missing.length ? "pickups-missing-camera" : "pickups";
+    // An alert is read out each time it is drawn, so the same one stays.
+    const now = JSON.stringify([missing.map(({ passage, name }) => [passage.id, name]), others]);
+    if (now === warned) return;
+    warned = now;
+    warnings.replaceChildren();
+    if (missing.length) {
+      const warning = el("div", "z77-warning");
+      warning.setAttribute("role", "alert");
+      warning.append(el("strong", "", missing.length === 1 ? "1 passage has no OC or VO yet" : missing.length + " passages have no OC or VO yet"));
+      for (const { passage, name, item } of missing) {
+        const buttons = el("div", "z77-warning-actions"), leave = button("Leave it out", () => act.choose(passage.id, false), "z77-goto");
+        leave.setAttribute("aria-label", "Leave it out: “" + name + "”");
+        buttons.append(button("Go to this passage in the script", () => void close(item), "z77-goto"), leave);
+        warning.append(el("p", "", "If you include “" + name + "”, it’ll be labeled OC (on camera) for safety."), buttons);
+      }
+      warnings.append(warning);
+    }
+    for (const message of others) {
+      const other = el("p", "z77-warning", message);
+      other.setAttribute("role", "status");
+      warnings.append(other);
+    }
+    warnings.hidden = !warnings.childElementCount;
   }
 
   function showWarnings(pair) {
@@ -211,46 +344,57 @@ export function mountPrompter(ctx) {
 
   async function prepare(make) {
     view.clearTimeout(waiting);
+    if (!mode) return;
+    const pickups = pickupsMode();
     invalidate();
     const at = head();
     basis = at;
     if (!at || disposed) { clearText(); setStatus("Save your script before exporting."); awaitSaved(); return; }
     const own = ++generation, controller = new AbortController();
     pending = controller;
-    if (make) live.textContent = "Creating prompter script…";
+    if (make) live.textContent = pickups ? "Creating pickup script…" : "Creating prompter script…";
     const isCurrent = () => !disposed && own === generation && samePrompterHead(at, head());
     try {
       const response = await view.fetch("/authoring/projects/" + encodeURIComponent(projectId) + "/prompter-export", {
         method: "POST", headers: { ...saved.requestHeaders, "Content-Type": "application/json" },
         credentials: "same-origin", redirect: "error", cache: "no-store",
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
-        body: JSON.stringify(prompterRequest(at, options)),
+        body: JSON.stringify(pickups ? pickupRequest(at, options, choices) : prompterRequest(at, options)),
       });
       if (!isCurrent()) return;
       if (!response.ok) throw Object.assign(Error("Prompter unavailable"), { status: response.status });
-      const pair = checkedPrompterPair(await response.json(), at);
+      const answer = await response.json(), pair = pickups ? checkedPickups(answer, at) : checkedPrompterPair(answer, at);
       if (!isCurrent()) return;
-      showText(pair);
-      showWarnings(pair);
-      setCreate(true);
       setStatus("");
-      if (make) {
+      if (pickups) showPickups(pair);
+      else {
+        showText(pair);
+        showWarnings(pair);
+      }
+      setCreate(!pickups || pair.canCreate);
+      create.toggleAttribute("data-off", pickups && !pair.canCreate);
+      if (make && (!pickups || pair.canCreate)) {
         prepared = pair;
         note.replaceWith(...ready);
         createdText.textContent = "Created " + createdAt(new Date());
         const fact = (name, value) => span("z77-fact", span("", name), span("", value));
+        createdScope.textContent = pickups ? "Pickups · " + plural(chosenCount(pair), "passage") : "Current script";
+        const pickupFacts = () => [fact("Passages", passageCount(pair)), fact("Text identity", pair.textSha256)];
         facts.replaceChildren(fact("Source", "Current script · saved revision " + at.revision), fact("Script identity", at.digest),
           fact("Options", "annotations " + (options.includeNonSpokenAnnotations ? "on" : "off") +
-            " · sections " + (options.includeSectionNavigation ? "on" : "off")),
-          fact("Text identity", pair.textSha256), fact("Sidecar identity", pair.sidecarSha256),
-          button("Download companion data", () => saveFile("sidecar"), "z77-quiet"));
+            " · sections " + (options.includeSectionNavigation ? "on" : "off") +
+            (pickups ? " · lines before and after " + (options.includeContext ? "on" : "off") : "")),
+          // Takes are matched to the saved script itself, so a pickup script has no companion file.
+          ...(pickups ? pickupFacts() : [fact("Text identity", pair.textSha256), fact("Sidecar identity", pair.sidecarSha256),
+            button("Download companion data", () => saveFile("sidecar"), "z77-quiet")]));
         // The bar already shows it was created; this is for screen readers.
-        live.textContent = "Prompter script ready.";
+        live.textContent = pickups ? "Pickup script ready." : "Prompter script ready.";
       }
     } catch (error) {
       if (!isCurrent()) return;
       root.dataset.z77Prompter = "unavailable";
       clearText();
+      create.removeAttribute("data-off");
       setCreate(true); // Retry the real saved read, not a cached or partial response.
       note.remove();
       setStatus(error.status === 409 ? "The saved script changed. Finish saving and try again." :
@@ -283,7 +427,7 @@ export function mountPrompter(ctx) {
     }));
     const link = el("a");
     link.href = url;
-    link.download = "vera-prompter-r" + pair.revision + (kind === "text" ? ".txt" : ".beats.json");
+    link.download = (pickupsMode() ? "vera-pickups-r" : "vera-prompter-r") + pair.revision + (kind === "text" ? ".txt" : ".beats.json");
     link.click();
     view.setTimeout(() => view.URL.revokeObjectURL(url), 1000);
   }
@@ -314,10 +458,32 @@ export function mountPrompter(ctx) {
   }
 
   clearReady();
-  ctx.onScriptRedraw?.(() => { saved = ctx.savedProject; refresh(); });
+  ctx.onScriptRedraw?.(() => { saved = ctx.savedProject; follow(); refresh(); });
   ctx.defer(() => { disposed = true; view.clearTimeout(waiting); invalidate(); clearText(); root.remove(); });
   if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(refresh));
-  const initial = prepare(false);
+  // It opens on Pickups only once anything has been recorded, and on the full script before that, or when nothing can say.
+  const recording = () => recordingRead(saved);
+  const opensOn = () => { const read = recording(); return read?.status ? read.status.nothingRecorded ? "full" : "pickups" : !read || read.failed ? "full" : null; };
+  const needs = () => { const status = recording()?.status; return { at: status?.script.revision, list: JSON.stringify(status?.entries) }; };
+  let opened = () => {}, needed = needs();
+  const initial = new Promise(resolve => { opened = resolve; });
+  const start = () => { if (!mode && opensOn()) opened(setMode(opensOn())); };
+  let stopReading = () => {};
+  // A new shoot changes what is left to record without changing the script. The same answer again changes nothing here.
+  const follow = () => {
+    stopReading();
+    stopReading = recording()?.subscribe(() => {
+      start();
+      // Where the script changed too, that has already drawn the page again.
+      const now = needs(), changed = now.at === needed.at && now.list !== needed.list;
+      needed = now;
+      showCount();
+      if (changed && pickupsMode() && shownPickups) void prepare(false);
+    }) ?? (() => {});
+  };
+  follow();
+  ctx.defer(() => { stopReading(); opened(); });
+  start();
   ctx.readyAfter?.(initial);
   heading.focus({ preventScroll: true });
 }

@@ -8,6 +8,6 @@ export default {
   persistOnScriptRemount: true,
   styleOrder: 177,
   shouldLoadStyles: showing,
-  styles: ["z77-prompter.css"],
+  styles: ["z77-prompter.css", "z77-pickups.css"],
   mount(ctx) { if (showing(ctx)) mountPrompter(ctx); },
 };

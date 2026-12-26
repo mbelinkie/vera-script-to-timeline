@@ -1,0 +1,308 @@
+import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { chromium, type Browser, type Page } from "playwright";
+import { PNG } from "pngjs";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { NOTE, pickupScript } from "./pickup-script-fixture.js";
+import { readAll, recordedScript } from "./presenter-recording-fixture.js";
+
+// #2012: Pickups only, on really saved scripts, recordings and pickup marks.
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
+type Host = Awaited<ReturnType<typeof recordedScript>>;
+let chosen: Host, undecided: Host, done: Host, unshot: Host, browser: Browser;
+beforeAll(async () => {
+  [chosen, undecided, done, unshot, browser] = await Promise.all([pickupScript(), pickupScript({ undecided: true }), recordedScript("done"),
+    // Grey text edges and no hinting, as the design's pictures were drawn.
+    recordedScript("unshot"), chromium.launch({ args: ["--disable-gpu", "--disable-lcd-text", "--force-color-profile=srgb", "--font-render-hinting=none"] })]);
+});
+afterAll(async () => { await browser?.close(); await Promise.all([chosen, undecided, done, unshot].map(h => h?.stop())); });
+
+async function open(h: Host, { width = 1400, who = "owner", query = "&float=prompter" } = {}) {
+  const context = await browser.newContext({ viewport: { width, height: width === 1024 ? 768 : 1000 }, reducedMotion: "reduce",
+    timezoneId: "America/New_York", permissions: ["clipboard-read", "clipboard-write"] });
+  await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.clock.setFixedTime(new Date("2026-12-13T14:40:00Z"));
+  await page.goto(h.origin + "/next/?project=" + h.projectId + query);
+  await page.locator('#next-frame[data-state="ready"]').waitFor();
+  return page;
+}
+const passages = (page: Page) => page.locator(".z77-passage");
+const passage = (page: Page, words: string) => passages(page).filter({ hasText: words });
+const count = (page: Page) => page.locator(".z77-date").innerText();
+const create = (page: Page) => page.getByRole("button", { name: "Create pickup script" });
+const copy = (page: Page) => page.getByRole("button", { name: "Copy prompter text" });
+const copied = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
+const focus = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent);
+const scrollTo = (page: Page, words: string) => passage(page, words).evaluate(node => {
+  node.parentElement!.scrollTop += node.getBoundingClientRect().top - node.parentElement!.getBoundingClientRect().top;
+});
+const MAINTENANCE = "We still need a closer view", ENTRY = "This entry was written";
+
+/** The rows of the paper that hold text or edges, from its top, as [first, last]. */
+function lines(png: PNG, left: number, top: number, bottom: number): [number, number][] {
+  const found: [number, number][] = [];
+  const at = (x: number, y: number) => { const i = (y * png.width + left + x) * 4; return [png.data[i]!, png.data[i + 1]!, png.data[i + 2]!]; };
+  for (let y = top; y < bottom; y++) {
+    let ink = false;
+    for (let x = 14; x < 745 && !ink; x++) ink = at(x, y).some(value => value < 200);
+    if (!ink) continue;
+    const last = found.at(-1), row = y - top;
+    // A dashed edge can break into dots, so a gap of two pixels is not a new line.
+    if (last && last[1] >= row - 3) last[1] = row;
+    else found.push([row, row]);
+  }
+  return found;
+}
+
+describe.each([1400, 1024])("the approved pictures at %i wide", width => {
+  /** The app's paper beside the picture's, line by line. The project's name is the fixture's own, so its line is not compared. */
+  async function compare(page: Page, picture: string, paperTop: number) {
+    const shot = await page.screenshot(process.env.VERA_PICTURES ? { path: `${process.env.VERA_PICTURES}/${picture}-${width}.png` } : {});
+    const app = PNG.sync.read(shot), design = PNG.sync.read(readFileSync(
+      new URL(`../../../docs/prototypes/issue-153/r3/assets/${picture}-${width}.png`, import.meta.url)));
+    const paper = (await page.locator(".z77-paper").boundingBox())!, bar = (await page.locator(".z77-actions").boundingBox())!;
+    expect(paper.width).toBe(760);
+    // The paper starts as far below the page's name as in the picture, so nothing above it is squeezed or missing.
+    const name = (await page.locator(".z77-intro h1").boundingBox())!, designName = width === 1024 ? 146 : 150;
+    expect(Math.abs(paper.y - name.y - (paperTop - designName)), "above the paper").toBeLessThanOrEqual(2);
+    const top = Math.round(paper.y), height = Math.min(Math.round(bar.y) - top, design.height - 48 - paperTop) - 12;
+    const from = width === 1024 ? 36 : 38;
+    const mine = lines(app, Math.round(paper.x), top + from, top + height), theirs = lines(design, width === 1024 ? 12 : 16, paperTop + from, paperTop + height);
+    // A line cut off at the bottom of the window may be cut at another pixel.
+    if (theirs.at(-1)![1] >= height - from - 2) { theirs.pop(); mine.length = Math.min(mine.length, theirs.length); }
+    expect(mine.length, JSON.stringify({ theirs, mine })).toBe(theirs.length);
+    mine.forEach(([first, last], i) => {
+      expect(Math.abs(first - theirs[i]![0]), `${picture} line ${i}: ${JSON.stringify({ theirs, mine })}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(last - theirs[i]![1]), `${picture} line ${i}: ${JSON.stringify({ theirs, mine })}`).toBeLessThanOrEqual(1);
+    });
+  }
+  const paperAt = width === 1024 ? 280 : 290;
+
+  it("4, 5, 5b and 7: everything chosen, one left out, one added, and created", async () => {
+    const page = await open(chosen, { width });
+    await passages(page).nth(11).waitFor();
+    expect(await count(page)).toBe("Pickups · 12 of 12 passages");
+    expect(await page.getByRole("button", { name: "Pickups only, 12 passages" }).getAttribute("aria-pressed")).toBe("true");
+    expect(await page.locator(".z77-pill").allInnerTexts()).toEqual([expect.stringMatching(/✓\s*Non-spoken annotations/u), "Section labels", expect.stringMatching(/✓\s*Lines before and after/u)]);
+    expect(await page.locator(".z77-intro > p").innerText()).toBe("Only what still needs recording, in script order. Grey lines are for context and aren’t read.");
+    expect((await page.locator(".z77-passage-head").allInnerTexts()).map(text => text.replace(/\s+/gu, " "))).toEqual([
+      "Rewritten · Voice only · Changed 9 Dec", "Rewritten · Voice only · Changed 10 Dec · original recording offline",
+      "Presenter video needed · On camera · Voice recorded · cutaway ends earlier", "Rewritten · On camera · Changed 13 Dec",
+      "Rewritten · Voice only · Changed 13 Dec", "Rewritten · Voice only · Changed 11 Dec", "Not recorded · Voice only · 5 sentences",
+      "Rewritten · Voice only · Changed 12 Dec", "Not recorded · On camera · Added 2 Dec, after the shoot",
+      "Marked for pickup · On camera · Recorded 14 Nov", "Not recorded · On camera · No usable take", "Not recorded · Voice only · 5 sentences"]);
+    await page.mouse.move(5, 5);
+    await compare(page, "04-pickups-only", paperAt);
+
+    await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
+    await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 11 of 12 passages");
+    expect(await passage(page, MAINTENANCE).innerText()).toMatch(/Not recorded\s+· On camera · Added 2 Dec, after the shoot\s+“We still need a closer view of the maintenance …”$/u);
+    await scrollTo(page, MAINTENANCE);
+    const after = passage(page, ENTRY).locator('[data-z77-side="after"]');
+    await after.hover();
+    await compare(page, "05-choose-lines", paperAt);
+    await after.getByRole("button", { name: /^\+ Read this too/u }).click();
+    await passage(page, ENTRY).locator(".z77-added").first().waitFor();
+    await page.mouse.move(5, 5);
+    const words = await passage(page, ENTRY).locator(".z77-added").first().evaluate(node => {
+      const { left, top, width, height } = node.getClientRects()[0]!;
+      return { x: left + width / 2, y: top + height / 2 };
+    });
+    await page.mouse.move(words.x, words.y);
+    await compare(page, "05b-line-added", paperAt);
+
+    await passage(page, ENTRY).getByRole("button", { name: /^Don’t read this/u }).click();
+    await page.getByRole("button", { name: "Choose all" }).click();
+    await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 12 of 12 passages");
+    await create(page).click();
+    await copy(page).waitFor();
+    await page.locator(".z77-text").evaluate(node => { node.scrollTop = 0; });
+    expect(await page.locator(".z77-created").innerText()).toMatch(/^✓\s*Created 13 Dec, 9:40 am\s+Pickups · 12 passages$/u);
+    await page.mouse.move(5, 5);
+    await compare(page, "07-created", paperAt);
+    await page.context().close();
+  });
+
+  it("9 and 10: no camera choice, and nothing left", async () => {
+    const page = await open(undecided, { width });
+    const alert = page.getByRole("alert");
+    expect((await alert.innerText()).split(/\n+/u)).toEqual(["1 passage has no OC or VO yet",
+      "If you include “The final maintenance report arrived …”, it’ll be labeled OC (on camera) for safety.", "Go to this passage in the script", "Leave it out"]);
+    const last = passage(page, "The final maintenance report");
+    expect(await last.locator(".z77-safety").innerText()).toBe("Labeled OC for safety");
+    expect(await last.locator('[data-z77-cue="unresolved"]').innerText()).toBe("OC");
+    // The picture is scrolled until its first passage is at the top, which at 1024 is past the list's own end.
+    await page.locator(".z77-text").evaluate((node: HTMLElement) => { node.style.paddingBottom = "400px"; });
+    await scrollTo(page, width === 1024 ? "The lesson is simple" : ENTRY);
+    await page.mouse.move(5, 5);
+    await compare(page, "09-missing-camera", width === 1024 ? 391 : 403);
+    expect(await create(page).getAttribute("aria-disabled")).toBe("false");
+    await page.getByRole("button", { name: /^Leave it out/u }).click();
+    await alert.waitFor({ state: "detached" });
+    expect(await count(page)).toBe("Pickups · 11 of 12 passages");
+    expect(await focus(page)).toMatch(/^Read “The final maintenance/u);
+    await page.context().close();
+
+    const empty = await open(done, { width });
+    await empty.getByText("Everything is recorded").waitFor();
+    expect(await empty.getByRole("button", { name: "Pickups only, 0 passages" }).count()).toBe(1);
+    expect(await empty.locator(".z77-options").isVisible()).toBe(false);
+    expect(await create(empty).getAttribute("aria-disabled")).toBe("true");
+    expect(await empty.locator(".z77-actions").innerText()).toMatch(/^Create pickup script\s+Nothing to record\.$/u);
+    await compare(empty, "10-nothing-left", width === 1024 ? 244 : 252);
+    await empty.getByRole("button", { name: "Full script" }).click();
+    await empty.locator('[data-z77-prompter="base"], [data-z77-prompter="missing-camera"]').waitFor();
+    expect(await empty.getByRole("button", { name: "Create prompter script" }).getAttribute("aria-disabled")).toBe("false");
+    await empty.context().close();
+  });
+});
+
+it("copies and downloads exactly what was chosen: one passage left out and one line added", async () => {
+  const page = await open(chosen);
+  const before = await chosen.documents.getDocument(chosen.projectId, chosen.actors.owner!);
+  await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
+  const after = passage(page, ENTRY).locator('[data-z77-side="after"]');
+  await after.hover();
+  await after.getByRole("button").click();
+  await passage(page, ENTRY).locator(".z77-added").first().waitFor();
+  await create(page).click();
+  await copy(page).click();
+  const text = await copied(page);
+  expect(text).not.toContain(MAINTENANCE);
+  // Picture 8, with the added line read as spoken words and the next one out after it.
+  expect(text).toContain("[B: Together, those details explain why the apparent spike is not a sudden change in the harbor.]\n" +
+    "[OC] Across the channel, the keeper checks the same instrument against a third gauge.\n" +
+    "[A: The comparison matters because a single bad reading can look convincing on its own.]\n\n");
+  expect(text).toContain("[B: Those notes tell us when the instrument was cleaned, moved, or exposed by the tide.]\n[NOTE: " + NOTE + "]\n" +
+    "[OC] [holds up the field notebook, page toward camera] This entry was written the morning the signal changed. " +
+    "The number alone looks alarming, but the note beside it explains exactly what happened.\n" +
+    "[A: Once we compare the two, the pattern becomes ordinary again.]\n\n");
+  expect(text).toContain("[OC] The band is the line left by repeated tides, and the buildup around the sensor opening sits just below it.\n");
+  // What the page shows as read is what the file has.
+  const read = await page.locator(".z77-read .z77-row").allInnerTexts();
+  const letters = (value: string) => value.replace(/\[[^\]]*\]|\s+/gu, "");
+  expect(await page.locator(".z77-read .z77-row").evaluateAll(rows => rows.map(row => [...row.childNodes]
+    .filter(node => !(node instanceof HTMLElement && node.classList.contains("z77-cue"))).map(node => node.textContent).join("").replace(/\s+/gu, "")).join("")))
+    .toBe(letters(text));
+  expect(read).toHaveLength(11);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download prompter text" }).click()]);
+  expect(download.suggestedFilename()).toBe(`vera-pickups-r${before.revision}.txt`);
+  expect(await readFile(await download.path(), "utf8")).toBe(text);
+  await page.getByRole("button", { name: "Technical details" }).click();
+  expect(await page.locator(".z77-facts").innerText()).toMatch(/Passages\s+11 of 12 passages/u);
+  expect(await page.getByRole("button", { name: "Download companion data" }).count()).toBe(0);
+
+  // Any option makes it out of date until it is created again.
+  await page.getByRole("checkbox", { name: "Lines before and after" }).click();
+  await expect.poll(() => page.locator(".z77-context").count()).toBe(0);
+  expect(await copy(page).count()).toBe(0);
+  await page.getByRole("checkbox", { name: "Section labels" }).click();
+  await page.getByRole("checkbox", { name: "Non-spoken annotations" }).click();
+  await expect.poll(() => page.locator('[data-z77-cue="section"]').count()).toBe(3);
+  await create(page).click();
+  await copy(page).click();
+  const plain = await copied(page);
+  expect(plain).toMatch(/^\[SECTION: Why the Signal Changes\]\n\[VO\] From the end of the pier/u);
+  expect(plain).not.toMatch(/\[(?:A|B|NOTE): |\[holds up|\[more quietly\]/u);
+
+  // Making a script changed nothing, and opening the page again starts from everything.
+  expect(await chosen.documents.getDocument(chosen.projectId, chosen.actors.owner!)).toEqual(before);
+  await page.getByRole("button", { name: "Full script" }).click();
+  await page.locator("[data-z77-prompter=base]").waitFor();
+  expect(await page.locator(".z77-pill").allInnerTexts()).toContain("Simplify brief camera changes");
+  await page.getByRole("button", { name: "Pickups only, 12 passages" }).click();
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 11 of 12 passages");
+  await page.getByRole("button", { name: "← Back to script" }).click();
+  await page.locator("[data-prompter-btn]").click();
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 12 of 12 passages");
+  await page.context().close();
+});
+
+it("works from the keyboard and says what it did", async () => {
+  const page = await open(chosen);
+  const said = () => page.locator(".z77-page > [role=status]").innerText();
+  const first = page.getByRole("checkbox", { name: "Read “From the end of the pier, you can watch …”" });
+  await first.focus();
+  await page.keyboard.press("Space");
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 11 of 12 passages");
+  expect(await focus(page)).toMatch(/^Read “From the end/u);
+  expect(await said()).toBe("11 of 12 passages chosen");
+  expect(await page.getByRole("group", { name: "Rewritten: “From the end of the pier, you can watch …”" }).count()).toBe(1);
+  await page.keyboard.press("Space");
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 12 of 12 passages");
+  // Tab goes to the grey line's own button, which then shows.
+  await page.keyboard.press("Tab");
+  const too = page.getByRole("button", { name: "+ Read this too: The tide has just turned, and the water at the harbor mouth is already running the other way." });
+  expect(await too.evaluate(node => node === document.activeElement && node.getBoundingClientRect().width > 50)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => focus(page), { timeout: 10_000 }).toMatch(/^Don’t read this: The tide has just turned/u);
+  const undo = passages(page).first().getByRole("button", { name: /^Don’t read this/u });
+  expect((await undo.boundingBox())!.width).toBeGreaterThan(50);
+  expect(await passages(page).first().locator(".z77-added").first().getAttribute("data-on")).toBe("");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => focus(page), { timeout: 10_000 }).toMatch(/^\+ Read this too: The tide has just turned/u);
+
+  // Nothing chosen: Create is off, and says why.
+  for (const box of await page.locator(".z77-check").all()) await box.click();
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 0 of 12 passages");
+  expect(await create(page).getAttribute("aria-disabled")).toBe("true");
+  expect(await page.locator("#s04-create-note").innerText()).toBe("Choose at least one passage to read.");
+  await create(page).click({ force: true });
+  expect(await copy(page).count()).toBe(0);
+  await page.getByRole("button", { name: "Choose all" }).press("Enter");
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 12 of 12 passages");
+  expect(await focus(page)).toMatch(/^Read “From the end/u);
+  await page.context().close();
+});
+
+it("opens on the full script before the first shoot, and lists every row in Pickups only", async () => {
+  const page = await open(unshot, { query: "" });
+  await page.locator("[data-prompter-btn]").click();
+  await page.locator("[data-z77-prompter=missing-camera], [data-z77-prompter=base]").waitFor();
+  expect(await page.getByRole("button", { name: "Full script" }).getAttribute("aria-pressed")).toBe("true");
+  await page.getByRole("button", { name: /^Pickups only/u }).click();
+  await passages(page).first().waitFor();
+  const { entries } = await (await fetch(`${unshot.origin}/v1/projects/${unshot.projectId}/presenter-recordings/status`,
+    { headers: { authorization: unshot.bearers.editor! } })).json() as { entries: unknown[] };
+  expect(await passages(page).count()).toBe(entries.length);
+  await page.context().close();
+});
+
+it("follows someone else's change and a new shoot, and takes the older script away", async () => {
+  const h = await pickupScript();
+  try {
+    const page = await open(h, { who: "viewer", query: "" });
+    await page.locator("[data-prompter-btn]").click();
+    await passages(page).nth(11).waitFor();
+    await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
+    await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 11 of 12 passages");
+    await create(page).click();
+    await copy(page).waitFor();
+    // Looking away and back asks what is recorded again. The same answer takes nothing away.
+    const asked = page.waitForResponse(/presenter-recordings\/status$/u);
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await asked;
+    await page.waitForTimeout(300);
+    expect(await copy(page).count()).toBe(1);
+
+    const editor = await open(h, { who: "editor", query: "" });
+    const row = editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]');
+    await row.click();
+    await editor.keyboard.press("Control+End");
+    await editor.keyboard.type(" Again.");
+    await expect.poll(() => count(page), { timeout: 15_000 }).toBe("Pickups · 12 of 13 passages");
+    expect(await copy(page).count()).toBe(0);
+    expect(await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).isChecked()).toBe(false);
+    await create(page).click();
+    await copy(page).waitFor();
+
+    // A shoot of everything: nothing is left but the line marked for pickup.
+    await h.publish(document => readAll(document));
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 1 of 1 passage");
+    expect(await copy(page).count()).toBe(0);
+    await Promise.all([page.context().close(), editor.context().close()]);
+  } finally { await h.stop(); }
+});

@@ -2,7 +2,7 @@
 import type { ScriptDocumentV2 } from "./generated/contracts-v2.js";
 import type { PresenterPickupMarkV2, PresenterRecordingEntryV2, PresenterRecordingStatusV2 } from "./presenter-recording-status.js";
 import { pickupPrompterRowsV2, type PrompterWarning } from "./prompter-export.js";
-import { escapeCueText, prompterCuePosition, renderPrompterText, type PrompterCamera, type PrompterSpokenItem } from "./prompter-text.js";
+import { escapeCueText, prompterCuePosition, renderPrompterText, sectionCue, type PrompterCamera, type PrompterSpokenItem } from "./prompter-text.js";
 
 export interface PickupLine {
   /** The first saved spoken token of the sentence. */
@@ -29,6 +29,8 @@ export interface PickupScriptOptions {
   choices?: Readonly<Record<string, PickupPassageChoice>>;
   includeContext?: boolean;
   includeNonSpokenAnnotations?: boolean;
+  /** Label the first passage read from each section. Off when left out, as in the full script. */
+  includeSectionNavigation?: boolean;
 }
 
 export interface PickupPassage {
@@ -40,6 +42,8 @@ export interface PickupPassage {
   addedLineIds: readonly string[];
   before: PickupLine | null;
   after: PickupLine | null;
+  /** The label written above this passage: its section's name, where one is asked for and starts here. */
+  section: string | null;
   /** Text to read, with in-line camera markers and optional directions and notes. */
   readText: string;
 }
@@ -152,6 +156,19 @@ export function buildPickupScriptV2(
     for (let i = 0; i < count(range.choice?.after) && range.to < lines.length && !occupied.has(range.to); i++) occupied.add(range.to++);
   }
 
+  const sectionOf = new Map<string, { id: string; title: string }>();
+  let section: { id: string; title: string } | undefined;
+  for (const block of document.activeDraft.blocks) {
+    if (block.type === "section") section = block;
+    else if (section) sectionOf.set(block.id, section);
+  }
+  let labeled: string | undefined;
+  const sectionLabel = (rowId: string): string | null => {
+    const at = sectionOf.get(rowId);
+    if (!options.includeSectionNavigation || !at || at.id === labeled) return null;
+    labeled = at.id;
+    return sectionCue(at.title);
+  };
   const contextShown = new Set<number>();
   const notesShown = new Set<string>();
   const shownRows = new Set<string>();
@@ -170,12 +187,14 @@ export function buildPickupScriptV2(
     return {
       id, included, reasons: group.reasons, lines: views,
       addedLineIds: views.filter((_, index) => from + index < group.from || from + index >= group.to).map(({ id: lineId }) => lineId),
+      section: included ? sectionLabel(lines[from]!.view.rowId) : null,
       before: included ? context(from - 1) : null,
       after: included ? context(to) : null,
       readText: renderRead(read, views, annotations, included ? notesShown : new Set()),
     };
   });
-  const copied = passages.filter(({ included }) => included).map(({ before, after, readText }) => [
+  const copied = passages.filter(({ included }) => included).map(({ section: label, before, after, readText }) => [
+    label,
     options.includeContext !== false && before ? `[B: ${escapeCueText(before.text)}]` : null,
     readText,
     options.includeContext !== false && after ? `[A: ${escapeCueText(after.text)}]` : null,

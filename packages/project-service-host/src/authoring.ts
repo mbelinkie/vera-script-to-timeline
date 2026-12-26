@@ -21,6 +21,7 @@ import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemp
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
+import { pickupSettings, prepareSavedPickups } from "./pickup-authoring.js";
 import {
   boundedResearchMemberName, publicResearchQuote, ResearchReadError, type createResearchClient, type ResearchQuoteRecord,
 } from "@vera/contracts/research-clip-client";
@@ -1536,14 +1537,17 @@ export function createAuthoringHandler(
       } catch {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
       }
+      const pickupsOnly = record(body) && Object.hasOwn(body, "pickups");
       if (!record(body) ||
-          !exact(body, Object.hasOwn(body, "settings") ?
+          !exact(body, pickupsOnly ? ["expectedRevision", "expectedDigest", "settings", "pickups"] : Object.hasOwn(body, "settings") ?
             ["expectedRevision", "expectedDigest", "settings"] : ["expectedRevision", "expectedDigest"]) ||
           !Number.isSafeInteger(body.expectedRevision) || (body.expectedRevision as number) < 0 ||
           typeof body.expectedDigest !== "string" || !SAVED_DIGEST.test(body.expectedDigest)) {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
       }
       const requestedSettings = body.settings;
+      const pickups = pickupsOnly ? pickupSettings(requestedSettings, body.pickups) : undefined;
+      if (pickups === null) return prompterReply({ error: "invalid_prompter_export" }, 400);
       if (requestedSettings !== undefined &&
           (!record(requestedSettings) ||
             !exact(requestedSettings, Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") ?
@@ -1559,19 +1563,22 @@ export function createAuthoringHandler(
         { includeSectionNavigation: false, includeBeatNumbers: false } :
         requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean; includeNonSpokenAnnotations?: boolean };
       try {
-        const saved = await projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/document`, {
+        const read = (part: string) => projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/${part}`, {
           method: "GET", headers: { authorization },
         }));
-        if (!saved.ok) {
+        // The document read also saves anything still pending, so the recording status is read after it.
+        const saved = await read("document"), recording = pickups && saved.ok ? await read("presenter-recordings/status") : undefined;
+        const refused = [saved, recording].find((response) => response && !response.ok);
+        if (refused) {
           // Preserve the permission/not-found status without reflecting a
           // possibly sensitive project API error body to the browser.
-          const status = [401, 403, 404].includes(saved.status) ? saved.status : 503;
+          const status = [401, 403, 404].includes(refused.status) ? refused.status : 503;
           return prompterReply({ error: "saved_script_unavailable" }, status);
         }
-        const result = prepareSavedPrompter(await saved.json() as unknown, {
-          projectId: prompterRoute[1]!, revision: body.expectedRevision as number,
-          digest: body.expectedDigest,
-        }, settings);
+        const expected = { projectId: prompterRoute[1]!, revision: body.expectedRevision as number, digest: body.expectedDigest };
+        const view = await saved.json() as unknown;
+        const result = pickups ? prepareSavedPickups(view, await recording!.json() as unknown, expected, pickups) :
+          prepareSavedPrompter(view, expected, settings);
         return prompterReply(result.body, result.status);
       } catch {
         return prompterReply({ error: "saved_script_unavailable" }, 503);

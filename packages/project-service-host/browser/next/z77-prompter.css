@@ -41,6 +41,7 @@
 .z77-warning { display: grid; gap: 6px; margin: 0; padding: 10px 12px; border: 1px solid #6b5630; border-left: 3px solid #c17d1e; border-radius: 8px; background: #131519; color: #d9dce2; font: 400 12px/1.5 Inter, sans-serif; text-wrap: pretty; }
 .z77-warning strong { color: #f0d39b; font: 600 13.5px/1.3 Inter, sans-serif; }
 .z77-warning p { margin: 0; }
+.z77-warning-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .z77-page .z77-goto { justify-self: start; min-height: 30px; padding: 8px 12px; border: 1px solid #3a4048; border-radius: 999px; background: #1c2028; color: #e2dfd7; font: 500 11.5px/1 Inter, sans-serif; }
 
 .z77-paper { display: grid; gap: 8px; padding: 14px; border-radius: 8px; background: #ffffff; }

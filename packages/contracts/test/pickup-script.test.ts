@@ -130,6 +130,21 @@ describe("pickup script (TL#2011, approved r3)", () => {
     expect(buildPickupScriptV2(document, status, { choices: { [passageId]: { after: 0 } } })).toEqual(first);
   });
 
+  it("labels the first passage read from each section, only when asked", () => {
+    const section = (n: number, title: string): ScriptDocumentV2["activeDraft"]["blocks"][number] =>
+      ({ type: "section", id: id(300_000 + n), orderKey: `row-${n}`, title, version: 1 });
+    const [a, b, c, d] = [row(1, "Before any section."), row(2, "First line."), row(3, "Second line."), row(4, "Third line.")];
+    const document = docOf(a, section(1, "The [old] harbor"), b, c, section(2, "Empty"), section(3, "The tide"), d);
+    const status = statusFor(document);
+    const text = (options: Parameters<typeof buildPickupScriptV2>[2]) => buildPickupScriptV2(document, status, options).text;
+    expect(text({ includeSectionNavigation: true })).toBe("[OC] Before any section.\n\n[SECTION: The [old\\] harbor]\n[OC] First line.\n\n" +
+      "[OC] Second line.\n\n[SECTION: The tide]\n[OC] Third line.\n");
+    // Left out, the label moves to the next one read, which has no line before it here, as that line was already shown.
+    expect(text({ includeSectionNavigation: true, choices: { [wordIds(b)[0]!]: { excluded: true } } })).toContain(
+      "[A: First line.]\n\n[SECTION: The [old\\] harbor]\n[OC] Second line.");
+    expect(text({})).not.toContain("SECTION");
+  });
+
   it("leaves a passage out only for this script, permits a grey left-out line to be added, and turns Create off when all are excluded", () => {
     const a = row(1, "First line. Second line.");
     const document = docOf(a);
