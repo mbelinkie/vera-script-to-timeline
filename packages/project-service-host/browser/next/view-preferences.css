@@ -1,0 +1,16 @@
+/* r36 uses CSS zoom for all sidebar content, with inverse sizing so the
+   outer column remains at its approved physical width. Recording has a
+   separate approved width at the compact breakpoint. */
+#next-side-panel[data-view-scaled] {
+  --view-side-width: 340px;
+  zoom: var(--view-authoring-scale);
+  width: calc(var(--view-side-width) / var(--view-authoring-scale));
+  flex-basis: calc(var(--view-side-width) / var(--view-authoring-scale));
+}
+#next-side-panel[data-view-scaled][data-df-variant="1024x768"]:not([data-z75-panel]) {
+  --view-side-width: 300px;
+}
+#next-side-panel[data-view-scaled][data-df-variant="1024x768"][data-z75-panel] {
+  width: calc(var(--view-side-width) / var(--view-authoring-scale));
+  flex-basis: calc(var(--view-side-width) / var(--view-authoring-scale));
+}

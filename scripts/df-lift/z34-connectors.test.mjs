@@ -7,6 +7,8 @@ import { mountAnnotations } from "../../packages/project-service-host/browser/ne
 import {
   alignOffsets, connectorTargets, cssZoom, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
 } from "../../packages/project-service-host/browser/next/z34-connectors.js";
+import connectorRegion from "../../packages/project-service-host/browser/next/84-z34-connectors.region.js";
+import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { connectorRow, savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
 
 // Minimal DOM for identity, placement, ownership and rollback. Real layout and
@@ -432,4 +434,55 @@ test("transient cross-line cap movement reanchors existing row lanes and restore
   mounted.dispose();
   refreshConnectorRow(f.root, f.block.id);
   assert.equal(lanes(f).length, 0);
+});
+
+test("view size changes coalesce connector geometry refresh and disposal cancels it", async () => {
+  const f = fixture(), preferences = createViewPreferences();
+  const frames = new Map(), listeners = new Map(), cleanup = [];
+  let serial = 0;
+  const view = {
+    requestAnimationFrame(fn) { frames.set(++serial, fn); return serial; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name, fn) {
+      assert.equal(listeners.get(name), fn);
+      listeners.delete(name);
+    },
+  };
+  const flush = () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const fn of pending) fn();
+  };
+  connectorRegion.mount({
+    document: { defaultView: view, fonts: { ready: Promise.resolve() } },
+    savedProject: { head: { document: f.saved }, headerContext: { role: "editor" } },
+    requireSlot: name => { assert.equal(name, "z20Root"); return f.root; },
+    viewport: () => "1280x800",
+    defer: fn => cleanup.push(fn),
+    onResize() {},
+    viewPreferences: preferences,
+  });
+  await Promise.resolve();
+  assert.equal(frames.size, 1);
+  flush();
+  const lane = () => lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
+  const initial = lane().style.top;
+  const cap = f.prose.querySelectorAll("[data-z22-cap]")[0];
+  cap.box.top = 100;
+  preferences.set("size", 80);
+  preferences.set("size", 150);
+  preferences.set("thumbs", 0);
+  assert.equal(frames.size, 1);
+  assert.equal(lane().style.top, initial);
+  flush();
+  assert.equal(lane().style.top, "103px");
+  preferences.set("size", 100);
+  assert.equal(frames.size, 1);
+  while (cleanup.length) cleanup.pop()();
+  assert.equal(frames.size, 0);
+  preferences.set("size", 125);
+  assert.equal(frames.size, 0);
+  assert.equal(lanes(f).length, 0);
+  assert.equal(listeners.size, 0);
 });

@@ -29,6 +29,7 @@ export default {
       frame = view.requestAnimationFrame(() => { if (!disposed) mounted.resize(ctx.viewport()); });
     };
     schedule();
+    if (ctx.viewPreferences) ctx.defer(ctx.viewPreferences.subscribe(schedule));
     ctx.document.fonts.ready.then(schedule);
     // A script redraw gives the reader's scroll position back next, so the cards must
     // already have their final heights: a frame later the page would move under them.
