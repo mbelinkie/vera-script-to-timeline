@@ -220,7 +220,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const element = (tag, className, text) => { const made = document.createElement(tag); made.className = className; made.textContent = text; return made; };
     const heading = (name, meaning) => {
       const line = element("div", "z73-menu-heading", "");
-      line.append(element("strong", "", name), element("span", "", meaning));
+      line.append(element("span", "", name), element("span", "", meaning));
       node.append(line);
     };
     heading("TRANSPARENT", "over the picture underneath");
@@ -229,7 +229,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const choice = element("button", "", "");
       choice.type = "button";
       choice.setAttribute("role", "menuitem");
-      choice.append(element("strong", "", name), element("span", "", detail));
+      choice.append(element("span", "", name), element("span", "", detail));
       if (action) choice.setAttribute("data-z51-action", action);
       else choice.setAttribute("data-z51-unwired", "");
       node.append(choice);

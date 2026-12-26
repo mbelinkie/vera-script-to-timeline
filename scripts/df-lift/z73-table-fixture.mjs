@@ -87,8 +87,8 @@ export function tableDocument(schema, variant = "new") {
     const snapshot = captureSelection(document, { rowId: row.id, text: row.text, selection: { start, end: start + range.length } });
     const word = row.tokens.find(token => token.value === "public");
     const values = { ...structuredClone(schema.defaults), title, tableData: structuredClone(tableData),
-      highlightRows: variant === "unticked" ? [] : [2, 5],
-      highlightWord: { blockId: row.id, tokenId: word.id, quotedWord: word.value, affinity: "before", anchorVersion: row.version } };
+      highlightRows: variant === "unticked" ? [] : variant === "placed" ? [2] : [2, 5],
+      ...(variant === "placed" ? {} : { highlightWord: { blockId: row.id, tokenId: word.id, quotedWord: word.value, affinity: "before", anchorVersion: row.version } }) };
     const placed = tableAction(document, { type: "place", draftId: document.activeDraft.id, snapshot, values }, schema, randomUUID);
     assert.equal(placed.ok, true, placed.message);
     document.activeDraft.blocks[2] = placed.command.row;
@@ -124,6 +124,7 @@ async function provision(page, { baseProjectId }, variant) {
 }
 export const provisionNew = (page, options) => provision(page, options, "new");
 export const provisionSaved = (page, options) => provision(page, options, "saved");
+export const provisionPlaced = (page, options) => provision(page, options, "placed");
 export const provisionUnticked = (page, options) => provision(page, options, "unticked");
 
 /** A real paste event with spreadsheet text, as ⌘V in the paste area delivers it. */
@@ -186,6 +187,14 @@ export async function verifyState(page, state) {
     assert.equal(await page.locator(panel + " [role=alert]").isVisible(), true);
     assert.equal(await page.locator(key("place")).isDisabled(), true);
     assert.equal(await page.locator(card).count(), 0);
+    return;
+  }
+  // At 1024x768, picking shows only its own row, under the words it picks from.
+  if (state === "pick" && page.viewportSize().width < 1280) {
+    assert.equal(await page.locator(panel + " .z73-check input").count(), 0);
+    assert.equal(await page.locator(panel).getAttribute("data-picking"), "true");
+    const box = await page.locator(panel).boundingBox(), last = await page.locator("[data-z73-pickable]").last().boundingBox();
+    assert.ok(box.y >= last.y + last.height, "no word of the range is covered");
     return;
   }
   assert.equal(await page.locator(panel + " .z73-check input").count(), state === "groups" ? 25 : 10);

@@ -26,7 +26,7 @@ function createSession(document, schema) {
   function clearMarks() {
     for (const node of marked) for (const name of MARKS) node.removeAttribute(name);
     marked.clear();
-    view.CSS.highlights?.delete("z73-range");
+    for (const name of ["z73-range", "z73-picking"]) view.CSS.highlights?.delete(name);
     for (const prose of script().querySelectorAll("[data-z73-picking]")) prose.removeAttribute("data-z73-picking");
   }
   function words(state = active) {
@@ -56,7 +56,7 @@ function createSession(document, schema) {
       const range = document.createRange();
       range.setStart(ends[0], 0);
       range.setEnd(ends[1], ends[1].childNodes.length);
-      view.CSS.highlights.set("z73-range", new view.Highlight(range));
+      view.CSS.highlights.set(active.picking ? "z73-picking" : "z73-range", new view.Highlight(range));
     }
   }
   function paintMarks() {

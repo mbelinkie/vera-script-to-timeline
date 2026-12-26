@@ -11,7 +11,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.main",
-      "note": "The whole Graphic submenu.",
+      "note": "The whole Graphic submenu. Pending: the page can't say a graphic is verified for this project, so it names the pinned revision instead.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -29,7 +29,7 @@
     {
       "id": "table-card.dfz-z73.main.submenu-heading",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -54,7 +54,7 @@
     {
       "id": "table-card.dfz-z73.main.submenu-opaque",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -86,7 +86,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.saved",
-      "note": "The whole Table card.",
+      "note": "The whole Table card. Pending: the app's visual column is narrower than the design's, and the length isn't known before a build.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -111,7 +111,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.saved",
-      "note": "The card's type pill.",
+      "note": "The card's type pill. Pending: structure is exact; the card starts at a different fraction of a pixel in the app's own column.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -136,7 +136,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.saved",
-      "note": "The card's Edit table button.",
+      "note": "The card's Edit table button. Pending: structure is exact; the card starts at a different fraction of a pixel in the app's own column.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -161,7 +161,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.paste",
-      "note": "The whole panel.",
+      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -186,7 +186,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.edit",
-      "note": "The whole panel.",
+      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -211,7 +211,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.groups",
-      "note": "The whole panel.",
+      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -236,7 +236,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.refuse",
-      "note": "The whole panel.",
+      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -261,7 +261,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.unticked",
-      "note": "The whole panel.",
+      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -286,7 +286,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.pick",
-      "note": "The whole panel.",
+      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -311,7 +311,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.expanded",
-      "note": "The whole panel.",
+      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -329,7 +329,7 @@
     {
       "id": "table-card.dfz-z73.edit.heading",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -361,7 +361,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.edit",
-      "note": "The pinned revision.",
+      "note": "The pinned revision. Pending: it is drawn in the computer's own monospace font, which the gate doesn't fix (see its README). It matched on one Linux machine and not on the hosted runner.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -379,7 +379,7 @@
     {
       "id": "table-card.dfz-z73.edit.title",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -411,7 +411,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.edit",
-      "note": "The drawn graphic and Expand.",
+      "note": "The drawn graphic and Expand. Pending: structure is exact; the shading behind the letters rounds one colour level differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -436,7 +436,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.edit",
-      "note": "The drawn table.",
+      "note": "The drawn table. Pending: structure is exact; the shading behind the letters rounds one colour level differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -461,7 +461,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.edit",
-      "note": "Highlighted rows, the word and its buttons.",
+      "note": "Highlighted rows, the word and its buttons. Pending: it is drawn in the computer's own monospace font, which the gate doesn't fix (see its README). It matched on one Linux machine and not on the hosted runner.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -479,7 +479,7 @@
     {
       "id": "table-card.dfz-z73.edit.size",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -504,7 +504,7 @@
     {
       "id": "table-card.dfz-z73.edit.advanced",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -536,7 +536,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.edit",
-      "note": "The closing line.",
+      "note": "The closing line. Pending: structure is exact; a few pixels of the rounded corners round differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -561,7 +561,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.paste",
-      "note": "What was pasted, Paste again and Clear.",
+      "note": "What was pasted, Paste again and Clear. Pending: exact at 1024x768; at 1280x800 a few pixels round one colour level differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -586,7 +586,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.paste",
-      "note": "The drawn table with one row lit.",
+      "note": "The drawn table with one row lit. Pending: structure is exact; the shading behind the letters rounds one colour level differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -611,7 +611,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.paste",
-      "note": "One highlighted row and no word.",
+      "note": "One highlighted row and no word. Pending: it is drawn in the computer's own monospace font, which the gate doesn't fix (see its README). It matched on one Linux machine and not on the hosted runner.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -636,7 +636,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.paste",
-      "note": "The closing line, Cancel and Place table.",
+      "note": "The closing line, Cancel and Place table. Pending: structure is exact; a few pixels of the rounded corners round differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -654,7 +654,7 @@
     {
       "id": "table-card.dfz-z73.groups.data",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -686,7 +686,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.groups",
-      "note": "The table drawn in two groups.",
+      "note": "The table drawn in two groups. Pending: structure is exact; the shading behind the letters rounds one colour level differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -704,7 +704,7 @@
     {
       "id": "table-card.dfz-z73.refuse.data",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -729,7 +729,7 @@
     {
       "id": "table-card.dfz-z73.refuse.refusal",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "table-card-r3",
       "reference": {
         "design": "table-card-r3",
@@ -761,7 +761,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.refuse",
-      "note": "The closing line, Cancel and Place table.",
+      "note": "The closing line, Cancel and Place table. Pending: structure is exact; a few pixels of the rounded corners round differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -786,7 +786,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.unticked",
-      "note": "No rows, and the word kept.",
+      "note": "No rows, and the word kept. Pending: it is drawn in the computer's own monospace font, which the gate doesn't fix (see its README). It matched on one Linux machine and not on the hosted runner.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -811,7 +811,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.expanded",
-      "note": "The full-size preview's top line.",
+      "note": "The full-size preview's top line. Pending: structure is exact; a few pixels of the rounded corners round differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -836,7 +836,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.expanded",
-      "note": "The drawn table at full size.",
+      "note": "The drawn table at full size. Pending: structure is exact; the shading behind the letters rounds one colour level differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -861,7 +861,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.expanded",
-      "note": "The formatting row.",
+      "note": "The formatting row. Pending: exact at 1024x768; at 1280x800 two pixels round one colour level differently.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -886,7 +886,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.expanded",
-      "note": "The closing row.",
+      "note": "The closing row. Pending: structure is exact; a few pixels of the rounded corners round differently.",
       "viewports": [
         "1280x800",
         "1024x768"

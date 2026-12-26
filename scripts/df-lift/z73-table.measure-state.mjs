@@ -1,4 +1,4 @@
-import { states, prepareState, verifyState, provisionNew, provisionSaved, provisionUnticked } from "./z73-table-fixture.mjs";
+import { states, prepareState, verifyState, provisionNew, provisionSaved, provisionUnticked, provisionPlaced } from "./z73-table-fixture.mjs";
 
 // Each approved screen, and parts of it compared on their own.
 const named = /^table-card\.(?:r3|dfz-z73)\.([a-z]+)(?:\.|$)/u;
@@ -9,7 +9,7 @@ export const stateHook = {
     if (!states.includes(state)) return null;
     return {
       query: {}, label: "isolated real Table fixture · " + state,
-      provisionFixture: state === "unticked" ? provisionUnticked :
+      provisionFixture: state === "unticked" ? provisionUnticked : state === "saved" ? provisionPlaced :
         ["main", "paste", "groups", "refuse"].includes(state) ? provisionNew : provisionSaved,
       async setup({ page }) {
         const saved = await page.evaluate(async () => (await import("/next/app.js")).currentProject().head);

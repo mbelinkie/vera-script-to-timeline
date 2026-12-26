@@ -19,6 +19,7 @@ async function choose(page: Page, row: string) {
   await prose(page, row).dispatchEvent("mouseup");
   await page.locator('[data-cmt-selbtn="visual"]').click();
   await page.locator('[data-z51-selection-menu] [data-z51-action="select:graphic"]').click();
+  await page.locator('[data-z73-graphic-menu] [data-z51-action="select:lower-third"]').click();
   await page.locator(panel).waitFor();
 }
 

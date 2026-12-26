@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { assertReceipt } from "./measure-seed.mjs";
-import { states, key, card, tableData, title, prepareState, verifyState, provisionNew, provisionSaved, provisionUnticked } from "./z73-table-fixture.mjs";
+import { states, key, card, tableData, title, prepareState, verifyState, provisionNew, provisionSaved, provisionUnticked, provisionPlaced } from "./z73-table-fixture.mjs";
 
 const panel = "[data-z73-panel]";
 export default {
@@ -15,6 +15,7 @@ export default {
     const fixtures = {
       new: await provisionNew(page, { baseProjectId: projectId }),
       saved: await provisionSaved(page, { baseProjectId: projectId }),
+      placed: await provisionPlaced(page, { baseProjectId: projectId }),
       unticked: await provisionUnticked(page, { baseProjectId: projectId }),
     };
     async function open(fixture) {
@@ -25,7 +26,7 @@ export default {
       for (const viewport of Object.values(VIEWPORTS)) {
         await next.setViewportSize({ width: viewport.width, height: viewport.height });
         for (const state of states) {
-          const fixture = state === "unticked" ? fixtures.unticked :
+          const fixture = state === "unticked" ? fixtures.unticked : state === "saved" ? fixtures.placed :
             ["main", "paste", "groups", "refuse"].includes(state) ? fixtures.new : fixtures.saved;
           await open(fixture);
           await prepareState(next, state, fixture.saved);
