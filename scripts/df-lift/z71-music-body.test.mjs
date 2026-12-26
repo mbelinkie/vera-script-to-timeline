@@ -6,13 +6,19 @@ import { variants } from "../../packages/project-service-host/browser/next/z71-m
 import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
 import z70 from "../../packages/project-service-host/browser/next/96-z70-dark-panel.region.js";
 import z71 from "../../packages/project-service-host/browser/next/97-z71-music-cue.region.js";
+import { createFloatingPanel } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";
 
 const walk = el => [el, ...(el.children ?? []).flatMap(walk)];
 const text = el => el.text ?? el.children.map(text).join("");
 function element(tagName) {
-  return { tagName, attrs: {}, children: [], parent: null,
+  return { tagName, attrs: {}, children: [], parent: null, style: {}, events: new Map(),
+    get isConnected() { return this.tagName === "main" || !!this.parent?.isConnected; },
+    get textContent() { return text(this); },
+    set textContent(value) { this.children = [{ text: value, parent: this }]; },
     setAttribute(k, v) { this.attrs[k] = String(v); },
     getAttribute(k) { return this.attrs[k] ?? null; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    addEventListener(k, fn) { this.events.set(k, fn); },
     append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } },
     remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; } },
     replaceWith(node) { const parent = this.parent; parent.children[parent.children.indexOf(this)] = node; node.parent = parent; this.parent = null; },
@@ -26,6 +32,49 @@ function element(tagName) {
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
   };
 }
+
+test("verified live panel binds calculated source pin and refuses duplicate or detached gestures at both sizes", async () => {
+  for (const viewport of Object.keys(variants)) {
+    const savedProject = receipt();
+    const doc = savedProject.head.document;
+    for (const row of doc.activeDraft.blocks) {
+      row.state = "active"; row.version = 1;
+      row.tokens = [{ id: row.id + "-word", value: row.text.split(" ")[0], spoken: true }];
+    }
+    const cue = doc.rowAudioSpans[0];
+    const point = (row, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: row.tokens[0].id,
+      quotedWord: row.tokens[0].value, anchorVersion: 1, affinity } });
+    cue.timing = { timelineIn: point(doc.activeDraft.blocks[0], "before"), timelineOut: point(doc.activeDraft.blocks[1], "after"), sourceInFrame: 24 };
+    const frame = element("main"), calls = [];
+    let release;
+    const waiting = new Promise(resolve => { release = resolve; });
+    const ctx = { document, savedProject, frame, slots: new Map(), viewport: () => viewport,
+      edits: { writable: true, audioCueId: cue.id, readAudioGeometry: async () => ({ frameRate: { numerator: 24, denominator: 1 },
+        sourceFrames: 240, sourceDurationMs: 10000, sourceRange: { startFrame: 24, endFrame: 96 }, fadeInFrames: 0,
+        fadeOutFrames: 30, maxFadeMs: 1500 }),
+      setAudioSettings: async (saved, edit) => { calls.push({ saved, edit }); await waiting; } } };
+    z71.prepare(ctx);
+    const panel = ctx.composeZ71Music(createFloatingPanel(document, viewport, { id: cue.id, title: "Music" }), cue);
+    frame.append(panel);
+    await Promise.resolve();
+    const body = panel.children[1];
+    const button = find(body, "sw-sOut");
+    assert.equal(button.disabled, false);
+    assert.match(text(find(body, "pt-sOut")), /Frame 96/u);
+    assert.equal(find(body, "hOut").style.left, "40%");
+    assert.match(text(find(panel, "tsrcid")), /10 s verified/u);
+    button.events.get("click")();
+    button.events.get("click")();
+    assert.equal(calls.length, 1);
+    assert.equal(button.disabled, true);
+    assert.deepEqual(calls[0], { saved: cue, edit: { kind: "timing", timing: {
+      timelineIn: cue.timing.timelineIn, timelineOut: cue.timing.timelineOut, sourceOutFrame: 96 } } });
+    ctx.disposeZ71Music(panel); panel.remove(); release();
+    await Promise.resolve(); await Promise.resolve();
+    button.events.get("click")();
+    assert.equal(calls.length, 1);
+  }
+});
 const document = { createElementNS: (_ns, tag) => element(tag), createTextNode: value => ({ text: value }) };
 const find = (root, f) => root.querySelector('[data-f="' + f + '"]');
 function receipt(end = "b", sourceInFrame = 0, fadeOutMs = 1250) {

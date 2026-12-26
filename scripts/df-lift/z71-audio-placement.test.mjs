@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
+import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 const id = n => "11111111-2222-4333-8444-" + String(n).padStart(12, "0");
@@ -17,6 +17,21 @@ const pin = { researchClipAudio: { snapshot: { researchProjectId, clipId: clip.c
 const anchor = tokenId => ({ kind: "word", anchor: { tokenId } });
 const cue = { id: cueId, role: "dialogue", source: pin, startRowId: row.id, endRowId: row.id,
   timing: { timelineIn: anchor(id(5)), timelineOut: anchor(id(6)) }, settings: { overlapPolicy: "allow_overlap" } };
+test("word picking keeps exactly three points and resolves current narration tokens", () => {
+  const point = (token, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: token.id,
+    quotedWord: token.value, anchorVersion: row.version, affinity } });
+  const saved = { ...cue, timing: { timelineIn: point(row.tokens[0], "before"), sourceInFrame: 2, sourceOutFrame: 25 } };
+  const document = { ...doc, rowAudioSpans: [saved] };
+  const pick = { rowId: row.id, text: row.text, selection: { start: 5, end: 5 } };
+  assert.deepEqual(scriptAudioTimingEdit(document, saved, "timelineOut", pick), { kind: "timing", timing: {
+    timelineOut: point(row.tokens[1], "after"), sourceInFrame: 2, sourceOutFrame: 25 } });
+  assert.equal(scriptAudioTimingEdit(document, saved, "timelineOut", { ...pick, text: "stale" }), null);
+  assert.equal(scriptAudioTimingEdit(document, saved, "timelineOut", { ...pick, selection: { start: 3, end: 3 } }), null);
+  assert.equal(scriptAudioTimingEdit(document, saved, "timelineOut", { ...pick, selection: { start: 4, end: 7 } }), null);
+  const range = { ...saved, timing: { timelineIn: point(row.tokens[0], "before"), timelineOut: point(row.tokens[0], "after"), sourceInFrame: 2 } };
+  assert.deepEqual(scriptAudioTimingEdit({ ...doc, rowAudioSpans: [range] }, range, "timelineOut", pick), {
+    kind: "timing", timing: { ...range.timing, timelineOut: point(row.tokens[1], "after") } });
+});
 test("catalog roles, identity, and stale/unavailable selections", () => {
   const selection = { researchProjectId, itemId: id(9), sourceVersion: 2, itemVersion: 3, title: "Audio" };
   for (const [role, expected] of [["sound_effect", "effects"], ["music", "music"], ["ambience", "ambience"], ["speech", "dialogue"]]) {
@@ -170,4 +185,28 @@ test("verified settings edit saves and undoes exactly once", async () => {
   await writer.undo(); await writer.settled();
   assert.deepEqual(writer.read().document.rowAudioSpans, before.rowAudioSpans);
   assert.equal(saves, 2);
+});
+
+test("verified source pins swap in a range and preserve fixed-length script pins", () => {
+  const word = (token, affinity) => ({ kind: "word", anchor: { blockId: row.id, tokenId: token.id,
+    quotedWord: token.value, anchorVersion: row.version, affinity } });
+  const timelineIn = word(row.tokens[0], "before"), timelineOut = word(row.tokens[1], "after");
+  const saved = { ...cue, timing: { timelineIn, timelineOut, sourceInFrame: 12 } };
+  const before = { ...doc, rowAudioSpans: [saved] };
+  const geometry = { sourceFrames: 120 };
+  const switched = sourceAudioTimingEdit(before, saved, geometry, "sourceOutFrame", 48);
+  assert.deepEqual(switched, { kind: "timing", timing: { timelineIn, timelineOut, sourceOutFrame: 48 } });
+  assert.deepEqual(sourceAudioTimingEdit(before, saved, geometry, "sourceInFrame", 13)?.timing,
+    { timelineIn, timelineOut, sourceInFrame: 13 });
+  assert.equal(sourceAudioTimingEdit(before, saved, geometry, "sourceOutFrame", 121), null);
+  assert.equal(sourceAudioTimingEdit(before, saved, {}, "sourceOutFrame", 48), null);
+  assert.equal(sourceAudioTimingEdit(before, saved, geometry, "sourceInFrame", 12), null);
+  const fixed = { ...saved, timing: { timelineIn, sourceInFrame: 12, sourceOutFrame: 48 } };
+  const fixedDoc = { ...doc, rowAudioSpans: [fixed] };
+  assert.deepEqual(sourceAudioTimingEdit(fixedDoc, fixed, geometry, "sourceOutFrame", 50)?.timing,
+    { timelineIn, sourceInFrame: 12, sourceOutFrame: 50 });
+  assert.equal(sourceAudioTimingEdit(fixedDoc, fixed, geometry, "sourceInFrame", 48), null);
+  const stale = structuredClone(before); stale.activeDraft.blocks[0].version++;
+  assert.equal(sourceAudioTimingEdit(stale, stale.rowAudioSpans[0], geometry, "sourceOutFrame", 48), null);
+  assert.deepEqual(saved.timing, { timelineIn, timelineOut, sourceInFrame: 12 });
 });

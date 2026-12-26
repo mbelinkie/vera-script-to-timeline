@@ -154,3 +154,43 @@ export function matchesAudioSettingsEdit(prior, next, command) {
   expected.rowEditRevision = command.expectedRevision + 1;
   return same(expected, next);
 }
+
+/** Moving a source pin in a script range swaps the other source pin out;
+ * a fixed-length cue instead keeps both source pins and its one script pin.
+ * Never make up a fourth point or use a catalog duration as a source ceiling. */
+export function sourceAudioTimingEdit(document, cue, geometry, edge, frame) {
+  if (!["sourceInFrame", "sourceOutFrame"].includes(edge) || !whole(frame) ||
+      !whole(geometry?.sourceFrames) || geometry.sourceFrames === 0 ||
+      (edge === "sourceInFrame" ? frame >= geometry.sourceFrames : frame === 0 || frame > geometry.sourceFrames)) return null;
+  const timing = structuredClone(cue?.timing);
+  if (!timing || Object.keys(timing).length !== 3) return null;
+  const other = edge === "sourceInFrame" ? "sourceOutFrame" : "sourceInFrame";
+  if (timing.timelineIn && timing.timelineOut) delete timing[other];
+  else if (!Object.hasOwn(timing, edge) || !Object.hasOwn(timing, other)) return null;
+  timing[edge] = frame;
+  const edit = { kind: "timing", timing };
+  return audioSettingsIntent(document, cue, edit) ? edit : null;
+}
+
+/** A word pick uses the exact current narration token, never a substring search
+ * or an inferred word at a gap. In fixed-length mode the other script pin floats. */
+export function scriptAudioTimingEdit(document, cue, edge, target) {
+  if (!["timelineIn", "timelineOut"].includes(edge) || !target) return null;
+  const row = document?.activeDraft?.blocks.find(block => block.id === target.rowId);
+  const offset = target.selection?.start;
+  if (row?.type !== "narration" || row.state !== "active" || row.plainDirection || row.text !== target.text ||
+      !whole(offset) || offset !== target.selection.end || offset > row.text.length) return null;
+  const tokens = (row.tokens ?? []).filter(token => token.spoken !== false && token.startOffset <= offset &&
+    (offset < token.endOffset || offset === row.text.length && offset === token.endOffset));
+  if (tokens.length !== 1) return null;
+  const token = tokens[0];
+  const timing = structuredClone(cue?.timing);
+  if (!timing || Object.keys(timing).length !== 3) return null;
+  const other = edge === "timelineIn" ? "timelineOut" : "timelineIn";
+  if (Object.hasOwn(timing, "sourceInFrame") && Object.hasOwn(timing, "sourceOutFrame")) delete timing[other];
+  else if (!Object.hasOwn(timing, edge) || !Object.hasOwn(timing, other)) return null;
+  timing[edge] = { kind: "word", anchor: { blockId: row.id, tokenId: token.id, quotedWord: token.value,
+    anchorVersion: row.version, affinity: edge === "timelineIn" ? "before" : "after" } };
+  const edit = { kind: "timing", timing };
+  return audioSettingsIntent(document, cue, edit) ? edit : null;
+}

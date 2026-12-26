@@ -120,6 +120,7 @@ export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
 
   let owned;
   const dispose = () => {
+    if (owned && cue) ctx.disposeZ71Music?.(owned);
     owned?.remove();
     owned = undefined;
   };
