@@ -42,6 +42,8 @@ describe("authoring project settings v2 schema", () => {
     invalid({ presenterStill: { ...still, projectRelativeLocator: "../presenter.png" } });
     invalid({ visualOnlyStillDurationMs: 0 });
     invalid({ hideEncodedBars: 0 });
+    for (const allowJumpCuts of [true, false]) valid({ allowJumpCuts });
+    for (const allowJumpCuts of [0, "true", {}]) invalid({ allowJumpCuts });
     invalid({ imageMotionDefault: { mode: "none", scale: 1 } });
   });
   it("accepts both narration pace sources with inclusive bounds", () => {
@@ -137,7 +139,7 @@ describe("authoring project settings v2 schema", () => {
     ]) invalid({ wallOfTextCountdown: candidate });
   });
   it("rejects explicit null, unknown root fields and malformed identity", () => {
-    for (const key of ["narrationPace", "narratorVoice", "videoFormat", "imageBackground", "framingProfile", "presenterStill", "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars"]) invalid({ [key]: null });
+    for (const key of ["narrationPace", "narratorVoice", "videoFormat", "imageBackground", "framingProfile", "presenterStill", "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "allowJumpCuts"]) invalid({ [key]: null });
     invalid({ unknown: true });
     invalid({ id: "not-a-uuid" });
     invalid({ version: 0 });
