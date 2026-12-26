@@ -997,8 +997,33 @@ def _validate_manifest_semantics(
         check_page_events(authored_visuals, dependencies, manifest)
     except (PagePackageError, KeyError, TypeError) as error:
         raise _error(f"YouTube page refused: {error}") from error
+    narrated: list[tuple[str, str | None, int, int]] = [
+        (
+            event["provenance"]["blockId"],
+            None,
+            event["recordRange"]["startFrame"],
+            event["recordRange"]["endFrame"],
+        )
+        for event in manifest["events"]
+        if event["kind"] == "narration"
+    ]
+    timeline_rate = _fraction(
+        manifest["timeline"]["frameRate"], "timeline rate", positive=True
+    )
     try:
-        check_page_spotlights(authored_visuals, document, dependencies, manifest)
+        check_page_spotlights(
+            authored_visuals,
+            document,
+            dependencies,
+            manifest,
+            lambda anchor: _word_pin_frame(
+                {"kind": "word", "anchor": anchor},
+                document,
+                dependencies,
+                narrated,
+                timeline_rate,
+            ),
+        )
     except (SpotlightPackageError, KeyError, TypeError) as error:
         raise _error(f"page highlights refused: {error}") from error
     page_descriptors = {
@@ -1813,7 +1838,7 @@ def _validate_manifest_semantics(
     del visual_source_ids  # kept explicit above for media-input classification.
 
 
-def _music_word_target(
+def _word_target(
     anchor: JsonObject, document: JsonObject
 ) -> tuple[JsonObject, JsonObject]:
     block = next(
@@ -1843,10 +1868,10 @@ def _music_word_target(
                 == token["value"].encode("utf-16-le", errors="surrogatepass")
             ):
                 return block, token
-    raise _error("music timeline pin needs a current exact spoken word")
+    raise _error("timeline pin needs a current exact spoken word")
 
 
-def _music_pin_frame(
+def _word_pin_frame(
     point: JsonObject,
     document: JsonObject,
     dependencies: JsonObject,
@@ -1854,16 +1879,16 @@ def _music_pin_frame(
     rate: Fraction,
 ) -> int:
     if point["kind"] == "frame":
-        return _safe_frame(point["frame"], "music timeline pin")
+        return _safe_frame(point["frame"], "timeline pin")
     anchor = point.get("anchor")
     block_id = point["blockId"] if anchor is None else anchor["blockId"]
     row = next((row for row in rows if row[0] == block_id), None)
     if row is None:
-        raise _error("music timeline pin refers to a row without compiled timing")
+        raise _error("timeline pin refers to a row without compiled timing")
     if anchor is None:
         return row[2] if point["edge"] == "start" else row[3]
 
-    block, token = _music_word_target(anchor, document)
+    block, token = _word_target(anchor, document)
     maps = [
         timing
         for key in ("narrationTimingMaps", "narrationBoundaryEvidence")
@@ -1877,7 +1902,7 @@ def _music_pin_frame(
         != "sha256:" + hashlib.sha256(block["text"].encode("utf-8")).hexdigest()
         or maps[0].get("precision") in {"sentence_only", "estimated"}
     ):
-        raise _error("music timeline pin lacks current word timing")
+        raise _error("timeline pin lacks current word timing")
     timing = maps[0]
     word: JsonObject = next(
         (mark for mark in timing["tokens"] if mark["tokenId"] == anchor["tokenId"]), {}
@@ -1885,7 +1910,7 @@ def _music_pin_frame(
     if any(word.get(key) != token[key] for key in ("startOffset", "endOffset")) or (
         word.get("quotedText") != token["value"]
     ):
-        raise _error("music timeline pin lacks current word timing")
+        raise _error("timeline pin lacks current word timing")
     if anchor["affinity"] == "before":
         time = word.get("onset" if "verification" in timing else "startTime")
     else:
@@ -1896,10 +1921,10 @@ def _music_pin_frame(
         ):
             time = None
     if time is None:
-        raise _error("music timeline pin lacks evidence for the selected word edge")
-    frame = row[2] + math.ceil(_fraction(time, "music word time") * rate)
+        raise _error("timeline pin lacks evidence for the selected word edge")
+    frame = row[2] + math.ceil(_fraction(time, "pinned word time") * rate)
     if not row[2] <= frame <= row[3]:
-        raise _error("music word pin falls outside its narration row")
+        raise _error("word pin falls outside its narration row")
     return frame
 
 
@@ -2084,7 +2109,7 @@ def _validate_music_event(
         for endpoint in ("timelineIn", "timelineOut"):
             point = timing.get(endpoint)
             if point is not None and point["kind"] == "word":
-                _music_word_target(point["anchor"], document)
+                _word_target(point["anchor"], document)
         timing = {
             "sourceInFrame": timing["sourceInFrame"],
             "sourceOutFrame": timing["sourceOutFrame"],
@@ -2096,7 +2121,7 @@ def _validate_music_event(
     )
     if timing is not None:
         fixed = {
-            key: _music_pin_frame(value, document, dependencies, rows, rate)
+            key: _word_pin_frame(value, document, dependencies, rows, rate)
             if key in {"timelineIn", "timelineOut"}
             else _safe_frame(value, "music source trim")
             for key, value in timing.items()

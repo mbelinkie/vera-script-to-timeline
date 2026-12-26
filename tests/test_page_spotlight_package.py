@@ -362,7 +362,13 @@ def test_changed_highlights_in_the_compiled_build_are_refused(tmp_path: Path) ->
     def brighter(event: Json) -> None:
         event["pageSpotlight"]["appearance"]["dimPercent"] = 5
 
-    for change in (dropped, swapped, shortened, brighter):
+    def earlier(event: Json) -> None:
+        event["pageSpotlight"]["cues"][0]["frame"] = 0
+
+    def slower(event: Json) -> None:
+        event["pageSpotlight"]["fadeFrames"] = 90
+
+    for change in (dropped, swapped, shortened, brighter, earlier, slower):
         manifest = json.loads(original)
         change(next(e for e in manifest["events"] if e["kind"] == "primary_visual"))
         report = json.loads(report_path.read_bytes())

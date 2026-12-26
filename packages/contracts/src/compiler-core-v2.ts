@@ -711,9 +711,11 @@ function attachPageSpotlights(document: ScriptDocumentV2, dependencies: Compiler
     if (!payload.pageCues?.length) continue;
     const matches = events.filter(event => event.provenance.payloadId === payloadId &&
       (event.kind === "primary_visual" || event.kind === "overlay_visual"));
-    // The PDF route already carries its own drawn masks. A page with no event reports its own problem.
-    if (matches.length === 0 || matches.some(event => event.ordinaryPdfComposite)) continue;
+    // The PDF route already carries its own drawn masks.
+    if (matches.some(event => event.ordinaryPdfComposite)) continue;
     used.add(payloadId);
+    // A page with no event reports its own problem.
+    if (matches.length === 0) continue;
     const event = matches[0]!;
     const row = rows.find(candidate => candidate.block.id === event.provenance.blockId);
     if (matches.length !== 1 || row?.kind !== "narration") {

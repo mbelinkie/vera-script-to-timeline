@@ -7,8 +7,10 @@ so the verifier can draw them again. Nothing here writes to Resolve.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from fractions import Fraction
 from io import BytesIO
+from math import ceil
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -82,8 +84,12 @@ def check_page_spotlights(
     document: Mapping[str, Any],
     dependencies: Mapping[str, Any],
     manifest: Mapping[str, Any],
+    word_frame: Callable[[Json], int],
 ) -> None:
-    """Every page with saved cues shows exactly those, from its own version."""
+    """Every page with saved cues shows exactly those, on their words' own frames.
+
+    ``word_frame`` gives a word's timeline frame from the frozen narration timing.
+    """
 
     def require(ok: bool, message: str) -> None:
         if not ok:
@@ -96,6 +102,7 @@ def check_page_spotlights(
         for block in document["activeDraft"]["blocks"]
         for index, token in enumerate(block.get("tokens", []))
     }
+    rate = manifest["timeline"]["frameRate"]
     shown: list[str] = []
     for event in manifest["events"]:
         payload_id = event["provenance"].get("payloadId")
@@ -116,12 +123,19 @@ def check_page_spotlights(
         revision = checked_revision(given["revision"], payload["source"])
         record = event["recordRange"]
         frames = [cue["frame"] for cue in spotlight["cues"]]
+        anchors = {cue["id"]: cue["anchor"] for cue in payload["pageCues"]}
+        fade = Fraction(3 * rate["numerator"], 10 * rate["denominator"])
         require(
             spotlight["revisionHash"] == revision["revisionHash"]
             and spotlight["appearance"] == given["appearance"]
             and [(cue["cueId"], cue["groupIds"]) for cue in spotlight["cues"]]
             == _replayed(payload["pageCues"], words)
-            and frames == sorted(frames)
+            and spotlight["fadeFrames"] == ceil(fade)
+            and frames
+            == [
+                word_frame(anchors[cue["cueId"]]) - record["startFrame"]
+                for cue in spotlight["cues"]
+            ]
             and all(
                 0 <= frame < record["endFrame"] - record["startFrame"]
                 for frame in frames

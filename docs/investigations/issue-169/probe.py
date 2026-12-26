@@ -90,8 +90,9 @@ def expected(frame):
     return levels
 
 
-def observe(project, timeline, folder):
+def observe(resolve, project, timeline, folder):
     folder.mkdir()
+    require(resolve.OpenPage("edit"), "the Edit page did not open")
     report = {}
     for frame in SAMPLES:
         timecode = f"00:00:{frame // 24:02}:{frame % 24:02}"
@@ -158,13 +159,13 @@ def run():
     )
     require(item.ImportFusionComp(str(final)), "import refused")
     item.LoadFusionCompByName(item.GetFusionCompNameList()[-1])
-    observe(project, timeline, stills / "before")
+    observe(resolve, project, timeline, stills / "before")
     require(manager.SaveProject() and manager.CloseProject(project), "save and close")
     project = manager.LoadProject(name)
     require(project and project.GetName() == name, "reopen")
     timeline = project.GetTimelineByIndex(1)
     require(project.SetCurrentTimeline(timeline), "timeline after reopening")
-    after = observe(project, timeline, stills / "after")
+    after = observe(resolve, project, timeline, stills / "after")
     result = {"build": resolve.GetVersion(), "levels": after}
     (stills / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
