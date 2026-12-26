@@ -92,10 +92,49 @@ describe("sorting comment reconciliation", () => {
       ["message-0", actorId, "Comment 0"], ["reply-0", "reply-author", "Keep this reply"],
     ]);
     expect(result.state.history.filter((operation) => operation.kind === "replace_document")).toEqual([{
-      id: "sorting-finalize", actorId: "sorting-reviewer", kind: "replace_document", document: accepted,
+      id: "sorting-finalize", actorId: "sorting-reviewer", kind: "replace_document", stashReturnV1: true, document: accepted,
     }]);
     expect(deserializeCommentStateV2(serializeCommentStateV2(result.state))).toEqual(result.state);
     expect(state.document).toEqual(document);
+  });
+
+  it("only reattaches an exact text range after accepted canonical Stash and Restore", () => {
+    const { document, first, second, state } = comments();
+    const parked = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    const accepted = resolve(document, parked.document, state, "sort-park");
+    expect(accepted.ok).toBe(true);
+    if (!accepted.ok) throw new Error(accepted.error);
+    expect(accepted.state.threads[0]!.attachment.status).toBe("stale");
+    expect(state.threads[0]!.attachment.status).toBe("attached");
+    const returned = applyRowEditV2(parked.document, 1, { kind: "restore_stash_rows", rowIds: [first.id],
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null } });
+    expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+    const restored = resolve(parked.document, returned.document, accepted.state, "sort-restore");
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) throw new Error(restored.error);
+    expect(restored.state.threads[0]).toEqual(state.threads[0]);
+    expect(restored.state.threads[1]!.attachment.status).toBe("stale");
+    expect(deserializeCommentStateV2(serializeCommentStateV2(restored.state))).toEqual(restored.state);
+  });
+
+  it("does not consume parked proof for an accepted restore with a replaced token identity", () => {
+    const { document, first, second, state } = comments();
+    const parked = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    const accepted = resolve(document, parked.document, state, "sort-park");
+    if (!accepted.ok) throw new Error(accepted.error);
+    const returned = applyRowEditV2(parked.document, 1, { kind: "restore_stash_rows", rowIds: [first.id],
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null } });
+    expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+    const rewritten = structuredClone(returned.document);
+    const row = rewritten.activeDraft.blocks.find((block) => block.id === first.id) as NarrationBlockV2;
+    row.tokens[1]!.id = id(902);
+    const restored = resolve(parked.document, rewritten, accepted.state, "sort-restore");
+    if (!restored.ok) throw new Error(restored.error);
+    expect(restored.state.threads[0]!.attachment.status).toBe("stale");
+    expect(restored.state.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
+    expect(deserializeCommentStateV2(serializeCommentStateV2(restored.state))).toEqual(restored.state);
   });
 
   it("keeps exact anchors through a row move and stales only a rewritten text range", () => {

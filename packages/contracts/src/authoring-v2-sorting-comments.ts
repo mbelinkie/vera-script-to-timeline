@@ -48,6 +48,7 @@ export function resolveSortingCommentsV2(
       id: suppliedContext.id,
       actorId: suppliedContext.actorId,
       kind: "replace_document",
+      stashReturnV1: true,
       document: structuredClone(validatedIntended),
     });
     return result.ok ? result : { ok: false, state: originalState, error: result.error };

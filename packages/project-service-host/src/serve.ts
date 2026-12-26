@@ -378,7 +378,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
     }
     const countdownStore = new CountdownStore(countdownRoot, checkoutRoots);
-    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore, infrastructure.historyAuthorNames);
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore, infrastructure.historyAuthorNames, undefined, liveCommentAnchorResolver);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,

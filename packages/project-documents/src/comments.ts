@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import type { PrincipalRef } from "@vera/contracts";
 import {
   applyCommentOperationV2,
+  commentQuoteV2,
+  commentTextRangeV2,
+  isStashReturnCurrentV1,
   commentAnchorInDocumentV2,
   commentOperationCountV2,
   commentStatePartsV2,
@@ -12,6 +15,7 @@ import {
   isRedactedCommentOperationV2,
   redactCommentOperationV2,
   serializeCommentStateV2,
+  type CommentAnchorV2,
   type CommentAnchorCaptureV2,
   type CommentAttachmentV2,
   type CommentOperationV2,
@@ -73,8 +77,33 @@ export interface CommentLiveHead {
   liveSequence: number;
   materialized: boolean;
   matches(capture: CommentAnchorCaptureV2, documentId: string): Promise<boolean>;
+  /** Verify a selection against the locked head and saved tokens before a Stash transfer. */
+  matchesLockedRange?(capture: CommentAnchorCaptureV2, documentId: string,
+    expectedDocument: ScriptDocumentV2): Promise<boolean>;
+  capture?(anchor: CommentAnchorV2, documentId: string): Promise<CommentAnchorCaptureV2 | null>;
 }
 export type CommentAnchorResolver = (db: SqlClient, projectId: string) => Promise<CommentLiveHead | null>;
+
+export interface CommentDocumentRevisionContext {
+  /** Live head locked before the saved document head; absent means no live proof is granted. */
+  live?: CommentLiveHead | null;
+  /** Note IDs copied by the server's actual place_stash_rows command. */
+  stashNoteReturnsV1?: readonly string[];
+}
+
+function containsStashedAnchorRange(document: ScriptDocumentV2, attachment: CommentStateV2["threads"][number]["attachment"]): boolean {
+  const originalAnchor = attachment.anchor;
+  if (originalAnchor.kind !== "text") return false;
+  const selected = attachment.tokens.map(({ id, value }) => ({ id, value }));
+  return (document.stash ?? []).some((bundle) => bundle.rows.some((row) => {
+    if (row.type !== "narration") return false;
+    const anchor = { kind: "text" as const, blockId: row.id,
+      startTokenId: originalAnchor.startTokenId, endTokenId: originalAnchor.endTokenId };
+    const range = commentTextRangeV2(row, anchor);
+    return range !== null && JSON.stringify(range.tokens.map(({ id, value }) => ({ id, value }))) ===
+      JSON.stringify(selected) && commentQuoteV2(row, range.start, range.end) === attachment.quotedText;
+  }));
+}
 
 export interface CommentMentionPage {
   targets: { actorId: string }[];
@@ -88,7 +117,7 @@ export interface CommentView {
   threads: CommentThreadView[];
 }
 
-type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId">;
+type CommentHistoryEntry = Pick<Exclude<Extract<CommentOperationV2, { threadId: string }>, { kind: "complete_stash_return" }>, "kind" | "actorId">;
 /** Times are when the server saved each text. They come from its events, so they are never client-supplied. */
 export interface CommentVersionView { body: string; postedAt?: string }
 export type CommentMessageView = Omit<CommentMessageV2, "versions"> & {
@@ -292,7 +321,7 @@ async function persistCommentState(
 export async function reconcileCommentsForDocumentRevision(
   db: SqlClient, projectIdInput: string, previousDocument: ScriptDocumentV2,
   previousDocumentRevision: number, nextDocument: ScriptDocumentV2,
-  nextDocumentRevision: number, trustedActorId: string,
+  nextDocumentRevision: number, trustedActorId: string, context: CommentDocumentRevisionContext = {},
 ): Promise<void> {
   const projectId = requireUuid(projectIdInput);
   const actorId = requireUuid(trustedActorId);
@@ -305,14 +334,32 @@ export async function reconcileCommentsForDocumentRevision(
   if (!row) return;
   if (fingerprint(oldDocument) !== fingerprint(newDocument)) {
     const operation = { id: `document-revision:${nextRevision}`, actorId, document: newDocument };
+    const liveStashParkThreadsV1: string[] = [];
+    if (context.live && context.live.documentRevision === previousRevision &&
+        (context.live.materialized || context.live.matchesLockedRange)) {
+      for (const thread of state.threads) {
+        const capture = thread.attachment.anchorCapture;
+        if (!capture || !containsStashedAnchorRange(newDocument, thread.attachment)) continue;
+        try {
+          const matches = !context.live.materialized && context.live.matchesLockedRange
+            ? await context.live.matchesLockedRange(capture, oldDocument.id, oldDocument)
+            : await context.live.matches(capture, oldDocument.id);
+          if (matches) liveStashParkThreadsV1.push(thread.id);
+        } catch {
+          // A live-head verification failure must fail closed without blocking the document save.
+        }
+      }
+    }
     const lastEdit = state.history.findLast((item) => item.kind === "replace_document" || item.kind === "undo_document");
     // Only the contract can verify the latest edit's exact preimage and next
-    // row-edit revision. Every other save retains ordinary replacement semantics.
+    // row-edit revision. Every other new save opts in to exact Stash return.
     const undo = lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
       ...operation, kind: "undo_document", undoOfOperationId: lastEdit.id,
     }) : undefined;
     const result = undo?.ok ? undo : applyCommentOperationV2(state, state.revision, {
-      ...operation, kind: "replace_document",
+      ...operation, kind: "replace_document", stashReturnV1: true,
+      ...(context.stashNoteReturnsV1?.length ? { stashNoteReturnsV1: [...context.stashNoteReturnsV1] } : {}),
+      ...(liveStashParkThreadsV1.length ? { liveStashParkThreadsV1: liveStashParkThreadsV1.sort() } : {}),
     });
     if (!result.ok) throw unavailable();
     await persistCommentState(db, projectId, oldDocument.id, nextRevision, row, result.state, actorId);
@@ -326,6 +373,43 @@ export async function reconcileCommentsForDocumentRevision(
     );
     if (!result.rows[0]) throw unavailable();
   }
+}
+
+/** Consume the placement proof during the exact collaboration save, before
+ * accepting another edit. Internal replayable operation, never a GET write. */
+export async function completeStashReturns(
+  db: SqlClient, projectId: string, actorId: string, live: CommentLiveHead, merged?: ScriptDocumentV2,
+): Promise<void> {
+  const head = await checkedDocumentHead(db, projectId, "FOR SHARE");
+  if ((!live.materialized && !merged) || live.documentRevision !== head.revision || !live.capture) return;
+  const { state, row } = await readCommentState(db, projectId, head.document, head.revision, "FOR UPDATE");
+  if (!row) return;
+  let next = state;
+  for (const thread of state.threads) {
+    const attachment = thread.attachment;
+    const pending = attachment.pendingStashReturnV1;
+    if (!pending) continue;
+    // The originating operation ID remains in the replay-derived proof even
+    // when history compaction folds away the corresponding document edit.
+    let capture: CommentAnchorCaptureV2 | null = null;
+    if (pending.returnOperationId === `document-revision:${head.revision}` &&
+        isStashReturnCurrentV1(head.document, attachment) &&
+        (!merged || isStashReturnCurrentV1(merged, attachment))) {
+      capture = await live.capture(attachment.anchor, head.document.id);
+      if (!capture || capture.projectId !== projectId || capture.documentRevision !== head.revision ||
+          capture.liveSequence !== live.liveSequence ||
+          JSON.stringify(capture.anchor) !== JSON.stringify(attachment.anchor) ||
+          capture.liveText?.quote !== pending.raw) capture = null;
+    }
+    const result = applyCommentOperationV2(next, next.revision, {
+      kind: "complete_stash_return", id: `stash-return:${head.revision}:${thread.id}`,
+      actorId, threadId: thread.id, anchor: attachment.anchor,
+      ...(capture ? { anchorCapture: capture } : {}),
+    });
+    if (!result.ok) throw unavailable();
+    next = result.state;
+  }
+  if (next !== state) await persistCommentState(db, projectId, head.document.id, head.revision, row, next, actorId);
 }
 
 async function checkedDocumentHead(db: SqlClient, projectId: string, lock: "FOR UPDATE" | "FOR SHARE" | "") {
@@ -474,11 +558,14 @@ export class ProjectCommentService {
           for (const { operation } of saved) {
             // An edit is shown with its message, as its earlier versions. A deleted reply leaves no trace.
             if ("threadId" in operation && operation.kind !== "edit" && operation.kind !== "delete" &&
+                operation.kind !== "complete_stash_return" &&
                 !(operation.kind === "reply" && !present.has(operation.messageId))) {
               historyByThread.get(operation.threadId)?.push({ kind: operation.kind, actorId: operation.actorId });
             }
           }
           for (const { attachment } of threads) {
+            delete attachment.parkedStashRangeV1;
+            delete attachment.pendingStashReturnV1;
             attachment.status = await currentStatus(attachment, live, head.document.id, head.revision);
             delete attachment.anchorCapture;
           }
