@@ -116,7 +116,7 @@ class RowProject(Project):
 
     def ImportMedia(self, paths: list[str]) -> list[Media]:
         self.imported.extend(paths)
-        new = [RowMedia(Path(path).stem) for path in paths]
+        new: list[Media] = [RowMedia(Path(path).stem) for path in paths]
         for item, path in zip(new, paths, strict=True):
             item.path = path
         self.handles = [*getattr(self, "handles", []), *new]

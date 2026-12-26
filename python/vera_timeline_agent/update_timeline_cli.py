@@ -277,6 +277,16 @@ def update_once(
                 seen,
             )
 
+        def setup_recovery(setup: Mapping[str, Any]) -> str:
+            return (
+                f"The unfinished setup is archive {setup.get('archiveName')!r} "
+                f"(ID {setup.get('archiveId')!r}) and bin {setup.get('binName')!r} "
+                f"(ID {setup.get('binId')!r}). VERA will not create another copy. "
+                "If the project has not been saved since setup, close without "
+                "saving and reopen to discard it. If the setup is still present "
+                "(for example with Live Save), use a fresh Build instead."
+            )
+
         def refuse_half_updated(seen: Mapping[str, Any], project: Any) -> None:
             fingerprint = native.fingerprint(seen)
             note = read_started(baseline)
@@ -284,19 +294,35 @@ def update_once(
                 setup = note.get("setup")
                 # No clip write was attempted, or the original was restored.
                 # Only exact pre-attempt inventories prove the setup is gone.
-                if (
-                    isinstance(setup, dict)
-                    and (
-                        setup.get("editsStarted") is False
-                        or note.get("before") == fingerprint
+                try:
+                    discarded = (
+                        isinstance(setup, dict)
+                        and (
+                            setup.get("editsStarted") is False
+                            or note.get("before") == fingerprint
+                        )
+                        and native.setup_absent(project, setup)
                     )
-                    and native.setup_absent(project, setup)
-                ):
+                except native.NativeUpdateError as error:
+                    raise NeedsAction(
+                        f"could not verify the unfinished setup: {error}"
+                    ) from error
+                if discarded:
                     clear_started(baseline)
                     if read_started(baseline) is not None:
                         raise NeedsAction(
                             "the discarded update note could not be cleared"
                         )
+                elif (
+                    isinstance(setup, dict)
+                    and setup.get("editsStarted") is False
+                    and note.get("before") != fingerprint
+                ):
+                    raise NeedsAction(
+                        "the earlier setup stopped before editing any clip, "
+                        "but the original timeline has since changed. "
+                        + setup_recovery(setup)
+                    )
             stopped = unfinished_update(baseline, fingerprint)
             if stopped is not None:
                 raise NeedsAction(
@@ -886,8 +912,14 @@ def update_once(
                 "afresh rather than guessing which archive and media bin it made"
             )
         if note is None:
-            timeline_inventory = native.timeline_inventory(project)
-            bin_inventory = native.update_bin_inventory(project)
+            try:
+                timeline_inventory = native.timeline_inventory(project)
+                bin_inventory = native.update_bin_inventory(project)
+                prior_pool = native.pool_inventory(project)
+            except native.NativeUpdateError as error:
+                raise NeedsAction(
+                    f"could not read the setup inventory: {error}"
+                ) from error
             if (
                 archive_name in timeline_inventory.values()
                 or bin_name in bin_inventory.values()
@@ -904,16 +936,18 @@ def update_once(
                 "binId": None,
                 "priorTimelineIds": sorted(timeline_inventory),
                 "priorBinIds": sorted(bin_inventory),
-                "priorPool": native.pool_inventory(project),
+                "priorPool": prior_pool,
                 "editsStarted": False,
                 "media": {},
             }
         else:
             setup = note["setup"]
-            if not isinstance(setup, dict) or setup.get("plan") != frozen["hash"]:
+            if not isinstance(setup, dict):
+                raise NeedsAction("the unfinished update setup record is invalid")
+            if setup.get("plan") != frozen["hash"]:
                 raise NeedsAction(
                     "an earlier update has an unfinished setup; retry its "
-                    "same script and selected rows before starting another update"
+                    "same script and selected rows. " + setup_recovery(setup)
                 )
             archive_name = setup["archiveName"]
             bin_name = setup["binName"]
@@ -925,7 +959,9 @@ def update_once(
             # SaveProject is also a Resolve write. Persist the intended names
             # and plan first; each returned object ID is checkpointed below.
             checkpoint()
-            if not manager.SaveProject():
+            # A retained setup was preceded by a successful save. Do not
+            # persist its partial writes just to attempt a retry.
+            if note is None and not manager.SaveProject():
                 raise native.NativeUpdateError("Resolve could not save the project")
             if setup["archiveId"] is None:
                 archive = native.duplicate_archive(
@@ -967,7 +1003,8 @@ def update_once(
                 "the archive copy or the new pictures could not be set up "
                 f"({error}). VERA did not edit any clip. Check in Resolve that "
                 f"the open timeline is the original, not {archive_name!r}, "
-                "before working on or running the update again"
+                "before working on or running the update again. "
+                + setup_recovery(setup)
             ) from error
 
         uid_by_event = uids_after(edits)

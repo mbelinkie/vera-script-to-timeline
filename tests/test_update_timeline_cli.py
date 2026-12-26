@@ -1099,6 +1099,44 @@ def test_partial_setup_disappearance_does_not_admit_fresh_setup(
     assert native.snapshot(case.timeline) == before
 
 
+def test_setup_only_hand_work_is_refused_without_claiming_clip_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    monkeypatch.setattr(case.project, "ImportMedia", lambda _: [])
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    case.clip("row-1").properties["ZoomX"] = 1.25
+    case.output = tmp_path / "retry"
+    saves = case.resolve.saves
+    with pytest.raises(NeedsAction, match="stopped before editing any clip") as refusal:
+        case.run("safe")
+    assert "fresh Build" in str(refusal.value)
+    assert case.project.timelines[1].GetUniqueId() in str(refusal.value)
+    assert case.project.root.children[0].GetUniqueId() in str(refusal.value)
+    assert case.resolve.saves == saves
+    assert len(case.project.timelines) == 2
+
+
+@pytest.mark.parametrize("during_retry", [False, True])
+def test_unreadable_setup_inventory_refuses_without_saving(
+    during_retry: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    if during_retry:
+        monkeypatch.setattr(case.resolve, "SaveProject", lambda: False)
+        with pytest.raises(UncertainResult, match="could not save"):
+            case.run("safe")
+        case.output = tmp_path / "retry"
+    monkeypatch.setattr(case.project.root, "GetClipList", lambda: None)
+    saves = case.resolve.saves
+    with pytest.raises(NeedsAction, match="Media Pool inventory is unreadable"):
+        case.run("safe")
+    assert case.resolve.saves == saves
+    assert case.project.timelines == [case.timeline]
+    assert not case.project.root.children
+
+
 def test_failed_initial_save_does_not_fence_a_new_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1184,6 +1222,7 @@ def test_retry_refuses_unverified_setup_without_creating_duplicates(
     elif damage == "bytes":
         Path(folder.clips[0].path).write_bytes(b"changed since the import")
     before = native.snapshot(case.timeline)
+    saves = case.resolve.saves
     case.output = tmp_path / "retry"
     with pytest.raises(
         UncertainResult,
@@ -1204,6 +1243,7 @@ def test_retry_refuses_unverified_setup_without_creating_duplicates(
     assert len(case.project.timelines) == 2
     assert case.project.root.children == [folder]
     assert calls == 2
+    assert case.resolve.saves == saves
     assert native.snapshot(case.timeline) == before
 
 
