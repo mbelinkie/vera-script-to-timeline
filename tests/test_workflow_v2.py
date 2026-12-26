@@ -723,22 +723,35 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             return 0
 
     class Folder:
-        def __init__(self) -> None:
-            self.names: list[str] = []
+        def __init__(self, name: str = "Root", uid: str = "root-bin") -> None:
+            self.name, self.uid = name, uid
+            self.children: list[Any] = []
+            self.clips: list[Any] = []
+
+        @property
+        def names(self) -> list[str]:
+            return [child.GetName() for child in self.children]
+
+        def GetName(self) -> str:
+            return self.name
 
         def GetUniqueId(self) -> str:
-            return "root-bin"
+            return self.uid
 
         def GetSubFolderList(self) -> list[Any]:
-            return [
-                SimpleNamespace(GetName=lambda name=name: name) for name in self.names
-            ]
+            return list(self.children)
+
+        def GetClipList(self) -> list[Any]:
+            return list(self.clips)
 
     class Pool:
         def __init__(self) -> None:
             self.creates = 0
+            self.bin_creates = 0
+            self.moves = 0
             self.root = Folder()
             self.current_folder: Any = self.root
+            self.fail_import = True
 
         def GetRootFolder(self) -> Folder:
             return self.root
@@ -751,9 +764,30 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             return True
 
         def AddSubFolder(self, parent: Any, name: str) -> Any:
-            if parent is self.root:
-                self.root.names.append(name)
-            return SimpleNamespace(GetName=lambda: name, GetUniqueId=lambda: name)
+            self.bin_creates += 1
+            folder = Folder(name, f"bin-{self.bin_creates}")
+            parent.children.append(folder)
+            return folder
+
+        def MoveFolders(self, folders: list[Any], destination: Any) -> bool:
+            self.moves += 1
+            for folder in folders:
+                self.root.children.remove(folder)
+                destination.children.append(folder)
+            return True
+
+        def ImportMedia(self, paths: list[str]) -> list[Any]:
+            items = [
+                SimpleNamespace(
+                    GetClipProperty=lambda _key, path=path: path,
+                    GetMediaId=lambda i=i: f"media-{self.bin_creates}-{i}",
+                )
+                for i, path in enumerate(paths)
+            ]
+            self.current_folder.clips.extend(items[:1] if self.fail_import else items)
+            if self.fail_import:
+                raise RuntimeError("fake media import failed after a partial import")
+            return items
 
         def CreateEmptyTimeline(self, name: str) -> Timeline:
             self.creates += 1
@@ -904,7 +938,7 @@ def test_existing_preflight_refuses_without_native_writes(failure: str) -> None:
     if failure == "name":
         target_name = "Prior A"
     if failure == "bin":
-        project.pool.root.names.append("VERA VERA New")
+        project.pool.AddSubFolder(project.pool.root, "VERA VERA New")
     if failure == "switched":
         project.GetName = lambda: "Another Project"
     with pytest.raises(ValueError):
@@ -1008,6 +1042,53 @@ def test_existing_workflow_never_creates_project_or_changes_its_settings(
     assert "existing_preflight" in adapter.calls
     assert adapter.calls.index("existing_preflight") < adapter.calls.index("create_bin")
     assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+
+
+def test_failed_existing_build_can_explicitly_recover_its_assembly_bin(
+    tmp_path: Path,
+) -> None:
+    attestation, digest, details = _make_package(tmp_path)
+    adapter, project, manager = _existing_project_fixture()
+    unrelated = project.pool.AddSubFolder(project.pool.root, "Keep me")
+    old = adapter._timeline_inventory(project)
+
+    def build(**kwargs: Any) -> dict[str, Any]:
+        native = workflow_v2.PublicResolveAdapter(object())
+        native.manager = manager
+        fake = _FakeAdapter()
+        for name in (
+            "connected_facts", "probe", "configure_tracks", "place_event",
+            "add_v2_marker", "verify", "reopened_row_observation",
+        ):
+            setattr(native, name, getattr(fake, name))
+        return workflow_v2.run_workflow_delivery_v2(
+            object(), attestation, digest, action="build",
+            authorize_new_nonproduction=True, external_scripting="Local",
+            existing_project="Review Project", adapter_factory=lambda _: native,
+            **kwargs,
+        )
+
+    failed = build()
+    assert failed["status"] == "mutation_failed"
+    assert failed["failureStage"] == "import package media"
+    assert adapter._timeline_inventory(project) == old
+    blocked = build()
+    assert blocked["refusal"] == "new VERA media bin name already exists"
+    assert project.pool.moves == 0
+    retained = project.pool.root.children[-1]
+    receipt = failed["failedAssemblyRecovery"]
+    assert receipt["assemblyBinId"] == retained.GetUniqueId()
+    assert retained.children[0].clips
+    project.pool.fail_import = False
+    repaired = build(assembly_recovery=receipt)
+    assert repaired["status"] == "verified", repaired
+    assert project.pool.moves == 1
+    assert unrelated in project.pool.root.children
+    assert retained not in project.pool.root.children
+    assert retained.children[0].clips
+    assert adapter._timeline_inventory(project) == (
+        *old, ("new-1", details["timelineName"]),
+    )
 
 
 def test_existing_native_whole_otio_refuses_before_adapter_or_write(
