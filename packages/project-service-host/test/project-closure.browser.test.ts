@@ -296,6 +296,54 @@ describe.skipIf(!hasPostgres)("closing a catalog project from Authoring", () => 
     expect(h.errors).toEqual([]);
   }, 60_000);
 
+  it("asks before discarding a typed project name when another Producer archives it", async () => {
+    const name = "Name before archive", id = await create(name);
+    const { page } = await open("owner", id);
+    const { page: other } = await open("administrator", id);
+    const draft = "  A name not yet saved  ";
+    let asked = 0;
+    const writes: string[] = [];
+    page.on("dialog", dialog => {
+      if (dialog.type() === "beforeunload") asked++;
+      void dialog.dismiss();
+    });
+    page.on("request", request => {
+      if (request.method() === "PATCH") writes.push(request.url());
+    });
+    try {
+      await general(page);
+      const input = page.locator("[data-ps-name]");
+      await expect.poll(() => input.inputValue()).toBe(name);
+      await expect.poll(() => input.isEnabled()).toBe(true);
+      await input.fill(draft);
+      expect(await page.locator("[data-ps-name-save]").isVisible()).toBe(true);
+      await general(other);
+      await other.locator('[data-closure-open="archive"]').click();
+      await other.locator("[data-closure-confirm]:enabled").click();
+      await arrived(other);
+      await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
+      expect(new URL(page.url()).pathname).not.toBe("/");
+      await expect.poll(() => page.locator("#next-status").innerText()).toContain("Copy anything you want to keep");
+      expect(await input.isVisible()).toBe(true);
+      expect(await input.inputValue()).toBe(draft);
+      expect(await input.isEnabled()).toBe(true);
+      expect(await input.evaluate((node: HTMLInputElement) => node.readOnly)).toBe(true);
+      expect(await page.locator("[data-ps-name-save]").count()).toBe(0);
+      await input.press("Enter");
+      expect(await input.evaluate((node: HTMLInputElement) => {
+        node.focus();
+        node.select();
+        return node.value.slice(node.selectionStart ?? 0, node.selectionEnd ?? 0);
+      })).toBe(draft);
+      expect(await project(id)).toMatchObject({ name, state: "archived" });
+      expect(writes).toEqual([]);
+    } finally {
+      await page.context().close();
+      await other.context().close();
+    }
+    expect(h.errors).toEqual([]);
+  }, 60_000);
+
   it("keeps a comment that wasn’t posted, to copy first", async () => {
     const row = (await h.documents.getDocument(h.projectId, h.as("owner"))).document.activeDraft.blocks[0]!;
     const { commentRevision } = await h.comments.getComments(h.projectId, h.as("owner"));

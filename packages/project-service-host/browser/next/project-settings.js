@@ -130,6 +130,9 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     if (!response.ok) throw new Error("Unavailable");
     return response.json();
   };
+  // The name is explicitly saved, unlike fields that save on blur. Keep the raw input
+  // with the project lifetime so the navigation guard can see it even after a role redraw.
+  let nameDraft;
   let view = { open: false, section: "general", sub: null };
   const listeners = new Set();
   const emit = patch => {
@@ -142,6 +145,9 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     get writable() { return access.role === "producer"; },
     get archived() { return access.archived === true; },
     sharedCatalog,
+    get nameDraft() { return nameDraft; },
+    setNameDraft(value) { nameDraft = value; },
+    hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,
     /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
     closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
     onClosed: left => onClosed?.(left),
