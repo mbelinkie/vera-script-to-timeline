@@ -588,14 +588,15 @@ it("keeps local member controls off when the signed-in host reports catalog memb
   const { context, page, errors } = await open("owner", sizes[0]!, async page => {
     // Exercise the browser's catalog capability with the disposable account host.
     await page.route("**/authoring/account", async route => {
-      const response = await route.fetch();
+      const response = await h.request("/authoring/account");
       const account = await response.json() as Record<string, unknown>;
-      await route.fulfill({ response, json: { ...account, membershipManagedByCatalog: true, scriptPresence: false } });
+      await route.fulfill({ status: response.status, json: { ...account, membershipManagedByCatalog: true, scriptPresence: false } });
     });
-    await page.route(`**/authoring/projects/${h.projectId}/access`, async route => {
-      const response = await route.fetch();
+    const accessPath = `/authoring/projects/${h.projectId}/access`;
+    await page.route("**" + accessPath, async route => {
+      const response = await h.request(accessPath);
       const access = await response.json() as Record<string, unknown>;
-      await route.fulfill({ response, json: { ...access, admissionGeneration: "1" } });
+      await route.fulfill({ status: response.status, json: { ...access, admissionGeneration: "1" } });
     });
   });
   try {
