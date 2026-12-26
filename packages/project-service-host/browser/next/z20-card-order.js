@@ -5,6 +5,7 @@ import { compactReturns, projectReturnCards } from "./z35-data.js";
 const validId = id => typeof id === "string" && id.length > 0;
 const wanted = new Map([["image", "still"], ["capture", "web-capture"]]);
 const picture = new Map([
+  ["wall_of_text", "wall-of-text"],
   ["image", "still"], ["capture", "web-capture"],
   ["intentional_placeholder", "placeholder"], ["unresolved_visual", "need-to-find"],
 ]);

@@ -1,3 +1,5 @@
+import { canAddWallOfText, canPromoteWordless } from "./visual-only-actions.js";
+export { canAddWallOfText };
 import { lowerThirdCard } from "./lower-third.js";
 const visualKinds = {
   undefined: { label: "Visual undefined", art: "placeholder" },
@@ -634,29 +636,6 @@ function quoteBoxRangeLabel(row, event) {
   const start = spoken.findIndex((token) => token.id === startId);
   const end = spoken.findIndex((token) => token.id === endId);
   return start >= 0 && end >= start ? `Range · words ${start + 1}–${end + 1}` : "Range · words need review";
-}
-
-function canPromoteWordless(block) {
-  return block?.type === "narration" && block.state === "active" && block.text === "" &&
-      block.tokens.length === 0 && !block.plainDirection && !block.attachedFootage &&
-      !block.notes.length && !block.overlayEvents.length && !block.annotations?.length &&
-      !block.performanceBeats?.length && !block.unattachedVisuals?.length &&
-      !block.presenterReadings?.length && !block.presenterPickups?.length && !block.presenterCuts?.length &&
-      !block.presenterShortlist?.length && !block.presenterRemoved?.length &&
-      block.primaryVisualSequence?.slots.length === 1 &&
-      block.primaryVisualSequence.slots[0]?.kind === "content" &&
-      block.primaryVisualSequence.slots[0].relation.kind === "base" &&
-      block.primaryVisualSequence.slots[0].boundaryBefore.kind === "row_start" &&
-      block.primaryVisualSequence.slots[0].playoutPolicy === "match_structural_interval";
-}
-
-export function canAddWallOfText(block, rowTransitions = []) {
-  if (!canPromoteWordless(block)) return false;
-  const sequence = block.primaryVisualSequence;
-  const payload = sequence.slots[0].payload;
-  return block.version !== Number.MAX_SAFE_INTEGER && sequence.version !== Number.MAX_SAFE_INTEGER &&
-    (payload.kind === "undefined" || payload.kind === "on_camera" && payload.presenterChoiceId === null) &&
-    !rowTransitions.some((pair) => pair.fromRowId === block.id || pair.toRowId === block.id);
 }
 
 function renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, audioMatches, matchAudio, lowerThird, wallOptions) {

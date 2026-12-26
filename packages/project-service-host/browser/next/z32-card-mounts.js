@@ -3,7 +3,7 @@ import { z32Rows } from "./z32-card-model.js";
 import { createZ32Card } from "./z32-card-renderer.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 
-export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor") {
+export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor", edits) {
   const rows = z32Rows(savedDocument);
   const expected = new Map(rows.map(row => [row.id, row]));
   if (root.id !== "z20-script" || root.querySelector("[data-z32-occurrence]")) {
@@ -37,7 +37,7 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
 
   // Construct every root off-DOM first, then publish only our owned children.
   const mounts = rows.flatMap(row => row.cards.map(card => ({
-    right: joined.get(row.id), card, element: createZ32Card(root.ownerDocument, card, viewport, role),
+    right: joined.get(row.id), card, element: createZ32Card(root.ownerDocument, card, viewport, role, writable ? edits : null),
   })));
   const hover = mountReselectHover(root, savedDocument, mounts.map(({ element, card }) => ({
     element, rowId: card.rowId, slotId: card.occurrenceId, kind: "still image",

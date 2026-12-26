@@ -164,7 +164,8 @@ export function mountZ35(root, savedDocument, viewport, templates) {
     nodes: [
       ...compactReturns(row, projectReturnCards(row, blocks)).map(item =>
         createReturn(root.ownerDocument, viewport, item, templates, expected.get(row.id).name)),
-      createAddzone(root.ownerDocument, viewport, row, templates, expected.get(row.id).name),
+      ...(row.payload?.pictureKind === "wall_of_text" ? [] :
+        [createAddzone(root.ownerDocument, viewport, row, templates, expected.get(row.id).name)]),
     ],
   }));
   const gaps = [];

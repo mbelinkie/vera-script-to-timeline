@@ -74,3 +74,41 @@
 #z20-script [data-df-lift="z32-still-standalone"] [data-df-node="0.2.0.0"] {
   transform: translateY(-50%);
 }
+
+[data-z32-kind="wall-of-text"] {
+  padding: 10px 12px;
+  border: 1px solid #9879ad;
+  border-radius: 8px;
+  background: #f7f0fa;
+  color: #33223e;
+}
+
+[data-z32-kind="wall-of-text"] header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+
+[data-z32-kind="wall-of-text"] summary {
+  cursor: pointer;
+  margin-top: 6px;
+}
+
+[data-z32-kind="wall-of-text"] input {
+  width: 4em;
+  font: inherit;
+}
+
+[data-z32-kind="wall-of-text"] textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 4px 0 8px;
+  resize: vertical;
+  font: inherit;
+}
+
+[data-z32-kind="wall-of-text"] button {
+  margin-inline-end: 8px;
+}
