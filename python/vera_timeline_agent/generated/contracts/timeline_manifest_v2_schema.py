@@ -108,6 +108,20 @@ class SlatePictureTreatmentV2(TypedDict):
     text: str
 
 
+class Cue(TypedDict):
+    cueId: compiler_dependencies_v2_schema.EntityId
+    frame: compiler_dependencies_v2_schema.NonNegativeSafeInteger
+    groupIds: list[compiler_dependencies_v2_schema.EntityId]
+
+
+class PageSpotlightV1(TypedDict):
+    version: Literal[1]
+    revisionHash: compiler_dependencies_v2_schema.ContentHash
+    appearance: compiler_dependencies_v2_schema.HighlightAppearanceV1
+    fadeFrames: compiler_dependencies_v2_schema.PositiveSafeInteger
+    cues: list[Cue]
+
+
 class OrdinaryPdfCompositeV1(TypedDict):
     delivery: compiler_dependencies_v2_schema.OrdinaryPdfDeliveryV1
     backgroundFrames: list[BackgroundFrame]
@@ -338,6 +352,7 @@ class TimelineEventV2(TypedDict):
     audio: SourceAudioEventV2 | None
     encodedBars: NotRequired[EncodedBarsIntentV1]
     ordinaryPdfComposite: NotRequired[OrdinaryPdfCompositeV1]
+    pageSpotlight: NotRequired[PageSpotlightV1]
     youtubePageComposite: NotRequired[YouTubePageCompositeV1]
     music: NotRequired[MusicEventV2]
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]

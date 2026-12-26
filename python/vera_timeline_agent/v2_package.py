@@ -74,6 +74,12 @@ from vera_timeline_agent.package_cache import (
     clone_or_copy,
     source_stamp,
 )
+from vera_timeline_agent.page_spotlight_package import (
+    SpotlightPackageError,
+    check_page_spotlights,
+    is_spotlight_event,
+    spotlight_files,
+)
 from vera_timeline_agent.placeholder_slate import (
     render_placeholder_slate,
     transparent_graphic_carrier,
@@ -1001,6 +1007,35 @@ def _validate_manifest_semantics(
         check_page_events(authored_visuals, dependencies, manifest)
     except (PagePackageError, KeyError, TypeError) as error:
         raise _error(f"YouTube page refused: {error}") from error
+    narrated: list[tuple[str, str | None, int, int]] = [
+        (
+            event["provenance"]["blockId"],
+            None,
+            event["recordRange"]["startFrame"],
+            event["recordRange"]["endFrame"],
+        )
+        for event in manifest["events"]
+        if event["kind"] == "narration"
+    ]
+    timeline_rate = _fraction(
+        manifest["timeline"]["frameRate"], "timeline rate", positive=True
+    )
+    try:
+        check_page_spotlights(
+            authored_visuals,
+            document,
+            dependencies,
+            manifest,
+            lambda anchor: _word_pin_frame(
+                {"kind": "word", "anchor": anchor},
+                document,
+                dependencies,
+                narrated,
+                timeline_rate,
+            ),
+        )
+    except (SpotlightPackageError, KeyError, TypeError) as error:
+        raise _error(f"page highlights refused: {error}") from error
     page_descriptors = {
         item["payloadId"]: item
         for item in dependencies.get("occurrenceResolutions", [])
@@ -1415,7 +1450,7 @@ def _validate_manifest_semantics(
                 and "ordinaryPdfComposite" not in event
                 and (
                     payload is None
-                    or payload.get("pageCues")
+                    or (payload.get("pageCues") and not is_spotlight_event(event))
                     or "imageMotion" not in payload
                 )
             ):
@@ -1814,7 +1849,7 @@ def _validate_manifest_semantics(
     del visual_source_ids  # kept explicit above for media-input classification.
 
 
-def _music_word_target(
+def _word_target(
     anchor: JsonObject, document: JsonObject
 ) -> tuple[JsonObject, JsonObject]:
     block = next(
@@ -1844,10 +1879,10 @@ def _music_word_target(
                 == token["value"].encode("utf-16-le", errors="surrogatepass")
             ):
                 return block, token
-    raise _error("music timeline pin needs a current exact spoken word")
+    raise _error("timeline pin needs a current exact spoken word")
 
 
-def _music_pin_frame(
+def _word_pin_frame(
     point: JsonObject,
     document: JsonObject,
     dependencies: JsonObject,
@@ -1855,16 +1890,16 @@ def _music_pin_frame(
     rate: Fraction,
 ) -> int:
     if point["kind"] == "frame":
-        return _safe_frame(point["frame"], "music timeline pin")
+        return _safe_frame(point["frame"], "timeline pin")
     anchor = point.get("anchor")
     block_id = point["blockId"] if anchor is None else anchor["blockId"]
     row = next((row for row in rows if row[0] == block_id), None)
     if row is None:
-        raise _error("music timeline pin refers to a row without compiled timing")
+        raise _error("timeline pin refers to a row without compiled timing")
     if anchor is None:
         return row[2] if point["edge"] == "start" else row[3]
 
-    block, token = _music_word_target(anchor, document)
+    block, token = _word_target(anchor, document)
     maps = [
         timing
         for key in ("narrationTimingMaps", "narrationBoundaryEvidence")
@@ -1878,7 +1913,7 @@ def _music_pin_frame(
         != "sha256:" + hashlib.sha256(block["text"].encode("utf-8")).hexdigest()
         or maps[0].get("precision") in {"sentence_only", "estimated"}
     ):
-        raise _error("music timeline pin lacks current word timing")
+        raise _error("timeline pin lacks current word timing")
     timing = maps[0]
     word: JsonObject = next(
         (mark for mark in timing["tokens"] if mark["tokenId"] == anchor["tokenId"]), {}
@@ -1886,7 +1921,7 @@ def _music_pin_frame(
     if any(word.get(key) != token[key] for key in ("startOffset", "endOffset")) or (
         word.get("quotedText") != token["value"]
     ):
-        raise _error("music timeline pin lacks current word timing")
+        raise _error("timeline pin lacks current word timing")
     if anchor["affinity"] == "before":
         time = word.get("onset" if "verification" in timing else "startTime")
     else:
@@ -1897,10 +1932,10 @@ def _music_pin_frame(
         ):
             time = None
     if time is None:
-        raise _error("music timeline pin lacks evidence for the selected word edge")
-    frame = row[2] + math.ceil(_fraction(time, "music word time") * rate)
+        raise _error("timeline pin lacks evidence for the selected word edge")
+    frame = row[2] + math.ceil(_fraction(time, "pinned word time") * rate)
     if not row[2] <= frame <= row[3]:
-        raise _error("music word pin falls outside its narration row")
+        raise _error("word pin falls outside its narration row")
     return frame
 
 
@@ -2163,7 +2198,7 @@ def _validate_music_event(
         for endpoint in ("timelineIn", "timelineOut"):
             point = timing.get(endpoint)
             if point is not None and point["kind"] == "word":
-                _music_word_target(point["anchor"], document)
+                _word_target(point["anchor"], document)
         timing = {
             "sourceInFrame": timing["sourceInFrame"],
             "sourceOutFrame": timing["sourceOutFrame"],
@@ -2175,7 +2210,7 @@ def _validate_music_event(
     )
     if timing is not None:
         fixed = {
-            key: _music_pin_frame(value, document, dependencies, rows, rate)
+            key: _word_pin_frame(value, document, dependencies, rows, rate)
             if key in {"timelineIn", "timelineOut"}
             else _safe_frame(value, "music source trim")
             for key, value in timing.items()
@@ -5787,9 +5822,35 @@ def _copy_artifact(
         )
 
 
+def _spotlight_artifacts(
+    dependencies: JsonObject, manifest: JsonObject, pages: Mapping[str, Path]
+) -> dict[str, _InputArtifact]:
+    """Each page's highlighted pictures and their recipe, drawn from its own bytes."""
+    inputs = {
+        item["payloadId"]: item for item in dependencies.get("pageSpotlights", [])
+    }
+    artifacts: dict[str, _InputArtifact] = {}
+    for event in filter(is_spotlight_event, manifest["events"]):
+        given = inputs[event["provenance"]["payloadId"]]
+        page = pages[event["provenance"]["sourceId"]].read_bytes()
+        try:
+            files = spotlight_files(event, given, page)
+        except (SpotlightPackageError, OSError) as error:
+            raise _error(f"page highlights refused: {error}") from error
+        for path, raw in files.items():
+            key = f"spotlight:{path}"
+            artifacts[key] = _InputArtifact(
+                key, Path("."), path, _hash_bytes(raw), "spotlight", raw
+            )
+    return artifacts
+
+
 def _package_status(manifest: JsonObject) -> str:
-    """The interchange file shows a page clip without its page, so it is not ready."""
-    waits = any(is_page_event(event) for event in manifest["events"])
+    """The interchange file leaves these compositions out, so it is not ready."""
+    waits = any(
+        is_page_event(event) or is_spotlight_event(event)
+        for event in manifest["events"]
+    )
     return AWAITING_RESOLVE_CHECK if waits else "ready_to_import"
 
 
@@ -6136,6 +6197,16 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         raise _error("packaged YouTube page or its composition differs")
     for event in filter(is_page_event, manifest["events"]):
         _check_page_size(event, project_root / page_paths(event)[0])
+    packaged_highlights = {
+        item.relative_path: item.content_hash
+        for item in _spotlight_artifacts(
+            dependencies,
+            manifest,
+            {key: project_root / source["path"] for key, source in sources.items()},
+        ).values()
+    }
+    if any(files_hashes.get(p) != digest for p, digest in packaged_highlights.items()):
+        raise _error("packaged page highlights differ")
     replaced = replaced_source_ids(manifest)
     manifest_sources = _unique_by_id(manifest.get("sources"), "manifest source")
     for source_id, source in manifest_sources.items():
@@ -6266,6 +6337,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     expected_inventory.update(packaged_pdf.values())
     expected_inventory.update(pdf_fills)
     expected_inventory.update(packaged_pages)
+    expected_inventory.update(packaged_highlights)
     expected_inventory.update(
         item.relative_path
         for key, item in artifacts.items()
@@ -6425,6 +6497,12 @@ def _build_v2_package(
         document, dependencies, manifest, report, preparation_paths
     )
     artifacts = _media_artifacts(manifest, prepared, media_paths, timing, cache)
+    pages = {
+        key.removeprefix("source:"): item.origin
+        for key, item in artifacts.items()
+        if key.startswith("source:")
+    }
+    artifacts |= _spotlight_artifacts(dependencies, manifest, pages)
     encoded_bars_evidence = _make_encoded_bars_evidence(
         manifest,
         dependencies,

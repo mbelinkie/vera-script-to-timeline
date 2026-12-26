@@ -2,6 +2,7 @@ import type { PrincipalRef, CaptureJobView } from "@vera/contracts";
 import { pageSource, ResearchReadError, type createResearchClient } from "@vera/contracts/research-clip-client";
 import { SavedPageMismatchError } from "@vera/contracts/saved-page";
 import { ProjectDocumentError, ResearchReadDeniedError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
+import type { HighlightAppearance } from "@vera/contracts/highlight-appearance";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
   acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, SavedPagePicture, savedPageSource,
@@ -152,6 +153,8 @@ const NO_CAPTURE = { createCapture: noCapture, getCapture: noCapture, requestCap
 export async function preparePageBuildInputs(
   documents: Pick<ProjectDocumentService, "getDocument">, infra: PageAuthoringInfrastructure,
   input: { projectId: string; principal: PrincipalRef; expectedRevision: number; expectedDigest: string;
+    /** From the project's settings. A page with word cues can't be prepared without it. */
+    highlightAppearance?: HighlightAppearance;
     /** Trusted host paths, never request fields. */ projectRoot: string; inputDirectory: string },
 ) {
   return await checked(async () => {
@@ -168,6 +171,7 @@ export async function preparePageBuildInputs(
       reference: { kind: "draft_occurrence", projectId, resourceId: document.id,
         resourceVersionDigest: document.liveContentHash, occurrenceId: document.id },
       service: infra.capture ?? NO_CAPTURE,
+      ...(input.highlightAppearance && { highlightAppearance: input.highlightAppearance }),
       ...(infra.capture && { pinnedLocal: infra.capture }),
       ...(infra.researchFor && { researchPages: await infra.researchFor(principal) }),
     }, input.inputDirectory);

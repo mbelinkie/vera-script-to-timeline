@@ -115,6 +115,38 @@
     }
   },
   "$defs": {
+    "PageSpotlightV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "revisionHash", "appearance", "fadeFrames", "cues"],
+      "properties": {
+        "version": { "const": 1 },
+        "revisionHash": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/ContentHash" },
+        "appearance": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/HighlightAppearanceV1" },
+        "fadeFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger" },
+        "cues": {
+          "description": "In order. Each fades from whatever shows at its frame to the page with exactly these groups bright.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cueId", "frame", "groupIds"],
+            "properties": {
+              "cueId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+              "frame": {
+                "description": "Counted from the start of this event.",
+                "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger"
+              },
+              "groupIds": {
+                "description": "Empty returns to the normal page.",
+                "type": "array",
+                "items": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" }
+              }
+            }
+          }
+        }
+      }
+    },
     "OrdinaryPdfCompositeV1": {
       "type": "object",
       "additionalProperties": false,
@@ -716,6 +748,10 @@
         "ordinaryPdfComposite": {
           "$ref": "#/$defs/OrdinaryPdfCompositeV1",
           "description": "Original camera stays available to overlays; background samples are rebased into delivered PNG space."
+        },
+        "pageSpotlight": {
+          "$ref": "#/$defs/PageSpotlightV1",
+          "description": "Present when saved words light parts of this page. The page, its range and its zoom stay on the event."
         },
         "youtubePageComposite": {
           "$ref": "#/$defs/YouTubePageCompositeV1",

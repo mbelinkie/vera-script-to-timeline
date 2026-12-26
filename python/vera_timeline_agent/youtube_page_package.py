@@ -163,6 +163,27 @@ def page_paths(event: Mapping[str, Any]) -> tuple[str, str]:
     return f"{stem}.png", f"{stem}.comp"
 
 
+def picture_loader(name: str, filename: str, last: int) -> str:
+    """One still file, held for the whole composition."""
+    return f"""
+        {name} = Loader {{ Clips = {{ Clip {{
+            ID = "Clip1", Filename = "{filename}", FormatID = "PNGFormat",
+            Length = 1, LengthSetManually = true, TrimIn = 0, TrimOut = 0,
+            ExtendFirst = 0, ExtendLast = {last}, Loop = 0, AspectMode = 0, Depth = 0,
+            TimeCode = 0, GlobalStart = 0, GlobalEnd = {last}
+        }} }}, Inputs = {{
+            ["Clip1.PNGFormat.PostMultiply"] = Input {{ Value = 1, }},
+        }}, }},"""
+
+
+def media_out(source: str) -> str:
+    return f"""
+        MediaOut1 = MediaOut {{ Inputs = {{
+            Index = Input {{ Value = "0", }},
+            Input = Input {{ SourceOp = "{source}", Source = "Output", }},
+        }}, }},"""
+
+
 def _merge(
     name: str,
     background: str,
@@ -241,25 +262,13 @@ def page_composition(
     return f"""Composition {{
     CurrentTime = 0, RenderRange = {{ 0, {last} }},
     GlobalRange = {{ {-first}, {duration} }}, HiQ = true,
-    Tools = {{
-        PagePicture = Loader {{ Clips = {{ Clip {{
-            ID = "Clip1", Filename = "{PAGE_TOKEN}", FormatID = "PNGFormat",
-            Length = 1, LengthSetManually = true, TrimIn = 0, TrimOut = 0,
-            ExtendFirst = 0, ExtendLast = {last}, Loop = 0, AspectMode = 0, Depth = 0,
-            TimeCode = 0, GlobalStart = 0, GlobalEnd = {last}
-        }} }}, Inputs = {{
-            ["Clip1.PNGFormat.PostMultiply"] = Input {{ Value = 1, }},
-        }}, }},
+    Tools = {{{picture_loader("PagePicture", PAGE_TOKEN, last)}
         {SOURCE_TOKEN}
         SourceClock = TimeStretcher {{ Inputs = {{
             SourceTime = Input {{ Expression = "time + MediaIn1.GlobalIn + {first}", }},
             InterpolateBetweenFrames = Input {{ Value = 0, }},
             Input = Input {{ SourceOp = "MediaIn1", Source = "Output", }},
-        }}, }},{canvas}{fill}{layers}
-        MediaOut1 = MediaOut {{ Inputs = {{
-            Index = Input {{ Value = "0", }},
-            Input = Input {{ SourceOp = "ClipMerge", Source = "Output", }},
-        }}, }},
+        }}, }},{canvas}{fill}{layers}{media_out("ClipMerge")}
     }}
 }}
 """
