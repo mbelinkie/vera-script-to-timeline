@@ -1,4 +1,5 @@
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
+import { isPresenterImportRoute } from "./presenter-import.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -73,6 +74,7 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/footage-trim-timing.js", ["footage-trim-timing.js", "text/javascript; charset=utf-8"]],
   ["/research-search.js", ["research-search.js", "text/javascript; charset=utf-8"]],
   ["/lower-third.js", ["lower-third.js", "text/javascript; charset=utf-8"]],
+  ["/table-paste.js", ["table-paste.js", "text/javascript; charset=utf-8"]],
   ["/visual-selection.js", ["visual-selection.js", "text/javascript; charset=utf-8"]],
   ["/visual-only-actions.js", ["visual-only-actions.js", "text/javascript; charset=utf-8"]],
   ["/row-model.js", ["row-model.js", "text/javascript; charset=utf-8"]],
@@ -1114,7 +1116,7 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1544,14 +1546,18 @@ export function createAuthoringHandler(
       const requestedSettings = body.settings;
       if (requestedSettings !== undefined &&
           (!record(requestedSettings) ||
-            !exact(requestedSettings, ["includeSectionNavigation", "includeBeatNumbers"]) ||
+            !exact(requestedSettings, Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") ?
+              ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations"] :
+              ["includeSectionNavigation", "includeBeatNumbers"]) ||
             typeof requestedSettings.includeSectionNavigation !== "boolean" ||
-            typeof requestedSettings.includeBeatNumbers !== "boolean")) {
+            typeof requestedSettings.includeBeatNumbers !== "boolean" ||
+            (Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") &&
+              typeof requestedSettings.includeNonSpokenAnnotations !== "boolean"))) {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
       }
       const settings = requestedSettings === undefined ?
         { includeSectionNavigation: false, includeBeatNumbers: false } :
-        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean };
+        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean; includeNonSpokenAnnotations?: boolean };
       try {
         const saved = await projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/document`, {
           method: "GET", headers: { authorization },

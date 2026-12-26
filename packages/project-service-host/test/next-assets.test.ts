@@ -129,7 +129,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
     "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
     "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
-    "/ev24-lower-third-schema.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
+    "/ev24-lower-third-schema.js", "/ev24-table-schema.js", "/table-paste.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
     "/spellcheck-controller.js", "/spellcheck-core.js", "/spellcheck-dictionary-key.js",
     "/spellcheck-input.js", "/spellcheck-menu.js", "/spellcheck-preference.js",
   ]);
@@ -152,7 +152,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
       const response = await get(path);
       expect(response?.status, path).toBe(200);
       expect(response?.headers.get("content-type"), path).toBe("text/javascript; charset=utf-8");
-      if (path !== "/ev24-lower-third-schema.js") {
+      if (!["/ev24-lower-third-schema.js", "/ev24-table-schema.js"].includes(path)) {
         expect(response?.headers.get("cross-origin-resource-policy"), path).toBe("same-origin");
         expect(response?.headers.get("referrer-policy"), path).toBe("no-referrer");
         expect(response?.headers.get("content-security-policy"), path).toContain("script-src 'self'");

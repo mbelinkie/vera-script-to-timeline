@@ -4744,6 +4744,26 @@ describe("browser authoring over the local project service", () => {
       }
     }, 90_000);
 
+  async function prepareLibraryAudioFixture(projectId: string): Promise<string> {
+    const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
+    const preparedInputs = join(mediaRoot, "prepared");
+    await mkdir(preparedInputs);
+    await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+      document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+    }));
+    const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+    wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+    wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+    wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+    audioPlacementWav = wav;
+    researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+      python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+    await restartHostAndDatabase();
+    return mediaRoot;
+  }
+
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#804 places named and per-use audio with keyboard and selection, and undoes one use at $width x $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
@@ -4754,22 +4774,8 @@ describe("browser authoring over the local project service", () => {
         const projectId = await createProject(page, origin, "Mixed Audio placement");
         const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
         await saveDocumentFixture(page, projectId, seeded.document);
-        const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
-        const preparedInputs = join(mediaRoot, "prepared");
-        await mkdir(preparedInputs);
-        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
-          document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
-        }));
-        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
-        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
-        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
-        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
-        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
-        audioPlacementWav = wav;
-        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
-          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
-        await restartHostAndDatabase();
+        const mediaRoot = await prepareLibraryAudioFixture(projectId);
+        if (!researchMedia) throw new Error("missing prepared Library audio fixture");
         await page.goto(`${origin}/classic?project=${projectId}`);
         const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
         const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
@@ -4928,6 +4934,138 @@ describe("browser authoring over the local project service", () => {
         await page.close();
       }
     }, 120_000);
+
+  it.each([
+    { width: 1280, height: 800, endpoint: "word" },
+    { width: 1024, height: 768, endpoint: "word" },
+    { width: 1280, height: 800, endpoint: "visual edge" },
+    { width: 1024, height: 768, endpoint: "visual edge" },
+  ])("#1188 places role-less audio inside a moved Music bed ($endpoint, $width x $height)", async ({ width, height, endpoint }) => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      audioEnabled = true;
+      await page.setViewportSize({ width, height });
+      const projectId = await createProject(page, origin, "Extended Music placement");
+      const seeded = multiNarrationDocumentFixture(projectId,
+        ["alpha beta gamma delta", "middle words are spoken", "word endpoint is here", "outside bed stays free"]);
+      const rows = seeded.rowIds.map(id => {
+        const row = seeded.document.activeDraft.blocks.find(block => block.id === id);
+        if (row?.type !== "narration") throw new Error("missing narration fixture");
+        return row;
+      });
+      const [first, middle, wordEnd, free] = rows;
+      if (!first || !middle || !wordEnd || !free) throw new Error("missing extended bed rows");
+      const hold = seeded.document.activeDraft.blocks.find(row => row.type === "visual_only");
+      if (!hold) throw new Error("missing visual-only endpoint");
+      delete hold.additionalVisuals;
+      hold.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 4000 };
+      seeded.document.activeDraft.blocks = [first, middle, wordEnd, hold, free];
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await prepareLibraryAudioFixture(projectId);
+      const read = async () => {
+        const response = await appRequest(page, `/authoring/projects/${projectId}/document`);
+        expect(response.status).toBe(200);
+        return response.body as SavedDocument;
+      };
+      const editor = (row: typeof first) => page.locator(`[data-row-id="${row.id}"] [data-narration-editor]`);
+      const pin = (row: typeof first, index: number, affinity: "before" | "after") => ({
+        kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[index]!.id,
+          quotedWord: row.tokens[index]!.value, affinity, anchorVersion: row.version },
+      });
+      // Count even a chooser that opens and closes before saving, including after reload.
+      await page.addInitScript(() => {
+        const counter = window as unknown as { roleChooserCalls: number };
+        counter.roleChooserCalls = 0;
+        const showModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal")!.value as (this: HTMLDialogElement) => void;
+        HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+          if (/audio role/i.test(this.getAttribute("aria-label") ?? "")) counter.roleChooserCalls++;
+          return showModal.call(this);
+        };
+      });
+      await page.goto(`${origin}/classic?project=${projectId}`);
+      const place = async (row: typeof first) => {
+        const before = await read();
+        await selectText(editor(row), 0, row.tokens[1]!.endOffset);
+        await page.getByRole("button", { name: "Library", exact: true }).click();
+        await page.getByRole("button", { name: "Audio", exact: true }).click();
+        await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+        await page.getByRole("button", { name: "Inspect audio Unsorted audio", exact: true }).click();
+        const response = page.waitForResponse(reply =>
+          reply.url().includes("research-audio-insert") && reply.request().method() === "POST");
+        await page.getByRole("button", { name: "Place audio", exact: true }).click();
+        const reply = await response;
+        expect(reply.status()).toBe(200);
+        const result = await reply.json() as { ok: boolean; document: ScriptDocumentV2 };
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        const cueId = (reply.request().postDataJSON() as { cueId: string }).cueId;
+        expect(result.document.rowAudioSpans).toHaveLength((before.document.rowAudioSpans?.length ?? 0) + 1);
+        const cue = result.document.rowAudioSpans!.at(-1)!;
+        expect(cue.id).toBe(cueId);
+        expect(result.document.rowAudioSpans!.slice(0, -1)).toEqual(before.document.rowAudioSpans ?? []);
+        expect(result.document.activeDraft).toEqual(before.document.activeDraft);
+        await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(result.document.rowAudioSpans);
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await page.evaluate(() => (window as unknown as { roleChooserCalls: number }).roleChooserCalls)).toBe(0);
+        expect(await page.getByRole("dialog", { name: "Choose audio role for this use" }).count()).toBe(0);
+        return cue;
+      };
+      const original = await place(first);
+      expect(Object.hasOwn(original, "role")).toBe(false);
+      expect(original).toMatchObject({ startRowId: first.id, endRowId: first.id,
+        source: { researchSelection: { title: "Unsorted audio", startMs: 100, endMs: 2450 } } });
+      const point = endpoint === "word" ? pin(wordEnd, 0, "after")
+        : { kind: "row_edge" as const, blockId: hold.id, edge: "start" as const };
+      const beforeMove = await read();
+      const response = await appRequest(page, "/authoring/command", "POST", {
+        document: beforeMove.document, expectedRowEditRevision: beforeMove.document.rowEditRevision ?? 0,
+        command: { kind: "move_music_cue_endpoint", cueId: original.id,
+          endpoint: "timelineOut", expectedRevision: beforeMove.document.rowEditRevision ?? 0, point },
+      });
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
+      const moved = response.body as { ok: boolean; document: ScriptDocumentV2 };
+      expect(moved.ok, JSON.stringify(moved)).toBe(true);
+      const extended = { ...original, timing: { sourceInFrame: 0,
+        timelineIn: { kind: "row_edge", blockId: first.id, edge: "start" }, timelineOut: point } };
+      expect(moved.document.rowAudioSpans).toEqual([extended]);
+      await saveDocumentFixture(page, projectId, moved.document);
+      await page.reload();
+      await editor(first).waitFor();
+      expect((await read()).document.rowAudioSpans).toEqual([extended]);
+
+      const effect = await place(middle);
+      // Same immutable source, per-use Effects at the selected first word:
+      // 2.35 seconds of generated audio is 56 whole frames at 24fps.
+      expect(effect).toEqual({ id: effect.id, role: "effects", startRowId: middle.id, endRowId: middle.id,
+        source: original.source, settings: { gainDb: -12 },
+        timing: { sourceInFrame: 0, sourceOutFrame: 56, timelineIn: pin(middle, 0, "before") } });
+      expect((await read()).document.rowAudioSpans).toEqual([extended, effect]);
+      await page.getByRole("button", { name: "Undo Place Research audio" }).click();
+      await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual([extended]);
+      await page.reload();
+      await editor(middle).waitFor();
+      expect((await read()).document.rowAudioSpans).toEqual([extended]);
+      const again = await place(middle);
+      expect(again).toEqual({ ...effect, id: again.id });
+      await page.reload();
+      await editor(middle).waitFor();
+      expect((await read()).document.rowAudioSpans).toEqual([extended, again]);
+
+      const freeCue = await place(free);
+      expect(freeCue).toEqual({ id: freeCue.id, startRowId: free.id, endRowId: free.id,
+        source: original.source, settings: { gainDb: -12 } });
+      expect((await read()).document.rowAudioSpans).toEqual([extended, again, freeCue]);
+      await page.getByRole("button", { name: "Undo Place Research audio" }).click();
+      await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual([extended, again]);
+      await page.reload();
+      await editor(free).waitFor();
+      expect((await read()).document.rowAudioSpans).toEqual([extended, again]);
+    } finally {
+      audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+      await restartHostAndDatabase();
+      await page.close();
+    }
+  }, 120_000);
 
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#760 Stash audio capture, owner, placement, refusal and Undo at $width x $height", async (viewport) => {
