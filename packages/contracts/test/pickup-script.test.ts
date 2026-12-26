@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import { spliceNarrationTextV2 } from "../src/authoring-v2-narration-text.js";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import { buildPickupScriptV2 } from "../src/pickup-script.js";
 import { presenterRecordingStatusV2, type PresenterRecordingEntryV2, type PresenterRecordingStatusV2 } from "../src/presenter-recording-status.js";
+import { compareLastPrompterExportV2, type LastPrompterExportV2, type SavedPrompterSourceV2 } from "../src/prompter-staleness.js";
 import { docOf, id, rowOf, still } from "./support/row-direction-examples-v2.js";
 
 type Camera = "OC" | "VO" | "none";
@@ -188,5 +190,161 @@ describe("pickup script (TL#2011, approved r3)", () => {
       { ...entry(a, "pickup", 0, 1), startTokenId: id(999_999) },
     );
     expect(buildPickupScriptV2(document, status)).toMatchObject({ canCreate: false, passages: [], text: "" });
+  });
+});
+
+describe("last Prompter export (TL#2014)", () => {
+  const saved = (document: ScriptDocumentV2, recording = statusFor(document)): SavedPrompterSourceV2 => ({ document, recording });
+  const create = (source: SavedPrompterSourceV2, lines = source.recording.sentences): LastPrompterExportV2 =>
+    ({ ...source, lines: lines.map(({ rowId, startTokenId, endTokenId }) => ({ rowId, startTokenId, endTokenId })) });
+  const retype = (a: NarrationBlockV2, from: string, to: string, n: number) => {
+    const startOffset = a.text.indexOf(from);
+    const result = spliceNarrationTextV2(a, {
+      startOffset, endOffset: startOffset + from.length, insertedText: to, editId: id(n),
+    }, { documentId: docOf(a).id, revision: n, reservedIds: new Set() });
+    if (!result.ok) throw new Error(result.code);
+    return result.row;
+  };
+
+  it("counts a changed exported line once and clears on restoration or a fresh Create", () => {
+    const a = row(1, "Bring the blue lantern.");
+    const last = create(saved(docOf(a)));
+    // Removing the word first makes its restored ID genuinely new.
+    const shorter = retype(a, "blue ", "", 10);
+    const revision = saved(docOf(retype(shorter, "lantern", "red lantern", 11)));
+    expect(compareLastPrompterExportV2(last, revision)).toEqual({
+      count: 1, passageIdsNotInLastExport: [wordIds(a)[0]],
+    });
+
+    const restoredRow = retype(shorter, "lantern", "blue lantern", 12);
+    const restored = saved(docOf(restoredRow));
+    expect(wordIds(restoredRow)[2]).not.toBe(wordIds(a)[2]);
+    expect(compareLastPrompterExportV2(last, restored)).toEqual({ count: 0, passageIdsNotInLastExport: [] });
+    const inputs = structuredClone(revision);
+    expect(compareLastPrompterExportV2(create(revision), revision)).toEqual({ count: 0, passageIdsNotInLastExport: [] });
+    expect(revision).toEqual(inputs);
+  });
+
+  it("keeps a deleted line in the count even when an identical line survives elsewhere", () => {
+    const a = row(1, "Same words.");
+    const b = row(2, "Same words.");
+    const before = saved(docOf(a, b));
+    const last = create(before, before.recording.sentences.slice(0, 1));
+    expect(compareLastPrompterExportV2(last, saved(docOf(b)))).toEqual({
+      count: 1, passageIdsNotInLastExport: [wordIds(b)[0]],
+    });
+  });
+
+  it.each([
+    ["Read that.", 0],
+    ["Try something else.", 1],
+  ] as const)("counts %s after deleting and retyping a whole sentence", (text, count) => {
+    const a = row(1, "Keep this. Read that.");
+    const last = create(saved(docOf(a)));
+    const shorter = retype(a, " Read that.", "", 13);
+    expect(compareLastPrompterExportV2(last, saved(docOf(shorter))).count).toBe(1);
+
+    const edited = retype(shorter, "this.", `this. ${text}`, 14);
+    expect(wordIds(edited).slice(0, 2)).toEqual(wordIds(a).slice(0, 2));
+    expect(wordIds(edited).slice(2).some((id) => wordIds(a).includes(id))).toBe(false);
+    expect(compareLastPrompterExportV2(last, saved(docOf(edited)))).toEqual({
+      count, passageIdsNotInLastExport: count ? [wordIds(a)[0]] : [],
+    });
+  });
+
+  it("counts a changed line and a new sentence separately within one pickup passage", () => {
+    const a = row(1, "Keep this. Read that.");
+    const last = create(saved(docOf(a)));
+    const edited = retype(a, "that.", "this. Add a line.", 16);
+    const current = saved(docOf(edited));
+    expect(buildPickupScriptV2(current.document, current.recording).passages).toHaveLength(1);
+    expect(compareLastPrompterExportV2(last, current)).toEqual({
+      count: 2, passageIdsNotInLastExport: [wordIds(a)[0]],
+    });
+  });
+
+  it("keeps a restored omitted line out of the count and out of the export", () => {
+    const a = row(1, "Keep this. Read that.");
+    const before = saved(docOf(a));
+    const last = create(before, before.recording.sentences.slice(0, 1));
+    const shorter = retype(a, " that", "", 17);
+    const edited = retype(shorter, "Read.", "Read that.", 18);
+    expect(wordIds(edited)[3]).not.toBe(wordIds(a)[3]);
+    expect(compareLastPrompterExportV2(last, saved(docOf(edited)))).toEqual({
+      count: 0, passageIdsNotInLastExport: [wordIds(a)[0]],
+    });
+  });
+
+  it("keeps repeated sentences distinct within a row", () => {
+    const a = row(1, "Same words. Same words.");
+    const before = saved(docOf(a));
+    const last = create(before, before.recording.sentences.slice(0, 1));
+    const edited = retype(a, "Same words. ", "", 15);
+    expect(wordIds(edited)).toEqual(wordIds(a).slice(2));
+    expect(compareLastPrompterExportV2(last, saved(docOf(edited)))).toEqual({
+      count: 1, passageIdsNotInLastExport: [wordIds(edited)[0]],
+    });
+  });
+
+  it("distinguishes a new copy in a different slot of the same row", () => {
+    const a = row(1, "Read that. Keep this.");
+    const last = create(saved(docOf(a)));
+    const shorter = retype(a, "Read that. ", "", 19);
+    const edited = retype(shorter, "this.", "this. Read that.", 21);
+    expect(compareLastPrompterExportV2(last, saved(docOf(edited)))).toEqual({
+      count: 2, passageIdsNotInLastExport: [wordIds(edited)[0]],
+    });
+  });
+
+  it("counts a new pickup and overlapping missing picture as one passage", () => {
+    const a = row(1, "An earlier line.");
+    const b = row(2, "Read these words again.");
+    const document = docOf(a, b);
+    const last = create(saved(document, withEntries(document)), statusFor(document).sentences.slice(0, 1));
+    const pickup = saved(document, withEntries(document, entry(b, "pickup", 0, 3), entry(b, "video_missing", 2)));
+    expect(compareLastPrompterExportV2(last, pickup)).toEqual({ count: 1, passageIdsNotInLastExport: [wordIds(b)[0]] });
+    expect(compareLastPrompterExportV2(create(saved(document, withEntries(document))), pickup)).toEqual({
+      count: 1, passageIdsNotInLastExport: [],
+    });
+    expect(compareLastPrompterExportV2(null, pickup)).toEqual({ count: 0, passageIdsNotInLastExport: [] });
+    expect(compareLastPrompterExportV2(last, saved(document, withEntries(document)))).toEqual({
+      count: 0, passageIdsNotInLastExport: [],
+    });
+    expect(compareLastPrompterExportV2(create(pickup), pickup)).toEqual({ count: 0, passageIdsNotInLastExport: [] });
+    const marked = (markId: string) => {
+      const need = entry(b, "pickup", 0, 3);
+      const mark = { id: markId, note: "", startTokenId: need.startTokenId, endTokenId: need.endTokenId };
+      return saved(document, withEntries(document, { ...need, pickups: [mark] }));
+    };
+    expect(compareLastPrompterExportV2(create(marked(id(900))), marked(id(901)))).toEqual({
+      count: 1, passageIdsNotInLastExport: [],
+    });
+  });
+
+  it("deduplicates a wording change and a new need on the same line", () => {
+    const a = row(1, "Read these words.");
+    const document = docOf(a);
+    const last = create(saved(document, withEntries(document)));
+    const edited = retype(a, "these", "those", 20);
+    const changed = docOf(edited);
+    expect(compareLastPrompterExportV2(last, saved(changed, withEntries(changed, entry(edited, "changed", 0, 2))))).toEqual({
+      count: 1, passageIdsNotInLastExport: [wordIds(edited)[0]],
+    });
+  });
+
+  it("ignores row reordering, sentence joins and edits to context-only words", () => {
+    const a = row(1, "Read this. Then read that.");
+    const b = row(2, "Grey context.");
+    const document = docOf(a, b);
+    const before = saved(document, withEntries(document, entry(a, "never_recorded", 0, 4)));
+    const pickup = buildPickupScriptV2(document, before.recording);
+    expect(pickup.passages[0]?.after?.text).toBe("Grey context.");
+    const last = create(before, before.recording.sentences.filter(({ rowId }) => rowId === a.id));
+    const joined = retype(a, "this. Then", "this, then", 30);
+    const edited = retype(b, "Grey", "Changed", 31);
+    const moved = docOf({ ...edited, orderKey: "row-1" }, { ...joined, orderKey: "row-2" });
+    expect(compareLastPrompterExportV2(last, saved(moved, withEntries(moved, entry(joined, "never_recorded", 0, 4))))).toEqual({
+      count: 0, passageIdsNotInLastExport: [],
+    });
   });
 });
