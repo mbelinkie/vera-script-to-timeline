@@ -1,3 +1,4 @@
+import { debt, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import * as template from "./z64-view-settings.generated.js";
 import { claimOverlay, releaseOverlay, dismissOverlay } from "./z64-overlays.js";
 
@@ -26,7 +27,10 @@ export function renderViewSettings(document, viewport, params) {
     // The controller prevents native range mutation, including AT/input events.
     input.removeAttribute("disabled");
     input.setAttribute("aria-disabled", "true");
-    input.setAttribute("data-z64-unwired", "");
+    markUnavailable(input, "data-z64-unwired", controlDescriptor(input, {
+      "data-topaa": debt("settings.view.authoring-size"),
+      "data-topthumb": debt("settings.view.thumbnail-size")
+    }));
     const tip = document.createElement("span");
     tip.id = input.hasAttribute("data-topaa") ? "z64-size-tip" : "z64-thumb-tip";
     tip.setAttribute("role", "tooltip");

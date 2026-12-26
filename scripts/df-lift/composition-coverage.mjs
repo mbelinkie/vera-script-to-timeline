@@ -15,7 +15,7 @@ const issuePattern = /^https:\/\/github\.com\/mbelinkie\/vera-script-to-timeline
 
 const controlIdPattern = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
 const controlIssuePattern = /^https:\/\/github\.com\/mbelinkie\/(?:vera-script-to-timeline|vera-research-video-clips)\/issues\/[1-9]\d*$/u;
-const controlSitePattern = /^[a-z][a-z0-9-]*\.js#[A-Za-z_$][A-Za-z0-9_$]*$/u;
+const controlSitePattern = /^[a-z0-9][a-z0-9.-]*\.js#[A-Za-z_$][A-Za-z0-9_$]*$/u;
 
 // This schema checks ownership declarations, not remote issue state or runtime reachability.
 export function validateUnavailableControls(controls, areas) {
@@ -76,6 +76,12 @@ export function validateCoverage(manifest, regions) {
     assert.equal(manifest.areas.find(area => area.id === id).coverage, "geometry", id + ": geometry coverage removed");
   }
   validateUnavailableControls(manifest.unavailableControls, seen);
+  const debtIds = new Set(manifest.unavailableControls.map(row => row.id));
+  assert.ok(manifest.unavailableConditions && typeof manifest.unavailableConditions === "object" && !Array.isArray(manifest.unavailableConditions), "contextual exceptions required");
+  for (const [id, sites] of Object.entries(manifest.unavailableConditions)) {
+    assert.ok(controlIdPattern.test(id) && !debtIds.has(id), id + ": invalid or overlapping contextual exception");
+    assert.ok(Array.isArray(sites) && sites.length && new Set(sites).size === sites.length && sites.every(site => controlSitePattern.test(site)), id + ": exact contextual exception sites required");
+  }
   return manifest;
 }
 
@@ -83,6 +89,9 @@ export function validateCoverage(manifest, regions) {
 // drop an existing region reference or downgrade an already enforced area.
 export function assertCoverageRetained(before, after) {
   assertFindingsRetained(before, after);
+  for (const { id } of before.unavailableControls ?? []) {
+    assert.ok(!Object.hasOwn(after.unavailableConditions ?? {}, id), id + ": unavailable debt became a contextual exception");
+  }
   for (const old of before.areas) {
     const area = after.areas.find(candidate => candidate.id === old.id);
     assert.ok(area, "composition area removed: " + old.id);

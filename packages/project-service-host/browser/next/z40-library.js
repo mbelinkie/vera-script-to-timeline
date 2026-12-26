@@ -1,3 +1,4 @@
+import { debt, markUnavailable } from "./unavailable-control.js";
 import * as shell from "./z40-library-shell.generated.js";
 import * as header from "./z40-library-header.generated.js";
 import * as controlsAll from "./z40-library-controls-default.generated.js";
@@ -223,7 +224,7 @@ export function mountLibrary(ctx) {
       title = undefined;
     } else {
       const nextTitle = renderLibraryHeader(ctx.document, viewport, header);
-      nextTitle.querySelector("button").setAttribute("data-z40-unwired", "");
+      markUnavailable(nextTitle.querySelector("button"), "data-z40-unwired", debt("library.close"));
       if (title) title.replaceWith(nextTitle);
       else panel.insertBefore(nextTitle, interior.parentNode === panel ? interior : null);
       title = nextTitle;

@@ -1,3 +1,4 @@
+import { debt, markUnavailable } from "./unavailable-control.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-57 (#1164), slice 1: stashing a row from its ⋯, as S03 r29 (carried in r36)
 // does it. Lifted from r36: the row actions menu's own box (a shell) and one menu
@@ -59,7 +60,7 @@ export function renderRowMenu(document, viewport, name, items) {
       { "0:data-cmt-rm-item": action.key, "0.0.0.0:text": action.label, "0.1.0.0:text": action.sub });
     // No helper line, no empty span: the label then centres (#1934 row menu).
     if (!action.sub) entry.children[1].remove();
-    if (!action.wired) entry.setAttribute("data-z57-unwired", "");
+    if (!action.wired) markUnavailable(entry, "data-z57-unwired", { music: debt("script.row.menu.audio") }[action.key]);
     menu.append(entry);
   }
   return menu;

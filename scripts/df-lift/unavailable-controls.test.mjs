@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import { scanUnavailableSource, compareUnavailableSources, assertUnavailableSources } from "./unavailable-controls.mjs";
+
+const file = "a.js";
+const valid = 'function render(button) { markUnavailable(button, "data-z99-unwired", debt("script.test")); }';
+const row = {id:"script.test", sites:["a.js#render"], issue:"https://github.com/mbelinkie/vera-script-to-timeline/issues/123"};
+const compare = (source, controls=[row], conditions=new Map()) => compareUnavailableSources(controls, scanUnavailableSource({[file]:source}), conditions);
+
+test("independent source scan matches exact debt IDs and sites", () => {
+  assert.deepEqual(compare(valid), []);
+  assert.match(compare(valid, []).join("\n"), /script.test: missing owner/);
+  assert.match(compare(valid, [{...row, sites:["a.js#other"]}]).join("\n"), /missing owner site.*a.js#render/);
+  assert.match(compare(valid, [{...row, sites:["a.js#render","a.js#other"]}]).join("\n"), /stale owner site.*a.js#other/);
+  assert.match(compare("").join("\n"), /stale owner row/);
+});
+test("unknown raw marker, attribute binding, dataset and literal title fail", () => {
+  const fixtures = [
+    'button.setAttribute("data-z99-unwired", "");',
+    'button.toggleAttribute("data-next-unwired", true);',
+    'button.setAttributeNS(null, "data-ps-na", "");',
+    'const attrs = { "0:data-authoring-unavailable": "1" };',
+    'button.dataset.z99Unwired = "";',
+    'button.dataset["z99Unwired"] = "";',
+    'button["setAttribute"]("data-z99-unwired", "");',
+    'button.title = "Not available yet";',
+    'markUnavailable(button, "data-z99-unwired", undefined);',
+    'markUnavailable(button, "data-z99-unwired", debt("unscoped"));',
+  ];
+  for (const fixture of fixtures) assert.ok(compare(valid + "\n" + fixture).length, fixture);
+  assert.deepEqual(compare(valid + '\nbutton.removeAttribute("data-z99-unwired");\nbutton.matches("[data-z99-unwired]");'), []);
+});
+test("new unaccounted menu entry and conditional exception fail", () => {
+  const scan = scanUnavailableSource({"z51-visual-menus.js": 'function cardMenu() { return entry("Mystery", null); }'});
+  assert.match(scan.problems.join("\n"), /menu item needs an explicit unavailable identity/);
+  assert.match(compare(valid + '\nfunction menu() { markUnavailable(button,"data-next-unwired", condition("script.fake")); }').join("\n"), /unknown contextual exception/);
+  const conditions = new Map([["script.fake",new Set(["a.js#menu"])]]);
+  assert.deepEqual(compare(valid + '\nfunction menu() { markUnavailable(button,"data-next-unwired", condition("script.fake")); }', [row], conditions), []);
+  assert.match(compare(valid,[row],conditions).join("\n"), /stale condition exception/);
+});
+test("actual rebuilt editor source has no unowned or stale controls", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../design/fidelity/composition.json", import.meta.url),"utf8"));
+  assertUnavailableSources(manifest);
+});

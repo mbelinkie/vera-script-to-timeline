@@ -1,3 +1,4 @@
+import { debt, condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import * as header from "./z45-comments-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { instantiate as list } from "./z45-comments-list.generated.js";
@@ -12,9 +13,6 @@ const EMPTY = "No active discussions. Select words in a row, open a visual, or h
 // Closing the sidebar, and opening a discussion that DF-58 (Z58) cannot show
 // yet, are not built: those controls look as designed and say "Not available
 // yet" on hover or focus.
-function unwired(button) {
-  button.setAttribute("data-z45-unwired", "");
-}
 
 function note(document, text, marker) {
   const element = document.createElement("span");
@@ -77,7 +75,10 @@ export function renderComments(document, viewport, view, expanded = new Set(), o
   }
   for (const el of [title, content]) {
     for (const button of el.querySelectorAll("button")) {
-      if (!button.hasAttribute("data-cmt-grp") && !openable.has(button.getAttribute("data-cmt-item"))) unwired(button);
+      if (!button.hasAttribute("data-cmt-grp") && !openable.has(button.getAttribute("data-cmt-item"))) markUnavailable(button, "data-z45-unwired", controlDescriptor(button, {
+        "data-cmt-side-close": debt("comments.close"),
+        "data-cmt-item": condition("comments.thread.no-controller")
+      }));
     }
   }
   return [title, content];

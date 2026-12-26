@@ -1,3 +1,4 @@
+import { debt, condition, markUnavailable } from "./unavailable-control.js";
 // DF-57: inline Stash item menu and modal destination picker. All choices and
 // captured write intent come from the saved model; only the edit controller writes.
 import * as menuTemplate from "./z57-stash-menu.generated.js";
@@ -21,7 +22,17 @@ export function renderStashMenu(document, viewport, trigger, items) {
     });
     // Unsupported actions retain their design labels but are never dispatched.
     button.setAttribute("aria-disabled", String(!action.wired && ["place", "copy"].includes(action.key)));
-    if (!action.wired) button.setAttribute("data-z57-unwired", "");
+    if (!action.wired) markUnavailable(button, "data-z57-unwired", {
+      "delete": debt("stash.menu.delete"),
+      "place": condition("stash.menu.place.restricted"),
+      "replace": debt("stash.menu.replace"),
+      "detach": debt("stash.menu.detach"),
+      "footage": debt("stash.menu.add-footage"),
+      "open": debt("stash.menu.open-clip"),
+      "edit": debt("stash.menu.edit-row"),
+      "copy": condition("stash.menu.copy.restricted"),
+      "move": debt("stash.menu.move")
+    }[action.key]);
     menu.append(button);
   }
   return menu;

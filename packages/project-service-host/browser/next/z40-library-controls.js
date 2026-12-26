@@ -1,3 +1,4 @@
+import { debt, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { initialFilters, SORTS } from "./z40-library-filter.js";
 
 export const COUNT_UNAVAILABLE = "Library count unavailable";
@@ -47,9 +48,6 @@ function controlGroup(values, root, key, names, label, markerName) {
 // Not disabled: a disabled control renders differently from the design and
 // cannot take focus. As in Z11, nothing else about it changes (the gate
 // compares aria too); z40-library.js keeps its value from changing.
-function unwire(control) {
-  control.setAttribute("data-z40-unwired", "");
-}
 
 // The captured default control tree includes options from the design's sample
 // catalog. Instantiate the first (static Any...) option only for those selects;
@@ -151,7 +149,12 @@ export function renderLibraryControls(document, viewport, template, filters = in
   // The lift disables every form control; the design's are enabled.
   for (const control of element.querySelectorAll("input, select")) control.removeAttribute("disabled");
   for (const control of [checkbox, range, element.querySelector("[data-fp-logger]"), element.querySelector("[data-fp-label]")]) {
-    unwire(control);
+    markUnavailable(control, "data-z40-unwired", controlDescriptor(control, {
+      "data-fp-shortcb": debt("library.filter.short-transcripts"),
+      "data-fp-thumb": debt("library.filter.thumbnail-size"),
+      "data-fp-logger": debt("library.filter.logged-by"),
+      "data-fp-label": debt("library.filter.label")
+    }));
   }
   // A select or input draws no ::after; its wrapper carries the note.
   element.querySelector("[data-fp-short]").setAttribute("data-z40-note", "");

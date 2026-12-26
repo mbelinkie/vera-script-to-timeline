@@ -1,3 +1,4 @@
+import { markUnavailable } from "./unavailable-control.js";
 // The approved r7 Project settings building blocks (docs/prototypes/issue-1106): one card per
 // setting, and the saved / failed / conflict lines every card shares.
 import { displayedValue } from "./setting-controller.js";
@@ -28,9 +29,9 @@ export function card(h, sub, ...children) {
 export const button = (h, text, look = "", attrs = {}) => h("button", "ps-btn" + look, { type: "button", ...attrs }, text);
 
 /** A control with no data behind it yet: it looks as designed, does nothing, and says so on hover or focus. */
-export function unwired(node, readOnly = false) {
+export function unwired(node, readOnly, identity) {
   if (readOnly) { node.disabled = true; return node; }
-  node.setAttribute("data-ps-na", "");
+  markUnavailable(node, "data-ps-na", identity);
   node.setAttribute("aria-disabled", "true");
   if (["INPUT", "TEXTAREA"].includes(node.tagName)) node.readOnly = true;
   return node;

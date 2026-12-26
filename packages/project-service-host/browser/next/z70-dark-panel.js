@@ -1,3 +1,4 @@
+import { debt, identifyUnavailable } from "./unavailable-control.js";
 import { createFloatingShell, inertClose } from "./z70-floating-shell.js";
 import { selectedLowerThird } from "./z72-lower-third-model.js";
 import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
@@ -37,6 +38,15 @@ function createTrimFooter(document) {
     const control = element("button", { type: "button", "data-f": f, "aria-label": aria,
       "aria-pressed": "false", disabled: "", tabindex: "-1",
       title: "Not available yet" });
+    identifyUnavailable(control, {
+      "step-back": debt("audio.trim.step-back"),
+      "play": debt("audio.trim.play"),
+      "step-fwd": debt("audio.trim.step-fwd"),
+      "prange": debt("audio.trim.prange"),
+      "loop": debt("audio.trim.loop"),
+      "set-in": debt("audio.trim.set-in"),
+      "set-out": debt("audio.trim.set-out")
+    }[f]);
     control.append(element("span", {}, label));
     if (key) {
       const cap = element("span", { "aria-hidden": "true", "data-z70-key": "" });

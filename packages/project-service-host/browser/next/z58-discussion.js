@@ -1,3 +1,4 @@
+import { debt, condition, markUnavailable } from "./unavailable-control.js";
 import * as panelOpen from "./z58-panel-open.generated.js";
 import * as panelResolved from "./z58-panel-resolved.generated.js";
 import * as person from "./z58-message-person.generated.js";
@@ -167,7 +168,7 @@ function setStatus(status, actions) {
     status.removeAttribute("disabled");
     status.setAttribute("aria-disabled", String(!!actions.statusBlocked));
   } else {
-    status.setAttribute("data-z58-unwired", "");
+    markUnavailable(status, "data-z58-unwired", condition("comments.status.no-controller"));
     status.setAttribute("aria-disabled", "true");
   }
 }
@@ -236,9 +237,15 @@ function locationPart(document, view, actions) {
   root.append(element(document, "span", {"data-z58-location-title": ""}, location.title),
     element(document, "span", {}, location.explanation),
     element(document, "span", {"data-cmt-locrow": "1"}, location.row));
-  const action = (key, label, extra = {}) => element(document, "button", {
-    type: "button", "data-cmt-act": key, "data-z58-unwired": "", ...extra,
-  }, label);
+  const action = (key, label, extra = {}) => {
+    const node = element(document, "button", { type: "button", "data-cmt-act": key, ...extra }, label);
+    markUnavailable(node, "data-z58-unwired", {
+      "show-stash": debt("comments.location.show-stash"),
+      "show-row": debt("comments.location.show-row"),
+      reattach: debt("comments.location.reattach")
+    }[key]);
+    return node;
+  };
   if (location.rowState !== "deleted") {
     const actions = element(document, "div", {"data-z58-location-actions": ""});
     actions.append(location.rowState === "stash" ? action("show-stash", "Show in Stash") : action("show-row", "Show original row"));

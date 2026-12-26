@@ -1,3 +1,4 @@
+import { debt, markUnavailable } from "./unavailable-control.js";
 import { wordElement } from "./narration-region.js";
 import { z20Blocks } from "./z20-model.js";
 import { bedDuration, rowLabel, savedMusicBrackets, spineGeometry } from "./z23-music-model.js";
@@ -116,7 +117,7 @@ export function mountMusicBrackets(root, saved, size) {
         "0.0.0.0:text": "♪", "0.0.2.0.0:text": bed.title, "0.0.3.0.0:text": bedDuration(bed.words),
       }));
       face.dataset.z23Face = bed.id;
-      face.firstElementChild.dataset.z23Unwired = "";
+      markUnavailable(face.firstElementChild, "data-z23-unwired", debt("script.audio.bed-face"));
     }
   } catch (error) { dispose(); throw error; }
 

@@ -450,7 +450,7 @@
         "z30-on-camera.js#renderCamera",
         "z31-footage.js#createFootageCard",
         "z32-card-renderer.js#createZ32Card",
-        "z33-graphics.js#renderGraphicCard"
+        "z33-graphics.js#createGraphicCard"
       ]
     },
     {
@@ -704,6 +704,657 @@
       "sites": [
         "z56-sorting.js#guardSortChrome"
       ]
+    },
+    {
+      "id": "library.filter.short-transcripts",
+      "area": "library",
+      "control": "data-fp-shortcb",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z40-library-controls.js#renderLibraryControls"
+      ]
+    },
+    {
+      "id": "library.filter.thumbnail-size",
+      "area": "library",
+      "control": "data-fp-thumb",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z40-library-controls.js#renderLibraryControls"
+      ]
+    },
+    {
+      "id": "library.filter.logged-by",
+      "area": "library",
+      "control": "data-fp-logger",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z40-library-controls.js#renderLibraryControls"
+      ]
+    },
+    {
+      "id": "library.filter.label",
+      "area": "library",
+      "control": "data-fp-label",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z40-library-controls.js#renderLibraryControls"
+      ]
+    },
+    {
+      "id": "library.close",
+      "area": "library",
+      "control": "Close library",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z40-library.js#render"
+      ]
+    },
+    {
+      "id": "stash.close",
+      "area": "library",
+      "control": "Close stash",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "98-z44-stash.region.js#render"
+      ]
+    },
+    {
+      "id": "library.footage.label-filter",
+      "area": "library",
+      "control": "data-flabfilter",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z41-library-footage.js#build"
+      ]
+    },
+    {
+      "id": "library.footage.label-remove",
+      "area": "library",
+      "control": "data-flabrm",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z41-library-footage.js#build"
+      ]
+    },
+    {
+      "id": "library.footage.label-add",
+      "area": "library",
+      "control": "data-flabadd",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z41-library-footage.js#build"
+      ]
+    },
+    {
+      "id": "library.footage.multiple-uses",
+      "area": "library",
+      "control": "data-fpill",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z41-library-footage.js#build"
+      ]
+    },
+    {
+      "id": "library.footage.place",
+      "area": "library",
+      "control": "data-fplace",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z41-library-footage.js#build"
+      ]
+    },
+    {
+      "id": "comments.close",
+      "area": "menus-dialogs",
+      "control": "Close Comments",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2227",
+      "sites": [
+        "z45-comments.js#renderComments"
+      ]
+    },
+    {
+      "id": "comments.location.show-stash",
+      "area": "menus-dialogs",
+      "control": "Show in Stash",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2230",
+      "sites": [
+        "z58-discussion.js#action"
+      ]
+    },
+    {
+      "id": "comments.location.show-row",
+      "area": "menus-dialogs",
+      "control": "Show original row",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2230",
+      "sites": [
+        "z58-discussion.js#action"
+      ]
+    },
+    {
+      "id": "comments.location.reattach",
+      "area": "menus-dialogs",
+      "control": "Reattach",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2230",
+      "sites": [
+        "z58-discussion.js#action"
+      ]
+    },
+    {
+      "id": "settings.view.authoring-size",
+      "area": "header-settings",
+      "control": "Authoring size",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2228",
+      "sites": [
+        "z64-view-settings.js#renderViewSettings"
+      ]
+    },
+    {
+      "id": "settings.view.thumbnail-size",
+      "area": "header-settings",
+      "control": "Thumbnails",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2228",
+      "sites": [
+        "z64-view-settings.js#renderViewSettings"
+      ]
+    },
+    {
+      "id": "stash.text-size",
+      "area": "library",
+      "control": "data-strel",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2228",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.section-fold",
+      "area": "library",
+      "control": "data-sechead",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.group-fold",
+      "area": "library",
+      "control": "data-chev",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.attachment-preview-thumb",
+      "area": "library",
+      "control": "data-footthumb",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.attachment-preview-title",
+      "area": "library",
+      "control": "data-foottitle",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.clip-open",
+      "area": "library",
+      "control": "data-clipopen",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z44-stash.js#z44Inert"
+      ]
+    },
+    {
+      "id": "stash.menu.replace",
+      "area": "library",
+      "control": "replace",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z57-stash-placement.js#renderStashMenu"
+      ]
+    },
+    {
+      "id": "stash.menu.detach",
+      "area": "library",
+      "control": "detach",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z57-stash-placement.js#renderStashMenu"
+      ]
+    },
+    {
+      "id": "stash.menu.add-footage",
+      "area": "library",
+      "control": "footage",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z57-stash-placement.js#renderStashMenu"
+      ]
+    },
+    {
+      "id": "stash.menu.open-clip",
+      "area": "library",
+      "control": "open",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z57-stash-placement.js#renderStashMenu"
+      ]
+    },
+    {
+      "id": "stash.menu.edit-row",
+      "area": "library",
+      "control": "edit",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z57-stash-placement.js#renderStashMenu"
+      ]
+    },
+    {
+      "id": "stash.menu.move",
+      "area": "library",
+      "control": "move",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z57-stash-placement.js#renderStashMenu"
+      ]
+    },
+    {
+      "id": "script.row.menu.audio",
+      "area": "menus-dialogs",
+      "control": "Add audio at row",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z57-stash-actions.js#renderRowMenu"
+      ]
+    },
+    {
+      "id": "extras.restore",
+      "area": "library",
+      "control": "data-xrestore",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z68-extras.js#inert"
+      ]
+    },
+    {
+      "id": "extras.menu",
+      "area": "library",
+      "control": "data-more",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2229",
+      "sites": [
+        "z68-extras.js#inert"
+      ]
+    },
+    {
+      "id": "extras.text-size",
+      "area": "library",
+      "control": "data-strel",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2228",
+      "sites": [
+        "z68-extras.js#inert"
+      ]
+    },
+    {
+      "id": "audio.trim.step-back",
+      "area": "menus-dialogs",
+      "control": "step-back",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z70-dark-panel.js#button"
+      ]
+    },
+    {
+      "id": "audio.trim.play",
+      "area": "menus-dialogs",
+      "control": "play",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z70-dark-panel.js#button"
+      ]
+    },
+    {
+      "id": "audio.trim.step-fwd",
+      "area": "menus-dialogs",
+      "control": "step-fwd",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z70-dark-panel.js#button"
+      ]
+    },
+    {
+      "id": "audio.trim.prange",
+      "area": "menus-dialogs",
+      "control": "prange",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z70-dark-panel.js#button"
+      ]
+    },
+    {
+      "id": "audio.trim.loop",
+      "area": "menus-dialogs",
+      "control": "loop",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z70-dark-panel.js#button"
+      ]
+    },
+    {
+      "id": "audio.trim.set-in",
+      "area": "menus-dialogs",
+      "control": "set-in",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z70-dark-panel.js#button"
+      ]
+    },
+    {
+      "id": "audio.trim.set-out",
+      "area": "menus-dialogs",
+      "control": "set-out",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z70-dark-panel.js#button"
+      ]
+    },
+    {
+      "id": "prompter.simplify-camera-changes",
+      "area": "menus-dialogs",
+      "control": "Simplify brief camera changes (replaced in approved r3)",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2012",
+      "sites": [
+        "z77-prompter.js#mountPrompter"
+      ]
+    },
+    {
+      "id": "settings.paid.narration",
+      "area": "header-settings",
+      "control": "Narration spending policy",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
+      "sites": [
+        "project-settings-sections.js#service"
+      ]
+    },
+    {
+      "id": "settings.voice.choose",
+      "area": "header-settings",
+      "control": "Narrator voice",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.voice.sample",
+      "area": "header-settings",
+      "control": "Play narrator sample",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1320",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.resolve.check",
+      "area": "header-settings",
+      "control": "Check Resolve again",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1317",
+      "sites": [
+        "project-settings-sections.js#resolveRow"
+      ]
+    },
+    {
+      "id": "settings.transitions.add",
+      "area": "header-settings",
+      "control": "Add transition from Resolve",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.transitions.presenter-broll",
+      "area": "header-settings",
+      "control": "Presenter to B-roll default",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#cut"
+      ]
+    },
+    {
+      "id": "settings.transitions.broll-presenter",
+      "area": "header-settings",
+      "control": "B-roll to Presenter default",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#cut"
+      ]
+    },
+    {
+      "id": "settings.transitions.broll-broll",
+      "area": "header-settings",
+      "control": "B-roll to B-roll default",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#cut"
+      ]
+    },
+    {
+      "id": "settings.transitions.apply-all",
+      "area": "header-settings",
+      "control": "Apply transition default to all three",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1318",
+      "sites": [
+        "project-settings-sections.js#video"
+      ]
+    },
+    {
+      "id": "settings.render-presets.add",
+      "area": "header-settings",
+      "control": "Add render preset from Resolve",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1319",
+      "sites": [
+        "project-settings-sections.js#delivery"
+      ]
+    },
+    {
+      "id": "settings.members.invite-email",
+      "area": "header-settings",
+      "control": "Invite email input",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2147",
+      "sites": [
+        "project-settings-sections.js#members"
+      ]
+    },
+    {
+      "id": "settings.members.invite-role",
+      "area": "header-settings",
+      "control": "Invitation role choice",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2147",
+      "sites": [
+        "project-settings-sections.js#members"
+      ]
+    },
+    {
+      "id": "settings.members.invite",
+      "area": "header-settings",
+      "control": "Send invitation",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2147",
+      "sites": [
+        "project-settings-sections.js#members"
+      ]
+    },
+    {
+      "id": "settings.members.change-role",
+      "area": "header-settings",
+      "control": "Change member role",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2147",
+      "sites": [
+        "project-settings-sections.js#members"
+      ]
+    },
+    {
+      "id": "script.audio.bed-face",
+      "area": "script-body",
+      "control": "Open audio bed face",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "sites": [
+        "z23-music-brackets.js#mountMusicBrackets"
+      ]
     }
-  ]
+  ],
+  "unavailableConditions": {
+    "footer.pace.no-settings": [
+      "footer.js#createFooter"
+    ],
+    "settings.project.archive.no-catalog": [
+      "project-settings-sections.js#general"
+    ],
+    "settings.project.delete.no-catalog": [
+      "project-settings-sections.js#general"
+    ],
+    "header.view-settings.no-controller": [
+      "z10-header.js#renderHeader"
+    ],
+    "header.authoring.rollout": [
+      "z10-header.js#renderHeader"
+    ],
+    "header.toolbar.undo.no-controller": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.undo-menu.no-controller": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.sort.no-controller": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.library.current-or-restricted": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.stash.current-or-restricted": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.comments.current-or-restricted": [
+      "z11-row2.js#renderRow2"
+    ],
+    "header.toolbar.recording.current-or-restricted": [
+      "z11-row2.js#renderRow2"
+    ],
+    "script.section.menu.no-controller": [
+      "z20-row-frame.js#createZ20Block"
+    ],
+    "script.row.menu.no-controller": [
+      "z20-row-frame.js#createZ20Block"
+    ],
+    "script.card.footage.no-selector": [
+      "z31-footage.js#createFootageCard"
+    ],
+    "library.footage.preview-thumb.no-range": [
+      "z41-library-footage.js#build"
+    ],
+    "library.footage.preview-title.no-range": [
+      "z41-library-footage.js#build"
+    ],
+    "library.footage.preview.no-range": [
+      "z41-library-footage.js#renderFootageCard",
+      "z41-library-footage.js#render"
+    ],
+    "library.quote.place.no-capability": [
+      "z42-quotes.js#renderQuoteCard"
+    ],
+    "stash.item-menu.read-only": [
+      "z44-stash.js#z44Inert"
+    ],
+    "comments.thread.no-controller": [
+      "z45-comments.js#renderComments"
+    ],
+    "script.selection.comment.no-capability": [
+      "z51-selection-toolbar.js#renderSelectionToolbar"
+    ],
+    "script.menu.card.reselect.no-controller": [
+      "z51-visual-menus.js#cardMenu"
+    ],
+    "script.menu.card.trim.no-selector": [
+      "z51-visual-menus.js#cardMenu"
+    ],
+    "script.menu.card.change.restricted": [
+      "z51-visual-menus.js#cardMenu"
+    ],
+    "script.menu.card.delete.restricted": [
+      "z51-visual-menus.js#cardMenu"
+    ],
+    "script.menu.change.still.restricted": [
+      "z51-visual-menus.js#typeMenu"
+    ],
+    "script.menu.change.placeholder.restricted": [
+      "z51-visual-menus.js#typeMenu"
+    ],
+    "script.menu.change.needfind.restricted": [
+      "z51-visual-menus.js#typeMenu"
+    ],
+    "script.menu.change.undefined.restricted": [
+      "z51-visual-menus.js#typeMenu"
+    ],
+    "script.menu.change.restricted": [
+      "z51-visual-menus.js#typeMenu"
+    ],
+    "script.menu.graphic.lower-third.no-controller": [
+      "z51-visual-menus.js#showGraphicMenu"
+    ],
+    "script.menu.graphic.table.no-controller": [
+      "z51-visual-menus.js#showGraphicMenu"
+    ],
+    "sorting.toolbar.move-to.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.undo.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.discard.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.status-undo.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.back.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.toolbar.accept.no-trial": [
+      "z56-sorting.js#guardSortChrome"
+    ],
+    "sorting.row.select.no-trial": [
+      "z56-sorting.js#render"
+    ],
+    "sorting.row.move.no-trial": [
+      "z56-sorting.js#render"
+    ],
+    "sorting.section.move.no-trial": [
+      "z56-sorting.js#render"
+    ],
+    "stash.menu.place.restricted": [
+      "z57-stash-placement.js#renderStashMenu"
+    ],
+    "stash.menu.copy.restricted": [
+      "z57-stash-placement.js#renderStashMenu"
+    ],
+    "comments.status.no-controller": [
+      "z58-discussion.js#setStatus"
+    ],
+    "history.close.restore-pending": [
+      "z62-history.js#renderHistory"
+    ],
+    "history.cancel.restore-busy": [
+      "z62-history.js#renderHistory"
+    ],
+    "history.page.no-result": [
+      "z62-history.js#renderHistory"
+    ]
+  }
 }

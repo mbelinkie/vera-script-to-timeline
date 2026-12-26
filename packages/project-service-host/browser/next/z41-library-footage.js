@@ -1,3 +1,4 @@
+import { debt, condition, markUnavailable, identifyUnavailable, controlDescriptor } from "./unavailable-control.js";
 import * as unused from "./z41-footage-unused-default.generated.js";
 import * as single from "./z41-footage-used-single-default.generated.js";
 import * as multiple from "./z41-footage-used-multiple-default.generated.js";
@@ -86,7 +87,15 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
       : template.instantiate(document, viewport, values(node, key), { path: node.path, shallow: true });
     if (node.tag === "button") {
       if (count === 1 && own === "data-fpill") part.setAttribute("data-z41-jump", "0");
-      else if (!(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
+      else if (!(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) markUnavailable(part, "data-z41-unwired", controlDescriptor(part, {
+      "data-fthumb": condition("library.footage.preview-thumb.no-range"),
+      "data-ftitle": condition("library.footage.preview-title.no-range"),
+      "data-flabfilter": debt("library.footage.label-filter"),
+      "data-flabrm": debt("library.footage.label-remove"),
+      "data-flabadd": debt("library.footage.label-add"),
+      "data-fpill": debt("library.footage.multiple-uses"),
+      "data-fplace": debt("library.footage.place")
+    }));
     }
     if (node.path === LABEL + ".0") part.style?.setProperty("background-color", colors.get(label) ?? "");
     for (const child of node.children ?? []) {
@@ -113,6 +122,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     "data-z41-stash-count": card.stashCount, "data-z41-media": "unavailable",
   })) root.setAttribute(name, String(v));
   if (preview) { root.setAttribute("data-z55-preview", ""); root.setAttribute("tabindex", "0"); }
+  else identifyUnavailable(root, condition("library.footage.preview.no-range"));
   cardOwners.set(root, card);
   return root;
 }
@@ -150,7 +160,10 @@ export function mountLibraryFootage(ctx) {
     dispose();
     if (ctx.edits?.writable) for (const node of next) {
       node.setAttribute("data-z53-library", "");
-      if (!node.hasAttribute("data-z55-preview")) node.title = "Preview is not available yet.";
+      if (!node.hasAttribute("data-z55-preview")) {
+        identifyUnavailable(node, condition("library.footage.preview.no-range"));
+        node.title = "Preview is not available yet.";
+      }
     }
     target.append(...next);
     nodes = next;

@@ -1,3 +1,4 @@
+import { condition, identifyUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { instantiate } from "./z62-history.generated.js";
 import { instantiate as checkpointLabel } from "./z62-checkpoint-label.generated.js";
 import { instantiate as checkpointControls } from "./z62-checkpoint-controls.generated.js";
@@ -232,7 +233,15 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
       control.setAttribute("disabled", "");
       control.setAttribute("aria-disabled", "true");
       control.setAttribute("tabindex", "-1");
-      control.setAttribute("title", isName || isSave || isCompare || isApprove || isRestore || isConfirm ? "An acknowledged saved revision is required" : "Not available yet");
+      if (isName || isSave || isCompare || isApprove || isRestore || isConfirm) control.setAttribute("title", "An acknowledged saved revision is required");
+      else {
+        identifyUnavailable(control, controlDescriptor(control, {
+          "data-r32hist-close": condition("history.close.restore-pending"),
+          "data-z62-restore-cancel": condition("history.cancel.restore-busy"),
+          "data-z62-more": condition("history.page.no-result")
+        }));
+        control.setAttribute("title", "Not available yet");
+      }
     }
   }
   return root;

@@ -1,3 +1,4 @@
+import { debt, condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import * as article from "./z42-quote-article.generated.js";
 import * as sharedArticle from "./z42-quote-article-shared.generated.js";
@@ -82,7 +83,10 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
     }
     // Keep the other affordances inert.
     button.setAttribute("aria-disabled", "true");
-    button.setAttribute("data-z42-unwired", "");
+    markUnavailable(button, "data-z42-unwired", controlDescriptor(button, {
+      "data-q30place": condition("library.quote.place.no-capability"),
+      "data-q30used": debt("library.quote.uses")
+    }));
     button.setAttribute("draggable", "false");
     button.addEventListener("click", suppress);
     button.addEventListener("keydown", event => {

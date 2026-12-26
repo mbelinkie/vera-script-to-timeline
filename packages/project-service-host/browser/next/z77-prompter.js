@@ -1,3 +1,4 @@
+import { debt, markUnavailable } from "./unavailable-control.js";
 import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName, prompterRequest,
   prompterRows, samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
 import { entryRange } from "./z75-recording.js";
@@ -154,9 +155,10 @@ export function mountPrompter(ctx) {
   setting("includeSectionNavigation", "sec", "Section labels",
     "Controls optional bracketed section labels such as [SECTION: Why the Signal Changes]. Spoken wording is identical either way.");
   // Nothing simplifies camera changes yet, so this is S04's own "off" and says so.
-  option("", "simp", "Simplify brief camera changes",
+  const simplify = option("", "simp", "Simplify brief camera changes",
     "Changes only the displayed and exported [OC] and [VO] markers. Narration is never rewritten or deleted and camera assignments in the script do not change. A brief change is an island of five spoken words or fewer that begins and ends inside one sentence and is surrounded by the same camera state; both markers are then omitted and the sentence reads under the surrounding state. Sentence and paragraph boundaries, one-way changes, longer islands, and unassigned states are never simplified.",
-    () => false, undefined).choice.setAttribute("aria-disabled", "true");
+    () => false, undefined).choice;
+  markUnavailable(simplify, "aria-disabled", debt("prompter.simplify-camera-changes"), "true");
 
   function showText(pair) {
     text.replaceChildren(...prompterRows(pair.text, missingCameraWarnings(pair)).map(parts => {

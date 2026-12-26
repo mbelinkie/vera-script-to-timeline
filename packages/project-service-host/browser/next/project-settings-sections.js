@@ -1,3 +1,4 @@
+import { debt, condition } from "./unavailable-control.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
 // project-settings.js; a control with no data behind it goes through unwired().
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
@@ -77,26 +78,26 @@ function general({ h, add, settings, readOnly, drafts, askClosure }) {
   void settings.title.open();
 
   add(card(h, "desc", h("label", "ps-field ps-field-title", null, cardTitle(h, "Description"),
-    unwired(h("textarea", "ps-textarea", { rows: "3" }), readOnly)),
+    unwired(h("textarea", "ps-textarea", { rows: "3" }), readOnly, debt("settings.project.description"))),
   note(h, "A few lines on what the video is for. Shown under the name on the home page.")));
-  const basis = (label, about) => h("label", "ps-option", null,
-    unwired(h("input", "", { type: "radio", name: "ps-rights" })), h("span", "ps-option-text", null,
+  const basis = (label, about, identity) => h("label", "ps-option", null,
+    unwired(h("input", "", { type: "radio", name: "ps-rights" }), false, identity), h("span", "ps-option-text", null,
       h("span", "ps-option-name", null, label), note(h, about)));
   add(card(h, "rights", cardHead(h, "Rights basis"),
     note(h, "The project’s one confirmation of the basis for using its footage. A Producer confirms it once, for the whole project."),
     readOnly ? note(h, "Only a Producer can change it.") : h("div", "ps-stack", { role: "radiogroup", "aria-label": "Rights basis" },
-      basis("Fair use (research and commentary)", "Short excerpts used to research, comment on or criticize."),
-      basis("Licensed or public domain", "The footage is licensed for this use, or is in the public domain."),
-      basis("Permission on file", "The rights holder gave permission, and it’s kept on file."),
-      h("div", "ps-actions", null, unwired(button(h, "Confirm for this project", " ps-btn-gold"))))));
+      basis("Fair use (research and commentary)", "Short excerpts used to research, comment on or criticize.", debt("settings.rights.fair-use")),
+      basis("Licensed or public domain", "The footage is licensed for this use, or is in the public domain.", debt("settings.rights.licensed")),
+      basis("Permission on file", "The rights holder gave permission, and it’s kept on file.", debt("settings.rights.permission")),
+      h("div", "ps-actions", null, unwired(button(h, "Confirm for this project", " ps-btn-gold"), false, debt("settings.rights.confirm"))))));
   // Only the VERA catalog can archive or delete a project (Research #286).
   const closure = settings.closure;
   const archive = add(card(h, "archive", cardTitle(h, "Archive"),
     note(h, "Archiving makes the project read-only in Research and Authoring for everyone and takes it off the main list on the home page. Any Producer can bring it back."),
-    !closure && !readOnly && unwired(button(h, "Archive project…", " ps-start"))));
+    !closure && !readOnly && unwired(button(h, "Archive project…", " ps-start"), false, condition("settings.project.archive.no-catalog"))));
   const remove = add(card(h, "delete", cardTitle(h, "Delete project"),
     note(h, "Deleting is permanent. It closes the project for everyone and can’t be undone."),
-    !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
+    !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"), false, condition("settings.project.delete.no-catalog"))));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
   return () => setting.release();
@@ -111,7 +112,7 @@ function paid({ h, add, readOnly }) {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
     add(card(h, sub, cardHead(h, name), note(h, about),
-      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), unwired(who, readOnly)), note(h, meaning, " ps-light")));
+      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), unwired(who, readOnly, { "svc-asr": debt("settings.paid.transcription"), "svc-mt": debt("settings.paid.translation"), "svc-tts": debt("settings.paid.narration") }[sub])), note(h, meaning, " ps-light")));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
   service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval);
@@ -119,7 +120,7 @@ function paid({ h, add, readOnly }) {
   service("svc-tts", "Narration voices", "Natural paid voices for the temporary narration. A free basic voice on this computer comes later.", 3,
     "Producers and Editors start jobs after seeing the estimate. Anyone else except Viewers can ask a Producer to approve one job.");
   const limit = (label, checked) => h("label", "ps-limit", null,
-    unwired(h("input", "", { type: "radio", name: "ps-limit", checked }), readOnly), label);
+    unwired(h("input", "", { type: "radio", name: "ps-limit", checked }), readOnly, checked ? debt("settings.paid.no-limit") : debt("settings.paid.monthly-limit")), label);
   add(card(h, "limit", cardTitle(h, "Monthly limit"),
     note(h, "One limit for the whole project, across all three services. Running, queued and approved jobs hold their amount, so two people can’t both use the same dollars. At the limit, paid work pauses and VERA uses the free route wherever one exists; transcripts, translations and narration already made stay available."),
     h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", true), limit("Limit to", false),
@@ -128,7 +129,7 @@ function paid({ h, add, readOnly }) {
     h("span", "ps-about ps-light", null, "No monthly limit is set.")));
   add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
     h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
-    h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly), "Prefer captions that come with the source"),
+    h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly, debt("settings.paid.prefer-captions")), "Prefer captions that come with the source"),
     note(h, "When a source comes with captions, VERA reads them first.")));
 }
 
@@ -154,8 +155,8 @@ function script({ h, add, settings, readOnly, drafts }) {
     note(h, "VERA marks these words in transcripts in Research, so the team can focus on what matters. They aren’t Labels: Labels are what people put on Library items. Matching ignores capitals and finds whole words and phrases; a phrase set to one language only matches transcripts in that language."),
     when(h, "Marks Research transcripts after it’s saved. Match counts update in the background."),
     !readOnly && h("div", "ps-keyword-add", null,
-      unwired(h("input", "ps-text ps-grow", { type: "text", "aria-label": "New keyword", placeholder: "Add a keyword, like rip current" })),
-      unwired(button(h, "Add", " ps-btn-gold ps-btn-tall")), unwired(button(h, "Add with details…", " ps-btn-tall")))));
+      unwired(h("input", "ps-text ps-grow", { type: "text", "aria-label": "New keyword", placeholder: "Add a keyword, like rip current" }), false, debt("settings.keywords.text")),
+      unwired(button(h, "Add", " ps-btn-gold ps-btn-tall"), false, debt("settings.keywords.add")), unwired(button(h, "Add with details…", " ps-btn-tall"), false, debt("settings.keywords.add-details")))));
   const frame = name => {
     const picture = h("div", "ps-silhouette", { role: "img", "aria-label": "No presenter image. Neutral " + name + " silhouette." });
     picture.style.backgroundImage = 'url("' + silhouettes[name] + '")';
@@ -174,7 +175,7 @@ function script({ h, add, settings, readOnly, drafts }) {
     note(h, "One photo of the presenter, used for On Camera rows until real presenter footage exists."),
     when(h, "Updates On Camera cards when it’s saved. Appears in the video from the next build."),
     crops, photo,
-    !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
+    !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"), false, debt("settings.presenter.upload"))));
 
   // Not in r7. Presenter takes (#90) will read it.
   const jumpCuts = h("input", "", { type: "checkbox", "data-ps-jump-cuts": "1" });
@@ -193,7 +194,7 @@ function script({ h, add, settings, readOnly, drafts }) {
   const wpm = number(h, { "data-r34pace-wpm": "1", min: String(paceLimits.low), max: String(paceLimits.high), step: "1",
     "aria-label": "Manual narration pace, words per minute", placeholder: "e.g. 150" });
   // Nothing lists or measures speech samples yet, so footage is only ever shown, never chosen.
-  const footage = unwired(h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "footage" }), readOnly);
+  const footage = unwired(h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "footage" }), readOnly, debt("settings.pace.measured"));
   const now = h("span", "ps-now-text", { "data-r34pace-now": "1" });
   const row = card(h, "pace",
     h("div", "ps-tight", null, cardTitle(h, "Narration pace"), note(h, "Used to estimate runtime from spoken words. The estimate shows in the Authoring footer."),
@@ -240,7 +241,7 @@ const resolutions = { "1920x1080": "1920 × 1080 (default)", "3840x2160": "3840 
 const voices = { "inworld-arthur-tts-2-en-us-v1": "Arthur (default)" };
 function resolveRow(h, readOnly) {
   // The design's own line names a computer and a time. Nothing has checked, so only the button shows.
-  return !readOnly && h("div", "ps-resolve", null, h("span"), unwired(button(h, "Check Resolve again", " ps-btn-small")));
+  return !readOnly && h("div", "ps-resolve", null, h("span"), unwired(button(h, "Check Resolve again", " ps-btn-small"), false, debt("settings.resolve.check")));
 }
 function video({ h, add, settings, readOnly, parent, drafts }) {
   let live = true;
@@ -250,13 +251,13 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const fps = select(h, Object.values(rates)), size = select(h, Object.values(resolutions)), sound = select(h, ["48 kHz"]);
   const voice = select(h, Object.values(voices), { "aria-label": "Narrator voice", class: "ps-select ps-voice" });
   const quoteChoice = select(h, [""], { class: "ps-select ps-start" });
-  for (const control of [fps, size, sound, voice]) { unwired(control, readOnly); control.selectedIndex = -1; }
+  for (const [control, identity] of [[fps, debt("settings.video.frame-rate")], [size, debt("settings.video.resolution")], [sound, debt("settings.video.sample-rate")], [voice, debt("settings.voice.choose")]]) { unwired(control, readOnly, identity); control.selectedIndex = -1; }
   add(card(h, "fmt", cardHead(h, "Video format"),
     h("div", "ps-formats", null, field(h, "Frame rate", fps), field(h, "Resolution", size), field(h, "Audio sample rate", sound)),
     note(h, "Timelines already built keep their format.")));
   add(card(h, "voice", cardHead(h, "Narrator voice"),
     note(h, "A temporary voice reads the narration until the real voice-over is recorded. Choosing a voice costs nothing: narration is voiced when someone builds, Build shows the estimate first, and rows already voiced are reused while their text is unchanged."),
-    h("div", "ps-actions ps-wrap", null, voice, unwired(button(h, "▶ Play sample")))));
+    h("div", "ps-actions ps-wrap", null, voice, unwired(button(h, "▶ Play sample"), false, debt("settings.voice.sample")))));
   settings.inUse().then(({ videoFormat, narratorVoice, quoteTemplate }) => {
     if (!live) return;
     fps.selectedIndex = Object.keys(rates).indexOf(videoFormat.frameRate);
@@ -269,19 +270,19 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const offered = () => h("span", "ps-offered", null, "In Authoring, this changes what’s offered as soon as it’s saved. The video uses it from the next build.");
   add(card(h, "trlist", cardHead(h, "Transitions"), offered(),
     note(h, "The short list this project uses, chosen from what DaVinci Resolve reports. Only effects VERA has tested in Resolve can be added. When someone applies a transition to a cut in the script, they choose from this list. Each has a starting duration."),
-    resolveRow(h, readOnly), !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"))));
+    resolveRow(h, readOnly), !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"), false, debt("settings.transitions.add"))));
   const cut = name => h("div", "ps-cut", null, h("span", "ps-option-name", null, name),
-    unwired(select(h, ["No default"], { "aria-label": "Default transition, " + name }), readOnly),
+    unwired(select(h, ["No default"], { "aria-label": "Default transition, " + name }), readOnly, { "Presenter → B-roll": debt("settings.transitions.presenter-broll"), "B-roll → Presenter": debt("settings.transitions.broll-presenter"), "B-roll → B-roll": debt("settings.transitions.broll-broll") }[name]),
     h("span", "ps-inline", null, number(h, { disabled: true, "aria-label": "Duration in frames, " + name, class: "ps-number ps-short" }),
       h("span", "ps-frames", null, "frames")));
   add(card(h, "trans", cardHead(h, "Default transitions"), offered(),
     note(h, "Every new cut in the script starts as a Cut. When someone applies a transition to a cut, the default for that kind of cut fills in the transition and its duration, and they can change either for that cut. Choose from the project’s available transitions, or No default."),
     h("div", "ps-cuts", null, cut("Presenter → B-roll"), cut("B-roll → Presenter"), cut("B-roll → B-roll")),
-    !readOnly && h("div", "ps-row", null, unwired(button(h, "Apply to all three")))));
+    !readOnly && h("div", "ps-row", null, unwired(button(h, "Apply to all three"), false, debt("settings.transitions.apply-all")))));
   const template = (title, choice, needs) => h("div", "ps-template", null,
     h("div", "ps-preview", { "aria-hidden": "true" }, h("span", "ps-preview-text", null, "preview")),
     h("div", "ps-template-choice", null, h("label", "ps-field", null, h("span", "ps-label", null, title),
-      unwired(choice, readOnly), note(h, needs))));
+      unwired(choice, readOnly, { "Quote box": debt("settings.templates.quote"), "Lower third": debt("settings.templates.lower-third") }[title]), note(h, needs))));
   add(card(h, "tpl", cardHead(h, "Graphics templates"),
     note(h, "Read from DaVinci Resolve. To add a template, save it as a Fusion title template. Save in Resolve, then Check Resolve again. Each quote box or lower third in the script can still use its own."),
     resolveRow(h, readOnly),
@@ -354,13 +355,13 @@ function delivery({ h, add, readOnly }) {
   const fact = (label, value) => [h("span", "ps-fact", null, label), h("span", "ps-anywhere", null, value)];
   add(card(h, "drive", cardTitle(h, "Drive uploads"),
     h("div", "ps-facts", null, fact("Drive account", "Not connected"), fact("Upload folder", "—")),
-    !readOnly && h("div", "ps-actions ps-wrap", null, unwired(button(h, "Connect Google Drive…", " ps-btn-drive"))),
+    !readOnly && h("div", "ps-actions ps-wrap", null, unwired(button(h, "Connect Google Drive…", " ps-btn-drive"), false, debt("settings.delivery.connect-drive"))),
     note(h, "Each build still asks whether to upload. Uploads go to this folder and aren’t shared.")));
   add(card(h, "presets", cardHead(h, "Render presets"),
     note(h, "Presets are made and saved in DaVinci Resolve. Choose the few this project’s builds can use; only presets VERA has tested to render MP4 can be added. In Build, Render MP4 starts off, with the default already chosen for when someone turns it on. Applies from the next build."),
     resolveRow(h, readOnly),
     note(h, "No presets chosen. Builds still make the timeline; Render MP4 is unavailable in Build until a preset is chosen."),
-    !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"))));
+    !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"), false, debt("settings.render-presets.add"))));
 }
 
 const groups = [
@@ -378,9 +379,9 @@ function members({ h, add, settings, actorId, readOnly }) {
   if (!readOnly) {
     add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
       h("div", "ps-actions", null,
-        unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" })),
-        unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" })),
-        unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"))),
+        unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" }), false, debt("settings.members.invite-email")),
+        unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" }), false, debt("settings.members.invite-role")),
+        unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"), false, debt("settings.members.invite"))),
       note(h, "They get an email and show here as pending until they accept.")));
     void settings.members().then(roster => {
       if (!live) return;
@@ -396,7 +397,7 @@ function members({ h, add, settings, actorId, readOnly }) {
             const initials = name.split(/\s+/u).map(word => word[0]).slice(0, 2).join("").toUpperCase();
             return h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, initials),
               h("span", "ps-person-name", null, name + (member.actorId === actorId ? " (you)" : "")),
-              unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
+              unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name }), false, debt("settings.members.change-role")));
           })));
       }
     }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
@@ -404,8 +405,8 @@ function members({ h, add, settings, actorId, readOnly }) {
   add(list);
   add(h("div", "ps-card ps-own", null, cardTitle(h, "Ownership"),
     note(h, "The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on."),
-    !readOnly && h("div", "ps-actions", null, unwired(button(h, "Hand ownership on…")))));
-  add(h("div", "ps-card", null, h("label", "ps-choice ps-title", null, unwired(h("input", "", { type: "checkbox" }), readOnly), "Open to join"),
+    !readOnly && h("div", "ps-actions", null, unwired(button(h, "Hand ownership on…"), false, debt("settings.members.transfer")))));
+  add(h("div", "ps-card", null, h("label", "ps-choice ps-title", null, unwired(h("input", "", { type: "checkbox" }), readOnly, debt("settings.members.open-to-join")), "Open to join"),
     note(h, "When it’s on, anyone with a VERA account can join as a Researcher.")));
   return () => { live = false; };
 }

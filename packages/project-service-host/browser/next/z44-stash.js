@@ -1,3 +1,4 @@
+import { debt, condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
@@ -100,7 +101,26 @@ export function z44Inert(root, writable = false) {
       control.setAttribute("aria-expanded", "false");
       continue;
     }
-    control.setAttribute("data-z44-unwired", "");
+    markUnavailable(control, "data-z44-unwired", controlDescriptor(control, {
+      "data-addnote": debt("stash.add-note"),
+      "data-addnotemenu": debt("stash.add-menu"),
+      "data-addsec": debt("stash.add-section"),
+      "data-hidedone": debt("stash.hide-completed"),
+      "data-strel": debt("stash.text-size"),
+      "data-done": debt("stash.complete-item"),
+      "data-open": debt("stash.edit-item"),
+      "data-more": condition("stash.item-menu.read-only"),
+      "data-sechead": debt("stash.section-fold"),
+      "data-secmorest": debt("stash.section-menu"),
+      "data-chev": debt("stash.group-fold"),
+      "data-footthumb": debt("stash.attachment-preview-thumb"),
+      "data-foottitle": debt("stash.attachment-preview-title"),
+      "data-clipopen": debt("stash.clip-open"),
+      "data-stfind": debt("stash.find-source"),
+      "data-streplace": debt("stash.replace-source"),
+      "data-secnote": debt("stash.section-add-note"),
+      "data-secclip": debt("stash.section-add-clip")
+    }));
     if (control.localName === "button") control.setAttribute("type", "button");
     control.addEventListener("click", stop);
     if (control.localName === "input") {

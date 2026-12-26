@@ -1,3 +1,4 @@
+import { debt, markUnavailable } from "./unavailable-control.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { sidebarPanel } from "./z11-row2-data.js";
@@ -38,7 +39,7 @@ export default {
       viewport = ctx.viewport();
       const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures);
       const nextTitle = renderSidePanelHeader(ctx.document, viewport, header, "Stash");
-      nextTitle.querySelectorAll("button")[0].setAttribute("data-z40-unwired", "");
+      markUnavailable(nextTitle.querySelectorAll("button")[0], "data-z40-unwired", debt("stash.close"));
       ctx.requireSlot("sidePanel").append(nextTitle, next);
       title?.remove();
       root?.remove();

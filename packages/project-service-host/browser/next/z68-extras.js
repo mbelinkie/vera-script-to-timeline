@@ -1,3 +1,4 @@
+import { debt, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 // DF-68 (#1171): the Extras view, Stash's "From the script" (TL1107 r4).
 // Lifted shapes from the locked design, bound only to the saved project.
 import * as few from "./z68-extras-few.generated.js";
@@ -175,7 +176,11 @@ const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
 const stop = event => event.preventDefault();
 function inert(control) {
   control.removeAttribute("disabled");
-  control.setAttribute("data-z68-unwired", "");
+  markUnavailable(control, "data-z68-unwired", controlDescriptor(control, {
+      "data-xrestore": debt("extras.restore"),
+      "data-more": debt("extras.menu"),
+      "data-strel": debt("extras.text-size")
+    }));
   control.addEventListener("click", stop);
   if (control.localName === "input") {
     control.setAttribute("type", "range");
