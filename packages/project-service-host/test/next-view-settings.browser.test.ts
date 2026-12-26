@@ -67,7 +67,9 @@ it("changes real authoring, thumbnails and shared Stash size locally, with nativ
     await prose(editor, rows[0]!).dispatchEvent("mouseup");
     await editor.locator('[data-cmt-selbtn="visual"]').click();
     await editor.locator('[data-z51-selection-menu] [data-z51-action="select:placeholder"]').click();
-    await editor.locator("[data-z34-lane]").waitFor();
+    // The aria-hidden lane itself has absolutely positioned children and no height.
+    // Wait for the actual painted connector endpoint, then check its geometry below.
+    await editor.locator('[data-z34-lane] > [data-df-node="0.5"]').waitFor();
     await prose(editor, rows[1]!).hover();
     await editor.locator(`[data-rowmenu="${rows[1]!}"]`).click();
     await editor.locator('[data-cmt-rm-item="stash"]').click();
