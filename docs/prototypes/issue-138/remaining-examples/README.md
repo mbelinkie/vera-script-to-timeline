@@ -131,5 +131,4 @@ The script does save how much of a music file plays, but the script page shows a
 - The scripts are hand-written valid samples, not output from the review backend.
 - r14 no longer has I04, I05, O04 or O06, so they aren't built. A row split in two, a new heading, and rows both added and
   removed at once are refused. So is a change to sound that isn't music, because the script page doesn't draw it.
-- Wording not built yet: O03's result lines, "Built from the version you reviewed. 1 newer script change was not
-  included." and "Rendered from the version you reviewed. 1 newer script change was not included."
+- O03's two result lines were added later. See [the transition cases](../transitions/README.md).

@@ -44,20 +44,35 @@ function ranges(prose, list) {
   return found;
 }
 
+// The page has one pointer, one focus and one set of highlights, however many changes are on screen. So they share
+// this: what is pointed at wins, then what has focus.
+const watching = new WeakMap();
+function watch(document) {
+  if (watching.has(document)) return watching.get(document);
+  const view = document.defaultView, { highlights } = view.CSS;
+  let lit = null;
+  const eye = { pointed: null, focused: null, look(next) {
+    Object.assign(eye, next);
+    if (lit) highlights.delete(lit);
+    lit = null;
+    const at = eye.pointed ?? eye.focused, found = at?.find(at.node);
+    if (!found?.list.length) return;
+    lit = "review-" + found.name;
+    highlights.set(lit, new view.Highlight(...found.list));
+  } };
+  // Escape puts the words out but leaves focus where it is.
+  view.addEventListener("keydown", event => { if (event.key === "Escape" && lit) eye.look({ pointed: null, focused: null }); });
+  watching.set(document, eye);
+  return eye;
+}
+
 // `side` comes from reviewSides, and `shown` is the document its rows were drawn from. Returns how to stop.
 export function mountInspection(root, side, shown) {
-  const view = root.ownerDocument.defaultView, highlights = view.CSS?.highlights;
-  if (!highlights || !view.Highlight) return () => {}; // An older browser shows the marks without this.
+  const view = root.ownerDocument.defaultView;
+  if (!view.CSS?.highlights || !view.Highlight) return () => {}; // An older browser shows the marks without this.
   const blocks = shown.activeDraft.blocks, beds = savedMusicBrackets(shown);
   const added = new Set(side.marks.filter(mark => mark.kind === "card" || mark.slotId && mark.pauseTokenId).map(mark => mark.slotId));
   const prose = id => root.querySelector(`[data-prose="${id}"]`);
-  let mine = null, pointed = null, focused = null;
-
-  const clear = () => {
-    // Another change on the same screen may have lit its own words since.
-    if (mine && highlights.get(mine.name) === mine.highlight) highlights.delete(mine.name);
-    mine = null;
-  };
   const find = node => {
     const bed = node.getAttribute("data-z23-face") ?? node.getAttribute("data-z23-bed");
     if (bed) {
@@ -74,27 +89,13 @@ export function mountInspection(root, side, shown) {
     const covered = row?.type === "narration" ? runs(row, blocks, slotId) : null;
     return covered && prose(row.id) && { name: covered.kind + (added.has(slotId) ? "-new" : ""), list: ranges(prose(row.id), covered.list) };
   };
-  const update = () => {
-    clear();
-    const node = pointed ?? focused, found = node && find(node);
-    if (!found?.list.length) return;
-    const name = "review-" + found.name, highlight = new view.Highlight(...found.list);
-    highlights.set(name, highlight);
-    mine = { name, highlight };
-  };
+  const eye = watch(root.ownerDocument), here = node => ({ root, node, find });
   const target = event => { const node = event.target.closest?.(TRIGGERS); return node && root.contains(node) ? node : null; };
-  const over = event => { const node = target(event); if (node !== pointed) { pointed = node; update(); } };
-  const out = () => { if (pointed) { pointed = null; update(); } };
-  const focus = event => { focused = target(event); update(); };
-  const blur = () => { focused = null; update(); };
-  // Escape puts the words out but leaves focus where it is.
-  const key = event => { if (event.key === "Escape" && mine) { pointed = focused = null; clear(); } };
+  const over = event => { const node = target(event); if (node !== (eye.pointed?.node ?? null)) eye.look({ pointed: node && here(node) }); };
+  const out = () => { if (eye.pointed?.root === root) eye.look({ pointed: null }); };
+  const focus = event => { const node = target(event); eye.look({ focused: node && here(node) }); };
+  const blur = () => { if (eye.focused?.root === root) eye.look({ focused: null }); };
   const events = { pointerover: over, pointerleave: out, focusin: focus, focusout: blur };
   for (const [name, listener] of Object.entries(events)) root.addEventListener(name, listener);
-  view.addEventListener("keydown", key); // Focus may be anywhere while something is pointed at.
-  return () => {
-    for (const [name, listener] of Object.entries(events)) root.removeEventListener(name, listener);
-    view.removeEventListener("keydown", key);
-    clear();
-  };
+  return () => { for (const [name, listener] of Object.entries(events)) root.removeEventListener(name, listener); out(); blur(); };
 }

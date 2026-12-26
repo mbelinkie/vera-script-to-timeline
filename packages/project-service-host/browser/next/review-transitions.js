@@ -14,16 +14,23 @@ const OPENING = "VERA can't tell whether this opening fade can be rebuilt.";
 const ALIGNED = { left: "ends at cut", center: "centered", right: "starts at cut" };
 // The effects VERA has verified in Resolve, with the settings each one has.
 const EFFECTS = { "Cross Dissolve": [], "Edge Wipe": ["angle"] };
+const ODD = "A script transition needs an even number of frames.";
+const PARTIAL = "VERA can’t read every setting of this transition.";
 const NO_ACCEPT = ["Keep current script", "Defer"];
 
 const refuse = why => { throw new Error(why + " is not built yet"); };
 const boundaryOf = (from, to) => `${from ?? ""}|${to}`;
 const whole = value => Number.isSafeInteger(value) && value > 0;
 
-// Every place a transition can be: before the first row, and between each two neighbors.
+// Every place a transition can be: before the first row that plays, and between each two neighbors.
 function dividers(document) {
-  const rows = document.activeDraft.blocks.filter(block => block.type !== "section").map(block => block.id);
-  return new Map(rows.map((to, index) => [boundaryOf(rows[index - 1], to), { from: rows[index - 1] ?? null, to }]));
+  const rows = document.activeDraft.blocks.filter(block => block.type !== "section"), found = new Map();
+  const first = rows.find(row => row.type === "visual_only" || row.type === "narration" && row.state === "active");
+  rows.forEach((row, index) => {
+    if (row === first) found.set(boundaryOf(null, row.id), { from: null, to: row.id });
+    if (index) found.set(boundaryOf(rows[index - 1].id, row.id), { from: rows[index - 1].id, to: row.id });
+  });
+  return found;
 }
 
 const unknown = same => ({ label: UNKNOWN, parts: [UNKNOWN], same: "unknown " + same, known: false });
@@ -107,46 +114,65 @@ export function transitionWording(direction, change, sides) {
   if (change.plain) return change;
   const inbound = direction === "inbound", mine = sides[inbound ? "RESOLVE" : "SCRIPT"].marks.filter(mark => mark.kind === "transition");
   const theirs = change.base ? sides[inbound ? "SCRIPT" : "RESOLVE"].marks.filter(mark => mark.kind === "transition") : [];
-  if (!mine.length && !theirs.length) return change;
+  const result = { ...change };
+  if (!inbound && !change.blocked) {
+    const reasons = whyBlocked(change, sides, mine);
+    if (reasons.length) result.blocked = { reason: reasons.join(" "), after: STAYS };
+  }
+  if (!mine.length && !theirs.length) return result.blocked === change.blocked ? change : result;
   const says = list => list.filter(mark => mark.change !== "cut").map(mark => mark.change === "parted"
     ? `${text(mark.before)} belonged to the old divider. The new divider starts as a cut.` : `${text(mark.before)} → ${text(mark.after)}`);
   const named = (list, side) => says(list).map(line => theirs.length ? `${side}: ${line}` : line);
-  const result = { ...change, lines: [...(change.lines ?? []), ...named(mine, inbound ? "Resolve" : "Script"), ...named(theirs, inbound ? "Script" : "Resolve")] };
-  // The change says more than its transition when it marks anything else.
-  const only = [...mine, ...theirs].length === Object.values(sides).flatMap(side => side.marks).length && mine.length === 1 ? mine[0] : null;
+  result.lines = [...(change.lines ?? []), ...named(mine, inbound ? "Resolve" : "Script"), ...named(theirs, inbound ? "Script" : "Resolve")];
+  // The one transition this change is about, unless it also marks something else or changes the order of rows.
+  const all = Object.values(sides);
+  const only = mine.length === 1 && [...mine, ...theirs].length === all.flatMap(side => side.marks).length && !all.some(side => side.structure) ? mine[0] : null;
   const parted = mine.some(mark => mark.change === "parted");
 
-  if (inbound) {
-    const unread = mine.map(mark => !mark.after ? null : !mark.after.known || mark.after.effect !== "Cross Dissolve" || mark.after.frames % 2 ? UNKNOWN : mark.from ? null : OPENING).filter(Boolean);
-    const both = mine.some(mark => theirs.some(other => other.boundary === mark.boundary));
-    const choices = change.choices ?? (unread.length ? NO_ACCEPT : null);
-    if (choices) result.choices = choices.filter(choice => !(unread.length && !NO_ACCEPT.includes(choice)) && !(both && choice === "Combine both changes"));
-    else if (both) result.choices = null;
-    // A reason the divider's own label doesn't already give.
-    for (const reason of new Set(unread)) if (!result.lines.some(line => line.includes(reason))) result.lines.push(reason === UNKNOWN ? "VERA can’t read every setting of this transition." : reason);
+  if (!inbound) {
     result.lines.push(PICTURE_ONLY);
-    const outcomes = {};
-    if (only && !parted) {
-      const kept = only.before ? text(only.before) : "its cut";
-      if (!unread.length) outcomes["Accept Resolve"] = only.after ? `Script records ${text(only.after)}.` : "Script records a cut.";
-      outcomes["Keep current script"] = `Script keeps ${kept}. ` + (unread.length ? `${only.after.known ? "This" : "The unknown"} transition stays in Resolve.`
-        : only.change === "new" ? "Resolve is queued to remove this transition." : only.change === "removed" ? "Resolve is queued to restore it."
-          : "Resolve can’t be corrected yet: replacing a transition there is not proved.");
-    } else if (parted) outcomes["Keep current script"] = "Script keeps its rows and this transition. Resolve can’t be corrected yet: changing a row next to a transition is not proved.";
-    result.outcomes = { ...outcomes, ...(change.accept ? { "Accept Resolve": change.accept } : {}), ...change.outcomes };
-    if (!result.choices) delete result.choices;
+    if (only && !change.plan) result.plan = `Planned for v${(change.version ?? 3) + 1}: ${only.after ? "add " + text(only.after) : "change this divider to a cut"}. Verification is still required.`;
     return result;
   }
 
-  result.lines.push(PICTURE_ONLY);
-  if (only && !parted && !change.plan) result.plan = `Planned for v${(change.version ?? 3) + 1}: ${only.after ? "add " + text(only.after) : "change this divider to a cut"}. Verification is still required.`;
-  if (change.blocked) return result;
-  const facts = change.transitions?.wontFit ?? {};
-  const reasons = mine.map(mark => mark.before?.known === false || mark.after?.known === false ? UNKNOWN
-    : mark.after && Object.hasOwn(facts, mark.boundary) ? wontFit(mark, facts[mark.boundary], sides.SCRIPT.document)
-      : mark.change === "parted" ? BESIDE : mark.change === "changed" ? REPLACING : null).filter(Boolean);
-  if (reasons.length) result.blocked = { reason: [...new Set(reasons)].join(" "), after: STAYS };
+  // Why Resolve's transition can't be written into the script. Its own label already says when it is unknown.
+  const unread = mine.map(mark => { const now = mark.after;
+    return !now ? null : !now.known ? UNKNOWN : now.effect !== "Cross Dissolve" ? PARTIAL : now.frames % 2 ? ODD : mark.from ? null : OPENING; }).filter(Boolean);
+  const both = mine.some(mark => theirs.some(other => other.boundary === mark.boundary));
+  const allowed = choice => !(unread.length && !NO_ACCEPT.includes(choice)) && !(both && choice === "Combine both changes");
+  if (change.choices) result.choices = change.choices.filter(allowed);
+  else if (unread.length) result.choices = NO_ACCEPT;
+  result.lines.push(...new Set(unread.filter(reason => reason !== UNKNOWN)), PICTURE_ONLY);
+  const outcomes = {};
+  if (only) {
+    // Both sides may have changed it, so what is kept comes from the script itself.
+    const kept = sides.SCRIPT.transitions.get(only.boundary);
+    if (!unread.length) outcomes["Accept Resolve"] = only.after ? `Script records ${text(only.after)}.` : "Script records a cut.";
+    outcomes["Keep current script"] = `Script keeps ${kept ? text(kept) : "its cut"}.` + (unread.length ? ` ${only.after.known ? "This" : "The unknown"} transition stays in Resolve.`
+      : kept && only.after ? " Resolve can’t be corrected yet: replacing a transition there is not proved."
+        : only.after ? " Resolve is queued to remove this transition." : kept ? " Resolve is queued to restore it." : "");
+  } else if (parted) outcomes["Keep current script"] = "Script keeps its rows and this transition. Resolve can’t be corrected yet: changing a row next to a transition is not proved.";
+  result.outcomes = { ...outcomes, ...(change.accept ? { "Accept Resolve": change.accept } : {}), ...change.outcomes };
   return result;
+}
+
+// Why an update to Resolve has to wait because of a transition (rule T24). Only adding or removing one is proved.
+function whyBlocked(change, sides, mine) {
+  const current = sides.RESOLVE.transitions ?? new Map(), facts = change.transitions?.wontFit ?? {}, reasons = new Set();
+  for (const mark of mine) {
+    const there = current.get(mark.boundary); // Resolve may have one the script never knew about.
+    if ([mark.before, mark.after, there].some(value => value?.known === false)) reasons.add(UNKNOWN);
+    else if (mark.after && Object.hasOwn(facts, mark.boundary)) reasons.add(wontFit(mark, facts[mark.boundary], sides.SCRIPT.document));
+    else if (mark.change === "parted") reasons.add(BESIDE);
+    else if (mark.after && (mark.before || there) && there?.same !== mark.after.same) reasons.add(REPLACING);
+  }
+  // Any other change to a row that a transition in Resolve joins, even when the transition itself stays.
+  const { marks, structure } = sides.SCRIPT;
+  const changed = new Set([...marks.filter(mark => mark.kind !== "transition").map(mark => mark.rowId), ...(structure?.kind === "merged" ? structure.rowIds : [])]);
+  for (const [boundary, value] of current) {
+    if (boundary.split("|").some(id => id && changed.has(id))) reasons.add(value.known ? BESIDE : UNKNOWN);
+  }
+  return [...reasons];
 }
 
 // The labels, drawn between the rows of one side. `side` comes from reviewSides, and `oldPlace` is the sealed copy of

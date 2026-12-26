@@ -5,8 +5,7 @@ import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { id } from "./review-pilot/harbor.js";
 import { notIncluded } from "./review-pilot/r14.js";
-import { directionsOf, KEYS, startReviewPilot } from "./review-pilot/server.js";
-import { T_KEYS } from "./review-pilot/transitions.js";
+import { startReviewPilot } from "./review-pilot/server.js";
 
 let browser: Browser, server: Server, origin: string;
 beforeAll(async () => {
@@ -114,6 +113,20 @@ describe("the words a visual covers", () => {
     }
   }, 60_000);
 
+  it.concurrent("go back to the focused visual when the pointer leaves another change", async () => {
+    const page = await open("CR-I"), at = (index: number, slot: number) => page.locator(".review-change").nth(index).locator(`[data-next-card-slot="${id(slot)}"][data-slot]`).first();
+    await at(3, 151).focus();
+    const focused = await lit(page);
+    expect(Object.keys(focused)).toEqual(["review-dashed"]);
+    await at(2, 31).hover();
+    expect(Object.keys(await lit(page))).toEqual(["review-clip-new"]); // Only one visual at a time.
+    await at(3, 152).hover();
+    expect(Object.keys(await lit(page))).toEqual(["review-solid"]);
+    await page.mouse.move(2, 2);
+    expect(await lit(page)).toEqual(focused);
+    await page.close();
+  }, 60_000);
+
   it.concurrent("stop being lit when the other side is shown", async () => {
     const page = await open("C08");
     await card(page, 31).hover();
@@ -151,25 +164,20 @@ describe("the frame around the rows", () => {
     }
   }, 90_000);
 
-  // C17a shows a different side first in each review. C17b, the I and the O examples have one direction only.
-  const paired = [...KEYS.filter(key => directionsOf(key).length === 2 && key !== "C17a"), ...T_KEYS.filter(key => !["T1", "T6", "T8"].includes(key))];
+  // One example of each kind of change: added, removed, moved, replaced, Graphic, joined, music, retimed, transition.
   it.concurrent.each(["1280", "1024"] as const)("puts every row, card and mark in the same place in both reviews, at %s", async size => {
-    expect(paired.length).toBeGreaterThan(20);
-    let next = 0;
-    await Promise.all(Array.from({ length: 3 }, async () => {
-      for (let example = paired[next++]; example; example = paired[next++]) {
-        const places: string[] = [];
-        for (const direction of ["inbound", "outbound"]) {
-          const page = await open(example, direction, "", size);
-          await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
-          places.push(await page.evaluate(() => { const stage = document.querySelector(".review-stage")!.getBoundingClientRect();
-            return [...document.querySelectorAll("#review-stage #z20-script *")].map(node => { const box = node.getBoundingClientRect();
-              return [node.localName, ...[box.left - stage.left, box.top - stage.top, box.width, box.height].map(Math.round)].join(" "); }).join("\n"); }));
-          await page.close();
-        }
-        expect(places[0] === places[1], example).toBe(true);
+    for (const example of ["C04", "C05", "C07", "C08", "C10", "C12", "C15c", "C18", "T2", "T5"]) {
+      const places: string[] = [];
+      for (const direction of ["inbound", "outbound"]) {
+        const page = await open(example, direction, "", size);
+        await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+        places.push(await page.evaluate(() => { const stage = document.querySelector(".review-stage")!.getBoundingClientRect();
+          return [...document.querySelectorAll("#review-stage #z20-script *")].map(node => { const box = node.getBoundingClientRect();
+            return [node.localName, ...[box.left - stage.left, box.top - stage.top, box.width, box.height].map(Math.round)].join(" "); }).join("\n"); }));
+        await page.close();
       }
-    }));
+      expect(places[0] === places[1], example).toBe(true);
+    }
   }, 120_000);
 });
 

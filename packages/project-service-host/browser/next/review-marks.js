@@ -381,6 +381,9 @@ function wordChanges(old, row, { cutAtStart = false } = {}) {
   return { kind: "words", rowId: row.id, changed: added.flatMap(run => run.tokens.map(token => token.id)), added: boxes.map(([first, last]) => row.tokens.slice(first, last + 1).map(token => token.id)), cut };
 }
 
+// Parts of a row that only authoring and the Prompter use. No build reads them, so a Resolve review doesn't either.
+const UNBUILT = { notes: [], annotations: [], performanceBeats: [] };
+
 // Every mark inside one row that both sides have.
 function rowMarks(olds, row, older, newer, cutaway, options) {
   const refuse = () => { throw new Error("A change in this row is not built yet: " + row.id); };
@@ -395,7 +398,7 @@ function rowMarks(olds, row, older, newer, cutaway, options) {
   const was = new Map(olds.flatMap(item => [...spans(item, older.activeDraft.blocks)])), is = spans(row, newer.activeDraft.blocks);
 
   // Nothing outside the kinds of change handled below may differ.
-  const rest = item => JSON.stringify({ ...item, orderKey: "", version: 0, text: "", tokens: [], primaryVisualSequence: null, overlayEvents: [] });
+  const rest = item => JSON.stringify({ ...item, ...(options?.build ? UNBUILT : {}), orderKey: "", version: 0, text: "", tokens: [], primaryVisualSequence: null, overlayEvents: [] });
   const settings = item => JSON.stringify(item.overlay ? { ...item.overlay, version: 0, payload: 0, timing: { ...item.overlay.timing, start: 0, end: 0 } } : 0);
   if (rest(old) !== rest(row) || now.some(item => kept(item) && settings(had.get(item.id)) !== settings(item))) refuse();
   const joined = { text: olds.map(item => item.text).join(" "), tokens: olds.flatMap(item => item.tokens) };
@@ -577,7 +580,7 @@ export function reviewChange(older, newer, { moved = null, unreadable = {} } = {
   const inside = newer.activeDraft.blocks.filter(row => row.type !== "section" && before.has(row.id)).flatMap(row => {
     const joined = structure?.kind === "merged" && structure.rowIds[0] === row.id;
     const cutaway = cutaways.get(row.id);
-    return [...(cutaway ? [cutaway] : []), ...rowMarks((joined ? structure.rowIds : [row.id]).map(id => before.get(id)), row, older, newer, cutaway)];
+    return [...(cutaway ? [cutaway] : []), ...rowMarks((joined ? structure.rowIds : [row.id]).map(id => before.get(id)), row, older, newer, cutaway, { build: true })];
   });
   const music = musicMarks(older, newer);
   return { marks: [...inside, ...sectionMarks(older, newer, structure), ...music.marks, ...transitionMarks(older, newer, unreadable)], structure,

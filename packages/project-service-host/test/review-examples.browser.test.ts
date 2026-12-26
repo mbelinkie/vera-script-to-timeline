@@ -408,6 +408,19 @@ describe("what the review refuses, and how it words an answer", () => {
     expect(reviewChange(older, newer, known).structure).toEqual({ kind: "moved", rowIds: [id(11), id(12), id(13)] });
     expect(() => reviewChange(older, newer, { moved: [id(12)] })).toThrow("not built yet");
   });
+  it("never counts notes, comments, parked rows or outlines as a change", () => {
+    type Loose = Record<string, unknown> & { activeDraft: { supportingItems: unknown[]; blocks: Record<string, unknown>[] } };
+    const older = bank(), next = structuredClone(older) as unknown as Loose, row = next.activeDraft.blocks.find(block => block.id === id(3))!;
+    row.notes = ["Ask the keeper"];
+    next.stash = [{ id: id(8801), rows: [structuredClone(rows[14]())] }];
+    next.stashOutline = [{ id: id(8802) }];
+    next.rowReferences = [{ id: id(8803), kind: "comment" }];
+    next.activeDraft.supportingItems = [{ id: id(8804), kind: "comment" }];
+    expect(reviewChange(older, next as unknown as ScriptDocumentV2)).toMatchObject({ marks: [], structure: null });
+    // A note doesn't hide a real change in the same row either.
+    row.state = "excluded";
+    expect(() => reviewChange(older, next as unknown as ScriptDocumentV2)).toThrow("not built yet");
+  });
   it("shows each side's own change when one moved a row and the other edited it", () => {
     const edited = bank({ change: { 5: () => five("which changes") } }), moved = bank({ order: ORDER.filter(n => n !== 5).flatMap(n => n === 7 ? [7, 5] : [n]) });
     const shown = (change: object, direction: string) => Object.fromEntries(Object.entries(reviewSides(change, direction).sides).map(([surface, side]) => [surface, [side.structure?.kind ?? null, side.marks.map(mark => mark.kind)]]));

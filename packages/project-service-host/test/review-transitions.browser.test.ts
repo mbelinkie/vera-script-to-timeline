@@ -5,7 +5,7 @@ import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { examples } from "./review-pilot/examples.js";
-import { bank, id, ORDER } from "./review-pilot/harbor.js";
+import { bank, base, clip, five, id, narration, ORDER, TEXT, type Row } from "./review-pilot/harbor.js";
 import { directionsOf, startReviewPilot } from "./review-pilot/server.js";
 import { between, dissolved, pair, T_KEYS, transitionCases, transitionDirections, transitionReview, transitionStates } from "./review-pilot/transitions.js";
 
@@ -179,14 +179,14 @@ describe("transition cases T1 to T8 between the live script rows", () => {
 
 // Combinations no single example has.
 describe("transitions beside other changes", () => {
-  const mount = async (direction: string, change: object) => {
-    const page = await open("O08", "outbound", "Closed");
-    await page.evaluate(async ({ direction, change }) => {
+  const mount = async (direction: string, change?: object, changes?: object[], size: keyof typeof sizes = "1280") => {
+    const page = await open("O08", "outbound", "Closed", size);
+    await page.evaluate(async ({ direction, changes }) => {
       const host = document.getElementById("next-frame")!;
       const { mountReview } = window as unknown as { mountReview: (options: object) => Promise<{ settled(): Promise<void> }> };
       host.replaceChildren();
-      (window as unknown as { review: object }).review = await mountReview({ document, host, direction, change });
-    }, { direction, change });
+      (window as unknown as { review: object }).review = await mountReview({ document, host, direction, changes });
+    }, { direction, changes: changes ?? [change!] });
     await settled(page);
     return page;
   };
@@ -207,6 +207,19 @@ describe("transitions beside other changes", () => {
     expect(await order(page)).toEqual(["7", "8", `same: ${D12}`, "9", "10"]);
     await page.close();
   }, 60_000);
+  it.concurrent.each(["1280", "1024"] as const)("joins other changes in one review, with its own count, at %s", async size => {
+    const framed = examples.C01!("Default"), page = await mount("outbound", undefined, [{ id: "a", name: "Framing", ...framed },
+      { id: "b", name: "Added", older: dissolved(), newer: dissolved([pair(3, 4)]) }, { id: "c", name: "Changed", older: dissolved([pair(3, 4)]), newer: dissolved([pair(3, 4, { frames: 24 })]) }], size);
+    expect(await page.locator("#review-totals strong").innerText()).toBe("2 selected · 1 blocked");
+    await page.getByRole("button", { name: "Clear all" }).click();
+    await page.getByRole("button", { name: "Select all safe" }).click();
+    expect(await page.locator("#review-totals strong").innerText()).toBe("2 selected · 1 blocked"); // The blocked one stays out.
+    const chips = page.locator(".review-transition"); // Each change draws its rows in its own shadow root.
+    expect(await chips.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-review-transition")))).toEqual(["new", "changed"]);
+    expect(await chips.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().height)))).toEqual([22, 22]);
+    expect(await page.locator(".review-scroller").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.close();
+  }, 60_000);
   it.concurrent("gives a new transition its own line above a moved row's header", async () => {
     const order46 = ORDER.filter(n => n !== 4).flatMap(n => n === 6 ? [6, 4] : [n]);
     const page = await mount("outbound", { id: "moved", name: "Row moved, transition added", older: dissolved(), newer: dissolved([pair(6, 4)], order46), moved: [id(4)] });
@@ -223,14 +236,47 @@ describe("transitions beside other changes", () => {
     await page.close();
   }, 60_000);
   it("says both sides' transitions when both changed, and never offers to combine two at one divider", () => {
-    const base = dissolved([pair(3, 4)]), choices = ["Accept Resolve", "Keep current script", "Combine both changes", "Defer"];
-    const change = { base, script: dissolved([pair(3, 4, { frames: 6 })]), resolve: dissolved([pair(3, 4, { frames: 24 })]), choices };
+    const common = dissolved([pair(3, 4)]), choices = ["Accept Resolve", "Keep current script", "Combine both changes", "Defer"];
+    const change = { base: common, script: dissolved([pair(3, 4, { frames: 6 })]), resolve: dissolved([pair(3, 4, { frames: 24 })]), choices };
     const said = wording("inbound", change);
     expect(said.lines).toEqual(["Resolve: Cross Dissolve · 12 f · centered → Cross Dissolve · 24 f · centered", "Script: Cross Dissolve · 12 f · centered → Cross Dissolve · 6 f · centered", PICTURE]);
     expect(said.choices).toEqual(["Accept Resolve", "Keep current script", "Defer"]);
     expect(wording("inbound", { ...change, choices: undefined }).choices).toBeUndefined(); // The usual three.
     // A transition VERA can't read rules out both.
     expect(wording("inbound", { ...change, transitions: { unreadable: [between(3, 4)] } }).choices).toEqual(["Keep current script", "Defer"]);
+  });
+  it("blocks an outbound change to a row beside a transition, even when the transition stays", () => {
+    const framed = (transitions: object[], cut?: string) => dissolved(transitions, ORDER, cut ? { 5: () => five(cut) } : {});
+    const beside = "Changing a row next to a transition is not proved yet.";
+    expect(wording("outbound", { older: framed([pair(4, 5)]), newer: framed([pair(4, 5)], "which changes") }).blocked!.reason).toBe(beside);
+    expect(wording("outbound", { older: framed([pair(4, 5)]), newer: framed([], "which changes") }).blocked!.reason).toBe(beside);
+    expect(wording("outbound", { older: framed([]), newer: framed([], "which changes"), transitions: { unreadable: [between(5, 6)] } }).blocked!.reason).toBe(UNKNOWN);
+    // One further away changes nothing, and Resolve's side of the review only reports.
+    expect(wording("outbound", { older: framed([pair(3, 4)]), newer: framed([pair(3, 4)], "which changes") }).blocked).toBeUndefined();
+    expect(wording("inbound", { older: framed([pair(4, 5)]), newer: framed([pair(4, 5)], "which changes") }).blocked).toBeUndefined();
+  });
+  it("blocks an outbound transition where Resolve has one of its own", () => {
+    const start = dissolved(), script = dissolved([pair(3, 4)]);
+    expect(wording("outbound", { base: start, script, resolve: dissolved([pair(3, 4, { frames: 24 })]) }).blocked!.reason).toBe("Replacing a transition in Resolve is not proved yet.");
+    expect(wording("outbound", { base: start, script, resolve: dissolved(), transitions: { unreadable: [between(3, 4)] } }).blocked!.reason).toBe(UNKNOWN);
+    expect(wording("outbound", { base: start, script, resolve: dissolved() }).blocked).toBeUndefined();
+  });
+  it("says what the script keeps, not what both sides started from", () => {
+    const keep = (base: object[], script: object[], resolve: object[]) => wording("inbound", { base: dissolved(base), script: dissolved(script), resolve: dissolved(resolve) }).outcomes!["Keep current script"];
+    expect(keep([pair(3, 4)], [pair(3, 4, { frames: 6 })], [pair(3, 4, { frames: 24 })])).toBe("Script keeps Cross Dissolve · 6 f · centered. Resolve can’t be corrected yet: replacing a transition there is not proved.");
+    expect(keep([], [pair(3, 4)], [pair(3, 4, { frames: 24 })])).toContain("Script keeps Cross Dissolve · 12 f · centered.");
+    expect(keep([pair(3, 4)], [], [pair(3, 4, { frames: 24 })])).toBe("Script keeps its cut. Resolve is queued to remove this transition.");
+    expect(keep([pair(3, 4)], [pair(3, 4, { frames: 6 })], [])).toBe("Script keeps Cross Dissolve · 6 f · centered. Resolve is queued to restore it.");
+  });
+  it("never describes a moved row as only a transition", () => {
+    const change = { older: dissolved(), newer: dissolved([pair(6, 4)], ORDER.filter(n => n !== 4).flatMap(n => n === 6 ? [6, 4] : [n])), moved: [id(4)] };
+    expect(wording("outbound", change).plan).toBeUndefined();
+    expect(wording("inbound", change).outcomes).toEqual({});
+  });
+  it("gives an odd length its own reason", () => {
+    const said = wording("inbound", { older: dissolved(), newer: dissolved([pair(3, 4, { frames: 13 })]) });
+    expect(said.lines).toEqual(["Cut → Cross Dissolve · 13 f · centered", "A script transition needs an even number of frames.", PICTURE]);
+    expect(said.choices).toEqual(["Keep current script", "Defer"]);
   });
   it("keeps what the change already says for itself", () => {
     const older = dissolved(), newer = dissolved([pair(3, 4)]);
@@ -270,6 +316,13 @@ describe("which transition changes the review marks or refuses", () => {
     expect(() => reviewChange(dissolved(), apart, { moved: [id(4)] })).toThrow("not built yet");
     expect(() => reviewChange(dissolved([pair(3, 4)]), dissolved([pair(3, 4), { ...pair(3, 4), id: id(7998) }]))).toThrow("not built yet");
     expect(() => reviewSides({ older: dissolved(), newer: dissolved(), transitions: { unreadable: ["nowhere|else"] } }, "inbound")).toThrow("not built yet");
+  });
+  it("puts an opening fade before the first row that plays", () => {
+    const parked = () => ({ ...narration(3, TEXT[3], () => [base(31, clip(31, "Harbor mouth"))]), state: "excluded" }) as Row;
+    const script = (transitions: object[]) => dissolved(transitions, [3, ...ORDER.filter(n => n !== 3 && n !== 1 && n !== 3000)], { 3: parked });
+    const fade = script([pair(null, 2, { frames: 24, alignment: "right" })]);
+    expect(validateScriptDocumentV2(fade).valid).toBe(true);
+    expect(found(script([]), fade)).toEqual([`transition new |${id(2)}`]);
   });
   it("keeps the transition when both its rows move together", () => {
     const together = ORDER.filter(n => n !== 3 && n !== 4).flatMap(n => n === 6 ? [6, 3, 4] : [n]);
