@@ -282,8 +282,9 @@ def update_once(
                 f"The unfinished setup is archive {setup.get('archiveName')!r} "
                 f"(ID {setup.get('archiveId')!r}) and bin {setup.get('binName')!r} "
                 f"(ID {setup.get('binId')!r}). VERA will not create another copy. "
-                "If the project has not been saved since setup, close without "
-                "saving and reopen to discard it. If the setup is still present "
+                "Only if there is no later work to keep and the project has not "
+                "been saved since setup, close without saving and reopen. Otherwise, "
+                "preserve your work. If the setup is still present "
                 "(for example with Live Save), use a fresh Build instead."
             )
 

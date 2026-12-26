@@ -1112,6 +1112,8 @@ def test_setup_only_hand_work_is_refused_without_claiming_clip_edits(
     with pytest.raises(NeedsAction, match="stopped before editing any clip") as refusal:
         case.run("safe")
     assert "fresh Build" in str(refusal.value)
+    assert "no later work to keep" in str(refusal.value)
+    assert "preserve your work" in str(refusal.value)
     assert case.project.timelines[1].GetUniqueId() in str(refusal.value)
     assert case.project.root.children[0].GetUniqueId() in str(refusal.value)
     assert case.resolve.saves == saves
