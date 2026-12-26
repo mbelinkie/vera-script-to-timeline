@@ -30,9 +30,9 @@ test("Z10 failed dot is red in the enrolled synthetic capture at both sizes, wit
         '<!doctype html><div id="next-z10-header"></div>' });
       if (pathname === "/next/app.js") return route.fulfill({ contentType: "text/javascript", body:
         'export const currentProject = () => ({project: {title: "Harbor Lights Explainer"}, headerContext: {mode: "local", role: "producer"}});' });
-      // The settings model shares the production dictionary key module outside /next/.
-      if (pathname === "/spellcheck-dictionary-key.js") return route.fulfill({ contentType: "text/javascript",
-        body: await readFile(new URL("../spellcheck-dictionary-key.js", next)) });
+      // Settings shares the production dictionary and preference modules outside /next/.
+      if (pathname === "/spellcheck-dictionary-key.js" || pathname === "/spellcheck-preference.js") return route.fulfill({ contentType: "text/javascript",
+        body: await readFile(new URL(".." + pathname, next)) });
       if (!/^\/next\/[a-zA-Z0-9_.-]+\.(js|css)$/u.test(pathname)) return route.abort();
       return route.fulfill({ contentType: pathname.endsWith(".js") ? "text/javascript" : "text/css",
         body: await readFile(new URL(pathname.slice(6), next)) });
