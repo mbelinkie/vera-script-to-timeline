@@ -93,6 +93,28 @@ describe("a live role change", () => {
 });
 
 describe("project name", () => {
+  it("keeps an unsaved typed name dirty even after archive removes write access", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+      project: { projectId, projectVersion: 4, title: "Old", linkedResearchProjectIds: [] },
+    }));
+    const settings = createProjectSettings({ projectId, headers: {}, role: "producer", request, sharedCatalog: true });
+    await settings.title.open();
+    expect(settings.hasUnsavedName()).toBe(false);
+    settings.setNameDraft("Old");
+    expect(settings.hasUnsavedName()).toBe(false);
+    settings.setNameDraft("");
+    expect(settings.hasUnsavedName()).toBe(true);
+    settings.setNameDraft("  My next name  ");
+    settings.setAccess({ role: "viewer", headers: {}, archived: true });
+    expect(settings.hasUnsavedName()).toBe(true);
+    expect(settings.nameDraft).toBe("  My next name  ");
+    expect(settings.title.state().current?.value).toBe("Old");
+    settings.setNameDraft(undefined);
+    expect(settings.hasUnsavedName()).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+    settings.dispose();
+  });
+
   it("is saved in the VERA catalog where the catalog owns it, by the person using the page", async () => {
     const request = vi.fn<typeof fetch>(), id = randomUUID(), actorId = randomUUID();
     const settings = createProjectSettings({ projectId, headers: { "X-VERA-CSRF": "authoring" }, role: "producer", request,

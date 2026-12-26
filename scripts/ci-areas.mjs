@@ -55,7 +55,7 @@ export const RULES = Object.freeze([
   // Service-host tests feed only the service-host jobs, except the test app
   // host the design jobs start (scripts/visual-fidelity-capture.mjs,
   // scripts/seed-design-script.mjs) and what it imports.
-  { pattern: /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port|clip-breaker-fidelity-fixture|youtube-presentation-(seed|capture)-fixture|research-binding-proof-media|account-fixture|research-range-fixture)\.ts$/, areas: SERVICE_HOST_AND_DESIGN },
+  { pattern: /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port|clip-breaker-fidelity-fixture|youtube-presentation-(seed|capture)-fixture|page-capture-(worker|seed)-fixture|research-binding-proof-media|account-fixture|research-range-fixture)\.ts$/, areas: SERVICE_HOST_AND_DESIGN },
   { pattern: /^packages\/project-service-host\/test\//, areas: Object.freeze(["service_host"]) },
 
   // Service host, its workspace dependencies and the web UI it serves.
@@ -127,8 +127,8 @@ export function affectsLift(filePath, options) {
 const FIDELITY_UNAFFECTED = Object.freeze([
   // Tests, except the one fixture the app host imports.
   /^packages\/(contracts|project-authorization|project-builds|project-collaboration|project-documents)\/test\/(?!issue-367-fixture\.ts$)/,
-  // Test data, except the script the app host seeds from.
-  /^tests\/data\/(?!authoring_v2\/)/,
+  // Test data, except the script and capture observation the app host seeds from.
+  /^tests\/data\/(?!authoring_v2\/|issue_39_public_page_capture\/provenance-revision-observation\.json$)/,
   // Command-line tools and backend modules the app host does not import.
   /^packages\/contracts\/src\/(issue-(144|189|191|192)-|outbound-review|presenter-framing|selective-outbound)[^/]*\.ts$/,
   /^packages\/contracts\/src\/(graphic-provenance|prompter-export-cli|research-clip-cli|review-word-cuts-cli|shoot-registration|subtitle-captions)\.ts$/,

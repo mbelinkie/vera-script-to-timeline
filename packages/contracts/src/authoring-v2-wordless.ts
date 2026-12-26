@@ -112,13 +112,14 @@ export function toNarratedPlacementV2(placement: WordlessPlacementV2): Converted
   } };
 }
 
-export function newWordlessPlaceholderV2(payloadId: string, visualType: "onscreen_placeholder" | "need_to_find"): WordlessPlacementV2 {
+export function newWordlessPlaceholderV2(payloadId: string, visualType: "onscreen_placeholder" | "need_to_find" | "web_capture"): WordlessPlacementV2 {
   return {
     payload: visualType === "onscreen_placeholder"
       ? { kind: "visual", payloadId, pictureKind: "intentional_placeholder",
         source: { kind: "intentional_placeholder", text: "Onscreen Placeholder" }, audioPolicy: "mute", framingPolicy: "contain" }
       : { kind: "visual", payloadId, pictureKind: "unresolved_visual",
-        source: { kind: "unresolved_visual", description: "Need to Find" }, audioPolicy: "mute", framingPolicy: "contain" },
+        source: { kind: "unresolved_visual", description: visualType === "web_capture" ? "Web Capture to choose" : "Need to Find",
+          ...(visualType === "web_capture" ? { wantedPictureKind: "capture" as const } : {}) }, audioPolicy: "mute", framingPolicy: "contain" },
     visualOnlyTiming: { kind: "visual_only", durationOverrideMs: NEW_VISUAL_HOLD_MS },
   };
 }

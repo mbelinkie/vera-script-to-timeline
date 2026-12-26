@@ -66,7 +66,7 @@ it("dispatches dictionary sidecar without materializing or revalidating pending 
   // A neighboring document read and write retain the existing collaboration behavior.
   await handleApi(new Request(path + "/document"));
   expect(flush).toHaveBeenCalledTimes(1);
-  await handleApi(new Request(path + "/settings", { method: "PATCH" }));
+  await handleApi(new Request(path + "/document", { method: "PUT", body: "{}" }));
   expect(flush).toHaveBeenCalledTimes(3);
   expect(revalidate).toHaveBeenCalledTimes(1);
 });

@@ -10,7 +10,8 @@ const PLAN = new RegExp(`^/projects/(${ID})/preview-plan(?:/from/(${ID}))?$`, "u
 const SOUND = new RegExp(`^/projects/(${ID})/preview-narration/(generated|computer)/([0-9a-f-]{36,64})$`, "u");
 
 /**
- * `GET projects/:id/preview-plan[/from/:rowId]` answers `{ revision, digest, plan, preparing }`.
+ * `GET projects/:id/preview-plan[/from/:rowId]` answers `{ revision, digest, plan, preparing, countdownAssetId? }`; the last names the
+ * artwork whose frames `GET projects/:id/countdown/assets/:assetId/frames/:ordinal` returns.
  * `GET projects/:id/preview-narration/:voice/:audioId` answers the WAV named by a narration sound's `voice` and `audioId`.
  */
 export const isPreviewRoute = (path: string, method: string): boolean => method === "GET" && (PLAN.test(path) || SOUND.test(path));
@@ -49,6 +50,6 @@ export async function handlePreview(request: Request, path: string, narration: P
       ...(lowerThirdText ? { lowerThirdText } : {}),
       ...(countdown ? { countdownAssetFrames: countdown.frameCount } : {}),
     }, fromRowId);
-    return Response.json({ revision, digest, ...speech }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ revision, digest, ...speech, ...(countdown ? { countdownAssetId: countdown.assetId } : {}) }, { headers: { "Cache-Control": "no-store" } });
   } catch { return unavailable(); }
 }

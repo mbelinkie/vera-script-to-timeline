@@ -47,7 +47,7 @@ test("Change type lists every other type; the ones the app can save are wired", 
   assert.deepEqual(items(menu), [
     ["On Camera", null, null],
     ["Still Image", null, "change:still"],
-    ["Web Capture", null, null],
+    ["Web Capture", null, "change:capture"],
     ["Graphic", null, null],
     ["Onscreen Placeholder", null, "change:placeholder"],
     ["Need to Find", null, "change:needfind"],
@@ -68,7 +68,7 @@ test("+ Visual lists the eight types, Footage first; a wordless row can add the 
     ["Visual Undefined", "choose the type later", null],
   ]);
   assert.deepEqual(addMenu({ wordless: true }).items.filter(item => item.action).map(item => item.action),
-    ["add:placeholder", "add:needfind"]);
+    ["add:capture", "add:placeholder", "add:needfind"]);
 });
 
 const row = { id: "r1", type: "narration", state: "active", text: "Fog rolls in.",
@@ -307,7 +307,7 @@ for (const [shape, range, heading] of [
   assert.equal(menu.label, heading);
   assert.deepEqual(items(menu), [
     ["Footage", "Ctrl+Shift+F", null], ["On Camera", null, null], ["Still Image", null, null],
-    ["Web Capture", null, null], ["Graphic", null, null], ["Onscreen Placeholder", null, "select:placeholder"],
+    ["Web Capture", null, "select:capture"], ["Graphic", null, null], ["Onscreen Placeholder", null, "select:placeholder"],
     ["Need to Find", null, "select:needfind"],
   ]);
 });
@@ -342,6 +342,7 @@ test("removed or unknown selected intent cannot allocate IDs, send a command or 
 for (const [type, visualType, label] of [
   ["placeholder", "onscreen_placeholder", "Add Placeholder on selected words"],
   ["needfind", "need_to_find", "Add Need to Find on selected words"],
+  ["capture", "web_capture", "Add Web Capture on selected words"],
 ]) test("selected " + type + " sends exact IDs and sequence version, saves once and undoes exactly", async () => {
   const { writer, calls } = selectionWriter();
   const snapshot = await writer.captureSelection(selected);
