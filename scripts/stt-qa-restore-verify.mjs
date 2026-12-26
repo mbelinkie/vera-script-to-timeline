@@ -13,7 +13,7 @@ const baseline = "9d2587eb2"; // Tests-first commit, with unchanged pre-fix oper
 const scratch = mkdtempSync(join(tmpdir(), "vera-2190-verify-"));
 const repo = join(scratch, "repo");
 const script = join(repo, "scripts/stt-qa-ops.mjs");
-const test = "packages/project-service-host/test/qa-restore-regression.mjs";
+const test = "scripts/stt-qa-restore-regression.test.mjs";
 const run = (label, file, expected, assertions) => {
   console.log(`\n${label} at ${git(repo, "rev-parse", "HEAD")}`);
   const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], {
@@ -35,7 +35,7 @@ const mutate = (original, label, change, assertions) => {
 try {
   git(root, "clone", "--shared", "--no-checkout", "--quiet", root, repo);
   git(repo, "sparse-checkout", "set", "--no-cone", "/package.json", "/scripts/stt-qa-ops.mjs",
-    "/scripts/stt-qa-restore-regression.test.mjs", "/packages/*/migrations/*.sql",
+    "/packages/*/migrations/*.sql",
     "/packages/project-service-host/test/disposable-postgres.ts", `/${test}`,
     "/packages/project-service-host/src/history-size-limits.ts");
   git(repo, "checkout", "--detach", "--quiet", baseline);

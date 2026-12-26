@@ -348,7 +348,7 @@ printf 'PRIVATE_FAKE_DUMP_159'
 
 describe("real PostgreSQL QA restore", () => {
   it.skipIf(!hasPostgres)("verifies differing collations and permits a retry after inventory refusal", () => {
-    const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "packages/project-service-host/test/qa-restore-regression.mjs"], {
+    const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "scripts/stt-qa-restore-regression.test.mjs"], {
       cwd: root, encoding: "utf8", timeout: 120_000,
     });
     expect(result.error).toBeUndefined();

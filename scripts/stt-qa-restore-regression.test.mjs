@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { hasPostgres, postgresTools, startDisposablePostgres } from "./disposable-postgres.ts";
+import { hasPostgres, postgresTools, startDisposablePostgres } from "../packages/project-service-host/test/disposable-postgres.ts";
 
 test("QA restore ignores collation and rolls back a failed inventory before retry", { skip: !hasPostgres }, async () => {
   const postgres = await startDisposablePostgres();
