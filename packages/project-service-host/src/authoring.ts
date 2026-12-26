@@ -1,3 +1,4 @@
+import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
@@ -1066,6 +1067,7 @@ export function createAuthoringHandler(
     const restoreRoute = request.method === "POST" &&
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
+    const imageRoute = presenterImageRoute(path, request.method);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1116,7 +1118,7 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -2680,7 +2682,8 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
-    if (countdownRoute) for (const key of COUNTDOWN_FRAME_HEADERS) {
+    const assetHeaders = countdownRoute ? COUNTDOWN_FRAME_HEADERS : imageRoute ? PRESENTER_IMAGE_HEADERS : [];
+    for (const key of assetHeaders) {
       const value = request.headers.get(key);
       if (value !== null) headers.set(key, value);
     }

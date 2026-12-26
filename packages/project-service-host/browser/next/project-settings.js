@@ -1,3 +1,4 @@
+import { createPresenterImageAccess } from "./presenter-image-settings.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
@@ -150,6 +151,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   };
   return {
     ...settings,
+    presenterImage: createPresenterImageAccess(access),
     get writable() { return access.role === "producer"; },
     get archived() { return access.archived === true; },
     sharedCatalog,
@@ -177,7 +179,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
       const { projectId, settings: saved, effective } = await get("/settings");
       if (projectId !== access.projectId || !record(effective?.videoFormat) || !record(effective?.narratorVoice)) throw new Error("Invalid settings receipt");
       return { videoFormat: effective.videoFormat, narratorVoice: effective.narratorVoice,
-        presenterPhoto: !!saved?.presenterStill, quoteTemplate: !!saved?.quoteTemplateProjectRevisionId };
+        quoteTemplate: !!saved?.quoteTemplateProjectRevisionId };
     },
     view: () => view,
     subscribe(listener) { listeners.add(listener); listener(view); return () => listeners.delete(listener); },

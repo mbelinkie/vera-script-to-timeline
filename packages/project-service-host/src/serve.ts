@@ -1,3 +1,4 @@
+import { createPresenterImageHandler } from "./presenter-image-authoring.js";
 import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
@@ -133,7 +134,7 @@ export interface QaHostInfrastructure {
  * source and save for themselves, and numbered revisions and checkpoints never change. What is
  * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
 const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|agent-pairing-offers|agent-readiness|agents|members|" +
-  "write-session|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
+  "write-session|quote-template-options|countdown|presenter-image|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
 const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|resolve-inventory|settings)$/u;
 
 /**
@@ -380,6 +381,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const countdownStore = new CountdownStore(countdownRoot, checkoutRoots);
     const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore, infrastructure.historyAuthorNames);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
+    const presenterImage = createPresenterImageHandler(auth, identity, documents, countdownStore.projectMediaRoot);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
@@ -466,6 +468,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const path = new URL(request.url).pathname;
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
+      const imageResponse = await presenterImage(request);
+      if (imageResponse) return imageResponse;
       const presenterImportResponse = await presenterImport(request);
       if (presenterImportResponse) return presenterImportResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);

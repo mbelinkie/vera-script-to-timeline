@@ -1,3 +1,4 @@
+import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
 // project-settings.js; a control with no data behind it goes through unwired().
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
@@ -166,20 +167,14 @@ function script({ h, add, settings, readOnly, drafts }) {
     picture.style.backgroundImage = 'url("' + silhouettes[name] + '")';
     return h("div", "ps-crop", null, h("span", "ps-label", null, name), picture);
   };
-  let live = true;
   const crops = h("div", "ps-crops", null, frame("Wide"), frame("Tight"));
   const photo = note(h, "Until there’s a photo, On Camera cards and the built video show these silhouettes.");
   crops.style.visibility = photo.style.visibility = "hidden";
-  settings.inUse().then(({ presenterPhoto }) => {
-    if (!live) return;
-    if (presenterPhoto) { crops.remove(); photo.textContent = "This project has a saved photo. It can’t be shown here yet."; }
-    crops.style.visibility = photo.style.visibility = "";
-  }).catch(() => { /* Unread: do not claim there is no photo. */ });
-  add(card(h, "presenter", cardTitle(h, "Presenter image"),
+  const presenter = add(card(h, "presenter", cardTitle(h, "Presenter image"),
     note(h, "One photo of the presenter, used for On Camera rows until real presenter footage exists."),
     when(h, "Updates On Camera cards when it’s saved. Appears in the video from the next build."),
-    crops, photo,
-    !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
+    crops, photo));
+  const releasePresenter = mountPresenterImage({ h, row: presenter, settings, readOnly, crops, emptyNote: photo });
 
   // Not in r7. Presenter takes (#90) will read it.
   const jumpCuts = h("input", "", { type: "checkbox", "data-ps-jump-cuts": "1" });
@@ -237,7 +232,7 @@ function script({ h, add, settings, readOnly, drafts }) {
     h("label", "ps-choice ps-wrap ps-muted", null, "Warn within", frames("12"), "frames of a cut"),
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
-  return keep => { live = false; typed.release(keep); setting.release(); jumpCutsSetting.release(); };
+  return keep => { releasePresenter(); typed.release(keep); setting.release(); jumpCutsSetting.release(); };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
