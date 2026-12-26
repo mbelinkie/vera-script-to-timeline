@@ -713,6 +713,8 @@ export async function serveQaFromEnvironment(
     if (presenterRoot !== undefined && !isAbsolute(presenterRoot)) throw new QaStartupRefusal();
     const cacheRoot = env.VERA_SCRIPT_PREVIEW_CACHE_ROOT;
     if (cacheRoot !== undefined && (!researchMedia || !isAbsolute(cacheRoot))) throw new QaStartupRefusal();
+    // Kept beside the private identity file, like the preview's computer voice, unless a folder is named.
+    const previewCache = cacheRoot ?? resolve(dirname(realpathSync(config.identityFile)), "preview-media-" + config.databaseName);
     const localFiles = researchCatalog &&
       localFilesFromEnvironment(env, config.identityFile, config.databaseName, protectedCheckoutRoots());
     return await startQaServer({ ...config, authoringToken }, {
@@ -729,7 +731,7 @@ export async function serveQaFromEnvironment(
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchReaders ? { researchReaders } : {}),
       ...(researchMedia ? { researchMedia } : {}),
-      ...(researchMedia && cacheRoot ? { scriptPreview: { ...researchMedia, cacheRoot } } : {}),
+      ...(researchMedia ? { scriptPreview: { ...researchMedia, cacheRoot: previewCache } } : {}),
     });
   } catch {
     throw new QaStartupRefusal();

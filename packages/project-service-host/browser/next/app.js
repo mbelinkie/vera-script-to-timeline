@@ -116,6 +116,7 @@ function openSettings(options, loading) {
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
+    onCountdown: () => frame.dispatchEvent(new CustomEvent("vera-countdown")),
     onPace: pace => {
       const saved = project(), detail = paceInUse(pace);
       if (saved) saved.runtimePace = detail;
