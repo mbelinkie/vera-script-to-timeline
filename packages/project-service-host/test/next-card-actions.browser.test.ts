@@ -79,13 +79,17 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
   await withClip(async ({ h, rows, open }) => {
     const rowId = rows[0]!, current = clip(h, rowId);
     const original = await current();
-    if (original?.kind !== "content") throw new Error("Missing clip");
+    if (original?.kind !== "content" || original.payload.kind !== "visual") throw new Error("Missing clip");
+    const payload = original.payload, destinationId = rows.at(-1)!;
     const page = await open("editor", "&panel=stash");
     const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
-      .find(row => row.type === "visual_only" && row.payload.payloadId === (original.payload.kind === "visual" && original.payload.payloadId));
+      .find(row => row.type === "visual_only" && row.payload.payloadId === payload.payloadId);
+    const parkedExpected = { payload: { payloadId: payload.payloadId, kind: payload.kind, pictureKind: payload.pictureKind,
+      source: payload.source, audioPolicy: payload.audioPolicy, framingPolicy: payload.framingPolicy },
+      visualOnlyTiming: { selectedSourceRange: payload.selectedSourceRange } };
     await action(page, rowId, "stash");
     await expect.poll(current, poll).toBeUndefined();
-    await expect.poll(parked, poll).toMatchObject({ payload: original.payload });
+    await expect.poll(parked, poll).toMatchObject(parkedExpected);
     await undo(page);
     await expect.poll(current, poll).toMatchObject({ id: original.id, payload: original.payload });
     await expect.poll(parked, poll).toBeUndefined();
@@ -95,15 +99,20 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
     const stashId = (await parked())!.id;
     await page.locator(`[data-more="${stashId}"]`).click();
     await page.locator('[data-sact="place"]').click();
-    await page.locator("[data-place] [data-gap]").filter({ hasText: /A separate destination/u }).first().click();
+    const destinationKey = JSON.stringify(["visual", destinationId]);
+    const choice = page.locator("[data-place] [data-gap=" + JSON.stringify(destinationKey) + "]");
+    await choice.click();
     await page.locator("[data-placego]").click();
     await expect.poll(parked, poll).toBeUndefined();
-    const contains = async () => JSON.stringify((await saved(h)).document.activeDraft.blocks).includes(
-      original.payload.kind === "visual" ? original.payload.payloadId : "impossible");
-    await expect.poll(contains, poll).toBe(true);
+    const returned = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === destinationId);
+      return row?.type === "narration" ? row.unattachedVisuals?.find(visual => visual.payload.payloadId === payload.payloadId) : undefined;
+    };
+    await expect.poll(returned, poll).toMatchObject({ payload });
+    await expect.poll(() => footage(page, destinationId).count(), poll).toBe(1);
     await undo(page);
-    await expect.poll(parked, poll).toMatchObject({ payload: original.payload });
-    await expect.poll(contains, poll).toBe(false);
+    await expect.poll(parked, poll).toMatchObject(parkedExpected);
+    await expect.poll(returned, poll).toBeUndefined();
   });
 }, 120_000);
 
