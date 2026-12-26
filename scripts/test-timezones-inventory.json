@@ -374,6 +374,7 @@
       "test/youtube-highlight-box.test.ts",
       "test/youtube-highlight-timing.test.ts",
       "test/review-examples.browser.test.ts",
+      "test/review-inspection.browser.test.ts",
       "test/review-pilot.browser.test.ts",
       "test/review-rows.browser.test.ts",
       "test/review-transitions.browser.test.ts",

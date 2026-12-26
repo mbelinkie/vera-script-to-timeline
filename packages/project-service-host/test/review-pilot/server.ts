@@ -81,6 +81,9 @@ export function review(key: string, direction: string, state?: string): { direct
     const words = wording(key, direction, state), made = examples[key]!(words.state);
     return { direction, panel: message(key, words.panel!, words.state), changes: made.newer ? [{ id: key, name: words.name, plain: true, rows: "all", ...made }] : [] };
   }
+  // r14 plays these two results out after its button is pressed. This button writes nothing, so each has an address.
+  const built = key === "O03" && ["Built", "Rendered"].includes(state ?? "") ? { result: "Verified in v4", leftOut: state!.toLowerCase(), resolveLabel: "Current Resolve · v4", applied: true, update: null, warnings: [], actions: [] } : null;
+  if (built) return { direction, changes: [{ ...one(key, direction), ...built }] };
   const change = one(key, direction, state);
   return { direction, changes: [change], ...(typeof change.note === "string" ? { note: change.note } : {}), ...(key === "O03" ? { extra: "Update timeline and render" } : {}) };
 }
@@ -166,7 +169,7 @@ export async function startReviewPilot(port = 0): Promise<{ origin: string; serv
 function contents() {
   const link = (key: string, direction: string, state: string) => `<a href="/?${new URLSearchParams({ example: key, direction, ...(state ? { state } : {}) }).toString()}">${direction === "inbound" ? "Resolve to script" : "Script to Resolve"}${state ? ` · ${state}` : ""}</a>`;
   return `<!doctype html><meta charset="utf-8"><title>Review examples</title><style>body{font:14px/1.7 system-ui;margin:24px}a{margin-right:14px}</style><h1>Review examples</h1>`
-    + [...KEYS, ...T_KEYS].map(key => { const own = T_KEYS.includes(key), all = own ? transitionStates(key) : states(key); return `<p><strong>${key}</strong> ${(own ? transitionDirections(key) : directionsOf(key)).flatMap(direction => (all.length > 1 ? all : [""]).map(state => link(key, direction, state))).join(" ")}</p>`; }).join("");
+    + [...KEYS, ...T_KEYS].map(key => { const own = T_KEYS.includes(key), all = own ? transitionStates(key) : key === "O03" ? [...states(key), "Built", "Rendered"] : states(key); return `<p><strong>${key}</strong> ${(own ? transitionDirections(key) : directionsOf(key)).flatMap(direction => (all.length > 1 ? all : [""]).map(state => link(key, direction, state))).join(" ")}</p>`; }).join("");
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

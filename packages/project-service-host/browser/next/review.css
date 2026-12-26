@@ -44,7 +44,7 @@
   border-width: 1px 0; background: #f7f8f9; color: #5b626c; font: 600 12px/1.2 Inter, sans-serif; cursor: pointer; }
 .review-context:hover { background: #eef0f3; color: #2b2f36; }
 /* Opening a clip or its menu belongs to the script page; a review never says "Not available yet". */
-#review-stage #z20-script [data-z31-unwired]::after { display: none; }
+#review-stage #z20-script :is([data-z20-unwired], [data-z23-unwired], [data-z30-unwired], [data-z31-unwired], [data-z32-kind], [data-z32-unwired], [data-z33-unwired], [data-z35-unwired])::after { display: none; }
 
 .review-footer { flex: none; display: grid; grid-template-columns: auto minmax(160px, 1fr) auto auto auto; align-items: center; column-gap: 12px;
   min-height: 54px; padding: 8px 16px; background: #15181c; border-top: 1px solid #333a44; box-shadow: 0 -8px 18px rgb(0 0 0 / 35%); position: relative; z-index: 30; }

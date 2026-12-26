@@ -157,3 +157,13 @@
 .review-transition[data-review-transition="removed"] > .review-transition-tag { background: #a3261d; }
 /* The compact rows end closer to their last line of words than they start, so the label sits a little lower. */
 @media (max-width: 1024px) { .review-divider:not([data-review-flow]) { top: 3px; } }
+
+/* The words a visual covers, lit only while it is pointed at or has focus (review-inspect). r14's colors. */
+::highlight(review-clip), ::highlight(review-clip-new) { background-color: #eef7fc; }
+::highlight(review-still), ::highlight(review-still-new) { background-color: #ebf7f8; }
+::highlight(review-plain), ::highlight(review-plain-new) { background-color: #f5f6f7; }
+::highlight(review-dashed) { text-decoration: underline dashed 2px #5f3f73; }
+::highlight(review-solid) { text-decoration: underline solid 2px #5f3f73; }
+::highlight(review-dashed-new) { text-decoration: underline dashed 2px #2d6a45; }
+::highlight(review-solid-new) { text-decoration: underline solid 2px #2d6a45; }
+::highlight(review-dotted) { text-decoration: underline dotted 1.5px #6e4b8f; }

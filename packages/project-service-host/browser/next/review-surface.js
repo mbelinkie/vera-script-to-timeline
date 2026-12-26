@@ -9,6 +9,7 @@ import { instantiate as body } from "./dfz-doc-body-shell.generated.js";
 import { mountMarks, mountOverlayMarks, reviewSides } from "./review-marks.js";
 import { CHOICES, reviewStatus, reviewTotals, VERSION } from "./review-wording.js";
 import { addBadge, createReviewRows, reviewWindow } from "./review-rows.js";
+import { mountInspection } from "./review-inspect.js";
 import { transitionWording } from "./review-transitions.js";
 
 // The parts of the script page that draw rows. No header, Library, menus or editing.
@@ -207,7 +208,11 @@ async function createChange({ document, host, direction, change: given, index, c
   };
   const lateRegion = {
     ...OWN.overlayMarks,
-    mount(ctx) { ctx.defer(mountOverlayMarks(ctx.requireSlot("z20Root"), sides[state.surface].marks)); },
+    mount(ctx) {
+      const root = ctx.requireSlot("z20Root"), side = sides[state.surface];
+      ctx.defer(mountOverlayMarks(root, side.marks));
+      ctx.defer(mountInspection(root, side, view(state.surface).document));
+    },
   };
   const chosen = ROW_REGIONS.map(rowRegion);
   const connectors = chosen.findIndex(region => region.id === "z34-connectors");

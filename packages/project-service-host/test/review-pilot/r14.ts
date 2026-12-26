@@ -6,7 +6,7 @@ const file = new URL("../../../../docs/prototypes/issue-137/Shared S03 Review Fo
 export const r14Source = readFileSync(file, "utf8");
 
 type Side = { cons?: string; consBy?: Record<string, string>; consAlways?: boolean; note?: string; options?: string[]; status?: string; action?: string; skipNote?: string;
-  fixedBlocked?: string; blockedCons?: string; route?: string; lines?: string[] };
+  fixedBlocked?: string; blockedCons?: string; route?: string; lines?: string[]; after?: string[] };
 type Effect = { lines?: string[]; blocked?: string; hideNote?: boolean };
 type Case = { key?: string; title?: string; summary?: string; rel?: string; marker?: string; badge?: string; carried?: string; resolveLabel?: string; panel?: string[];
   detail?: { older: string[]; newer: string[]; both: string[] }; i123?: Side; s05?: Side; fx?: Record<string, { i123?: Effect; s05?: Effect }> };
@@ -44,4 +44,6 @@ export function wording(key: string, direction: string, wanted?: string) {
     panel: scenario.panel?.[state] ?? example.panel,
   };
 }
+/** What r14 says once a build or render left out a newer script version (O03). */
+export const notIncluded = registry.find(item => item.id === "O03")!.cases[0]!.s05!.after!;
 export const states = (key: string) => registry.find(item => item.cases.some(one => (one.key ?? item.id) === key))?.states ?? [];

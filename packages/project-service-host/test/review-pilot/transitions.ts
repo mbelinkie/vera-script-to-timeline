@@ -1,4 +1,4 @@
-// The accepted transition cases T1 to T8 (docs/design-prompts/issue-137-transition-addendum.md). r14 draws none
+// Transition cases T1 to T8, from the accepted #137 addendum. r14 draws none
 // of them, so the wording is the review's own (browser/next/review-transitions.js), not read from r14. They use the
 // sample's r3 to r7. A transition needs a whole, muted clip on each side, so r4 is muted here; nothing else differs.
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
