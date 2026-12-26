@@ -16,6 +16,16 @@ test file missing from it runs anyway, with a warning, unless its name contains
 it launches a browser, also exclude it in `scripts/test-timezones-plan.mjs`. A
 listed `.browser.` file without that exclusion is still skipped, with a warning.
 
+The planner also checks planned source for direct Playwright browser-type
+launches (including aliased/namespace imports and dynamic imports), even in
+listed files with ordinary names. It warns with the file, line and test name
+when a launch might still execute. Audit the exact case and preserve pure tests;
+listing the file alone does not clear this warning. This is advisory static
+analysis, not a general call-graph proof: indirect helpers and computed names
+require manual review. The three Z10 keyboard/layout/redraw cases from #1689
+remain in ordinary Chromium coverage only; repeating them in three time zones
+is not worth the runtime because they do not test timezone behavior.
+
 After the last PR of a dependency chain merges, identify its final merged
 main SHA (not the PR head). Run one checkpoint on that SHA when exact-head
 acceptance is required or the change is timezone-sensitive; reuse a passing
