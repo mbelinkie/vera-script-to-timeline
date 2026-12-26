@@ -12,6 +12,7 @@ export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text
 // The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
+export const wallControl = target => target?.closest?.('[data-z32-kind="wall-of-text"]');
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
 const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
@@ -324,7 +325,8 @@ export function createEdits({ document, status, remount }) {
     if (!pending) return;
     await writer.settled();
     if (pending !== pendingBlur || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
-        selectionControl(document.activeElement) || historyControl(document.activeElement) || writer.read().restoreLocked) return;
+        selectionControl(document.activeElement) || historyControl(document.activeElement) ||
+        wallControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
@@ -951,9 +953,9 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
 }
 
 // Page-owned: a native press can move focus out of prose before the browser
-// delivers its click. Hold only History gestures (including a gesture leaving
-// the dialog) and presses in the side panel and a page capture, whose own rows, labels,
-// threads and buttons are drawn again too; then let the normal blur reconciliation run when focus departs.
+// delivers its click. Hold gestures into or out of History and Wall of Text
+// and presses on the view controls, side panel and page capture. Let blur
+// reconciliation run when the gesture finishes and focus has moved away.
 export function mountHistoryBlur(document, edits) {
   const view = document.defaultView;
   let gesture = null, focusTimer;
@@ -974,6 +976,7 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
+        !wallControl(event.target) && !wallControl(document.activeElement) &&
         !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&
         !event.target?.closest?.(".z32-page-capture")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
@@ -988,7 +991,8 @@ export function mountHistoryBlur(document, edits) {
     if (gesture && (event.pointerId === undefined || event.pointerId === gesture.id)) afterGesture(gesture);
   };
   const focusout = event => {
-    if (!historyControl(event.target) || historyControl(event.relatedTarget)) return;
+    if (!(historyControl(event.target) || wallControl(event.target)) ||
+        historyControl(event.relatedTarget) || wallControl(event.relatedTarget)) return;
     view.clearTimeout(focusTimer);
     // History can replace its focused control synchronously during render.
     // Check the actual focus after that transfer, not the intermediate body.

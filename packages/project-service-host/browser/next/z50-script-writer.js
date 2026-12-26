@@ -220,6 +220,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
+  const unacknowledgedWallCopies = new WeakMap();
   let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
@@ -1667,10 +1668,23 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!row || (!rowCommand && (row.type !== "narration" || !Number.isSafeInteger(row.primaryVisualSequence?.version)))) {
           return { ok: false, message: "This row changed before the edit was saved." };
         }
-        if (command.kind === "set_wall_of_text_copy" &&
-            (row.type !== "visual_only" || row.payload.payloadId !== command.payloadId ||
-             row.payload.source.kind !== "wall_of_text" || row.payload.source.text !== expectedCopy)) {
-          return { ok: false, message: "The Wall of Text changed. Open the current copy before editing again." };
+        const wallCopy = command.kind === "set_wall_of_text_copy";
+        if (wallCopy) {
+          const source = row.type === "visual_only" && row.payload.payloadId === command.payloadId && row.payload.source;
+          const retry = unacknowledgedWallCopies.get(row);
+          // The first Save already applied this edit. Retry its write without
+          // sending a second edit or creating another Undo entry.
+          if (source?.kind === "wall_of_text" && source.text === command.text &&
+              retry && retry.base === expectedCopy) {
+            if (live && read().save === "failed") live.retry();
+            if (!live && failure === "failed") await save(true);
+            if (!await acknowledged()) return { ok: false, committed: true, message: read().message };
+            unacknowledgedWallCopies.delete(row);
+            return { ok: true, focus, undoToken: undoEpoch };
+          }
+          if (source?.kind !== "wall_of_text" || source.text !== expectedCopy) {
+            return { ok: false, message: "The Wall of Text changed. Open the current copy before editing again." };
+          }
         }
         let next;
         try {
@@ -1685,7 +1699,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document, label, focus }, next);
         changed();
-        if (command.kind === "set_wall_of_text_copy" && !await acknowledged()) {
+        const editedWall = wallCopy && blockOf(rowId);
+        if (editedWall && !await acknowledged()) {
+          unacknowledgedWallCopies.set(editedWall, { base: expectedCopy });
           return { ok: false, committed: true, message: read().message };
         }
         if (lowerThirdAction && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
