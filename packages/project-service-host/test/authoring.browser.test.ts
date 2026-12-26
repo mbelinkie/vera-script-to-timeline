@@ -5868,7 +5868,7 @@ describe("browser authoring over the local project service", () => {
         clientMutationId: randomUUID(), document: before.document })).status).toBe(409);
       const replay = await appRequest(page, replacePath, "POST", replacementRequest);
       expect(replay.status).toBe(200);
-      expect(replay.body).toMatchObject({ duplicateDelivery: true, digest: replaced.digest });
+      expect(replay.body).toMatchObject({ duplicateDelivery: true, digest: replaced.digest, undoProof: expect.any(String) as string });
       expect((replay.body as { undoProof: string }).undoProof).toMatch(/^[a-f0-9]{64}$/u);
       expect((await appRequest(page, replacePath, "POST", { ...replacementRequest, clientMutationId: randomUUID() })).status).toBe(409);
       await drop(clip, card(longHold.id), 422);
