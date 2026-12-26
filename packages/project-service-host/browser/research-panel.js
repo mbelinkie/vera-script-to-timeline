@@ -668,15 +668,26 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
     if (committing) return;
     committing = true;
     const started = generation;
+    const researchProjectId = projects.value;
+    const timelineProjectId = getDocument()?.projectId;
+    const isCurrent = () => visible && generation === started && projects.value === researchProjectId &&
+      getDocument()?.projectId === timelineProjectId;
     render();
     try {
       const result = await insertAudio(clip, placement);
-      if (generation === started) {
+      if (!isCurrent()) return;
+      if (result.ok) {
         close();
-        if (result.ok) onStatus("Logged clip audio added without picture.");
+        onStatus("Logged clip audio added without picture.");
+      } else {
+        onStatus({
+          denied: "Permission to acquire logged clip audio was denied.",
+          "stale-selection": "The selected words changed. Choose the words again.",
+          "unavailable-audio": "Logged clip audio is unavailable.",
+        }[result.reason] ?? "Logged clip audio could not be added.");
       }
     } catch {
-      onStatus("Logged clip audio is unavailable or the script changed.");
+      if (isCurrent()) onStatus("Logged clip audio could not be added.");
     } finally {
       committing = false;
       render();
