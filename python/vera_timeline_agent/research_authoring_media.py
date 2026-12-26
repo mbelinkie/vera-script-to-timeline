@@ -441,15 +441,31 @@ def main() -> int:
         elif request["action"] == "prepare_clip_audio":
             if len(sys.argv) != 3:
                 raise ValueError("Research cut export root is unavailable")
+            if "researchCredential" in request:
+                credential = request["researchCredential"]
+                if (
+                    not isinstance(credential["bearer"], str)
+                    or not credential["bearer"]
+                ):
+                    raise ValueError("Private Research credential is missing")
+                origins = {
+                    "catalog_origin": credential["origin"],
+                    "research_origin": credential["origin"],
+                    "bearer": credential["bearer"],
+                }
+            else:
+                origins = {
+                    "catalog_origin": os.environ.get(
+                        "VERA_RESEARCH_URL", "http://127.0.0.1:43111"
+                    )
+                }
             print(
                 json.dumps(
                     prepare_clip_audio(
                         root,
                         Path(sys.argv[2]),
                         request,
-                        catalog_origin=os.environ.get(
-                            "VERA_RESEARCH_URL", "http://127.0.0.1:43111"
-                        ),
+                        **origins,
                     )
                 )
             )

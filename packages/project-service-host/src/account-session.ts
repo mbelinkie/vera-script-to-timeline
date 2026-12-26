@@ -168,6 +168,7 @@ export interface AccountAuthoring {
   /** This person's own Research reads. Absent, every Research route refuses as before. */
   research?: AuthoringResearchAccess;
   researchMedia?: ResearchMediaConfig;
+  researchMediaFor?: (projectId: string) => ResearchMediaConfig;
   youtubePresentation?: YouTubePresentationHostPort;
   /** #84: put back the script from before this person's own changed-range choice. */
   saveRangeUndo?: (projectId: string, input: FootageReplacementSave) => ReturnType<ProjectDocumentService["saveFootageReplacement"]>;
@@ -178,13 +179,15 @@ export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
   projects: (request: Request) => Promise<Response>,
   transitionEvidence?: TransitionEvidenceConfig,
-  authoringFor?: (principal: PrincipalRef) => AccountAuthoring,
+  authoringFor?: (principal: PrincipalRef) => AccountAuthoring | Promise<AccountAuthoring>,
   /** Only for the page's own headers: verified footage plays from the browser's memory. */
-  playsMedia?: ResearchMediaConfig,
+  playsMedia?: boolean,
   speech?: ScriptSpeech,
+  readSavedHead?: (request: Request) => Promise<Response>,
 ) {
   const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
-  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined, playsMedia);
+  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, playsMedia);
   const collaboration = mode.sessions && (!auth.sharedCatalog || mode.scriptPresence !== false) ?
     createBrowserCollaboration(origin, mode, auth) : undefined;
   let collaborationBundle: Promise<string> | undefined;
@@ -294,6 +297,7 @@ export function createAccountAuthoringHandler(
         reply(503, { error: "collaboration_unavailable" });
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
       let authorizedRequest = request;
+      let projectId = /^\/authoring\/(?:projects|research)\/([^/]+)/u.exec(url.pathname)?.[1]?.toLowerCase();
       // A per-setting PATCH, or a new project name, is not a script edit. The downstream transaction
       // checks manage_settings (including replays); never grant a document lease here.
       const settingsPatch = request.method === "PATCH" &&
@@ -311,7 +315,7 @@ export function createAccountAuthoringHandler(
         const body = await request.clone().json().catch(() => null) as {
           document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown; action?: unknown;
         } | null;
-        const projectId = /\/projects\/([^/]+)/u.exec(url.pathname)?.[1] ?? body?.document?.projectId ?? body?.timelineProjectId;
+        projectId ??= body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
         if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
         // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
@@ -331,17 +335,19 @@ export function createAccountAuthoringHandler(
       }
       let cached = handlers.get(session.sessionId);
       // Asked on every request, so Research given or taken away counts at once.
-      const own = authoringFor?.(principal);
+      const own = await authoringFor?.(principal);
       if (!cached || cached.authorization !== session.authorization || cached.catalog !== own?.research?.catalog) {
         // Bound transient per-session editor state; an eviction only loses Undo/split proof.
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
-            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation,
+            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, readSavedHead, own?.youtubePresentation,
             undefined, undefined, speech) };
         handlers.set(session.sessionId, cached);
       }
-      return await cached.handler.handle(authorizedRequest);
+      const media = projectId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(projectId)
+        ? own?.researchMediaFor?.(projectId) : undefined;
+      return await cached.handler.handle(authorizedRequest, media);
     } catch (error) {
       if (error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
       return reply(503, { error: "account_provider_unavailable" });

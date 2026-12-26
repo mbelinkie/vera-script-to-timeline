@@ -75,6 +75,7 @@ def acquire_research_cut(
     *,
     research_origin: str = DEFAULT_RESEARCH_ORIGIN,
     catalog_origin: str = DEFAULT_CATALOG_ORIGIN,
+    bearer: str | None = None,
 ) -> Path | ResearchAcquisitionFailure:
     """Return the authorized package path for one frozen logged clip.
 
@@ -91,7 +92,7 @@ def acquire_research_cut(
 
     research_base = _loopback_origin(research_origin, "Research origin")
     catalog_base = _loopback_origin(catalog_origin, "catalog origin")
-    token = _bearer_token()
+    token = _bearer_token(bearer)
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     catalog_path = (
         f"/api/projects/{quote(clip.project_id, safe='')}/clips/"
@@ -453,8 +454,8 @@ def _loopback_origin(value: str, label: str) -> str:
     return f"http://{authority}"
 
 
-def _bearer_token() -> str:
-    token = os.environ.get("VERA_RESEARCH_BEARER", "")
+def _bearer_token(bearer: str | None) -> str:
+    token = os.environ.get("VERA_RESEARCH_BEARER", "") if bearer is None else bearer
     if not token or len(token) > 4096 or not re.fullmatch(r"[\x21-\x7e]+", token):
         raise ResearchCutError("VERA_RESEARCH_BEARER is missing or invalid.")
     return token

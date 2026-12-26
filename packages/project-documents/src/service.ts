@@ -2369,6 +2369,7 @@ export class ProjectDocumentService {
   /** Host-only command. The caller verifies Research and signs the exact replacement's Undo. */
   async saveFootageReplacement(
     projectIdInput: string, principal: PrincipalRef, input: FootageReplacementSave,
+    guard?: (db: SqlClient) => Promise<void>,
   ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
@@ -2388,6 +2389,7 @@ export class ProjectDocumentService {
         return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
           document: saved.document, duplicateDelivery: true };
       }
+      await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
           "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId],

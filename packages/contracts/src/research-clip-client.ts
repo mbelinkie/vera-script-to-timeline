@@ -267,18 +267,20 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export function createResearchClient(options: {
-  bearer: string | undefined;
+  bearer: string | (() => Promise<string>) | undefined;
   url?: string;
   request?: typeof fetch;
 }) {
   const origin = researchOrigin(options.url);
   const bearer = options.bearer;
-  if (!bearer?.trim() || /[\r\n]/.test(bearer)) {
+  if (typeof bearer !== "function" && (!bearer?.trim() || /[\r\n]/.test(bearer))) {
     throw new Error("Set VERA_RESEARCH_BEARER before accessing Research.");
   }
   const request = options.request ?? fetch;
 
   async function send(path: string, accept: string, update?: LibraryUpdate, timeoutMs = 10_000, signal?: AbortSignal): Promise<Response> {
+    signal?.throwIfAborted();
+    const token = typeof bearer === "function" ? await bearer() : bearer;
     let response: Response;
     try {
       signal?.throwIfAborted();
@@ -287,7 +289,7 @@ export function createResearchClient(options: {
         method: update ? "PATCH" : "GET",
         redirect: "manual",
         headers: {
-          Accept: accept, Authorization: `Bearer ${bearer}`,
+          Accept: accept, Authorization: `Bearer ${token}`,
           ...(update ? { "Content-Type": "application/json" } : {}),
         },
         ...(update ? { body: JSON.stringify(update) } : {}),

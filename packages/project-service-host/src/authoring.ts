@@ -737,6 +737,7 @@ export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips"
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
+    clipAudioCredential?(): Promise<{ origin: string; bearer: string }>;
     quoteThumbnail(projectId: string, quote: ResearchQuoteRecord, signal?: AbortSignal): Promise<{
       bytes: Uint8Array; mimeType: ResearchQuotePictureV2["original"]["mimeType"];
     } | null>;
@@ -893,10 +894,10 @@ export function createAuthoringHandler(
   // Only the account gateway may use this after per-request identity/CSRF verification.
   trustedAccountBrowser = false,
   authorizeTimelineProject = research?.authorizeTimelineProject.bind(research),
-  researchMedia?: ResearchMediaConfig,
+  defaultResearchMedia?: ResearchMediaConfig,
   saveFootageReplacement?: (projectId: string, input: FootageReplacementSave) =>
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>,
-  transitionEvidence: TransitionEvidenceConfig | undefined = researchMedia,
+  transitionEvidence: TransitionEvidenceConfig | undefined = defaultResearchMedia,
   // The authenticated saved-document read WITHOUT the host's flush-before-read wrapper. A Library
   // count must never turn a pending live edit into a saved revision as a side effect.
   readSavedHead: (request: Request) => Promise<Response> = projects,
@@ -904,9 +905,9 @@ export function createAuthoringHandler(
   scriptPreview?: ScriptPreviewPort,
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
   speech?: ScriptSpeech,
+  playsMedia = Boolean(defaultResearchMedia),
 ) {
-  // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
-  const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
+  const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
     try {
       return transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
@@ -990,7 +991,7 @@ export function createAuthoringHandler(
     try { return selectNewQuoteTemplatePin(projectId, result.settings?.settings, result.choices); }
     catch { throw new QuoteTemplateUnavailable(); }
   }
-  const handle = async (request: Request): Promise<Response | undefined> => {
+  const handle = async (request: Request, researchMedia = defaultResearchMedia): Promise<Response | undefined> => {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/ev24-lower-third-schema.js") {
       try { ev24AutomaticText ??= readEv24AutomaticText(); } catch { /* Resolve remains responsible for automatic text. */ }
@@ -1042,7 +1043,7 @@ export function createAuthoringHandler(
         "Content-Type": mime,
         "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; " +
           "connect-src 'self'; frame-src https://www.youtube-nocookie.com; " +
-          (researchMedia ? "media-src blob:; " : "") +
+          (playsMedia ? "media-src blob:; " : "") +
           "img-src 'self' data: blob: https://i.ytimg.com; font-src 'self' data:; " +
           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         "Cross-Origin-Resource-Policy": "same-origin",

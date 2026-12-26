@@ -45,10 +45,12 @@ export function runResearchMediaWorker(
 ) {
   return new Promise<Buffer>((resolve, reject) => {
     signal?.throwIfAborted();
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: join(config.cwd, "python") };
+    if ("researchCredential" in command) delete env.VERA_RESEARCH_BEARER;
     const child = execFile(config.python,
       ["-m", "vera_timeline_agent.research_authoring_media", config.mediaRoot,
         ...(config.exportRoot ? [config.exportRoot] : [])],
-      { cwd: config.cwd, env: { ...process.env, PYTHONPATH: join(config.cwd, "python") }, timeout: "action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer", signal },
+      { cwd: config.cwd, env, timeout: "action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer", signal },
       (error, stdout) => {
         if (error instanceof Error) reject(error);
         else if (error) reject(new Error("Verified Research media worker failed"));
@@ -85,10 +87,11 @@ export async function resolveResearchClipAudioSource(
   }
   const readCurrent = () => readAuthorizedClipAudioPin(research, projectId, researchProjectId, clipId, clipVersion);
   const pin = await readCurrent();
+  const researchCredential = await research.catalog.clipAudioCredential?.();
   let prepared: { source: RowAudioSourceV2; durationSamples: number };
   try {
     prepared = JSON.parse((await runResearchMediaWorker(config, {
-      action: "prepare_clip_audio", projectId, pin,
+      action: "prepare_clip_audio", projectId, pin, ...(researchCredential && { researchCredential }),
     })).toString()) as typeof prepared;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === 5) {
