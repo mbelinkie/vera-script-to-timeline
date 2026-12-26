@@ -156,6 +156,21 @@ it("leaves the saved use alone when access is lost or the range changes again", 
   });
 });
 
+it("reports a Research refusal when opening Compare", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const before = await f.head();
+    await card(page, f).locator(flag).waitFor();
+    f.allow(false);
+    await card(page, f).locator(flag).click();
+
+    const message = card(page, f).locator('[data-z36-message="deny"]');
+    await message.waitFor();
+    expect(await message.innerText()).toContain("You no longer have access to this Research project.");
+    expect(await page.locator(`${dialog}, ${flag}`).count()).toBe(0);
+    expect(await f.head()).toEqual(before);
+  });
+});
+
 it("offers Try again after a failed preparation, without another revision", async () => {
   await opened(sizes[0]!, async (page, f) => {
     await compare(page, f);
