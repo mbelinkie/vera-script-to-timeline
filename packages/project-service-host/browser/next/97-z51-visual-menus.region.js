@@ -1,4 +1,5 @@
 import { pinnedTableSchema } from "./z73-pinned-schema.js";
+import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { mountReselect } from "./z51-reselect.js";
 import { mountSelectionToolbar, selectionStyles } from "./z51-selection-toolbar.js";
@@ -21,6 +22,8 @@ export default {
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,
       viewport: ctx.viewport, onOpen: () => toolbar?.close(), onReselect: reselect?.begin,
+      onLowerThird: pinnedLowerThirdSchema && !ctx.params.get("float")
+        ? (snapshot, from) => ctx.slots.get("openLowerThird")?.(snapshot, from) : undefined,
       onTable: pinnedTableSchema ? snapshot => ctx.slots.get("tablePanel")?.begin(snapshot) : undefined }) : null;
     toolbar = mountSelectionToolbar({ root: ctx.requireSlot("z20Root"),
       scroller: ctx.document.getElementById("next-page-scroller"), viewport: ctx.viewport,

@@ -90,9 +90,10 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
     expect(h.errors).toEqual([]);
   }, 60_000);
 
-  // Archived (Research #286): a Producer's page behaves like a Viewer's, and comes back by itself.
-  it("opens an archived project read-only for its owner, and an open page follows", async () => {
-    const page = await h.open("owner");
+  // Archived (Research #286): a page that was open goes to the project list (project-closure.browser.test.ts).
+  // One opened afterwards behaves like a Viewer's, and comes back by itself.
+  it("opens an archived project read-only for its owner, and follows it back", async () => {
+    const page = await h.open("owner", "", h.projectId, page => page.route(url => url.pathname === "/", route => route.fulfill({ body: "Projects" })));
     await page.locator("[data-gear]").click();
     await page.locator('[data-set-nav="general"]').click();
     const field = (on: typeof page) => on.locator('[data-set-body] [data-sub="name"] input');
@@ -103,19 +104,20 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       await h.admin.query("UPDATE public.project_members SET role=role WHERE project_id=$1", [h.projectId]);
       await h.admin.query("COMMIT");
     };
+    let fresh: typeof page;
     await set("archived");
     try {
-      await expect.poll(() => field(page).isEnabled(), { timeout: 20_000 }).toBe(false);
-      const fresh = await h.open("owner");
+      await page.waitForURL(url => url.pathname === "/", { timeout: 20_000 });
+      await page.context().close();
+      fresh = await h.open("owner");
       await fresh.locator("[data-gear]").click();
       await fresh.locator('[data-set-nav="general"]').click();
       await expect.poll(() => field(fresh).inputValue()).not.toBe("");
       expect(await field(fresh).isEnabled()).toBe(false);
       expect(await fresh.getByText("Archive project…").count()).toBe(0);
-      await fresh.context().close();
     } finally { await set("active"); }
-    await expect.poll(() => field(page).isEnabled(), { timeout: 20_000 }).toBe(true);
-    await page.context().close();
+    await expect.poll(() => field(fresh).isEnabled(), { timeout: 20_000 }).toBe(true);
+    await fresh.context().close();
     expect(h.errors).toEqual([]);
   }, 90_000);
 
@@ -127,7 +129,7 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       operation: { kind: "create", threadId, messageId: randomUUID(), body: "Kept for reading", mentionActorIds: [],
         anchor: { kind: "block", blockId: row.id } } });
     const set = (state: string) => h.admin.query("UPDATE public.projects SET state=$2,version=version+1 WHERE id=$1", [h.projectId, state]);
-    const read = async (who: "owner" | "viewer") => {
+    const read = async (who: "owner" | "editor" | "viewer") => {
       const page = await h.open(who);
       await page.locator("[data-cmt-view-btn]").click();
       await page.locator(`[data-cmt-item="${threadId}"]`).click();
@@ -148,6 +150,30 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
         expect(await discussion.locator("textarea, [data-cmt-post], [data-cmt-resolve], [data-cmt-editbtn], [data-cmt-delbtn]").count(), who).toBe(0);
         await page.context().close();
       }
+      // Restored while someone has the thread open: they can write in it without a reload.
+      // An archived project calls everyone a Viewer, so each role is tried.
+      const open = [await read("viewer"), await read("editor"), await read("owner")];
+      await set("active");
+      for (const [index, { page, discussion }] of open.entries()) {
+        const words = "Written after the restore " + index;
+        await discussion.locator("[data-cmt-composer]").waitFor({ timeout: 20_000 });
+        expect(await discussion.innerText()).not.toContain("nobody can comment");
+        await discussion.locator("[data-cmt-composer]").fill(words);
+        await discussion.locator("[data-cmt-post]").click();
+        await expect.poll(async () => JSON.stringify(await h.comments.getComments(h.projectId, h.as("owner")))).toContain(words);
+        // Resolving checks the person's own role again, which came back with the project.
+        if (index > 0) {
+          const resolved = async () => (await h.comments.getComments(h.projectId, h.as("owner"))).threads.find(thread => thread.id === threadId)?.resolved;
+          const before = await resolved();
+          await page.locator("[data-z58-discussion] [data-cmt-resolve]").click();
+          await expect.poll(resolved).toBe(!before);
+          if (!before) {
+            await page.locator("[data-z58-discussion] [data-cmt-resolve]").click();
+            await expect.poll(resolved).toBe(false);
+          }
+        }
+        await page.context().close();
+      }
     } finally { await set("active"); }
     expect(h.errors).toEqual([]);
   }, 90_000);
@@ -162,5 +188,10 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
     const request = ((path: string, init: RequestInit = {}) => fetch(origin + path, { ...init,
       headers: { ...init.headers as Record<string, string>, cookie: "s=owner", origin, "sec-fetch-site": "same-origin" } })) as typeof fetch;
     await expect(readProjectSession(id, "", request, { includeHeaderContext: true })).rejects.toMatchObject({ reason: "archived" });
+    // The page itself says so in words, at the address people use.
+    const page = await h.open("owner");
+    await page.goto(`${origin}/?project=${id}`);
+    await page.getByText("This project is archived and has no script yet. A Producer can restore it from the project list.").waitFor();
+    await page.context().close();
   }, 60_000);
 });

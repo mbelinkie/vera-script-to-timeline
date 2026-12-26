@@ -118,9 +118,9 @@ export function addMenu({ wordless }) {
 }
 
 /** r36 "addsel": the selection heading and the two source-free picks. */
-export function selectionMenu(words, shortcut, tableAvailable = false) {
+export function selectionMenu(words, shortcut, graphics = false) {
   return { label: selectionHeading(words), items: SELECTION_ADD_ORDER.map(type => entry(KIND_NAME[type],
-    (selectionTypeAvailable(type) || (type === "graphic" && tableAvailable)) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
+    (selectionTypeAvailable(type) || (graphics && type === "graphic")) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
 }
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
@@ -175,7 +175,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onTable }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable }) {
   let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -222,8 +222,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       line.className = "z73-menu-heading"; line.textContent = label; node.append(line);
     };
     heading("TRANSPARENT · over the picture");
-    for (const [name, action, hint] of [["EV24 Lower third", null, ""], ["EV24 Quote Box", null, ""],
-      ["EV24 Table", "select:table", "Pinned revision · paste from a sheet"]]) {
+    for (const [name, action, hint] of [["EV24 Lower third", onLowerThird ? "select:lower-third" : null, ""], ["EV24 Quote Box", null, ""],
+      ["EV24 Table", onTable ? "select:table" : null, "Pinned revision · paste from a sheet"]]) {
       const choice = document.createElement("button");
       choice.type = "button"; choice.setAttribute("role", "menuitem"); choice.textContent = name;
       if (action) choice.setAttribute("data-z51-action", action);
@@ -332,9 +332,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (trigger.snapshot) {
       const type = action.startsWith("select:") ? action.slice(7) : null;
       if (!edits.writable) return;
-      if (type === "graphic" && onTable) { showGraphicMenu(selected); return; }
-      if (type === "table" && onTable) {
-        if (onTable(trigger.snapshot)) { if (open === selected) close(false, false, false); }
+      if (type === "graphic" && (onTable || onLowerThird)) { showGraphicMenu(selected); return; }
+      const openPanel = type === "lower-third" ? onLowerThird : type === "table" ? onTable : null;
+      if (openPanel) {
+        if (openPanel(trigger.snapshot, trigger.prose) && open === selected) close(false, false, false);
         return;
       }
       if (!selectionTypeAvailable(type)) return;
@@ -485,7 +486,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const words = resolveSelection(edits.state().document, snapshot);
     if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
-    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!onTable), keyboard);
+    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird)), keyboard);
     return true;
   };
   dispose.close = () => close(false);

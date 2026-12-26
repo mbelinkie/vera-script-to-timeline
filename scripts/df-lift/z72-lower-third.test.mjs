@@ -38,7 +38,7 @@ test("Z72 registers only the complete S17 feature states and owns the reproducib
     assert.ok(!args.includes("--shell") && !args.includes("--stop-at") && !args.includes("--setup"));
   }
   const { regions } = await loadFidelityInputs();
-  const owned = regions.regions.filter(r => r.id.includes("z72"));
+  const all = regions.regions.filter(r => r.id.includes("z72")), owned = all.filter(r => !/\..*\./u.test(r.id));
   assert.deepEqual(owned.map(r => r.id), ids);
   for (const [index, region] of owned.entries()) {
     assert.equal(region.status, "pending");
@@ -50,6 +50,16 @@ test("Z72 registers only the complete S17 feature states and owns the reproducib
     assert.deepEqual(region.design, { selector: index === 2 ? alert : dialog });
     assert.equal(region.app.state, "next-project");
     assert.equal(region.app.selector, index === 2 ? "[data-z72-template-missing]" : "[data-z72-panel]");
+  }
+  // The parts are locked on their own; the whole panel is pending for its named differences (#1176).
+  // A box with rounded corners is pending too: its corner pixels round differently at 1024x768.
+  const parts = all.filter(r => !owned.includes(r));
+  assert.deepEqual(parts.filter(r => r.status === "locked").map(r => r.id), [
+    ...["revision", "year-note", "top-line-label", "bottom-line-label", "lookup-note"].map(name => ids[0] + "." + name),
+    ...["top-line-label", "bottom-line-label", "lookup-note"].map(name => ids[1] + "." + name)]);
+  for (const part of parts) {
+    assert.deepEqual(part.viewports, viewports);
+    assert.equal(part.app.selector.replace("[data-z72-panel]", '[data-f="float"]'), part.design.selector, "the same part on both sides");
   }
 });
 
@@ -202,7 +212,7 @@ test("schema mismatch differs from absent metadata and missing automatic lookup;
   assert.equal(unknown.schemaStatus, "unknown");
   assert.equal(unknown.lookupStatus, "unknown");
   assert.equal(unknown.bottomText, null);
-  assert.deepEqual(unknown.options, [{ value: "otis", label: "otis" }]);
+  assert.deepEqual(unknown.options, [{ value: "otis", label: "Otis" }]);
   assert.equal(lowerThirdTemplate(unknown).name, "z72-fields-lookup-unavailable");
   const mismatch = lowerThirdFields(item, { ...pinned, revision: "other" });
   assert.equal(mismatch.schemaStatus, "revision-mismatch");
@@ -210,7 +220,7 @@ test("schema mismatch differs from absent metadata and missing automatic lookup;
   assert.equal(lowerThirdTemplate(mismatch).name, "z72-template-missing");
   const matched = lowerThirdFields({ ...item, country: "france", year: 2024, topLineOverride: null }, pinned);
   assert.equal(matched.omitYear, false);
-  assert.equal(matched.topText, "Automatic C");
+  assert.equal(matched.topText, "“Automatic C”");
   assert.equal(matched.bottomText, null);
   assert.equal(matched.lookupStatus, "unknown");
   assert.equal(lowerThirdFields({ ...item, country: "france", year: 2023, topLineOverride: null }, pinned).topText, null);
@@ -288,21 +298,22 @@ test("real lifted controls bind saved and verified values, option selection and 
     assert.ok(root.querySelectorAll("input, select, button").every(node => node.getAttribute("disabled") === ""));
     assert.equal(root.querySelectorAll("form, [href], [contenteditable]").length, 0);
     assert.match(root.textContent, /Real saved words/u);
-    assert.match(root.textContent, /Template installation not verified/u);
+    assert.match(root.textContent, /EV24 Lower third · revision 2 · pinned/u);
+    assert.doesNotMatch(root.textContent, /installed|verified/iu, "never a claim about Resolve on this Mac");
     assert.equal(get("0.5").getAttribute("data-f"), "lookupnote");
-    assert.match(get("0.5").textContent, /Automatic text available/u);
-    assert.match(get("0.6").textContent, /BadgeBuilt-in badge/u);
+    assert.match(get("0.5").textContent, /^Automatic text from the pinned EV24 lookup \(checked-in table · Otis\)\.$/u);
+    assert.match(get("0.6").textContent, /BadgeOtis badge \(from Country\)/u);
     const unknown = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), null), viewport);
     assert.equal(unknown.querySelector("select").children.length, 1);
     assert.equal(unknown.querySelector("select").value, "otis");
-    assert.match(unknown.textContent, /metadata unavailable/u);
+    assert.match(unknown.textContent, /The pinned EV24 lookup isn’t available\./u);
     assert.equal(unknown.children[1].getAttribute("data-df-lift"), "z72-fields-lookup-unavailable");
     const missing = createLowerThirdPanel(fakeDom, fieldsFor(savedRow(), { ...pinned, revision: "other" }), viewport);
     assert.equal(missing.getAttribute("role"), "alert");
     assert.equal(missing.getAttribute("data-z72-template-missing"), "event");
     assert.equal(missing.querySelectorAll("button").length, 2);
     assert.ok(missing.querySelectorAll("button").every(node => node.getAttribute("disabled") === ""));
-    assert.match(missing.textContent, /Installation is not verified/u);
+    assert.match(missing.textContent, /It won’t build until you choose EV24 Lower third revision 2 or remove it/u);
   }
 });
 
@@ -383,15 +394,16 @@ test("Z70 alone mounts requested floating panels; Z72 mounts only inline alerts"
   assert.deepEqual(frame.children, [card, replacement]);
   assert.equal(region.id, "z72-lower-third");
   assert.equal(region.styleOrder, 172);
-  assert.deepEqual(region.styles, ["z72-fields-base.generated.css", "z72-template-missing.generated.css"]);
+  assert.deepEqual(region.styles, ["z72-fields-base.generated.css", "z72-template-missing.generated.css", "z72-lower-third.css"]);
 });
 
-test("Z72 registers its family state, measurement plan and matching seeded owner with the explicit float query", async () => {
+test("Z72 registers its family state, measurement plan and matching seeded owner with its own saved fixture", async () => {
   const { readdir } = await import("node:fs/promises");
   const { assertSeedOwners, resolveSeedSelection, seedCheckIds } = await import("./seed-dispatch.mjs");
   const { loadRegions } = await import("./region-index.mjs");
   const { orderedStyles } = await import(new URL("region-runtime.js", next));
   const { stateHook } = await import("./z72-lower-third.measure-state.mjs");
+  const { provisionZ72Fixture, provisionZ72MismatchFixture, z72FixtureDocument } = await import("./z72-lower-third-fixture.mjs");
   const { default: seedOwner } = await import("./98-z72-lower-third.seed-check.mjs");
   const directory = new URL("./", import.meta.url);
   assertSeedOwners(await readdir(directory), await readdir(next));
@@ -401,11 +413,17 @@ test("Z72 registers its family state, measurement plan and matching seeded owner
   assert.deepEqual(region.styleStates({ savedProject: receipt(savedRow()) }).map(template => template.name), ["z72-fields-lookup-unavailable"]);
   assert.deepEqual(region.styleStates({ savedProject: receipt() }), []);
   const { regions } = await loadFidelityInputs();
-  const owned = regions.regions.filter(stateHook.matches);
+  const owned = regions.regions.filter(region => ids.includes(region.id));
   const plans = owned.map(stateHook.plan);
-  assert.deepEqual(plans[0].query, { float: "lower-third" });
+  // The panel an author opens from the card, on a separate saved project, never the shared seed.
+  assert.deepEqual(plans[0].query, {});
+  assert.equal(plans[0].provisionFixture, provisionZ72Fixture);
+  const fixture = z72FixtureDocument("template-rev");
+  assert.deepEqual(savedLowerThirds(fixture).map(item => [item.range, item.country, item.year]),
+    [["Nemo sang The Code,", "switzerland", 2024]]);
   assert.equal(typeof plans[0].verify, "function");
-  assert.deepEqual(plans.slice(1), [null, null]);
+  assert.equal(plans[1].provisionFixture, provisionZ72Fixture);
+  assert.equal(plans[2].provisionFixture, provisionZ72MismatchFixture);
   const selector = owned[0].app.selector;
   const nodes = new Map([
     [selector, "z70-floating-shell"],
@@ -425,4 +443,38 @@ test("Z72 registers its family state, measurement plan and matching seeded owner
   nodes.set(selector + ' > [data-df-family="z72-fields"]', "z72-fields-default");
   nodes.set("[data-z70-dark-panel]", "z70-floating-shell");
   await assert.rejects(verify, /only floating panel/);
+});
+
+const { lowerThirdEditBasis, lowerThirdCommand } = await import(new URL("z72-lower-third-action.js", next));
+const { captureSelection } = await import(new URL("z51-selection-model.js", next));
+
+test("normal authoring lower-third placement, edit and remove preserve occurrence identity and reject stale writes", () => {
+  const row = savedRow();
+  row.state = "active"; row.version = 2; row.primaryVisualSequence.version = 3;
+  row.tokens[0].value = "Real"; row.tokens[1].value = "words";
+  row.overlayEvents[0].version = 4;
+  const model = deepFreeze({ projectId: "project", id: "document", activeDraft: { id: "draft", blocks: [row] } });
+  const basis = captureSelection(model, { rowId: "row", text: row.text, selection: { start: 0, end: 16 } });
+  assert.ok(basis);
+  const value = { templateRevision: "template-rev", values: { country: "otis", badgeOverrideAssetId: null } };
+  let n = 0; const newId = () => `new-${++n}`;
+  const placed = lowerThirdCommand(model, { kind: "place", basis, value }, newId);
+  assert.equal(placed.kind, "edit_row");
+  assert.equal(placed.row.overlayEvents[0], row.overlayEvents[0]);
+  const event = placed.row.overlayEvents[1];
+  assert.equal(event.timing.start.anchor.tokenId, "first");
+  assert.equal(event.timing.end.anchor.tokenId, "last");
+  assert.equal(event.lowerThird, value);
+  const editBasis = lowerThirdEditBasis(model, "row", "event");
+  const edit = lowerThirdCommand(model, { kind: "edit", basis: editBasis, value }, newId);
+  assert.equal(edit.row.overlayEvents[0].version, 5);
+  assert.equal(edit.row.overlayEvents[0].payload, row.overlayEvents[0].payload);
+  assert.equal(edit.row.overlayEvents[0].timing, row.overlayEvents[0].timing);
+  assert.deepEqual(lowerThirdCommand(model, { kind: "remove", basis: editBasis }, newId).row.overlayEvents, []);
+  for (const stale of [{ ...editBasis, rowVersion: 1 }, { ...editBasis, eventVersion: 3 }, { ...editBasis, draftId: "other" }, { ...editBasis, projectId: "other" }]) {
+    assert.equal(lowerThirdCommand(model, { kind: "edit", basis: stale, value }, newId), null);
+  }
+  assert.equal(lowerThirdCommand(model, { kind: "place", basis: { ...basis, startTokenId: "last" }, value }, newId), null);
+  assert.equal(n, 2);
+  assert.equal(row.overlayEvents.length, 1);
 });

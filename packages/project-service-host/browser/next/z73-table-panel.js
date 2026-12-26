@@ -229,7 +229,7 @@ export function mountTablePanel(ctx, schema = pinnedTableSchema) {
     const focus = state.overlayId && intent.type !== "delete" ? { selector: '[data-z73-key="' + key + '"]' }
       : { rowId: state.rowId, offset: state.snapshot?.endOffset ?? 0 };
     try {
-      const result = await edits.table(state.rowId, intent, label, focus, () => {
+      const result = await edits.table(state.rowId, intent, schema, label, focus, () => {
         if (active !== state) return;
         if (intent.type === "place" || intent.type === "delete") close(false);
         else { state.message = ""; state.picking = false; }

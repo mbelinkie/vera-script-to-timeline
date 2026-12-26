@@ -1,6 +1,9 @@
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { savedGraphics } from "./z33-graphics-data.js";
 
+// As the classic form names a country when the lookup's own names aren't there.
+const countryName = id => id === "turkiye" ? "Türkiye" : id.split("-").map(word =>
+  word === "and" ? word : word.slice(0, 1).toUpperCase() + word.slice(1)).join(" ");
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
 
 function savedRange(row, timing) {
@@ -40,9 +43,9 @@ export function lowerThirdFields(item, pinned) {
   const countries = match && Array.isArray(pinned.values?.properties?.country?.enum)
     ? pinned.values.properties.country.enum : [];
   const label = (country, index) => nonempty(pinned?.automatic?.countries?.[index])
-    ? pinned.automatic.countries[index] : country;
+    ? pinned.automatic.countries[index] : countryName(country);
   const options = countries.filter(nonempty).map(country => ({ value: country, label: label(country, countries.indexOf(country)) }));
-  if (!options.some(option => option.value === item.country)) options.unshift({ value: item.country, label: item.country });
+  if (!options.some(option => option.value === item.country)) options.unshift({ value: item.country, label: countryName(item.country) });
   const countryLabel = options.find(option => option.value === item.country).label;
   const omitYear = item.country === (match ? pinned.values?.if?.properties?.country?.const ?? "otis" : "otis");
   const automatic = field => {
@@ -52,10 +55,12 @@ export function lowerThirdFields(item, pinned) {
     const result = omitYear ? table?.otis : item.year != null && Object.hasOwn(table?.entries ?? {}, key) ? table.entries[key] : null;
     return nonempty(result) ? result : null;
   };
-  const topAutomatic = automatic("top"), bottomAutomatic = automatic("bottom");
+  // The template itself sets the song title in quotes, except for Otis.
+  const title = automatic("top"), topAutomatic = title === null || omitYear ? title : "“" + title + "”", bottomAutomatic = automatic("bottom");
   return {
     ...item, countryLabel, options, omitYear,
     schemaStatus: !schemaKnown ? "unknown" : match ? "matched" : "revision-mismatch",
+    hasLookup: Boolean(match && pinned.automatic),
     lookupStatus: match && topAutomatic !== null && bottomAutomatic !== null ? "available" : "unknown",
     topText: nonempty(item.topLineOverride) ? item.topLineOverride : topAutomatic,
     bottomText: nonempty(item.bottomLineOverride) ? item.bottomLineOverride : bottomAutomatic,
