@@ -38,7 +38,8 @@ test("QA restore ignores collation and rolls back a failed inventory before retr
       psql(source, `INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES ('${name}',${version},decode('${createHash("sha256").update(sql).digest("hex")}','hex'))`, user);
     }
     psql(source, "INSERT INTO vera_identity_actors(id,issuer,subject) VALUES ('00000000-0000-0000-0000-000000000001','test','writer')", user);
-    psql(source, "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) VALUES ('00000000-0000-0000-0000-000000000003','Synthetic','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000004','sha256:' || repeat('0',64))", user);
+    // U+2028 and U+2029 are ordinary text to PostgreSQL, but JavaScript counts them as line breaks.
+    psql(source, "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) VALUES ('00000000-0000-0000-0000-000000000003','Synthetic \u2028 two \u2029 three','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000004','sha256:' || repeat('0',64))", user);
     // The dictionary's JSON sort key starts with the word, before the project ID.
     psql(source, "INSERT INTO stt_project_dictionary_words(project_id,word_key,word) VALUES ('00000000-0000-0000-0000-000000000003','z','Z'),('00000000-0000-0000-0000-000000000003','a','a')", user);
     psql("postgres", `CREATE DATABASE ${other} OWNER ${user} TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'en-US'`);

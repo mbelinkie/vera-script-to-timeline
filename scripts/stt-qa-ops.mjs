@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Local synthetic development-QA operator tool. Not a production backup service.
+import { Buffer } from "node:buffer";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
 import { clearTimeout, setTimeout } from "node:timers";
 import {
@@ -319,6 +319,21 @@ async function backup(env) {
   reportHistorySize(db);
 }
 
+// psql's output, one row at a time, as the bytes tableDigest hashes. Not readline: it also
+// splits at U+2028 and U+2029, which a saved script may hold inside one row.
+async function* outputRows(stream) {
+  let parts = [];
+  for await (const chunk of stream) {
+    let start = 0;
+    for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+      yield Buffer.concat([...parts, chunk.subarray(start, end)]);
+      parts = [];
+      start = end + 1;
+    }
+    parts.push(chunk.subarray(start));
+  }
+}
+
 // Stage the restore inside a transaction on the existing restricted target. A
 // separate staging database would require CREATEDB (expressly forbidden by
 // targetGuard). psql reads the archive SQL and the verification queries on
@@ -333,30 +348,29 @@ async function restoreVerified(db, file, manifest) {
   child.stderr.resume();
   // EPIPE is reported by the write callback, or by the missing response marker.
   child.stdin.on("error", () => {});
-  const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  const lines = output[Symbol.asyncIterator]();
-  const execute = async (sql, onLine = () => {}) => {
-    const marker = "qa_verify_" + randomUUID();
+  const rows = outputRows(child.stdout);
+  const execute = async (sql, onRow = () => {}) => {
+    const marker = "qa_verify_" + randomUUID(), end = Buffer.from(marker);
     await new Promise((done, reject) => child.stdin.write(sql + ";\n\\echo " + marker + "\n",
       (error) => error ? reject(error) : done()));
     while (true) {
-      const line = await lines.next();
-      refuse(line.done);
-      if (line.value === marker) return;
-      onLine(line.value);
+      const row = await rows.next();
+      refuse(row.done);
+      if (row.value.equals(end)) return;
+      onRow(row.value);
     }
   };
   const session = {
     query: async (sql) => {
       const result = [];
-      await execute(sql, (line) => result.push(line));
+      await execute(sql, (row) => result.push(row.toString("utf8")));
       return result.join("\n").trim();
     },
     digest: async (table) => {
       const hash = createHash("sha256");
-      let rows = 0;
-      await execute(digestSql(table), (line) => { hash.update(line + "\n"); rows += 1; });
-      return { rows, sha256: hash.digest("hex") };
+      let count = 0;
+      await execute(digestSql(table), (row) => { hash.update(row).update("\n"); count += 1; });
+      return { rows: count, sha256: hash.digest("hex") };
     },
   };
   let dump, dumped;
@@ -388,16 +402,17 @@ async function restoreVerified(db, file, manifest) {
     }
     await execute("COMMIT");
     child.stdin.end();
-    refuse(await closed !== 0);
+    // Read to the end: an unread pipe would keep the process from closing.
+    refuse(!(await rows.next()).done || await closed !== 0);
   } finally {
     clearTimeout(timeout);
     dump?.kill();
     // On any error, EOF/connection loss aborts the uncommitted transaction.
     child.stdin.destroy();
+    child.stdout.destroy();
     child.kill();
     await closed;
     if (dumped) await dumped;
-    output.close();
   }
 }
 
