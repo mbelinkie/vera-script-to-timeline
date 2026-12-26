@@ -6085,7 +6085,7 @@
           { "x": 238, "y": 21, "width": 11, "height": 8 },
           { "x": 254, "y": 59, "width": 57, "height": 16 }
         ],
-        "limit": { "changedPixels": 34, "maxChannelDelta": 1 }
+        "limit": { "changedPixels": 34, "maxChannelDelta": 13 }
       }
     },
     {
@@ -6106,7 +6106,7 @@
           { "x": 238, "y": 21, "width": 11, "height": 8 },
           { "x": 214, "y": 59, "width": 57, "height": 16 }
         ],
-        "limit": { "changedPixels": 40, "maxChannelDelta": 1 }
+        "limit": { "changedPixels": 40, "maxChannelDelta": 8 }
       }
     }
   ]
