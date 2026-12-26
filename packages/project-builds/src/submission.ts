@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  ProjectAuthorizationService, ProjectSerializationConflictError,
+  ProjectAuthError, ProjectAuthorizationService, ProjectSerializationConflictError,
   type SqlClient, type SqlPool,
 } from "@vera/project-authorization";
 import { type CheckpointSource, fingerprint, ProjectDocumentError, readCheckpointSource, sha256 } from "@vera/project-documents";
@@ -18,6 +18,7 @@ export class BuildServiceError extends Error {
   override readonly name = "BuildServiceError";
   constructor(
     readonly code: "invalid_build_request" | "not_found" | "idempotency_conflict" |
+      "build_request_open" | "timeline_update_unavailable" |
       "stale_snapshot" | "tampered_snapshot" | "settings_unavailable" |
       "saved_head_pending" | "saved_head_unstorable" | "checkpoint_not_found" |
       "checkpoint_unapproved" | "checkpoint_mismatch" | "release_unapproved" |
@@ -296,6 +297,21 @@ export async function appendEvent(
   return event.rows[0]!.id;
 }
 
+/** Authorize a previously submitted job against the current role and request. */
+export async function authorizeJobSubmitter(
+  db: SqlClient, auth: ProjectAuthorizationService, row: FrozenRow, jobId: string,
+): Promise<void> {
+  const decision = await auth.authorizeInTransaction(db, row.project_id,
+    { principalKind: "user", principalId: row.submitted_by }, "preview_build");
+  if (decision.role === "producer" || (row.build_class === "preview" && row.mode === "free")) return;
+  const request = await db.query(
+    "SELECT id FROM stt_build_requests WHERE project_id=$1 AND job_id=$2 AND editor_id=$3 " +
+      "AND id=$4 AND outcome IS NULL",
+    [row.project_id, jobId, row.submitted_by, row.checkpoint_id],
+  );
+  if (!request.rows[0]) throw new BuildServiceError("invalid_transition", 409);
+}
+
 export class ProjectBuildSubmissionService {
   constructor(
     private readonly pool: SqlPool,
@@ -339,14 +355,40 @@ export class ProjectBuildSubmissionService {
     return head;
   }
 
-  async submit(projectInput: string, principal: UserPrincipal, raw: unknown): Promise<BuildReceipt> {
+  async submit(projectInput: string, principal: UserPrincipal, raw: unknown,
+    handoff?: { id: string; buildNewTimeline: boolean },
+  ): Promise<BuildReceipt> {
     if (!validProjectUuid(projectInput)) throw new BuildServiceError("invalid_build_request", 400);
     const projectId = projectInput.toLowerCase();
     const intent = parseBuildIntent(raw);
-    const requestDigest = buildIntentFingerprint(intent);
-    const action = intent.buildClass === "preview" ? "preview_build" : "release_build";
+    const requestId = handoff?.id.toLowerCase();
+    if (requestId !== undefined && (!validProjectUuid(requestId) || intent.buildClass !== "release" ||
+        intent.mode !== "studio" || intent.checkpointId !== requestId)) {
+      throw new BuildServiceError("invalid_build_request", 400);
+    }
+    const requestDigest = handoff === undefined ? buildIntentFingerprint(intent) :
+      fingerprint({ requestId, buildNewTimeline: handoff.buildNewTimeline, intent });
     const attempt = () => retrySerializable(async () =>
-      await this.authorization.withAuthorizedMutation(projectId, principal, action, async (db, actorId) => {
+      await this.authorization.withAuthorizedMutation(projectId, principal, "preview_build", async (db, actorId, { role }) => {
+        if (requestId === undefined && role !== "producer" &&
+            (intent.buildClass !== "preview" || intent.mode !== "free")) {
+          throw new ProjectAuthError("action_not_allowed", 403);
+        }
+        if (requestId !== undefined && role !== "editor") {
+          throw new ProjectAuthError("action_not_allowed", 403);
+        }
+        const request = requestId === undefined ? undefined : (await db.query<{
+          started_at: Date | null; update_from_job_id: string | null;
+        }>(
+          "SELECT started_at,update_from_job_id FROM stt_build_requests WHERE project_id=$1 AND id=$2 AND editor_id=$3 " +
+            "AND outcome IS NULL AND reuse_job_id IS NULL FOR UPDATE", [projectId, requestId, actorId],
+        )).rows[0];
+        if (requestId !== undefined && !request) throw new BuildServiceError("not_found", 404);
+        // The frozen Studio job only creates a timeline. Preserve the prior
+        // working timeline unless the Editor explicitly asks for a new one.
+        if (request?.update_from_job_id && !handoff?.buildNewTimeline) {
+          throw new BuildServiceError("timeline_update_unavailable", 409);
+        }
         // An explicit key is exclusive across accepted jobs and preflight refusals.
         // Lock *before* checking either table; retry the whole SERIALIZABLE
         // transaction when a competing writer changed the initial snapshot.
@@ -392,6 +434,7 @@ export class ProjectBuildSubmissionService {
           }
           return { refused: "settings_unavailable" } as const;
         }
+        if (request?.started_at) throw new BuildServiceError("invalid_transition", 409);
         const source = await this.source(db, projectId, intent);
         const settings = (await db.query<SettingsRow>(
           "SELECT settings_revision,settings_json,content_digest " +
@@ -450,6 +493,10 @@ export class ProjectBuildSubmissionService {
           [projectId, jobId, status, reasonCode, now],
         );
         await appendEvent(db, projectId, jobId, status, 0, now, reasonCode);
+        if (requestId !== undefined) {
+          await db.query("UPDATE stt_build_requests SET job_id=$3,started_at=$4 WHERE project_id=$1 AND id=$2",
+            [projectId, requestId, jobId, now]);
+        }
         return { jobId, targetId, status, reasonCode, duplicateDelivery: false, snapshotDigest };
       }));
     const outcome = await attempt().catch(async (error: unknown) => {
@@ -471,15 +518,14 @@ export class ProjectBuildSubmissionService {
     }
     const projectId = projectInput.toLowerCase();
     return await retrySerializable(async () =>
-      await this.authorization.withAuthorizedMutation(projectId, principal, "view_build_results",
-        async (db) => {
+      await this.authorization.withAuthorizedMutation(projectId, principal, "preview_build",
+        async (db, actor, { role }) => {
           const frozen = await loadFrozen(db, projectId, jobId);
-          // A Viewer can inspect status, but must never dispatch or resume.
-          await this.authorization.authorizeInTransaction(db, projectId, principal,
-            frozen.row.build_class === "preview" ? "preview_build" : "release_build");
-          await this.authorization.authorizeInTransaction(db, projectId,
-            { principalKind: "user", principalId: frozen.row.submitted_by },
-            frozen.row.build_class === "preview" ? "preview_build" : "release_build");
+          if (role !== "producer" && actor !== frozen.row.submitted_by &&
+              !(frozen.row.build_class === "preview" && frozen.row.mode === "free")) {
+            throw new ProjectAuthError("action_not_allowed", 403);
+          }
+          await authorizeJobSubmitter(db, this.authorization, frozen.row, jobId);
           const row = (await db.query<{ status: BuildStatus; lease_epoch: number | string }>(
             "SELECT status,lease_epoch FROM stt_build_dispatches " +
               "WHERE project_id=$1 AND job_id=$2 FOR UPDATE", [projectId, jobId],

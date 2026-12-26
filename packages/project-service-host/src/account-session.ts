@@ -273,7 +273,8 @@ export function createAccountAuthoringHandler(
       }
       // Any member may report a problem, so like discussion it needs no write lease.
       const buildRoute = auth.sharedCatalog &&
-        /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath);
+        /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath) ||
+        /^\/v1\/projects\/[^/]+\/build-requests(?:\/|$)/u.test(apiPath);
       // The lock is a Producer's setting, not an edit: its own transaction checks the role.
       const scriptLock = PROJECT_SCRIPT_LOCK_PATH.test(apiPath) && request.method === "PUT";
       if (comments || history || reportsProblem || buildRoute || scriptLock) {

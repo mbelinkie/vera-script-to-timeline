@@ -109,6 +109,7 @@ export interface CollaborationOptions {
    */
   materializeDelayMs?: number;
   maxUpdateBytes?: number;
+  onProducerScriptEdit?: (db: SqlClient, projectId: string, actor: string) => Promise<void>;
   /** Required for shared background work; the startup lease covers final drain. */
   materializerAdmission?: () => Promise<{ release(): Promise<void> }>;
   onMaterializerUncertain?: () => void;
@@ -537,7 +538,7 @@ export class ProjectCollaborationService {
 
   /** Accept one client's Yjs update. Returns false when it changed nothing. */
   private async accept(
-    db: SqlClient, projectId: string, room: Room, actor: string, update: Uint8Array,
+    db: SqlClient, projectId: string, room: Room, actor: string, update: Uint8Array, producer: boolean,
   ): Promise<boolean> {
     if (update.byteLength > this.maxUpdateBytes) throw new CollaborationError("update_too_large");
     let clients: number[];
@@ -569,8 +570,12 @@ export class ProjectCollaborationService {
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
     let cueChange: boolean;
-    try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, readRoot(room.doc).document); }
+    const nextDocument = readRoot(room.doc).document;
+    try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, nextDocument); }
     catch { throw new CollaborationError("update_refused"); }
+    if (producer && !sameJson(withoutLiveFields(previousDocument), withoutLiveFields(nextDocument))) {
+      await this.options.onProducerScriptEdit?.(db, projectId, actor);
+    }
     await this.log(db, projectId, room, actor, "client", update, clients);
     room.lastActor = actor;
     room.materialization = "pending";
@@ -820,7 +825,7 @@ export class ProjectCollaborationService {
       // Browser sign-out can happen while this update waits its turn.
       await browserAdmission?.verify();
       const updates: Uint8Array[] = [];
-      const result = await this.auth.withAuthorizedMutation(projectId, principal, "edit_document", async (db, actor) => {
+      const result = await this.auth.withAuthorizedMutation(projectId, principal, "edit_document", async (db, actor, { role }) => {
         const loaded = await this.load(db, projectId, true);
         const room = loaded!.room;
         const before = this.stamp(room);
@@ -833,7 +838,7 @@ export class ProjectCollaborationService {
         if (!epochMismatch) {
           const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; });
           try {
-            if (await this.accept(db, projectId, room, actor, update)) updates.push(update);
+            if (await this.accept(db, projectId, room, actor, update, role === "producer")) updates.push(update);
           } finally { stopObserving(); }
           if (room.materialization === "pending" && this.delay <= 0) await this.materialize(db, projectId, room);
         }
