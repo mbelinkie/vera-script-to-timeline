@@ -46,23 +46,55 @@ const marked = (page: Page, rowId: string) => prose(page, rowId).locator("[data-
   [nodes.map(node => node.textContent).join(""), nodes.length ? getComputedStyle(nodes[0]!).backgroundColor : ""]);
 const citation = { wash: "rgb(230, 231, 240)", open: "rgb(211, 214, 229)" };
 
-it("posts a new comment after a persisted pagehide and pageshow without reloading (#2189)", async () => {
-  await studio(["hello wide world"], async ({ h, rows, open }) => {
+// #2189: the same lifecycle events as the browser's back/forward cache, which a test browser may not use.
+const leave = (page: Page) => page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })); });
+const back = (page: Page) => page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
+const write = async (page: Page, rowId: string, from: number, to: number, body: string) => {
+  await caret(page, rowId, from, to);
+  await prose(page, rowId).dispatchEvent("mouseup");
+  await page.locator('[data-cmt-selbtn="comment"]').click();
+  // The new comment's own box, which alone has types: a thread already open has a reply box until then.
+  await page.locator("[data-cmt-typeopt]").first().waitFor();
+  await composer(page).fill(body);
+};
+
+it("posts comments after every return with Back, without reloading (#2189)", async () => {
+  await studio(["hello wide world", "second row here"], async ({ h, rows, open }) => {
     const page = await open("owner", "&panel=comments");
-    // Dispatch the same lifecycle events as Back/Forward Cache, without depending on
-    // Chromium's cache eligibility for this particular test environment.
-    await page.evaluate(() => {
-      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
-      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
-    });
-    await caret(page, rows[0]!, 6, 10);
-    await prose(page, rows[0]!).dispatchEvent("mouseup");
-    await page.locator('[data-cmt-selbtn="comment"]').click();
-    await composer(page).fill("After Back");
-    await page.locator("[data-cmt-post]").click();
-    await expect.poll(async () => (await saved(h)).threads.map(entry => entry.messages.map(({ body }) => body)))
-      .toEqual([["After Back"]]);
-    expect(await status(page)).toBe("");
+    const expected: string[][] = [];
+    for (const [index, body] of ["After Back", "After Back again"].entries()) {
+      await leave(page);
+      await back(page);
+      await write(page, rows[index]!, 0, 5, body);
+      await page.locator("[data-cmt-post]").click();
+      expected.push([body]);
+      await expect.poll(async () => (await saved(h)).threads.map(entry => entry.messages.map(message => message.body)).sort())
+        .toEqual(expected);
+      expect(await status(page)).toBe("");
+    }
+  });
+}, 90_000);
+
+it("keeps someone who lost access while away from commenting after Back (#2189)", async () => {
+  await studio(["hello wide world"], async ({ h, rows, open }) => {
+    const page = await open("editor", "&panel=comments"), access = "/authoring/projects/" + h.projectId + "/access";
+    await write(page, rows[0]!, 6, 10, "Not posted yet");
+    await leave(page);
+    expect((await h.request("/authoring/projects/" + h.projectId + "/members/" + h.actors.editor!.principalId, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: null }) })).status).toBe(200);
+    const checked = page.waitForResponse(h.origin + access);
+    await back(page);
+    expect((await checked).ok()).toBe(false);
+    await page.evaluate(() => new Promise(resolve => { requestAnimationFrame(() => requestAnimationFrame(resolve)); }));
+    // Coming back has already ended commenting: Post does not even ask again, and the words stay to be copied.
+    const sent: string[] = [];
+    page.on("request", request => { if (/\/(?:access|comments\/operations)$/u.test(request.url())) sent.push(request.url()); });
+    expect(await status(page)).toBe("Your access to this script changed. Copy anything you want to keep, then reload the page.");
+    await page.locator("[data-cmt-post]").dispatchEvent("click");
+    await page.locator("[data-z58-discussion]").getByText("Comment access changed. Reload before trying again.").waitFor();
+    expect(await composer(page).inputValue()).toBe("Not posted yet");
+    expect(sent).toEqual([]);
+    expect((await saved(h)).threads).toEqual([]);
   });
 }, 90_000);
 
