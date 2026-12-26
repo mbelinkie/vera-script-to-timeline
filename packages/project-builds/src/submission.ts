@@ -4,7 +4,10 @@ import {
   ProjectAuthorizationService, ProjectSerializationConflictError,
   type SqlClient, type SqlPool,
 } from "@vera/project-authorization";
-import { type CheckpointSource, fingerprint, ProjectDocumentError, readCheckpointSource, sha256 } from "@vera/project-documents";
+import {
+  type CheckpointSource, type CommentAnchorResolver, fingerprint, ProjectDocumentError,
+  readCheckpointSource, readProductionNotes, sha256,
+} from "@vera/project-documents";
 
 import { buildIntentFingerprint, parseBuildIntent, type BuildIntent, type SourcePin } from "./model.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
@@ -21,7 +24,7 @@ export class BuildServiceError extends Error {
       "stale_snapshot" | "tampered_snapshot" | "settings_unavailable" |
       "saved_head_pending" | "saved_head_unstorable" | "checkpoint_not_found" |
       "checkpoint_unapproved" | "checkpoint_mismatch" | "release_unapproved" |
-      "source_unverified" | "invalid_transition" | "lease_conflict" | "service_unavailable",
+      "production_notes_too_large" | "source_unverified" | "invalid_transition" | "lease_conflict" | "service_unavailable",
     readonly status: 400 | 404 | 409 | 503,
   ) { super(code); }
 }
@@ -74,6 +77,8 @@ export interface FrozenRow {
   settings_json: string;
   settings_digest: string;
   snapshot_digest: string;
+  /** Null when the script never had a production note. */
+  production_notes_json: string | null;
   /** Null only on rows older than migration 006. */
   source_kind: "saved_head" | "approved_checkpoint" | null;
   checkpoint_id: string | null;
@@ -92,6 +97,9 @@ export function frozenSource(row: FrozenRow): FrozenBuildSource {
   return { kind: row.source_kind, documentId: row.document_id, revision: safeNumber(row.expected_revision),
     digest: row.document_digest, checkpointId: row.checkpoint_id };
 }
+
+/** Same bound as the script and the settings, and as migration 009. */
+const MAX_PRODUCTION_NOTES_BYTES = 524_288;
 
 interface HeadRow {
   document_id: string;
@@ -159,7 +167,7 @@ export function snapshotFingerprint(
   row: Pick<FrozenRow, "project_id" | "target_id" | "submitted_by" |
     "build_class" | "mode" | "expected_revision" | "document_id" |
     "document_json" | "document_digest" | "settings_revision" |
-    "settings_json" | "settings_digest" | "source_kind" | "checkpoint_id">,
+    "settings_json" | "settings_digest" | "source_kind" | "checkpoint_id" | "production_notes_json">,
   pins: readonly SourcePin[],
 ): string {
   return fingerprint({
@@ -171,6 +179,8 @@ export function snapshotFingerprint(
     selectedSources: pins,
     // Rows older than migration 006 keep the digest they were stored with.
     ...(row.source_kind === null ? {} : { sourceKind: row.source_kind, checkpointId: row.checkpoint_id }),
+    // A build without production notes keeps the digest it always had.
+    ...(row.production_notes_json === null ? {} : { productionNotes: row.production_notes_json }),
   });
 }
 
@@ -180,7 +190,7 @@ export async function loadFrozen(db: SqlClient, projectId: string, jobId: string
   const result = await db.query<FrozenRow>(
     "SELECT id,project_id,target_id,submitted_by,request_digest,build_class,mode," +
       "expected_revision,document_id,document_json,document_digest,settings_revision," +
-      "settings_json,settings_digest,snapshot_digest,source_kind,checkpoint_id FROM stt_build_submissions " +
+      "settings_json,settings_digest,snapshot_digest,source_kind,checkpoint_id,production_notes_json FROM stt_build_submissions " +
       "WHERE project_id=$1 AND id=$2", [projectId, jobId],
   );
   const row = result.rows[0];
@@ -198,6 +208,26 @@ export async function loadFrozen(db: SqlClient, projectId: string, jobId: string
     throw new BuildServiceError("tampered_snapshot", 409);
   }
   return { row, pins };
+}
+
+/** Read once, in the submitting transaction: a later note edit can never reach this build. */
+async function frozenProductionNotes(
+  db: SqlClient, projectId: string, source: HeadRow, resolveAnchors?: CommentAnchorResolver,
+): Promise<string | null> {
+  let notes;
+  try {
+    notes = await readProductionNotes(db, projectId,
+      { revision: safeNumber(source.revision), documentJson: source.document_json }, resolveAnchors);
+  } catch (error) {
+    if (error instanceof ProjectDocumentError) throw new BuildServiceError("service_unavailable", 503);
+    throw error;
+  }
+  if (notes === null) return null;
+  const json = JSON.stringify(notes);
+  if (Buffer.byteLength(json, "utf8") > MAX_PRODUCTION_NOTES_BYTES) {
+    throw new BuildServiceError("production_notes_too_large", 409);
+  }
+  return json;
 }
 
 /** The approved checkpoint in this project, or a refusal. */
@@ -304,6 +334,7 @@ export class ProjectBuildSubmissionService {
     private readonly sources?: AcceptedSourceAuthority,
     private readonly clock: BuildClock = () => new Date(),
     private readonly saveForPreview?: SaveForPreview,
+    private readonly resolveAnchors?: CommentAnchorResolver,
   ) {}
 
   /** Read the one script this build may freeze, inside the submitting transaction. */
@@ -423,17 +454,18 @@ export class ProjectBuildSubmissionService {
           ...(intent.buildClass === "release"
             ? { source_kind: "approved_checkpoint" as const, checkpoint_id: intent.checkpointId }
             : { source_kind: "saved_head" as const, checkpoint_id: null }),
+          production_notes_json: await frozenProductionNotes(db, projectId, source, this.resolveAnchors),
         };
         const snapshotDigest = snapshotFingerprint(row, intent.selectedSources);
         await db.query(
           "INSERT INTO stt_build_submissions(id,project_id,target_id,submitted_by,idempotency_key," +
             "request_digest,build_class,mode,expected_revision,document_id,document_json," +
-            "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at,source_kind,checkpoint_id) " +
-            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+            "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at,source_kind,checkpoint_id,production_notes_json) " +
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
           [jobId, projectId, targetId, actorId, intent.idempotencyKey, requestDigest,
             row.build_class, row.mode, row.expected_revision, row.document_id, row.document_json,
             row.document_digest, row.settings_revision, row.settings_json,
-            row.settings_digest, snapshotDigest, now, row.source_kind, row.checkpoint_id],
+            row.settings_digest, snapshotDigest, now, row.source_kind, row.checkpoint_id, row.production_notes_json],
         );
         for (const pin of intent.selectedSources) {
           await db.query(

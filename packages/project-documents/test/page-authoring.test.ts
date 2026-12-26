@@ -404,6 +404,11 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
     const next = applyPageEdit(history, pageHead(history), { kind: "remove_group", groupId: ids.revenue }, "2026-12-15T01:00:00.000Z");
     if (!next.ok) throw new Error(next.reason);
     const second = next.history.revisions.at(-1)!;
+    // Two Research writers produce the same next number with different content (#1121).
+    const other = applyPageEdit(history, pageHead(history), { kind: "rename_group", groupId: ids.revenue, name: "Other writer" }, "2026-12-15T01:00:00.000Z");
+    if (!other.ok) throw new Error(other.reason);
+    const competing = other.history.revisions.at(-1)!;
+    expect(competing.revision).toBe(second.revision);
     const key = (r: typeof first) => ({ researchProjectId, sourceId: r.sourceId, pageId: r.pageId, revision: r.revision, revisionHash: r.revisionHash });
     const tokens = ["one", "two"].map((value, i) => ({ id: randomUUID(), value, startOffset: i * 4, endOffset: i * 4 + 3 }));
     const document = documentFor(projectId);
@@ -414,8 +419,10 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
         payload: { kind: "visual", payloadId: occurrenceId, pictureKind: "capture", audioPolicy: "mute", sourceUsage: null,
           framingPolicy: "contain", source: { kind: "url", url: "https://example.com/article" } } }] } }];
     await h.service.createProject(h.owner, { projectId, title: document.title, document, clientRequestId: randomUUID() });
+    const readResearch = vi.fn().mockImplementation((_actor: unknown, k: ReturnType<typeof key>) =>
+      Promise.resolve([first, second, competing].find(r => r.revisionHash === k.revisionHash)));
     const pages = new PageAuthoringService(h.service, { stageLocal: vi.fn(), latestResearch: vi.fn().mockResolvedValue(first),
-      readResearch: vi.fn().mockImplementation((_actor: unknown, k: ReturnType<typeof key>) => Promise.resolve(k.revision === first.revision ? first : second)) });
+      readResearch });
     const head = () => h.service.getDocument(projectId, h.owner);
     const execute = async (command: PageOperation["command"]) => {
       const saved = await head();
@@ -432,6 +439,11 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
       return { revision, revisionHash, placementVersion, cuedGroupIds };
     };
     const pin = await expectation();
+    // An approval of the losing revision never lands on the winner with the same number.
+    const beforeLoser = await head();
+    readResearch.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    await expect(execute({ kind: "apply", expectedPin: pin, target: key(competing) })).rejects.toMatchObject({ status: 409 });
+    expect(await head()).toEqual(beforeLoser);
     const cue = { id: randomUUID(), anchor: { blockId: rowId, tokenId: tokens[0]!.id, affinity: "before" as const,
       quotedWord: "one", anchorVersion: 1 }, changes: [{ groupId: ids.revenue, direction: "on" as const }] as [{ groupId: string; direction: "on" }] };
     await execute({ kind: "cues", expectedPin: pin, cues: [cue] });
@@ -441,6 +453,8 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
     await expect(execute({ kind: "cues", expectedPin: pin, cues: [] })).rejects.toMatchObject({ status: 409 });
     await expect(execute({ kind: "cues", expectedPin: cued, cues: [{ ...cue, anchor: { ...cue.anchor, quotedWord: "wrong" } }] })).rejects.toMatchObject({ status: 400 });
     const saved = await head();
+    const oldApproval: PageOperation = { occurrenceId, expectedRevision: saved.revision, expectedDigest: saved.digest,
+      clientMutationId: randomUUID(), command: { kind: "apply", expectedPin: cued, target: key(competing) } };
     const rowEdit = applyRowEditV2(saved.document, saved.document.rowEditRevision ?? 0, {
       kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 3, insertedText: "new", editId: randomUUID(),
     });
@@ -469,6 +483,10 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
     expect(await head()).toEqual(pruned);
     await save(saved.document, pruned.revision);
     expect(payloadOf((await head()).document)).toEqual(payloadOf(saved.document));
+    // Text Undo restores the same pin version, but not an approval made before the edit.
+    expect(await expectation()).toEqual(cued);
+    await expect(pages.apply(projectId, h.owner, oldApproval)).rejects.toMatchObject({ status: 409 });
+    expect(await expectation()).toEqual(cued);
     await save(rowEdit.document, (await head()).revision);
     expect(await expectation()).toMatchObject({ placementVersion: 3, cuedGroupIds: [] });
     await expect(execute({ kind: "cues", expectedPin: cued, cues: [] })).rejects.toMatchObject({ status: 409 });

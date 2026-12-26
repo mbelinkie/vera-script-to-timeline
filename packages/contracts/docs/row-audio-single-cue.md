@@ -174,8 +174,11 @@ writer-acknowledged plan uses the legacy `place_row_audio` command.
    Effects, Ambience and Dialogue files use `place_row_audio`, which refuses Music.
    Place on an unassigned Library file opens no role chooser and saves one Music cue (#1100: if that row already has a Music bed, the host saves an
     Effects cue instead; a row counts as occupied when it lies in the bed's saved
-    row range; rows reached only by moving the bed's end bracket are not covered
-    yet, tracked separately).
+    row range or is covered by its current pin references or authored interval
+    between moved word/row-edge pins (#1188). An end pin at a row's start is an
+    exclusive boundary, not coverage of that row. This supplements role-less
+    Place only: structural delete/Stash checks and explicit Music creation are
+    unchanged, and the compiler still resolves actual frame extent).
    The browser test "#804 places named and per-use audio" covers this route.
    Add to Stash still asks for a role for
    an unassigned file. The revisioned

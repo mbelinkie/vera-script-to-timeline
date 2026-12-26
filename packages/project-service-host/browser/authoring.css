@@ -191,18 +191,11 @@ input {
   height: 2.25rem;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid #343841;
-  border-radius: 50%;
-  color: #d8dce2;
-  font-size: 0.62rem;
-  font-weight: 750;
-  letter-spacing: 0.03em;
-  text-decoration: none;
+  border-radius: 6px;
 }
 
 .home-link:hover {
-  border-color: #727984;
-  color: #fff;
+  background: #232833;
 }
 
 .document-heading {

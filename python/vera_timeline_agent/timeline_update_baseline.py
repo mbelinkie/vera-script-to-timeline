@@ -110,6 +110,7 @@ def write_baseline(
     items: Mapping[str, tuple[str, int, Any]],
     archive_name: str,
     swapped: bool = False,
+    kept_note_markers: Sequence[Mapping[str, Any]] | None = None,
 ) -> None:
     """Write the folder's row map and record, then load it back.
 
@@ -159,6 +160,11 @@ def write_baseline(
             "timelineName": saved["timelineName"],
             "timelineId": saved["timelineId"],
             "archiveTimeline": archive_name,
+            **(
+                {"keptNoteMarkers": list(kept_note_markers)}
+                if kept_note_markers is not None
+                else {}
+            ),
             **(
                 {"mode": "full"}
                 if updated_rows is None

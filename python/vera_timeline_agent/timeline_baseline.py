@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from .production_notes import NOTES_ROW, is_note_event, split_markers
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import _document_rows
@@ -59,16 +60,18 @@ def compose(
     """
     rows = set(updated_rows)
 
-    def row_of(event: Mapping[str, Any]) -> Any:
-        return event["provenance"].get("blockId")
+    def updated(event: Mapping[str, Any]) -> bool:
+        if is_note_event(event):
+            return NOTES_ROW in rows
+        return event["provenance"].get("blockId") in rows
 
-    events = [event for event in manifest["events"] if row_of(event) not in rows]
-    events += [event for event in new_manifest["events"] if row_of(event) in rows]
+    events = [event for event in manifest["events"] if not updated(event)]
+    events += [event for event in new_manifest["events"] if updated(event)]
     events.sort(
         key=lambda event: (event["recordRange"]["startFrame"], event["eventId"])
     )
-    view_events = [e for e in view["events"] if row_of(e["v2Event"]) not in rows]
-    view_events += [e for e in new_view["events"] if row_of(e["v2Event"]) in rows]
+    view_events = [e for e in view["events"] if not updated(e["v2Event"])]
+    view_events += [e for e in new_view["events"] if updated(e["v2Event"])]
     view_events.sort(key=lambda e: (e["recordRange"]["startFrame"], e["id"]))
     used = {event["sourceId"] for event in view_events}
     sources = {source["id"]: source for source in view["sources"]}
@@ -103,7 +106,25 @@ def compose(
         "events": view_events,
         "sources": [sources[key] for key in sorted(used)],
     }
+    if NOTES_ROW in rows:
+        composed_view["markers"] = sorted(
+            [*split_markers(view)[1], *split_markers(new_view)[0]],
+            key=lambda marker: (marker["frame"], marker["id"]),
+        )
     return composed_manifest, composed_view
+
+
+def _with_note_markers(
+    manifest: Mapping[str, Any],
+    view: Mapping[str, Any],
+    notes: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The note markers a length change left alone, because it was not told of any."""
+    events = [event for event in manifest["events"] if not is_note_event(event)]
+    return (
+        {**manifest, "events": [*events, *(marker["provenance"] for marker in notes)]},
+        {**view, "markers": [*split_markers(view)[1], *notes]},
+    )
 
 
 def swapped_document(
@@ -240,10 +261,18 @@ def load_baseline(
         if record is not None and saved.get("timelineId") != record.get("timelineId"):
             raise ValueError("update baseline is for a different Resolve timeline")
         document = _script_document(package)
+        manifest, view = package.manifest, package.view
+        kept = (record or {}).get("keptNoteMarkers")
+        if kept is not None:
+            if not isinstance(kept, list) or not all(
+                is_note_event(marker["provenance"]) for marker in kept
+            ):
+                raise ValueError("timeline update record is invalid")
+            manifest, view = _with_note_markers(manifest, view, kept)
         return Baseline(
             root,
-            package.manifest,
-            package.view,
+            manifest,
+            view,
             saved,
             document,
             record is not None,
@@ -259,15 +288,29 @@ def load_baseline(
         raise ValueError(
             f"the earlier baseline this update builds on is unusable ({error})"
         ) from error
+    kept = record.get("keptNoteMarkers")
+    if kept is not None and (
+        not isinstance(kept, list)
+        or not all(
+            isinstance(marker, dict)
+            and isinstance(marker.get("provenance"), dict)
+            and is_note_event(marker["provenance"])
+            for marker in kept
+        )
+    ):
+        raise ValueError("timeline update record is invalid")
     if record.get("mode") == MIXED_MODE:
         try:
             current = _script_document(package)
             document = mixed_document(earlier.document, current, record["updatedRows"])
+            previous = (earlier.manifest, earlier.view)
+            current_projected = (package.manifest, package.view)
+            if kept is not None:
+                previous = _with_note_markers(*previous, [])
+                current_projected = _with_note_markers(*current_projected, [])
             manifest, view = project_mixed(
-                earlier.manifest,
-                earlier.view,
-                package.manifest,
-                package.view,
+                *previous,
+                *current_projected,
                 record["updatedRows"],
                 _document_rows(earlier.document),
                 current_order=_document_rows(current),
@@ -289,6 +332,8 @@ def load_baseline(
         document = swapped_document(
             earlier.document, _script_document(package), record["updatedRows"]
         )
+    if kept is not None:
+        manifest, view = _with_note_markers(manifest, view, kept)
     validate_saved_row_map(manifest, view, saved)
     if any(
         saved.get(key) != earlier.saved.get(key)
