@@ -576,7 +576,8 @@ export class ProjectAuthorizationService {
 
   /** #1184: this member's own name, and who gave them the role they have now. The caller must
    * already have authorized the member. The shared catalog keeps no record of who changed a role
-   * that this service may read, so there the second name is left out. */
+   * that this service may read yet (mbelinkie/vera-research-video-clips#1064), so there the second
+   * name is left out and the notice says "A Producer". */
   async memberNames(projectId: string, principal: PrincipalRef, membershipVersion: number):
     Promise<{ displayName?: string; roleChangedBy?: string }> {
     const actorId = userId(principal);
