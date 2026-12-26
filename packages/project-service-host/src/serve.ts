@@ -16,7 +16,8 @@ import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   type AcceptedSourceAuthority, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
-  ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService } from "@vera/project-builds";
+  ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService,
+  ProjectBuildRequestService, takeBackForProducerEdit } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
@@ -132,7 +133,7 @@ export interface QaHostInfrastructure {
 /** Routes whose answer never comes from the current saved script: builds freeze their own
  * source and save for themselves, and numbered revisions and checkpoints never change. What is
  * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
-const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|agent-pairing-offers|agent-readiness|agents|members|" +
+const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|build-requests|agent-pairing-offers|agent-readiness|agents|members|" +
   "write-session|quote-template-options|countdown|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
 const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|resolve-inventory|settings)$/u;
 
@@ -162,7 +163,7 @@ export function createProjectApiWiring(
     const needsNoSave = NEEDS_NO_SAVE.test(pathname) ||
       request.method === "GET" && READS_NEEDING_NO_SAVE.test(pathname) ||
       request.method === "PATCH" && /^\/v1\/projects\/[^/]+\/settings$/u.test(pathname);
-    const build = /^\/v1\/projects\/[^/]+\/builds(?:\/|$)/u.test(pathname);
+    const build = /^\/v1\/projects\/[^/]+\/(?:builds|build-requests)(?:\/|$)/u.test(pathname);
     // Restore must never materialize pending edits before its guard can refuse.
     const restore = request.method === "POST" && /\/checkpoints\/[^/]+\/restore$/u.test(pathname);
     if (!needsNoSave && collaboration.hasPending(projectId) && await mayAsk(request, projectId)) {
@@ -378,7 +379,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
     }
     const countdownStore = new CountdownStore(countdownRoot, checkoutRoots);
-    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore, infrastructure.historyAuthorNames);
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore,
+      infrastructure.historyAuthorNames, undefined, async (db, projectId, actor) => {
+        const { role } = await auth.authorizeInTransaction(db, projectId,
+          { principalKind: "user", principalId: actor }, "view_document");
+        if (role === "producer") await takeBackForProducerEdit(db, projectId, actor);
+      });
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
@@ -388,6 +394,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     // needs the saved script to be current.
     const collaboration = new ProjectCollaborationService(pool, auth, documents, {
       materializeDelayMs: infrastructure.collaborationMaterializeDelayMs ?? 2_000,
+      onProducerScriptEdit: takeBackForProducerEdit,
       ...(gate && admission && drain && {
         materializerAdmission: () => gate.admit(admission.identity, "authoring", "materializer"),
         onMaterializerUncertain: () => drain.stopAccepting(),
@@ -396,6 +403,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
+      requests: new ProjectBuildRequestService(auth, documents,
+        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
         infrastructure.acceptedSources, undefined,
@@ -474,7 +483,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           /^\/v1\/projects\/[^/]+\/(agent-pairing-offers|agent-readiness|agents\/)/u.test(path)) {
         return pairing(request);
       }
-      if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|music-warnings$|resolve-inventory$)/u.test(path) ||
+      if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|build-requests(?:\/|$)|music-warnings$|resolve-inventory$)/u.test(path) ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) return builds(request);
       return projects(request);
     };

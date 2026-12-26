@@ -4,7 +4,7 @@ import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, sha256, type ProjectSettings } from "@vera/project-documents";
 
 import {
-  type ProjectAuthorizationService, type SqlClient, type SqlPool,
+  ProjectAuthError, type ProjectAuthorizationService, type SqlClient, type SqlPool,
 } from "@vera/project-authorization";
 
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
@@ -644,10 +644,15 @@ export class ProjectBuildStatusService {
     if (!validId(projectId) || !validId(jobId)) return invalid();
     return await retrySerializable(async () =>
       await withBuildParticipants(this.pool, this.auth, projectId, user, jobId, async (db) => {
+        const { role } = await this.auth.authorizeInTransaction(db, projectId, user, "preview_build");
         const frozen = await loadFrozen(db, projectId, jobId);
-        await authorizeSubmitter(db, this.auth, frozen.row);
-        await this.auth.authorizeInTransaction(db, projectId, user,
-          frozen.row.build_class === "preview" ? "preview_build" : "release_build");
+        if (role !== "producer") {
+          if (user.principalId !== frozen.row.submitted_by &&
+              !(frozen.row.build_class === "preview" && frozen.row.mode === "free")) {
+            throw new ProjectAuthError("action_not_allowed", 403);
+          }
+          await authorizeSubmitter(db, this.auth, frozen.row);
+        }
         const dispatch = await dispatchForUpdate(db, projectId, jobId);
         if (!["blocked", "queued", "leased", "running", "needs_action",
           "stale_snapshot", "failed"].includes(dispatch.status)) {
