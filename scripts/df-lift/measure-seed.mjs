@@ -57,6 +57,21 @@ export const holdCommentRefresh = page => page.addInitScript(() => {
 
 const recorders = new WeakMap();
 
+/**
+ * A selected capture may only read: same-origin GETs. A screen that reads its content with a
+ * POST names that one address in its own plan (`readPosts`, patterns anchored at both ends);
+ * every other region keeps the rule as it was, and the saved receipt is still checked after.
+ */
+export function unexpectedCaptureRequests(requests, origin, plan) {
+  const reads = plan?.readPosts ?? [];
+  for (const read of reads) if (!/^\^.*\$$/u.test(read.source)) throw Error("readPosts needs whole addresses");
+  return requests.filter(request => {
+    const url = new URL(request.url);
+    if (url.origin !== origin) return true;
+    return request.method !== "GET" && !(request.method === "POST" && !url.search && reads.some(read => read.test(url.pathname)));
+  });
+}
+
 // Records /next/ traffic. The two exact read-only media exceptions are tracked
 // separately; every other request stays in requests for the GET-only assertions.
 export function recordNextRequests(page, origin, { allowLibraryReads = false } = {}) {
@@ -414,8 +429,7 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
               const result = await withMeasurementState(plan, { page: next, viewport, saved: prepared.saved, report }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
               await assertReceipt(next, prepared.projectId, prepared.saved, "after state restore");
-              assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
-                "next loads only same-origin GETs");
+              assert.deepEqual(unexpectedCaptureRequests(requests, captureOrigin, plan), [], "next loads only same-origin GETs");
               assert.deepEqual(errors, []);
               if (plan.provisionFixture) await selected.verifySaved();
               return result;

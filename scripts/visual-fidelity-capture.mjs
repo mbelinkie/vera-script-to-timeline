@@ -16,7 +16,7 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
-import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
+import { assertReceipt, createFixtureSelector, recordNextRequests, unexpectedCaptureRequests } from "./df-lift/measure-seed.mjs";
 import assert from "node:assert/strict";
 import { selectText } from "./df-lift/select-text.mjs";
 import { assertApprovedRevisionFrame, clipBreakerMeasurementFailures, isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
@@ -711,21 +711,6 @@ async function captureChromeFree(page, regions, viewport, captures) {
   } catch (error) {
     for (const [id, original] of originals) captures.set(id, { error: errorLine(error), original });
   }
-}
-
-/**
- * A selected capture may only read: same-origin GETs. A screen that reads its content with a
- * POST names that one address in its own plan (`readPosts`, patterns anchored at both ends);
- * every other region keeps the rule as it was, and the saved receipt is still checked after.
- */
-export function unexpectedCaptureRequests(requests, origin, plan) {
-  const reads = plan?.readPosts ?? [];
-  for (const read of reads) if (!/^\^.*\$$/u.test(read.source)) throw Error("readPosts needs whole addresses");
-  return requests.filter(request => {
-    const url = new URL(request.url);
-    if (url.origin !== origin) return true;
-    return request.method !== "GET" && !(request.method === "POST" && !url.search && reads.some(read => read.test(url.pathname)));
-  });
 }
 
 export async function selectNextCaptureApp(app, plan) {

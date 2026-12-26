@@ -40,9 +40,14 @@ export const stateHook = {
           await page.locator("[data-z36-label]", { hasText: "Playing: " }).waitFor({ timeout: 30_000 });
           await page.locator("[data-z36-toggle]").click();
           // The design is paused before its first tick, so hold the app at the start too.
-          await page.locator("[data-z36-player] video").evaluate(video => new Promise(resolve => {
-            video.addEventListener("seeked", () => resolve(), { once: true });
-            video.currentTime = 0;
+          // Before its details load, a video keeps a seek for later and never reports it.
+          await page.locator("[data-z36-player] video").evaluate(video => new Promise((resolve, reject) => {
+            globalThis.setTimeout(() => reject(Error("the preview did not return to its start")), 30_000);
+            const rewind = () => {
+              video.addEventListener("seeked", () => resolve(), { once: true });
+              video.currentTime = 0;
+            };
+            if (video.readyState >= 1) rewind(); else video.addEventListener("loadedmetadata", rewind, { once: true });
           }));
           await page.locator("[data-z36-label]", { hasText: "Paused: " }).waitFor({ timeout: 30_000 });
           await page.locator("[data-z36-clock]", { hasText: "00:26 of 00:26–00:30" }).waitFor({ timeout: 30_000 });

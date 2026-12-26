@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { URL } from "node:url";
 import { selectPairs, resolveState, withMeasurementState } from "./measure-region.mjs";
-import { unexpectedCaptureRequests } from "../visual-fidelity-capture.mjs";
+import { unexpectedCaptureRequests } from "./measure-seed.mjs";
 import { f19MeasurementFailures, isF19Capture, stateHook } from "./z36-range-update.measure-state.mjs";
 
 const regions = JSON.parse(readFileSync(new URL("../../design/fidelity/regions/z36.json", import.meta.url))).regions;
