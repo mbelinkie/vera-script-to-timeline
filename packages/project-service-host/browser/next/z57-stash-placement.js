@@ -20,6 +20,7 @@ export function renderStashMenu(document, viewport, trigger, items) {
     const button = itemTemplate.instantiate(document, viewport, {
       "0:data-sact": action.key, "0.0.0.0:text": action.label,
     });
+    button.setAttribute("data-audit-operation", String(!!action.operation));
     // Unsupported actions retain their design labels but are never dispatched.
     button.setAttribute("aria-disabled", String(!action.wired && ["place", "copy"].includes(action.key)));
     if (!action.wired) markUnavailable(button, "data-z57-unwired", {

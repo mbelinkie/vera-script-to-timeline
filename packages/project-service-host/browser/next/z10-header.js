@@ -141,6 +141,7 @@ export function renderHeader(document, viewport, model, state = headerState(mode
   identifyUnavailable(root.querySelector("[data-vs-btn]"), condition("header.view-settings.no-controller"));
   // The approved invited-person row has neither mode selected. The marker
   // is presentation-only, and is never derived from a URL or live receipt.
+  root.setAttribute("data-audit-header-state", state);
   if (state === "authoring-not-available") {
     markUnavailable(root.querySelector('[data-mode="authoring"]'), "data-authoring-unavailable", condition("header.authoring.rollout"), "1");
   }

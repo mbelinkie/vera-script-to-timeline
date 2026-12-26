@@ -77,6 +77,7 @@ export default {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");
+          button?.setAttribute("data-audit-tab-permitted", "true");
         }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
         // #2046: Undo and Sort rows keep their place in the row and say why they do nothing.

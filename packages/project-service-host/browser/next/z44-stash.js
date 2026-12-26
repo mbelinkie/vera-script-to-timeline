@@ -94,6 +94,7 @@ export function z44ChromePart(document, template, viewport, marker, breakdown, s
 const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
 const stop = event => event.preventDefault();
 export function z44Inert(root, writable = false) {
+  root.setAttribute("data-audit-stash-writable", String(!!writable));
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
     control.removeAttribute("disabled");
     if (writable && control.hasAttribute("data-more")) {

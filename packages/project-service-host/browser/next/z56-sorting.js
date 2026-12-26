@@ -47,6 +47,7 @@ export function decorateSortRows(root, savedProject, sorting, viewport) {
   if (!canSort(savedProject)) { sort?.remove(); return; }
   if (!sorting) {
     if (!sort) return;
+    sort.setAttribute("data-audit-controller", "true");
     sort.removeAttribute("data-z11-unwired");
     sort.setAttribute("data-z56-sort", "");
     return;
@@ -163,6 +164,7 @@ export function guardSortChrome(root, actions) {
   const hints = new AbortController();
   for (const control of root.querySelectorAll("button")) {
     const action = actions && Object.keys(actions).find(marker => control.hasAttribute(marker));
+    control.setAttribute("data-audit-controller", String(!!action));
     if (action) continue;
     markUnavailable(control, "data-z56-unwired", controlDescriptor(control, {
       "data-omoveto": condition("sorting.toolbar.move-to.no-trial"),
@@ -388,6 +390,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
     body.replaceChildren();
     waiting = [];
     const canAct = interaction?.enabled();
+    body.setAttribute("data-audit-trial-supported", String(!!interaction?.supported));
     const selected = new Set(interaction?.selected());
     view.sections.forEach((section, index) => {
       const shut = collapsed.has(section.key);

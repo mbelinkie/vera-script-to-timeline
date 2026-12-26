@@ -5,14 +5,15 @@ import { collectUnavailable, matchUnavailable, assertRuntimeRoutes, runtimeRoute
 const manifest = {
   unavailableControls: [{ id: "script.card.menu", control: "Card menu", issue: "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226", sites: ["z30.js#render"] },
     { id: "script.menu.other", control: "Other menu", issue: "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226", sites: ["z30.js#render"] }],
-  unavailableConditions: { "script.card.restricted": ["z30.js#render"] },
+  unavailableConditions: { "header.toolbar.undo.no-controller": ["z11-row2.js#renderRow2"] },
 };
-function element(attrs, visible = true) {
+function element(attrs, visible = true, ancestors = {}, textContent = "") {
   return {
     attributes: Object.entries(attrs).map(([name, value]) => ({ name, value })),
     getAttribute: name => attrs[name] ?? null,
     getClientRects: () => visible ? [{}] : [],
-    tagName: "BUTTON",
+    tagName: "BUTTON", textContent,
+    closest: selector => ancestors[selector] ?? null,
   };
 }
 test("runtime collection discovers new marker families, alternate wording and hidden mounted controls, not stale identities or ordinary disabled buttons", t => {
@@ -22,7 +23,7 @@ test("runtime collection discovers new marker families, alternate wording and hi
     assert.equal(selector, "*");
     return [
       element({ "data-z999-unwired": "", "data-unavailable-control": "script.card.menu" }, false),
-      element({ title: "Preview is not available yet.", "data-unavailable-condition": "script.card.restricted" }),
+      element({ title: "Preview is not available yet.", "data-unavailable-condition": "header.toolbar.undo.no-controller" }),
       element({ "data-ps-na": "", "data-unavailable-control": "script.card.menu" }),
       element({ "data-authoring-unavailable": "1" }),
       element({ "data-next-unwired": "", "data-unavailable-control": "script.card.menu", "aria-description": "Not available yet" }),
@@ -43,15 +44,30 @@ test("runtime collection discovers new marker families, alternate wording and hi
   assert.deepEqual(actual[5].markers, ["aria-describedby"]);
 });
 const occurrence = (debt, condition = null) => ({ markers: ["data-z99-unwired"], debt, condition, tag: "button", visible: false });
+function collected(attrs, ancestors = {}, textContent = "") {
+  const old = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ visibility: "visible" });
+  try {
+    return collectUnavailable({ querySelectorAll: () => [element(attrs, true, ancestors, textContent)] })[0];
+  } finally {
+    if (old) globalThis.getComputedStyle = old; else delete globalThis.getComputedStyle;
+  }
+}
+function undo(controller, marker = "data-undo") {
+  return collected({ "data-z11-unwired": "", "data-unavailable-condition": "header.toolbar.undo.no-controller",
+    [marker]: "", "data-audit-controller": controller }, {
+    "[data-audit-current-tab]": element({ "data-audit-current-tab": "library" })
+  });
+}
 test("runtime inventory fails closed on missing, unknown, ambiguous and misclassified identities with route diagnostics", () => {
   const route = "enrolled/1280x800/script";
-  const actual = matchUnavailable([occurrence("script.card.menu"), occurrence(null, "script.card.restricted")], manifest, route);
-  assert.deepEqual(actual.map(({ id, owner }) => [id, owner]), [["script.card.menu", manifest.unavailableControls[0].issue], ["script.card.restricted", null]]);
+  const actual = matchUnavailable([occurrence("script.card.menu"), undo("false")], manifest, route);
+  assert.deepEqual(actual.map(({ id, owner }) => [id, owner]), [["script.card.menu", manifest.unavailableControls[0].issue], ["header.toolbar.undo.no-controller", null]]);
   for (const [item, reason] of [
     [occurrence(null), /exactly one stable unavailable identity required/],
     [occurrence("script.unknown"), /unlisted unavailable control script.unknown/],
     [occurrence(null, "script.unknown"), /unknown unavailable condition script.unknown/],
-    [occurrence("script.card.menu", "script.card.restricted"), /exactly one stable unavailable identity required/],
+    [occurrence("script.card.menu", "header.toolbar.undo.no-controller"), /exactly one stable unavailable identity required/],
     [occurrence(null, "script.card.menu"), /unknown unavailable condition script.card.menu/],
   ]) {
     assert.throws(() => matchUnavailable([item], manifest, route), error => reason.test(error.message) && error.message.includes(route));
@@ -61,6 +77,19 @@ function routes() {
   return Object.entries(runtimeRoutes).flatMap(([role, names]) => runtimeViewports.flatMap(viewport =>
     names.map(route => ({ role, actualRole: runtimeRoleLabels[role], viewport, route, witnesses: [{ selector: requiredRouteWitnesses[route], count: 1 }], controls: [] }))));
 }
+test("a known condition cannot excuse an unrelated control or a capable control", () => {
+  const id = "header.toolbar.undo.no-controller";
+  const declared = { ...manifest, unavailableConditions: { [id]: ["z11-row2.js#renderRow2"] } };
+  const item = occurrence(null, id);
+  assert.throws(() => matchUnavailable([item], declared, "script"), /unproved unavailable condition/);
+  assert.throws(() => matchUnavailable([undo("true")], declared, "script"), /unproved unavailable condition/);
+  assert.throws(() => matchUnavailable([undo("false", "data-gear")], declared, "script"), /unproved unavailable condition/);
+  assert.deepEqual(undo("false").predicate, { control: true, unavailable: true });
+  assert.equal(matchUnavailable([undo("false")], declared, "script")[0].owner, null);
+  // The same actual control, once wired, is no longer excused.
+  assert.deepEqual(undo("true").predicate, { control: true, unavailable: false });
+  assert.deepEqual(undo("false", "data-gear").predicate, { control: false, unavailable: true });
+});
 test("route witnesses require every role, route and size exactly once and positive DOM counts", () => {
   const all = routes();
   assertRuntimeRoutes(all);
@@ -79,7 +108,7 @@ test("route witnesses require every role, route and size exactly once and positi
 });
 test("runtime union preserves not-observed source entries as outstanding rather than declaring complete coverage", () => {
   const all = routes();
-  const matched = matchUnavailable([occurrence("script.card.menu"), occurrence(null, "script.card.restricted")], manifest, "script");
+  const matched = matchUnavailable([occurrence("script.card.menu"), undo("false")], manifest, "script");
   all[0].controls = matched;
   all[1].controls = matched;
   assert.deepEqual(runtimeSummary(all, manifest), {

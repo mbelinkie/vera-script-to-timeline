@@ -81,10 +81,41 @@ async function negative(page, manifest, viewport) {
       el.removeAttribute("data-unavailable-control");
     });
   }
+  // A known contextual ID is not a permission to hide an unrelated control.
+  // The selected Library tab is a real positive; the actual wired Undo is a
+  // stronger negative than merely inventing an unknown identity.
+  const selected = baseline.filter(item => item.condition === "header.toolbar.library.current-or-restricted");
+  assert.ok(selected.length && selected.every(item => item.predicate?.control && item.predicate?.unavailable),
+    "selected Library has a true contextual predicate");
+  const undo = page.locator("[data-undo]");
+  assert.equal(await undo.count(), 1);
+  assert.equal(await undo.getAttribute("data-audit-controller"), "true");
+  assert.equal(await undo.getAttribute("data-z11-unwired"), null);
+  assert.equal(await undo.getAttribute("data-unavailable-condition"), "header.toolbar.undo.no-controller");
+  try {
+    await undo.evaluate(el => el.setAttribute("data-z999-unwired", ""));
+    const marked = await page.evaluate(collectUnavailable);
+    assert.throws(() => matchUnavailable(marked, manifest, viewport), /unproved unavailable condition header\.toolbar\.undo\.no-controller/u);
+  } finally {
+    await undo.evaluate(el => el.removeAttribute("data-z999-unwired"));
+  }
+  try {
+    await gear.evaluate(el => {
+      el.setAttribute("data-z999-unwired", "");
+      el.setAttribute("data-unavailable-condition", "header.toolbar.undo.no-controller");
+    });
+    const marked = await page.evaluate(collectUnavailable);
+    assert.throws(() => matchUnavailable(marked, manifest, viewport), /unproved unavailable condition header\.toolbar\.undo\.no-controller/u);
+  } finally {
+    await gear.evaluate(el => {
+      el.removeAttribute("data-z999-unwired");
+      el.removeAttribute("data-unavailable-condition");
+    });
+  }
   const restored = await page.evaluate(collectUnavailable);
   matchUnavailable(restored, manifest, viewport + "/restored");
   assert.deepEqual(restored, baseline, "negative control restored exact inventory");
-  return ["missing-id-rejected", "unknown-id-rejected", "restored"];
+  return ["missing-id-rejected", "unknown-id-rejected", "true-condition-accepted", "false-known-condition-rejected", "unrelated-known-condition-rejected", "restored"];
 }
 
 async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixture, prompter, folder) {

@@ -120,6 +120,7 @@ export function createFootageCard(document, card, viewport, role) {
     "data-z31-start-frame": String(card.selected.startFrame),
     "data-z31-end-frame": String(card.selected.endFrame),
   });
+  attributes["data-audit-controller"] = "false";
   if (card.cue !== null) attributes["data-z31-cue"] = String(card.cue);
   if (card.waiting) attributes["data-z31-waiting"] = "true";
   if (card.cutaway) attributes["data-z31-cutaway"] = "true";

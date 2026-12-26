@@ -104,7 +104,7 @@ export function cardMenu({ kind, words, pinned, placement, reselect = false, tri
   if (STASHABLE.includes(kind)) items.push(entry("Stash", null, undefined, debt("script.menu.card.stash")));
   items.push(entry("Comment", null, undefined, debt("script.menu.card.comment")), entry("Delete", visual && !standalone ? "delete" : null, undefined,
     placement === "standalone" || standalone ? debt("script.menu.card.standalone.delete") : condition("script.menu.card.delete.restricted")));
-  return { label: (KIND_NAME[kind] || "Visual") + " actions", items };
+  return { label: (KIND_NAME[kind] || "Visual") + " actions", items, visual: { kind, words: !!words, pinned: !!pinned, placement, reselect, trim, standalone } };
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
@@ -119,7 +119,7 @@ export function typeMenu({ kind, cutaway, pinned, placement }) {
       "needfind": condition("script.menu.change.needfind.restricted"),
       "undefined": condition("script.menu.change.undefined.restricted")
     };
-  return { label: "Change type", items: ADD_ORDER.filter(type => type !== kind && !(cutaway && type === "oc"))
+  return { label: "Change type", visual: { kind, pinned: !!pinned, placement, cutaway: !!cutaway }, items: ADD_ORDER.filter(type => type !== kind && !(cutaway && type === "oc"))
     .map(type => entry(KIND_NAME[type], canChange({ kind, pinned, placement }, type) ? "change:" + type : null, undefined,
       pinned || kind === "oc" || (placement === "waiting" && type === "undefined") ? condition("script.menu.change.restricted") : unavailable[type])) };
 }
@@ -187,11 +187,13 @@ export function placeMenu({ trigger, height, scroller, viewport, align }) {
 
 export function renderMenu(document, viewport, menu) {
   const root = shell.instantiate(document, viewport, { "0:data-menu-pop": "1", "0:aria-label": menu.label });
+  if (menu.visual) root.setAttribute("data-audit-visual", JSON.stringify(menu.visual));
   root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.label }));
   for (const choice of menu.items) {
     const node = choice.meta
       ? itemMeta.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label, "0.0.1.0.0:text": choice.meta })
       : item.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label });
+    node.setAttribute("data-audit-choice", choice.label);
     if (choice.action) node.setAttribute("data-z51-action", choice.action);
     else markUnavailable(node, "data-z51-unwired", choice.unavailable);
     root.append(node);
@@ -247,6 +249,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     node.setAttribute("data-z73-graphic-menu", "");
     node.setAttribute("role", "menu");
     node.setAttribute("aria-label", "Graphic");
+    node.setAttribute("data-audit-lower-third-controller", String(!!onLowerThird));
+    node.setAttribute("data-audit-table-controller", String(!!onTable));
     const element = (tag, className, text) => { const made = document.createElement(tag); made.className = className; made.textContent = text; return made; };
     const heading = (name, meaning) => {
       const line = element("div", "z73-menu-heading", "");
@@ -259,6 +263,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const choice = element("button", "", "");
       choice.type = "button";
       choice.setAttribute("role", "menuitem");
+      choice.setAttribute("data-audit-choice", name);
       choice.append(element("span", "", name), element("span", "", detail));
       if (action) choice.setAttribute("data-z51-action", action);
       else markUnavailable(choice, "data-z51-unwired", unavailable);

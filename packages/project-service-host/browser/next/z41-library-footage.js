@@ -121,6 +121,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     "data-z41-end-ms": card.endMs ?? "", "data-z41-script-count": card.scriptCount,
     "data-z41-stash-count": card.stashCount, "data-z41-media": "unavailable",
   })) root.setAttribute(name, String(v));
+  root.setAttribute("data-audit-controller", String(!!preview));
   if (preview) { root.setAttribute("data-z55-preview", ""); root.setAttribute("tabindex", "0"); }
   else identifyUnavailable(root, condition("library.footage.preview.no-range"));
   cardOwners.set(root, card);

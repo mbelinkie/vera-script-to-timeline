@@ -7,6 +7,112 @@ import assert from "node:assert/strict";
 export function collectUnavailable(root = document) {
   const marker = /^(?:data-(?:z\d+|next)-unwired|data-ps-na|data-authoring-unavailable)$/u;
   const wording = /\bnot available yet[.!]?$/iu;
+  // The marker/identity is the claim, not its evidence. Inspect the actual
+  // control and raw controller/model facts separately. Facts are present on
+  // enabled controls too, and controller attachment updates them independently.
+  // No role, route, or condition-ID-only exception is permitted.
+  const predicateFor = (el, id) => {
+    const attr = name => el.getAttribute(name);
+    const has = name => attr(name) !== null;
+    const parent = selector => el.closest?.(selector) ?? null;
+    const fact = (name, node = el) => node?.getAttribute("data-audit-" + name);
+    const noController = fact("controller") === "false";
+    const button = el.tagName.toLowerCase() === "button";
+    const proof = (control, unavailable) => ({ control: !!control, unavailable: !!unavailable });
+    const ctrl = marker => proof(button && has(marker), noController);
+    const row2 = parent("[data-audit-current-tab]");
+    const tab = (marker, name) => proof(button && has(marker) && row2,
+      fact("current-tab", row2) === name || fact("tab-permitted") === "false");
+    const menu = parent("[data-menu-pop]");
+    let visual;
+    try { visual = JSON.parse(fact("visual", menu) ?? "null"); } catch { /* Invalid facts fail closed. */ }
+    const choice = fact("choice");
+    const menuItem = (label, predicate) => proof(el.getAttribute("role") === "menuitem" && !!menu &&
+      choice === label && !has("data-z51-action"), predicate);
+    const card = ["oc", "clip", "still", "capture", "graphic", "placeholder", "needfind", "undefined"].includes(visual?.kind) &&
+      ["placed", "waiting", "standalone"].includes(visual?.placement) &&
+      typeof visual?.pinned === "boolean";
+    const restrictChange = menu?.getAttribute("aria-label") === "Change type" && card && (visual.kind === "oc" || visual.pinned ||
+      visual.placement === "standalone" || (visual.placement === "waiting" && choice === "Visual Undefined"));
+    const changeLabels = { clip: "Footage", oc: "On Camera", still: "Still Image", capture: "Web Capture",
+      graphic: "Graphic", placeholder: "Onscreen Placeholder", needfind: "Need to Find", undefined: "Visual Undefined" };
+    const cardMenu = !!menu?.getAttribute("aria-label")?.endsWith(" actions") && card;
+    const graphicMenu = !!parent("[data-z73-graphic-menu]");
+    const rangeCard = parent("[data-z41-card]");
+    const selection = parent("[data-cmt-selbar]");
+    const noComment = (fact("comment-account", selection) === "false" || fact("comment-range", selection) === "false") &&
+      ["true", "false"].includes(fact("comment-account", selection)) && ["true", "false"].includes(fact("comment-range", selection));
+    const stash = parent("[data-audit-stash-writable]");
+    const history = parent("[data-z62-history]");
+    const sortTrial = parent("[data-audit-trial-supported]");
+    const sortRow = marker => proof(has(marker) && sortTrial, fact("trial-supported", sortTrial) === "false");
+    const project = name => {
+      const section = parent('[data-sub="' + name + '"]');
+      return proof(button && section && el.textContent.trim() === (name === "archive" ? "Archive project…" : "Delete project…"),
+        fact("controller", section) === "false");
+    };
+    switch (id) {
+      case "footer.pace.no-settings": return ctrl("data-r34rt");
+      case "settings.project.archive.no-catalog": return project("archive");
+      case "settings.project.delete.no-catalog": return project("delete");
+      case "header.view-settings.no-controller": return proof(button && has("data-vs-btn") && parent('[data-popwrap="vs"]'),
+        attr("aria-disabled") === "true" && !has("aria-controls"));
+      case "header.authoring.rollout": return proof(attr("data-mode") === "authoring",
+        fact("header-state", parent("[data-audit-header-state]")) === "authoring-not-available" && attr("aria-disabled") === "true");
+      case "header.toolbar.undo.no-controller": return proof(button && has("data-undo") && row2, noController);
+      case "header.toolbar.undo-menu.no-controller": return proof(button && has("data-undomenu") && row2, noController);
+      case "header.toolbar.sort.no-controller": return proof(button && has("data-otosort") && row2, noController);
+      case "header.toolbar.library.current-or-restricted": return tab("data-foot-btn", "library");
+      case "header.toolbar.stash.current-or-restricted": return tab("data-stash-btn", "stash");
+      case "header.toolbar.comments.current-or-restricted": return tab("data-cmt-view-btn", "comments");
+      case "header.toolbar.recording.current-or-restricted": return tab("data-rec-btn", "recording");
+      case "script.section.menu.no-controller": return ctrl("data-secmore");
+      case "script.row.menu.no-controller": return ctrl("data-rowmenu");
+      case "script.card.footage.no-selector": {
+        const kind = attr("data-z31-kind");
+        const standalone = kind === "visual_only" && attr("data-z31-placement") === attr("data-z31-row");
+        const extra = has("data-z31-clip") && kind === "visual_only" && !standalone;
+        const hasSelector = has("data-z31-clip") && (standalone || ["primary", "unattached"].includes(kind));
+        return proof(has("data-z31-footage") && !extra,
+          noController || (fact("controller") === "true" && !hasSelector));
+      }
+      case "library.footage.preview-thumb.no-range": return proof(button && has("data-fthumb") && rangeCard, fact("controller", rangeCard) === "false");
+      case "library.footage.preview-title.no-range": return proof(button && has("data-ftitle") && rangeCard, fact("controller", rangeCard) === "false");
+      case "library.footage.preview.no-range": return proof(has("data-z41-card"), noController);
+      case "library.quote.place.no-capability": return ctrl("data-q30place");
+      case "stash.item-menu.read-only": return proof(button && has("data-more") && stash, fact("stash-writable", stash) === "false");
+      case "comments.thread.no-controller": return ctrl("data-cmt-item");
+      case "script.selection.comment.no-capability": return proof(button && attr("data-cmt-selbtn") === "comment" && selection, noComment);
+      case "script.menu.card.reselect.no-controller": return menuItem("Reselect range", cardMenu && ["clip", "still"].includes(visual.kind) && visual.words === true && visual.reselect === false);
+      case "script.menu.card.trim.no-selector": return menuItem("Trim", cardMenu && visual.kind === "clip" && visual.trim === false);
+      case "script.menu.card.change.restricted": return menuItem("Change type…", cardMenu && visual.placement !== "standalone" && (visual.kind === "oc" || visual.pinned));
+      case "script.menu.card.delete.restricted": return menuItem("Delete", cardMenu && visual.placement !== "standalone" && visual.standalone === false && visual.kind === "oc");
+      case "script.menu.change.still.restricted": return menuItem("Still Image", restrictChange);
+      case "script.menu.change.placeholder.restricted": return menuItem("Onscreen Placeholder", restrictChange);
+      case "script.menu.change.needfind.restricted": return menuItem("Need to Find", restrictChange);
+      case "script.menu.change.undefined.restricted": return menuItem("Visual Undefined", restrictChange);
+      case "script.menu.change.restricted": return menuItem(choice, Object.values(changeLabels).includes(choice) && changeLabels[visual?.kind] !== choice && restrictChange);
+      case "script.menu.graphic.lower-third.no-controller": return menuItem("EV24 Lower third", graphicMenu && fact("lower-third-controller", menu) === "false");
+      case "script.menu.graphic.table.no-controller": return menuItem("EV24 Table", graphicMenu && fact("table-controller", menu) === "false");
+      case "sorting.toolbar.move-to.no-trial": return ctrl("data-omoveto");
+      case "sorting.toolbar.undo.no-trial": return ctrl("data-oundo");
+      case "sorting.toolbar.discard.no-trial": return ctrl("data-odiscard");
+      case "sorting.toolbar.status-undo.no-trial": return ctrl("data-ostatusundo");
+      case "sorting.toolbar.back.no-trial": return ctrl("data-oback");
+      case "sorting.toolbar.accept.no-trial": return ctrl("data-oaccept");
+      case "sorting.row.select.no-trial": return sortRow("data-ogutter");
+      case "sorting.row.move.no-trial": return sortRow("data-ohandle");
+      case "sorting.section.move.no-trial": return sortRow("data-osechandle");
+      case "stash.menu.place.restricted": return proof(button && attr("data-sact") === "place" && parent("[data-smenu]"), fact("operation") === "false");
+      case "stash.menu.copy.restricted": return proof(button && attr("data-sact") === "copy" && parent("[data-smenu]"), fact("operation") === "false");
+      case "comments.status.no-controller": return ctrl("data-cmt-resolve");
+      case "history.close.restore-pending": return proof(button && has("data-r32hist-close") && history, fact("restore-pending", history) === "true");
+      case "history.cancel.restore-busy": return proof(button && has("data-z62-restore-cancel") && history, fact("restore-busy", history) === "true");
+      case "history.page.no-result": return proof(button && has("data-z62-more") && history,
+        fact(attr("data-z62-more") === "reload" ? "can-reload" : "can-page", history) === "false");
+      default: return null;
+    }
+  };
   const result = [];
   for (const el of root.querySelectorAll("*")) {
     const marks = [...el.attributes].filter(a => marker.test(a.name) ||
@@ -15,9 +121,10 @@ export function collectUnavailable(root = document) {
         wording.test(root.getElementById?.(id)?.textContent?.trim() ?? ""))))
       .map(a => a.name).sort();
     if (!marks.length) continue;
+    const condition = el.getAttribute("data-unavailable-condition");
     result.push({
-      markers: marks, debt: el.getAttribute("data-unavailable-control"),
-      condition: el.getAttribute("data-unavailable-condition"),
+      markers: marks, debt: el.getAttribute("data-unavailable-control"), condition,
+      ...(condition ? { predicate: predicateFor(el, condition) } : {}),
       // Use semantic manifest names in the receipt, not arbitrary script text,
       // comment snippets, dynamic titles, or element identifiers.
       tag: el.tagName.toLowerCase(),
@@ -40,6 +147,8 @@ export function matchUnavailable(occurrences, manifest, route) {
       return { ...item, id: row.id, label: row.control, owner: row.issue };
     }
     assert.ok(Object.hasOwn(conditions, item.condition), context + ": unknown unavailable condition " + item.condition);
+    assert.ok(item.predicate?.control === true && item.predicate?.unavailable === true,
+      context + ": unproved unavailable condition " + item.condition + " (" + JSON.stringify(item.predicate ?? null) + ")");
     return { ...item, id: item.condition, label: item.condition, owner: null };
   });
 }

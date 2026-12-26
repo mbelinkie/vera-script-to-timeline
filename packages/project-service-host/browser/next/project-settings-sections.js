@@ -103,6 +103,7 @@ function general({ h, add, settings, readOnly, askClosure }) {
   const remove = add(card(h, "delete", cardTitle(h, "Delete project"),
     note(h, "Deleting is permanent. It closes the project for everyone and can’t be undone."),
     !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"), false, condition("settings.project.delete.no-catalog"))));
+  for (const row of [archive, remove]) row.setAttribute("data-audit-controller", String(!!closure));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
   return () => setting.release();

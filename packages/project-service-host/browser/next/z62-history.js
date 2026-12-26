@@ -65,6 +65,10 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
   const readOnly = isAuthoringRole(role) && isAuthoringReadOnly(role);
   const root = part("0", true);
   root.setAttribute("data-z62-history", view.updating ? (available ? "stale" : "loading") : result.status);
+  root.setAttribute("data-audit-restore-pending", String(!!view.restorePending));
+  root.setAttribute("data-audit-restore-busy", String(!!view.restoreBusy));
+  root.setAttribute("data-audit-can-page", String(!!view.canPage));
+  root.setAttribute("data-audit-can-reload", String(!!view.canReload));
   const currentLine = part("0.1");
   currentLine.setAttribute("title", values["0.1.0.0:text"]);
   root.append(part("0.0"), currentLine);

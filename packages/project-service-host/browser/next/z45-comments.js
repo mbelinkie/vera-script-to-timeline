@@ -75,6 +75,7 @@ export function renderComments(document, viewport, view, expanded = new Set(), o
   }
   for (const el of [title, content]) {
     for (const button of el.querySelectorAll("button")) {
+      if (button.hasAttribute("data-cmt-item")) button.setAttribute("data-audit-controller", String(openable.has(button.getAttribute("data-cmt-item"))));
       if (!button.hasAttribute("data-cmt-grp") && !openable.has(button.getAttribute("data-cmt-item"))) markUnavailable(button, "data-z45-unwired", controlDescriptor(button, {
         "data-cmt-side-close": debt("comments.close"),
         "data-cmt-item": condition("comments.thread.no-controller")

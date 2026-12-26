@@ -163,6 +163,7 @@ function composer(document, viewport, view, draft, actions) {
 
 // Resolve and Reopen are for Editors and Producers: a Viewer has no such button (r2).
 function setStatus(status, actions) {
+  status.setAttribute("data-audit-controller", String(!!actions.status));
   if (actions.hideStatus) status.remove();
   else if (actions.status) {
     status.removeAttribute("disabled");

@@ -75,6 +75,7 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
   root.setAttribute("draggable", "false");
   root.addEventListener("dragstart", suppress);
   for (const button of root.querySelectorAll("button")) {
+    if (button.getAttribute("data-q30place") !== null) button.setAttribute("data-audit-controller", String(!!placement));
     if (placement && button.getAttribute("data-q30place") !== null) {
       button.removeAttribute("aria-disabled");
       button.setAttribute("draggable", "false");

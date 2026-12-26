@@ -95,6 +95,7 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
   const buttons = () => root.querySelectorAll("[data-rowmenu]");
   const buttonFor = rowId => [...buttons()].find(button => button.getAttribute("data-rowmenu") === rowId);
   for (const button of buttons()) {
+    button.setAttribute("data-audit-controller", "true");
     button.removeAttribute("data-z20-unwired");
     button.setAttribute("aria-expanded", "false");
   }

@@ -27,8 +27,13 @@ export function renderRow2(document, viewport, state, counts) {
   }
   addRecordingTab(root, document, viewport, selected, counts);
   const open = row2Tab(selected);
+  root.setAttribute("data-audit-current-tab", open ?? "");
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
+    if (tab) button.setAttribute("data-audit-tab-permitted", String(tab === "data-rec-btn" ||
+      selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library")));
+    if (["data-undo", "data-undomenu", "data-otosort"].some(marker => button.hasAttribute(marker)))
+      button.setAttribute("data-audit-controller", "false");
     // Viewer Comments and closed reuse selected templates; reflect the actual panel.
     if (tab && (viewerPanels.includes(selected) || selected === "closed" || selected === "recording" || tab === "data-rec-btn")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.

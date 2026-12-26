@@ -29,7 +29,10 @@ export function createZ20Block(document, block, viewport, role) {
       ...values, "0.2:data-secmore": block.id, "0.2:aria-haspopup": "menu",
       "0.2:aria-label": "Section actions for " + block.menuTitle + ": Rename, Delete break", "0.2.0:text": "⋯",
     });
-    if (!viewer) markUnavailable(element.children[2], "data-z20-unwired", condition("script.section.menu.no-controller"));
+    if (!viewer) {
+      element.children[2].setAttribute("data-audit-controller", "false");
+      markUnavailable(element.children[2], "data-z20-unwired", condition("script.section.menu.no-controller"));
+    }
   } else {
     element = row(document, viewport, {
       "0:data-rowband": block.id, "0.0:data-leftcell": block.id, "0.1:data-rowid": block.id,
@@ -53,7 +56,10 @@ export function createZ20Block(document, block, viewport, role) {
       "0.1:aria-haspopup": "menu", "0.1:aria-label": "Row actions for " + quoted(block.name) + ": Stash, Delete row",
       "0.1.0:text": "⋯",
     });
-    if (!viewer) markUnavailable(rowStrip.children[1], "data-z20-unwired", condition("script.row.menu.no-controller"));
+    if (!viewer) {
+      rowStrip.children[1].setAttribute("data-audit-controller", "false");
+      markUnavailable(rowStrip.children[1], "data-z20-unwired", condition("script.row.menu.no-controller"));
+    }
     right.append(rowStrip);
   }
   element.setAttribute("data-z20-block", block.id);

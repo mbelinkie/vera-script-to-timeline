@@ -167,11 +167,15 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     const words = writable && !viewer ? resolveSelection(model(), snapshot) :
       eligible && row.text === selected.target.text ? selectedSpokenWords(row, selected.target.selection) : null;
     const bad = selected.bad ?? (!words ? "Select narration words only" : undefined);
-    const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable, commentable: commentable() && !!words?.startTokenId && !!words?.endTokenId });
+    const canComment = !bad && !!commentable();
+    const commentRange = !!words?.startTokenId && !!words?.endTokenId;
+    const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable, commentable: canComment && commentRange });
     if (!bad && !actions.length) return;
     if (words && snap) snapSelection(selected.prose, document.getSelection(), words);
     current = { ...selected, snapshot, words };
     bar = renderSelectionToolbar(document, viewport(), { actions, bad });
+    bar.setAttribute("data-audit-comment-account", String(canComment));
+    bar.setAttribute("data-audit-comment-range", String(commentRange));
     const pos = selectionPosition(selected.rect, scroller.getBoundingClientRect(), scroller.scrollTop, scroller.clientWidth);
     Object.assign(bar.style, { top: pos.top + "px", left: pos.left + "px" });
     bar.addEventListener("mousedown", event => event.preventDefault());
