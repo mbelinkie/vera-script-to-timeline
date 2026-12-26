@@ -93,38 +93,56 @@ export function renderTablePreview(document, values, layout, size, toggle, expan
     grids.style.setProperty("--z73-head", drawn.headText * value / TEMPLATE_SIZE + "px");
   };
   setSize(values.tableTextSize);
-  return { wrap, grids, setSize };
+  return { wrap, grids, plate, sides, drawn, setSize };
 }
 
-/** The first cell that a column cuts off, as drawn now. */
-function cutCell(grids) {
+/** What the drawn table can't hold: a cell cut off by its column, or more height than the frame. */
+function misfit({ grids, plate, drawn }) {
   for (const table of grids.querySelectorAll("table")) {
     const cells = [...table.querySelectorAll("th, td")];
-    if (table.dataset.widths) {
-      const cut = cells.find(cell => cell.scrollWidth > cell.clientWidth + 1);
-      if (cut) return cut;
-    } else if (table.offsetWidth > Math.ceil(grids.clientWidth / grids.children.length) + 1) {
-      return cells.reduce((widest, cell) => cell.scrollWidth > widest.scrollWidth ? cell : widest);
+    const over = table.dataset.widths ? cells.filter(cell => cell.scrollWidth > cell.clientWidth + 1)
+      : table.offsetWidth > Math.ceil((grids.clientWidth - 12 * (grids.children.length - 1)) / grids.children.length) + 1 ? cells : [];
+    if (over.length) {
+      const range = grids.ownerDocument.createRange();
+      const wide = cell => { range.selectNodeContents(cell); return range.getBoundingClientRect().width; };
+      return { text: over.reduce((widest, cell) => wide(cell) > wide(widest) ? cell : widest).textContent };
     }
   }
-  return null;
+  return plate.offsetHeight > drawn.height - 8 ? { tall: true } : null;
 }
 
 /**
- * Whether the drawn table fits at its size, and the size Shrink to fit would give. It measures this
- * preview's own letters; only a build shows Resolve's.
+ * Whether the table fits at its size, and the size Shrink to fit would give. It always measures the
+ * panel's own drawing, so both previews agree. It measures this computer's letters; only a build shows Resolve's.
  */
-export function measureFit({ grids, setSize }, values) {
-  const size = values.tableTextSize, cut = cutCell(grids);
-  if (!cut) return { ok: true, size };
-  const text = cut.textContent;
-  let low = 0, high = Math.floor(size);
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    setSize(middle);
-    if (cutCell(grids)) high = middle - 1; else low = middle;
+export function measureFit(document, host, values, layout) {
+  const view = renderTablePreview(document, values, layout, "panel", () => {}, null), size = values.tableTextSize;
+  Object.assign(view.wrap.style, { position: "absolute", visibility: "hidden", width: "534px" });
+  view.wrap.inert = true;
+  host.append(view.wrap);
+  try {
+    const problem = misfit(view);
+    if (!problem) return { ok: true, size };
+    let low = 0, high = Math.floor(size);
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      view.setSize(middle);
+      if (misfit(view)) high = middle - 1; else low = middle;
+    }
+    return values.shrinkToFit && low > 0 ? { ok: true, size: low } : { ok: false, size, shrunk: low, ...problem };
+  } finally { view.wrap.remove(); }
+}
+
+/** Draw at the fitted size. A table taller than the approved drawings moves up, and its checkboxes follow its rows. */
+export function settlePreview({ grids, plate, sides, drawn, setSize }, fit) {
+  setSize(fit.size);
+  const top = Math.max(4, Math.min(drawn.top, (drawn.height - plate.offsetHeight) / 2));
+  if (top === drawn.top && fit.size <= TEMPLATE_SIZE) return;
+  plate.style.top = top + "px";
+  const scale = plate.offsetHeight / plate.getBoundingClientRect().height || 1, origin = plate.getBoundingClientRect().top;
+  for (const [index, checks] of sides.entries()) {
+    const rows = [...grids.children[index].querySelectorAll("tbody tr")].map(row => row.getBoundingClientRect());
+    checks.style.paddingTop = top + (rows[0].top - origin) * scale + "px";
+    for (const [at, row] of rows.entries()) checks.children[at].style.height = row.height * scale + "px";
   }
-  const shrunk = low;
-  setSize(values.shrinkToFit && shrunk > 0 ? shrunk : size);
-  return values.shrinkToFit && shrunk > 0 ? { ok: true, size: shrunk } : { ok: false, size, shrunk, text };
 }

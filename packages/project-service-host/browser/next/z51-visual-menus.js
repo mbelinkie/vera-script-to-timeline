@@ -238,6 +238,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     heading("OPAQUE", "replaces the picture");
     node.append(element("div", "z73-menu-empty", "None set up for this project yet."));
     selected.submenu = node;
+    selected.node.querySelector('[data-z51-action="select:graphic"]').setAttribute("aria-expanded", "true");
     selected.node.setAttribute("data-z73-graphic-open", "");
     frame.append(node);
     const rect = selected.node.getBoundingClientRect();
@@ -446,6 +447,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const { submenu } = open;
       open.submenu = undefined;
       open.node.removeAttribute("data-z73-graphic-open");
+      graphic.setAttribute("aria-expanded", "false");
       graphic.focus();
       submenu.remove();
       return;
@@ -504,6 +506,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
     show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird)), keyboard);
+    const graphic = open?.node.querySelector('[data-z51-action="select:graphic"]');
+    graphic?.setAttribute("aria-haspopup", "menu");
+    graphic?.setAttribute("aria-expanded", "false");
     return true;
   };
   dispose.close = () => close(false);

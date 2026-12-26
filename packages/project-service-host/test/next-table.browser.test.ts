@@ -10,7 +10,7 @@ const saved = async ({ h, rows }: Studio) => {
   return block?.type === "narration" ? block.overlayEvents.flatMap(event => event.table ? [event.table.values] : []) : [];
 };
 const sheet = [["PLACE", "COUNTRY", "TOTAL"], ["1", "Switzerland", "591"], ["2", "Croatia", "547"], ["3", "Ukraine", "453"]];
-const paste = (page: Page, rows: string[][]) => at(page, "paste-here").evaluate((zone, text) => {
+const paste = (page: Page, rows: string[][]) => page.locator(`${panel} h3`).evaluate((zone, text) => {
   const clipboardData = new DataTransfer();
   clipboardData.setData("text/plain", text);
   zone.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
@@ -119,5 +119,95 @@ it("words typed in the script while a Table saves are kept, and a refused save b
     expect(await page.locator(panel).count()).toBe(0);
     await expect.poll(() => page.locator("body").innerText()).toContain("Second title");
     expect((await saved(s))[0]?.title).toBe("First title");
+  });
+}, 60_000);
+
+/** A real press: the button goes down, time passes, then it comes up. */
+async function press(page: Page, key: string) {
+  const box = (await at(page, key).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+}
+
+it("the first press after typing works, a refused title stays in its field, and a table that doesn't fit can't be placed", async () => {
+  await studio(["The jury and the public disagreed"], async (s) => {
+    const page = await s.open("editor", "", interceptable);
+    await open(page, s.rows[0]!);
+    await paste(page, sheet);
+
+    // Too wide names the cell that is; too tall says so. Both keep Place table off until they are fixed.
+    await paste(page, [["PLACE", "COUNTRY", "TOTAL"], ["1", "The very long name of one country ".repeat(5), "591"]]);
+    expect(await page.locator(`${panel} [role=alert]`).innerText()).toContain("“The very long name");
+    expect(await at(page, "place").isDisabled()).toBe(true);
+    await paste(page, Array.from({ length: 13 }, (_, row) => ["A", String(row)]));
+    await at(page, "size").fill("120");
+    await press(page, "row-1");
+    await expect.poll(() => page.locator(`${panel} [role=alert]`).innerText()).toContain("too tall for the frame at size 120");
+    expect(await at(page, "row-1").isChecked()).toBe(true);
+    expect(await at(page, "place").isDisabled()).toBe(true);
+    await press(page, "fit-shrink");
+    await expect.poll(() => at(page, "place").isEnabled()).toBe(true);
+    await at(page, "title").fill("Typed just before");
+    await press(page, "place");
+    await expect.poll(() => saved(s)).toMatchObject([{ title: "Typed just before", tableTextSize: 120, shrinkToFit: true, highlightRows: [1] }]);
+    await page.locator(panel).waitFor({ state: "detached" });
+
+    await page.locator("[data-z73-edit]").click();
+    await at(page, "title").fill("Refused title");
+    const refused = await actAndHold(page, "command", "the title", () => page.keyboard.press("Tab"));
+    await refused.fulfill({ status: 500, json: { error: "test" } });
+    await page.locator(`${panel} [role=alert]`).waitFor();
+    expect(await at(page, "title").inputValue()).toBe("Refused title");
+    await at(page, "title").fill("Second try");
+    await press(page, "row-2");
+    await expect.poll(() => saved(s)).toMatchObject([{ title: "Second try", highlightRows: [1, 2] }]);
+    await press(page, "close");
+    await expect.poll(() => page.locator(panel).count()).toBe(0);
+  });
+}, 60_000);
+
+it("a pasted table waits when its words change before it is placed", async () => {
+  await studio(["The jury and the public disagreed"], async (s) => {
+    const page = await s.open("editor");
+    await open(page, s.rows[0]!);
+    await paste(page, sheet);
+    await caret(page, s.rows[0]!, 4);
+    await page.keyboard.type("whole ");
+    await expect.poll(async () => (await savedTexts(s.h))[0]).toBe("The whole jury and the public disagreed");
+    if (await page.locator(panel).count()) {
+      await at(page, "place").click();
+      await expect.poll(() => page.locator(`${panel} [role=alert]`).innerText()).toContain("Your table will still be here.");
+      await at(page, "cancel").click();
+      await open(page, s.rows[0]!);
+      expect(await page.locator(`${panel} .z73-data`).innerText()).toContain("3 rows × 3 columns");
+      await at(page, "place").click();
+    }
+    await expect.poll(async () => (await saved(s)).length).toBe(1);
+  });
+}, 60_000);
+
+it("a stalled connection while placing never puts the Table in twice", async () => {
+  await studio(["The jury and the public disagreed"], async (s) => {
+    let stalled = false;
+    const page = await s.open("editor", "", async loading => {
+      await loading.routeWebSocket(/.*/u, socket => {
+        const server = socket.connectToServer();
+        socket.onMessage(message => { if (!stalled) server.send(message); });
+        server.onMessage(message => { if (!stalled) socket.send(message); });
+      });
+    });
+    await open(page, s.rows[0]!);
+    await paste(page, sheet);
+    stalled = true;
+    await at(page, "place").click();
+    // The page gives up waiting for the confirmation after 12 s. The Table is in the script, so the panel has done its work.
+    await page.locator(panel).waitFor({ state: "detached", timeout: 20_000 });
+    expect(await page.locator("[data-z73-row]").count()).toBe(1);
+    stalled = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("test-cut-sockets")));
+    await expect.poll(async () => (await saved(s)).length, { timeout: 15_000 }).toBe(1);
+    expect(await page.locator("[data-z73-row]").count()).toBe(1);
   });
 }, 60_000);

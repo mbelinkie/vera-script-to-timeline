@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "../../packages/contracts/src/ev24-table.ts";
-import { tableDocument, fixtureRow, states, tableData, title, range, provisionNew, provisionSaved, provisionUnticked } from "./z73-table-fixture.mjs";
+import { tableDocument, fixtureRow, states, tableData, title, range, provisionNew, provisionSaved, provisionUnticked, provisionPlaced } from "./z73-table-fixture.mjs";
 import { stateHook } from "./z73-table.measure-state.mjs";
 import { rangeTokens, tableCheck } from "../../packages/project-service-host/browser/next/z73-table-model.js";
 
@@ -46,7 +46,7 @@ test("all nine approved overview states have pending real-app plans and separate
     const state = region.id.slice("table-card.r3.".length);
     const plan = stateHook.plan(region);
     assert.equal(plan.provisionFixture, state === "unticked" ? provisionUnticked :
-      ["main", "paste", "groups", "refuse"].includes(state) ? provisionNew : provisionSaved);
+      ["main", "paste", "groups", "refuse"].includes(state) ? provisionNew : state === "saved" ? provisionPlaced : provisionSaved);
     assert.equal(typeof plan.setup, "function");
     assert.equal(typeof plan.verify, "function");
   }

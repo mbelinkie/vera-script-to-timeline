@@ -1,7 +1,7 @@
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { control, el } from "./z73-table-card.js";
 import { blankTable, layoutNames, pasteRefusal, pasteTable, rangeTokens, tableBasis, tableCheck, tableOccurrence } from "./z73-table-model.js";
-import { measureFit, renderTablePreview } from "./z73-table-preview.js";
+import { measureFit, renderTablePreview, settlePreview } from "./z73-table-preview.js";
 import { verifyWords, wordElement } from "./narration-region.js";
 import { holdSelection } from "./z22-annotations.js";
 import { resolveSelection } from "./z51-selection-model.js";
@@ -15,6 +15,8 @@ const TICK = "M2 6.5l2.5 2.5 5.5-6";
 function createSession(document, schema) {
   const view = document.defaultView, marked = new Set();
   let ctx, active = null, panel = null, shade = null, release = null, busy = false, carried = false;
+  // `draft` is a table whose words changed before it was placed; `opening` a card pressed during a save.
+  let draft = null, opening = null, pressed = false, held;
 
   const model = () => ctx.edits?.state()?.document ?? ctx.savedProject.head.document;
   const script = () => ctx.requireSlot("z20Root");
@@ -77,13 +79,20 @@ function createSession(document, schema) {
     } finally { restore(); }
   }
 
+  /** Leave on the page, to copy, what can no longer be saved from here. */
+  function keepWords(state) {
+    const rows = state.overlayId ? [] : state.values.tableData.map(cells => cells.join("\t")), typed = state.typed ?? "";
+    const words = [typed !== (state.basis?.event.table.values.title ?? "") && typed, ...rows].filter(Boolean);
+    if (words.length) ctx.edits.retain(words.join("\n"));
+  }
+
   function close(restore = true) {
     const state = active;
     if (!state) { releaseOverlay(document, close); return; }
     // A field with words not saved yet is saved, as leaving it would. Words already refused are left on the page instead.
     for (const input of panel?.querySelectorAll("input[data-z73-was]") ?? []) {
       if (input.value === input.dataset.z73Was) continue;
-      if (input.dataset.z73Key === "title" && input.value === state.refusedTitle) ctx.edits.retain(input.value);
+      if (input.dataset.z73Key === "title" && input.value === state.refused) keepWords(state);
       else input.dispatchEvent(new view.Event("change"));
     }
     active = null;
@@ -99,10 +108,11 @@ function createSession(document, schema) {
   }
 
   function start(state, focus) {
+    if (busy && state.overlayId) { opening = [state.rowId, state.overlayId]; return false; }
     if (!writable() || busy || ctx.frame.querySelector('[data-f="float"]:not([data-z73-panel])')) return false;
     close(false);
     release = ctx.edits.holdBlurRefresh();
-    active = Object.assign(state, { later: [], fit: null });
+    active = Object.assign(state, { later: [] });
     claimOverlay(document, close);
     render(focus);
     return true;
@@ -114,7 +124,7 @@ function createSession(document, schema) {
   }
   function begin(snapshot) {
     if (!schema || !resolveSelection(model(), snapshot)) return false;
-    return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: blankTable(schema) }, "heading");
+    return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: draft ?? blankTable(schema) }, "heading") && !(draft = null);
   }
 
   /** Take the saved version (this edit, or an Undo). False once the Table is gone. */
@@ -131,33 +141,40 @@ function createSession(document, schema) {
     if (busy) { state.later.push([build, label]); return; }
     if (!ctx.edits.writable) return;
     const intent = build(state);
-    if (!intent) return;
+    if (!intent) {
+      const next = state.later.shift();
+      if (next) await save(state, ...next);
+      return;
+    }
     busy = true;
-    const asked = state.values;
     const result = await ctx.edits.panel(state.rowId, { kind: "table_intent", intent, schema }, label,
       { selector: `[data-z33-card="${view.CSS.escape(state.overlayId)}"] button` }).catch(() => ({ ok: false }));
     busy = false;
-    const present = refresh(state);
-    if (active !== state && !result.ok) {
+    const present = refresh(state), refused = !result.ok && !result.committed;
+    if (state.typed === state.values.title) state.typed = undefined;
+    // A title that couldn't be saved stays in its field. It is tried again only once it is changed again.
+    else if (refused) state.refused = state.typed;
+    if (active !== state && refused) {
       // It closed while its last change was being saved: bring it back, saying so, with the title that was typed.
       state.later = [];
       if (present && !active && ctx.edits.writable) {
         const writing = document.activeElement?.closest?.("[data-prose]");
-        start({ rowId: state.rowId, overlayId: state.overlayId, basis: state.basis, values: state.values }, writing ? undefined : "heading");
+        start({ rowId: state.rowId, overlayId: state.overlayId, basis: state.basis, values: state.values, typed: state.typed, refused: state.typed }, writing ? undefined : "heading");
         active.message = result.message || "The Table could not be saved.";
         render();
-        const title = panel.querySelector('[data-z73-key="title"]');
-        if (title && asked.title !== state.values.title) title.value = active.refusedTitle = asked.title;
-      } else if (asked.title !== state.values.title) ctx.edits.retain(asked.title);
+      } else keepWords(state);
       return;
     }
     if (active === state) {
       if (!present) { close(); return; }
-      if (!result.ok) state.message = result.message || "The Table could not be saved.";
+      if (refused) state.message = result.message || "The Table could not be saved.";
       render();
     }
     const next = present && state.later.shift();
-    if (next) await save(state, ...next);
+    if (next) { await save(state, ...next); return; }
+    const card = opening;
+    opening = null;
+    if (card && !active) edit(...card);
   }
 
   /** Change some values: in the draft before placing, or as one saved Undo step after. */
@@ -174,7 +191,10 @@ function createSession(document, schema) {
     if (!check.ok) { render(); return; }
     state.values = values;
     render();
-    if (state.overlayId) void save(state, now => ({ type: "fields", basis: now.basis, values: apply(now.basis.event.table.values) }), label);
+    if (state.overlayId) void save(state, now => {
+      const saved = now.basis.event.table.values, wanted = apply(saved);
+      return JSON.stringify(wanted) === JSON.stringify(saved) ? null : { type: "fields", basis: now.basis, values: wanted };
+    }, label);
   }
   function highlight(edit, label) {
     const state = active;
@@ -196,7 +216,7 @@ function createSession(document, schema) {
   }
   function pick(tokenId) {
     highlight({ kind: "set_word", tokenId }, "Set highlight word");
-    panel?.querySelector('[data-z73-key="pick"]')?.focus({ preventScroll: true });
+    render("pick");
   }
 
   function paste(text) {
@@ -220,8 +240,16 @@ function createSession(document, schema) {
 
   async function place() {
     const state = active, range = words();
-    if (busy || !range.length) return;
+    if (busy) return;
+    if (!range.length) {
+      const { highlightWord: _, ...kept } = state.values;
+      draft = kept;
+      state.message = "These words changed after you chose them. Close this, select the words again and choose EV24 Table. Your table will still be here.";
+      render();
+      return;
+    }
     busy = true;
+    state.message = "";
     render();
     const result = await ctx.edits.panel(state.rowId, { kind: "table_intent", schema,
       intent: { type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values } }, "Place Table",
@@ -229,8 +257,15 @@ function createSession(document, schema) {
       "Placed on " + quote(range.length > 3 ? range.slice(0, 2).map(word => word.value).join(" ") + " … " + range.at(-1).value : range.map(word => word.value).join(" ")) + " · EV24 Table revision 1")
       .catch(() => ({ ok: false }));
     busy = false;
+    // Once it is in the script, a late confirmation is the save status's to report. Placing again would put it in twice.
+    if (!result.ok && !result.committed) {
+      if (active !== state && (active || !ctx.edits.writable)) { keepWords(state); return; }
+      if (active !== state) start(state, "heading");
+      active.message = result.message || "The Table could not be placed.";
+      render();
+      return;
+    }
     if (active !== state) return;
-    if (!result.ok) { state.message = result.message || "The Table could not be placed."; render(); return; }
     close(false);
     cardOf(result.overlayId)?.querySelector("button")?.focus({ preventScroll: true });
   }
@@ -262,7 +297,7 @@ function createSession(document, schema) {
     }
     node.value = node.dataset.z73Was = String(value);
     // Leaving the field counts too: a redraw while someone types gives them a new field with the same words.
-    const commit = () => { if (mine() && node.value !== node.dataset.z73Was) act(type === "number" ? node.valueAsNumber : node.value); };
+    const commit = () => { if (mine() && node.value !== node.dataset.z73Was && !(key === "title" && node.value === active.refused)) act(type === "number" ? node.valueAsNumber : node.value); };
     node.addEventListener("change", commit);
     node.addEventListener("blur", commit);
     return node;
@@ -357,8 +392,9 @@ function createSession(document, schema) {
   function misfit() {
     const { fit } = active, node = row("z73-misfit");
     node.setAttribute("role", "alert");
-    node.append(text("z73-grow", quote(fit.text) + " is too wide for its column at size " + fit.size + ". " +
-      (fit.shrunk > 0 ? "Shrink to fit brings the table down to " + fit.shrunk + " (titles stay full size), or shorten" : "Shorten") + " the cell in your sheet and paste again."));
+    node.append(text("z73-grow", (fit.tall ? "The table is too tall for the frame at size " : quote(fit.text) + " is too wide for its column at size ") + fit.size + ". " +
+      (fit.shrunk > 0 ? "Shrink to fit brings the table down to " + fit.shrunk + " (titles stay full size), or " : "") +
+      (fit.tall ? "use fewer rows" : "shorten the cell in your sheet") + " and paste again."));
     if (fit.shrunk > 0) node.append(button("Turn on Shrink to fit", () => change({ shrinkToFit: true }, "Shrink to fit"), "fit-shrink"));
     return node;
   }
@@ -415,7 +451,8 @@ function createSession(document, schema) {
     const range = words();
     const title = el(document, "label", "z73-title", "Title "), titleInput = field("text", "title", values.title, value => change({ title: value }, "Table title"));
     // The preview follows the typing; the title is saved on leaving the field.
-    titleInput.addEventListener("input", () => { const shown = panel.querySelector(".z73-plate-title"); if (shown) shown.textContent = titleInput.value; if (!state.overlayId) state.values = { ...state.values, title: titleInput.value }; });
+    if (state.typed !== undefined) titleInput.value = state.typed;
+    titleInput.addEventListener("input", () => { state.typed = titleInput.value; state.refused = undefined; const shown = panel.querySelector(".z73-plate-title"); if (shown) shown.textContent = titleInput.value; if (!state.overlayId) state.values = { ...state.values, title: titleInput.value }; });
     title.append(titleInput);
     const size = rows + (rows === 1 ? " row × " : " rows × ") + columns + (columns === 1 ? " column" : " columns");
     const data = row("z73-row", text("z73-label", "Table data"), !rows ? text("z73-grow z73-data z73-quiet", "No table data yet")
@@ -457,18 +494,24 @@ function createSession(document, schema) {
       top: Math.max(76, Math.min(bottom + 8, frame.height - panel.offsetHeight - 12)) + "px" });
   }
 
-  function render(key, again = false) {
+  function render(key) {
     const state = active;
     if (!state) return;
-    const at = document.activeElement, held = panel?.contains(at) && at.dataset.z73Key
+    // A press that began on this panel's controls finishes on them before they are drawn again.
+    if (pressed && panel) { held = { key: key ?? held?.key }; return; }
+    const at = document.activeElement, before = panel?.contains(at) && at.dataset.z73Key
       ? { key: at.dataset.z73Key, value: at.type === "text" || at.type === "number" ? at.value : null, was: at.dataset.z73Was, range: at.type === "text" ? [at.selectionStart, at.selectionEnd] : null } : null;
     const scroll = panel?.querySelector(".z73-body")?.scrollTop ?? 0;
     const check = tableCheck(state.values, schema), full = !!state.expanded && check.ok && state.values.tableData.length > 1;
+    state.fit = check.ok && state.values.tableData.length > 1 ? measureFit(document, ctx.frame, state.values, check.layout) : null;
     const { drawn, nodes } = full ? buildFull(check) : buildFields(check);
     const next = el(document, "div", "z73-panel");
     for (const [name, value] of Object.entries({ "data-z73-panel": "", "data-f": "float", role: "dialog", "data-expanded": String(full), "data-picking": String(!!state.picking),
       "data-layout": check.ok ? check.layout : "none", "aria-label": full ? "Table preview, full size" : (state.overlayId ? "" : "New table · ") + "EV24 Table · fields" })) next.setAttribute(name, value);
     next.append(...nodes);
+    // While it is being placed, nothing in it can change under it.
+    if (busy && !state.overlayId) next.querySelector(".z73-body").inert = true;
+    next.addEventListener("pointerdown", () => { pressed = true; });
     next.addEventListener("paste", event => {
       const target = event.target.closest?.("input");
       if (target || !event.clipboardData || state.expanded) return;
@@ -484,19 +527,27 @@ function createSession(document, schema) {
     paintMarks();
     position();
     next.querySelector(".z73-body").scrollTop = scroll;
-    const focus = key ?? held?.key, target = focus && next.querySelector(`[data-z73-key="${view.CSS.escape(focus)}"]`);
+    const focus = key ?? before?.key, target = focus && next.querySelector(`[data-z73-key="${view.CSS.escape(focus)}"]`);
     if (target) {
       // Words typed since the last save stay as typed.
-      if (!key && held.value !== null && held.value !== held.was) target.value = held.value;
+      if (!key && before.value !== null && before.value !== before.was) target.value = before.value;
       target.focus({ preventScroll: true });
-      if (!key && held.range) target.setSelectionRange(...held.range);
-    } else if (held || key) next.querySelector("button").focus({ preventScroll: true });
-    if (!drawn) return;
-    const fit = measureFit(drawn, state.values);
-    if (JSON.stringify(fit) === JSON.stringify(state.fit)) return;
-    state.fit = fit;
-    if (!again) render(undefined, true);
+      if (!key && before.range) target.setSelectionRange(...before.range);
+    } else if (before || key) next.querySelector("button").focus({ preventScroll: true });
+    if (drawn) settlePreview(drawn, state.fit);
   }
+
+  // A press ends with its click, once the control has acted on it, or without one when it ended elsewhere.
+  const flush = () => {
+    if (!pressed) return;
+    pressed = false;
+    const waiting = held;
+    held = undefined;
+    if (waiting && active) render(waiting.key);
+  };
+  // A checkbox reports its change only after its click.
+  const clicked = event => { if (event.target.type === "checkbox") view.setTimeout(flush); else flush(); };
+  const released = () => { if (pressed) view.setTimeout(flush, 50); };
 
   function keydown(event) {
     if (!active || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
@@ -523,11 +574,11 @@ function createSession(document, schema) {
     carried = false;
     // Saved Tables are marked in the script for readers too; only a writer's page can open one.
     if (writable()) {
-      const listen = [["click", opened, false], ["keydown", keydown, true], ["pointerdown", pickAt, true], ["mousedown", pickAt, true], ["click", pickAt, true]];
+      const listen = [["pointerup", released, true], ["pointercancel", released, true], ["click", opened, false], ["click", clicked, false], ["keydown", keydown, true], ["pointerdown", pickAt, true], ["mousedown", pickAt, true], ["click", pickAt, true]];
       for (const [type, act, capture] of listen) document.addEventListener(type, act, capture);
       ctx.defer(() => { for (const [type, act, capture] of listen) document.removeEventListener(type, act, capture); });
-      ctx.defer(ctx.edits.subscribe(() => { if (!ctx.edits.writable) close(false); }));
-      ctx.onResize(() => { if (active) { active.fit = null; render(); } });
+      ctx.defer(ctx.edits.subscribe(() => { if (!active || ctx.edits.writable) return; keepWords(active); close(false); }));
+      ctx.onResize(() => { if (active) { render(); } });
       ctx.slots.set("tablePanel", { begin });
       ctx.defer(() => ctx.slots.delete("tablePanel"));
     }

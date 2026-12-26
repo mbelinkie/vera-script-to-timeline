@@ -201,6 +201,9 @@ export async function verifyState(page, state) {
   if (state === "groups") {
     assert.equal(await page.locator(panel + " .z73-grids").getAttribute("data-groups"), "2");
     assert.equal(await page.locator(key("layout-two_groups")).isEnabled(), true);
+    // The approved screen draws a table that doesn't fit. With these letters it does, so it can be placed (a named difference).
+    assert.equal(await page.locator(panel + " .z73-misfit").count(), 0);
+    assert.equal(await page.locator(key("place")).isEnabled(), true);
   } else if (state === "unticked") {
     assert.equal(await page.locator(panel + " .z73-check input:checked").count(), 0);
     assert.equal(await page.locator(panel + ' .z73-word[data-dormant="true"]').isVisible(), true);

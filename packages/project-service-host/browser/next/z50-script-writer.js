@@ -1511,7 +1511,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             return refuse(error.message || "The Table could not be saved.");
           }
           commit({ document, label, focus }, next);
-          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          if (!await acknowledged()) return { ok: false, committed: true, focus, overlayId: plan.overlayId, message: read().message };
           return { ok: true, focus, overlayId: plan.overlayId, undoToken: undoEpoch };
         }
         if (reselect) {

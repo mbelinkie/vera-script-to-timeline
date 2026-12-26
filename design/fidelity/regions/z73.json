@@ -211,7 +211,7 @@
         "entry": "default"
       },
       "state": "table-card.r3.groups",
-      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level.",
+      "note": "The whole panel. Pending (#1177): the length after the words isn't known before a build; the checkboxes are real ones, so Tab reaches them; and the drawn table's shading differs by one colour level. The approved screen also shows a table that doesn't fit: a warning, Turn on Shrink to fit, and Place table off. With this computer's letters the same 25 rows fit, so the app offers Place table; the warning itself is covered by the browser test.",
       "viewports": [
         "1280x800",
         "1024x768"
