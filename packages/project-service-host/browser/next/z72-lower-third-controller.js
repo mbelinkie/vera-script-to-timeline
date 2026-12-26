@@ -133,6 +133,8 @@ function createSession(document, pinned) {
   /** Save a placed lower third's fields if they differ from the saved ones. */
   async function commit(closing = false) {
     if (!open || open.kind !== "edit" || !pinned || !ctx.edits.writable) return;
+    // Closing again on words already refused gives up on saving them, but leaves them on the page to copy.
+    if (closing && open.refused && open.refused === JSON.stringify(read())) { keepWords(read()); return; }
     // Closing while a save is on its way: the last words still follow it.
     if (submitting) { if (closing) open.last = read(); else open.again = true; return; }
     const shown = read(), next = lowerThirdValues(shown, pinned, { clearBadge: open.clearBadge });
@@ -151,6 +153,11 @@ function createSession(document, pinned) {
     if (open.again) { open.again = false; if (result.ok) await commit(); }
   }
 
+  function keepWords(shown) {
+    const words = [shown.topOn && shown.top, shown.bottomOn && shown.bottom].filter(Boolean);
+    if (words.length) ctx.edits.retain(words.join("\n"));
+  }
+
   /** The panel closed while its last words were being saved. Save what followed, or bring it back with them. */
   async function finish(attempt, shown, result, label) {
     const { values } = lowerThirdValues(shown, pinned, { clearBadge: true });
@@ -161,14 +168,12 @@ function createSession(document, pinned) {
       item = saved();
     }
     if (last.ok || !values || item && sameValues(item, pinned.revision, values)) return;
-    if (!item || open || !ctx.edits.writable) {
-      ctx.edits.retain([shown.topOn && shown.top, shown.bottomOn && shown.bottom].filter(Boolean).join("\n"));
-      return;
-    }
+    if (!item || open || !ctx.edits.writable) { keepWords(shown); return; }
     const writing = document.activeElement?.closest?.("[data-prose]");
     show("edit", item, lowerThirdEditBasis(liveDocument(), item.rowId, item.id), cardOf(item.id), !writing);
     for (const key of KEYS) if (key.endsWith("On")) control(key).checked = shown[key]; else control(key).value = shown[key];
     update();
+    open.refused = JSON.stringify(read());
     say(failed(last));
   }
 
