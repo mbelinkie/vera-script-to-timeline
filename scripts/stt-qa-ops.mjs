@@ -4,6 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
+import { clearTimeout, setTimeout } from "node:timers";
 import {
   closeSync, constants, createReadStream, fstatSync, lstatSync,
   mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync,
