@@ -815,6 +815,17 @@
           }
         }
       },
+      "supplements": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-122/source",
+        "files": {
+          "issue32-shared-system-v1.0.0.css": {
+            "size": 12886,
+            "sha256": "7c086633b9a5be03c9bcd16f6f8fa909bea216f10019ddcb706c71e5e7370248",
+            "stageAs": "issue32-shared-system-v1.0.0.css"
+          }
+        }
+      },
       "entries": {
         "default": "Script to Timeline - Prompter Runtime and Suite Navigation S04-S06.dc.html"
       }
