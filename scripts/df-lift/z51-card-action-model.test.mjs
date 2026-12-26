@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { capturePlacement, renameFor } from "../../packages/project-service-host/browser/next/z51-card-action-model.js";
-import { visualOf, cardMenu } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
+import { capturePlacement, renameFor, captureStashCard, stashFor } from "../../packages/project-service-host/browser/next/z51-card-action-model.js";
+import { visualOf, cardMenu, menuAction } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
 import { z32CardData } from "../../packages/project-service-host/browser/next/z32-card-model.js";
@@ -184,4 +184,44 @@ test("the renamed label is occurrence-local and separate from the source transcr
   assert.equal(footageOccurrences(doc).find(c => c.payloadId === "first").title, "Source");
   assert.equal(z32CardData({ ...still, displayName: "My still" }).detail, "My still");
   assert.equal(z32CardData(still).detail, "Still source");
+});
+
+test("#2226 Stash captures only the exact transferable occurrence, never an entire multi-card row", () => {
+  const doc = fixture(), row = doc.activeDraft.blocks[0], owner = row.primaryVisualSequence.slots[0];
+  owner.payload.sourceUsage = { sourceInFrame: 12 };
+  owner.payload.selectedSourceRange = { startFrame: 12, durationFrames: 30 };
+  const basis = captureStashCard(doc, "row", "placed", "placed-p");
+  assert.ok(basis);
+  assert.equal(cardMenu(visualOf(doc, "row", "placed")).items.find(item => item.label === "Stash").action, "stash");
+  const picked = menuAction("stash", { visual: visualOf(doc, "row", "placed") }, () => assert.fail("IDs allocated only in writer"));
+  assert.deepEqual(picked.command, { kind: "stash_card_intent", basis });
+  let n = 0;
+  assert.deepEqual(stashFor(doc, basis, () => "new-" + ++n), {
+    kind: "stash_visual", rowId: "row", slotId: "placed", bundleId: "new-1",
+    stashRowId: "new-2", sectionId: null, parentRowId: null, afterRowId: null,
+  });
+  assert.equal(captureStashCard(doc, "row", "waiting", "waiting-p"), null); // no trim
+  assert.equal(captureStashCard(doc, "wordless", "second", "second"), null);
+  assert.equal(captureStashCard(doc, "wordless", "wordless", "first"), null);
+  assert.ok(!cardMenu(visualOf(doc, "wordless", "second")).items.some(item => item.label === "Stash" || item.label === "Delete" || item.label === "Change type…"));
+  for (const mutate of [
+    d => d.activeDraft.id = "new-draft",
+    d => d.activeDraft.blocks[0].version++,
+    d => d.activeDraft.blocks[0].primaryVisualSequence.version++,
+    d => d.activeDraft.blocks[0].primaryVisualSequence.slots[0].version++,
+    d => d.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload.payloadId = "other",
+    d => d.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload.selectedSourceRange.durationFrames++,
+    d => d.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload.pagePin = {},
+    d => d.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload.researchStill = {},
+  ]) {
+    const changed = structuredClone(doc);
+    mutate(changed);
+    assert.equal(stashFor(changed, basis, () => assert.fail("stale action allocated an ID")), null);
+  }
+  const single = doc.activeDraft.blocks[1];
+  delete single.additionalVisuals;
+  const singleBasis = captureStashCard(doc, "wordless", "wordless", "first");
+  assert.deepEqual(stashFor(doc, singleBasis, () => "bundle"), {
+    kind: "stash_rows", rowIds: ["wordless"], bundleId: "bundle",
+  });
 });

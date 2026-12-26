@@ -3,6 +3,7 @@
 import { captureSavedPlacement, originalDraftLocation } from "../stash-actions.js";
 import { rowGaps, rowLabel } from "../row-model.js";
 import { z20Blocks } from "./z20-model.js";
+import { captureMoveRow, resolveMoveRow } from "./z53-card-drag-model.js";
 import { projectZ44, stashName } from "./z44-stash-model.js";
 
 const quote = text => "“" + text + "”";
@@ -123,6 +124,18 @@ export function createPlacementChooser(model, rowId, copy = false) {
       searchable: [section, label, byId.get(gap.beforeRowId)?.text, byId.get(gap.afterRowId)?.text].filter(Boolean).join(" "),
       intent: Object.freeze({ ...first, destination: Object.freeze({ ...gap }) }) });
   });
+  // Existing gap choices keep their order and default. A single visual can
+  // additionally be placed in the visual column of an exact narrated row.
+  if (!copy) for (const row of blocks) {
+    const intent = captureStashInsert(model, rowId, row.id);
+    if (!intent) continue;
+    const gap = gaps.find(gap => gap.beforeRowId === row.id);
+    const sectionId = gap?.sectionId ?? null;
+    const section = sectionId === null ? "Script" : byId.get(sectionId)?.title || "Untitled section";
+    const label = "In " + quote(name(row.id)) + " · attach to words later";
+    choices.push(Object.freeze({ key: JSON.stringify(["visual", row.id]), section, sectionId, label,
+      searchable: [section, label, row.text].join(" "), intent }));
+  }
   return Object.freeze({ rowId, kind, source: stashName(entry, 140), provenance: sourceSection(model, rowId),
     includeEnabled: kind === "place_stash_rows" && entry.hasChildren,
     movesSource: kind !== "duplicate_stash_rows" && entry.kind !== "note",
@@ -142,6 +155,7 @@ export function placementIntent(chooser, query, selectedKey, include = true) {
   const { visible } = filterChoices(chooser.choices, query, selectedKey);
   const choice = visible.find(item => item.key === selectedKey);
   if (!choice || !(include ? chooser.withChildren : chooser.withoutChildren).allowed) return null;
+  if (choice.intent.kind === "stash_insert_intent") return choice.intent;
   return chooser.kind === "place_stash_rows" ?
     Object.freeze({ ...choice.intent, includeDescendants: chooser.includeEnabled ? Boolean(include) : true }) : choice.intent;
 }
@@ -154,4 +168,36 @@ export function placementFocus(chooser) {
     after: chooser.movesSource ? {
       selector: '[data-rowmenu=' + JSON.stringify(chooser.rowId) + ']',
     } : undoFocus };
+}
+
+/** A single compatible saved picture can move into a spoken row as a waiting
+ * visual. Whole-row destinations remain available for other timing or provenance. */
+export function captureStashInsert(model, rowId, destinationRowId) {
+  if (!model?.activeDraft?.id) return null;
+  const entry = entriesOf(projectZ44(model)).find(item => item.rowId === rowId);
+  const bundle = model.stash?.find(item => item.rows.some(row => row.id === rowId));
+  const row = entry?.row, timing = row?.visualOnlyTiming, payload = row?.payload;
+  if (!entry || entry.groupId || entry.hasChildren || completed(entry) || !bundle ||
+      bundle.supportingItems?.length || row?.type !== "visual_only" || row.clearedNarration ||
+      row.additionalVisuals?.length || !payload?.payloadId || !timing ||
+      payload.pictureKind === "wall_of_text" || payload.source?.kind === "wall_of_text" ||
+      payload.audioPolicy === "full" || timing.matchAudioDuration || timing.placementDuration ||
+      (timing.durationOverrideMs !== undefined && timing.durationOverrideMs !== 4000 &&
+        timing.systemPreservedDefaultHold !== true)) return null;
+  const range = timing.selectedSourceRange;
+  if (payload.pictureKind === "clip" ? (!range || !Number.isSafeInteger(range.startFrame) || range.startFrame < 0 ||
+      !Number.isSafeInteger(range.durationFrames) || range.durationFrames <= 0 || timing.durationOverrideMs !== undefined)
+    : !!range) return null;
+  const destination = captureMoveRow(model, destinationRowId);
+  const receiving = destination && resolveMoveRow(model, destination);
+  if (receiving?.type !== "narration" || !receiving.tokens.some(token => token.spoken !== false)) return null;
+  return Object.freeze({ kind: "stash_insert_intent", rowId, destination, destinationSnapshot: JSON.stringify(receiving), draftId: model.activeDraft.id,
+    stashSnapshot: JSON.stringify([model.stash, model.stashOutline, model.stashGroups, model.stashSections, model.stashResearchItems]) });
+}
+
+export function stashInsertFor(model, intent, newId) {
+  const current = captureStashInsert(model, intent?.rowId, intent?.destination?.rowId);
+  if (!current || JSON.stringify(current) !== JSON.stringify(intent)) return null;
+  return { kind: "insert_stash_visual", stashRowId: intent.rowId, destinationRowId: intent.destination.rowId,
+    destinationSlotId: newId() };
 }

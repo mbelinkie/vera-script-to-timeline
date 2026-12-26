@@ -63,3 +63,47 @@ export function renameFor(doc, basis, rawName) {
   if (name === displayName) return null;
   return { kind: "rename_visual_placement", rowId: row.id, payloadId: basis.payloadId, name };
 }
+
+/** Stash transfers one occurrence. A standalone row may travel whole only
+ * when it contains exactly that one picture; never stash its siblings. */
+export function captureStashCard(doc, rowId, slotId, payloadId) {
+  if (!id(doc?.activeDraft?.id) || !id(payloadId)) return null;
+  const rows = doc.activeDraft.blocks.filter(row => row.id === rowId);
+  if (rows.length !== 1) return null;
+  const row = rows[0];
+  const basis = row.type === "narration" ? captureNarratedCard(doc, rowId, slotId, payloadId)
+    : row.type === "visual_only" ? captureWordlessCard(doc, rowId, payloadId) : null;
+  if (!basis) return null;
+  const owners = placementOwners(row).filter(owner => owner.payload?.payloadId === payloadId);
+  if (owners.length !== 1) return null;
+  const owner = owners[0], payload = owner.payload;
+  if (row.type === "visual_only") {
+    const family = cardOwner(payload, { pin: owner.researchClip ?? payload.researchClip });
+    if (owner !== row || row.additionalVisuals?.length || row.clearedNarration || !family ||
+        slotId !== (family === "z32" ? payloadId : rowId)) return null;
+  } else {
+    // The wordless Stash representation cannot retain these saved-copy/cue
+    // fields. Nor can an in-point-only clip retain a chosen duration.
+    if (payload.researchStill || payload.researchQuotePicture || payload.pagePin ||
+        payload.pageCues?.length || payload.pageFraming) return null;
+    if (payload.pictureKind === "clip") {
+      const range = payload.selectedSourceRange;
+      if (!range || !Number.isSafeInteger(range.startFrame) || range.startFrame < 0 ||
+          !Number.isSafeInteger(range.durationFrames) || range.durationFrames <= 0 ||
+          payload.sourceUsage?.sourceInFrame !== range.startFrame) return null;
+    } else if (payload.selectedSourceRange || payload.sourceUsage) return null;
+  }
+  return Object.freeze({ ...basis, occurrenceId: slotId, draftId: doc.activeDraft.id,
+    placementSnapshot: JSON.stringify(owner) });
+}
+
+export function stashFor(doc, basis, newId) {
+  if (!basis || typeof newId !== "function" || doc?.activeDraft?.id !== basis.draftId ||
+      !resolveMoveCard(doc, basis)) return null;
+  const current = captureStashCard(doc, basis.rowId, basis.occurrenceId, basis.payloadId);
+  if (!current || JSON.stringify(current) !== JSON.stringify(basis)) return null;
+  const bundleId = newId();
+  return basis.type === "visual_only" ? { kind: "stash_rows", rowIds: [basis.rowId], bundleId }
+    : { kind: "stash_visual", rowId: basis.rowId, slotId: basis.slotId, bundleId,
+      stashRowId: newId(), sectionId: null, parentRowId: null, afterRowId: null };
+}

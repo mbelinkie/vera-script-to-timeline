@@ -57,7 +57,9 @@ function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
-import { renameFor } from "./z51-card-action-model.js";
+import { cameraFramingFor } from "./z30-on-camera-data.js";
+import { stashInsertFor } from "./z57-placement-model.js";
+import { renameFor, stashFor } from "./z51-card-action-model.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -1486,6 +1488,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
+      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent"].includes(command?.kind)
+        ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
@@ -1498,6 +1502,30 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (cardIntent) {
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before editing this card.");
+          if (live && latest() !== document) throw scriptMoved;
+          const before = document;
+          let edit;
+          if (cardIntent.kind === "stash_card_intent" && cardIntent.basis?.rowId === rowId)
+            edit = stashFor(before, cardIntent.basis, newId);
+          else if (cardIntent.kind === "stash_insert_intent" && cardIntent.destination?.rowId === rowId)
+            edit = stashInsertFor(before, cardIntent, newId);
+          else if (cardIntent.kind === "camera_framing_intent" && cardIntent.basis?.rowId === rowId)
+            edit = cameraFramingFor(before, cardIntent.basis, cardIntent.framing);
+          if (!edit) return refuse("This card or destination changed. Choose it again.");
+          let next;
+          try {
+            next = await apply(before, edit, edit.blockId === undefined
+              ? { expectedRowEditRevision: before.rowEditRevision ?? 0 }
+              : { expectedSequenceVersion: cardIntent.basis.sequenceVersion });
+          } catch (error) { return refuse(error.message || "This card edit was refused."); }
+          if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          commit({ document: before, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
         if (renameIntent) {
           // Use one queue and the canonical row edit. A failed earlier save,
           // a read-only role or a changed occurrence cannot be retargeted.

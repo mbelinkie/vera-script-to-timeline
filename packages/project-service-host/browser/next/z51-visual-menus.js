@@ -1,4 +1,4 @@
-import { capturePlacement } from "./z51-card-action-model.js";
+import { capturePlacement, captureStashCard } from "./z51-card-action-model.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
@@ -79,8 +79,9 @@ export function visualOf(savedDocument, rowId, slotId) {
   if (!kind || (placement === "waiting" && (kind === "oc" || kind === "undefined"))) return null;
   const payloadId = payload?.payloadId;
   const renameBasis = (kind === "clip" || kind === "still") && capturePlacement(savedDocument, rowId, slotId, payloadId);
+  const stashBasis = STASHABLE.includes(kind) && captureStashCard(savedDocument, rowId, slotId, payloadId);
   return { rowId, slotId, kind, words, cutaway, pinned: !!pin, placement,
-    ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}) };
+    ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}), ...(stashBasis ? { stashBasis } : {}) };
 }
 
 // The current host's delete and type-change commands address narration slots,
@@ -97,7 +98,7 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis }) {
+export function cardMenu({ kind, words, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis }) {
   const visual = canDelete({ kind, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
@@ -105,9 +106,10 @@ export function cardMenu({ kind, words, pinned, placement, reselect = false, tri
   if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", visual && !pinned ? "type" : null));
-  if (STASHABLE.includes(kind)) items.push(entry("Stash"));
+  if (stashBasis) items.push(entry("Stash", "stash"));
   items.push(entry("Comment"), entry("Delete", visual && !standalone ? "delete" : null));
-  return { label: (KIND_NAME[kind] || "Visual") + " actions", items };
+  return { label: (KIND_NAME[kind] || "Visual") + " actions",
+    items: placement === "standalone" || standalone ? items.filter(item => item.action || item.label === "Comment") : items };
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
@@ -131,6 +133,9 @@ export function selectionMenu(words, shortcut, graphics = false) {
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
 export function menuAction(action, { visual, rowId }, newId) {
+  if (action === "stash" && visual?.stashBasis) {
+    return { command: { kind: "stash_card_intent", basis: visual.stashBasis }, label: "Stash " + SHORT_NAME[visual.kind] };
+  }
   if (action === "delete" && canDelete(visual)) {
     return { command: { kind: "delete_visual", blockId: visual.rowId, slotId: visual.slotId },
       label: "Delete " + SHORT_NAME[visual.kind] };
@@ -181,7 +186,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onStashed }) {
   let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -293,6 +298,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         Object.keys(visual.renameBasis).some(key => visual.renameBasis[key] !== trigger.visual.renameBasis[key]))) {
       delete visual.renameBasis;
     }
+    if (visual?.stashBasis && JSON.stringify(visual.stashBasis) !== JSON.stringify(trigger.visual.stashBasis)) delete visual.stashBasis;
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
     return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
@@ -473,8 +479,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const picked = menuAction(action, live, () => window.crypto.randomUUID());
       if (!picked) return;
       // Queue before releasing the hold. Do not steal focus after dismissal.
-      void edits.visual(trigger.rowId, picked.command, picked.label,
-        stillOpen ? focusFor(trigger, action === "delete") : undefined);
+      const result = edits.visual(trigger.rowId, picked.command, picked.label,
+        stillOpen ? (action === "stash" ? { selector: "#next-z11-row2 [data-stash-btn]" }
+          : focusFor(trigger, action === "delete")) : undefined);
+      if (action === "stash") void result.then(saved => { if (saved?.ok) onStashed?.(); });
       if (stillOpen) close(false);
     } finally {
       releasePick(intent);

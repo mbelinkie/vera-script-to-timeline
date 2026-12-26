@@ -103,7 +103,7 @@ test("a refused row action changes nothing and says why", async () => {
   assert.equal(w.read().message, "Review the audio first.");
 });
 
-import { createPlacementChooser, filterChoices, placementIntent, placementFocus, sourceSection, stashMenuItems } from "../../packages/project-service-host/browser/next/z57-placement-model.js";
+import { captureStashInsert, stashInsertFor, createPlacementChooser, filterChoices, placementIntent, placementFocus, sourceSection, stashMenuItems } from "../../packages/project-service-host/browser/next/z57-placement-model.js";
 import * as placementModel from "../../packages/project-service-host/browser/next/z57-placement-model.js";
 import { projectZ44 } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import { savedPlacementCommand } from "../../packages/project-service-host/browser/stash-actions.js";
@@ -777,4 +777,37 @@ test("range does not intercept typing, IME or global Undo, and late refusal cann
   await f.finish(false);
   assert.equal(f.document.activeElement, f.buttons.c);
   f.dispose();
+});
+
+test("#2226 one compatible Stash visual can return to an exact narrated row, without guessing words", () => {
+  const model = savedFixture();
+  model.activeDraft.id = "draft";
+  const target = model.activeDraft.blocks[0];
+  target.version = 2;
+  target.tokens = [{ id: "word", value: "First" }];
+  const clip = model.stash[0].rows.find(row => row.id === "clip");
+  clip.payload = { kind: "visual", pictureKind: "clip", payloadId: "placed", source: { kind: "media_reference" } };
+  clip.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 30 } };
+  const chooser = createPlacementChooser(model, "clip");
+  const choice = chooser.choices.find(choice => choice.intent.kind === "stash_insert_intent");
+  assert.match(choice.label, /attach to words later/);
+  const intent = placementIntent(chooser, "", choice.key);
+  assert.deepEqual(intent, captureStashInsert(model, "clip", target.id));
+  assert.deepEqual(stashInsertFor(model, intent, () => "new-slot"), {
+    kind: "insert_stash_visual", stashRowId: "clip", destinationRowId: target.id, destinationSlotId: "new-slot",
+  });
+  for (const mutate of [
+    d => d.activeDraft.id = "other",
+    d => d.activeDraft.blocks[0].version++,
+    d => d.activeDraft.blocks[0].primaryVisualSequence.version++,
+    d => d.activeDraft.blocks[0].tokens = [],
+    d => d.stash[0].rows.find(row => row.id === "clip").visualOnlyTiming.selectedSourceRange.durationFrames++,
+    d => d.stash[0].rows.find(row => row.id === "clip").visualOnlyTiming.durationOverrideMs = 8000,
+    d => d.stash[0].rows.find(row => row.id === "clip").stashChecklist = { completed: true },
+    d => d.stashGroups.push({ id: "new", rowIds: ["clip", "saved"] }),
+  ]) {
+    const changed = structuredClone(model);
+    mutate(changed);
+    assert.equal(stashInsertFor(changed, intent, () => assert.fail("stale placement allocated ID")), null);
+  }
 });

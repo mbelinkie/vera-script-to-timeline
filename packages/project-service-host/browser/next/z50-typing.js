@@ -13,7 +13,7 @@ export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
-const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback]";
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-z30-card] [data-frame]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -942,7 +942,7 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
 
 // Page-owned: a native press can move focus out of prose before the browser
 // delivers its click. Hold only History gestures (including a gesture leaving
-// the dialog) and presses in the side panel, whose own rows, labels and threads are
+// the dialog), framing controls, and presses in the side panel, whose rows, labels and threads are
 // drawn again too; then let the normal blur reconciliation run when focus departs.
 export function mountHistoryBlur(document, edits) {
   const view = document.defaultView;

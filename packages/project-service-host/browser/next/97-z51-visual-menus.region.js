@@ -1,3 +1,4 @@
+import { openAddress, tabAddress } from "./sidebar-navigation.js";
 import { pinnedTableSchema } from "./z73-pinned-schema.js";
 import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
@@ -16,12 +17,18 @@ export default {
     const viewer = isAuthoringReadOnly(scriptPageRole(ctx.savedProject));
     const writable = !viewer && !!ctx.edits?.writable;
     let toolbar;
+    const view = ctx.document.defaultView, address = view.location.href;
     const reselect = writable ? mountReselect({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, onOpen: () => toolbar?.close(),
       placementOwns: () => ctx.slots.get("quotePlacement")?.owns() }) : null;
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,
-      viewport: ctx.viewport, onOpen: () => toolbar?.close(), onReselect: reselect?.begin,
+      viewport: ctx.viewport, onStashed: () => {
+        if (view.location.href === address && ctx.edits?.state()?.document?.id === ctx.savedProject.head.document.id) {
+          const destination = tabAddress(address, "stash");
+          if (destination !== address) openAddress(ctx.savedProject, view, destination);
+        }
+      }, onOpen: () => toolbar?.close(), onReselect: reselect?.begin,
       onLowerThird: pinnedLowerThirdSchema && !ctx.params.get("float")
         ? (snapshot, from) => ctx.slots.get("openLowerThird")?.(snapshot, from) : undefined,
       onTable: pinnedTableSchema ? snapshot => ctx.slots.get("tablePanel")?.begin(snapshot) : undefined }) : null;

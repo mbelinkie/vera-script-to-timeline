@@ -17,7 +17,6 @@ test("a Footage card's ⋯ lists r36's actions; only Change type… and Delete a
     ["Reselect range", "select new words; the current range stays until you confirm", null],
     ["Trim", null, null],
     ["Change type…", null, "type"],
-    ["Stash", null, null],
     ["Comment", null, null],
     ["Delete", null, "delete"],
   ]);
@@ -33,12 +32,12 @@ test("On Camera and the other kinds keep r36's conditions for each action", () =
   assert.equal(cardMenu({ kind: "oc", words: true, cutaway: false }).label, "On Camera actions");
   // A Still Image without words has nothing to reselect; it has no media to trim.
   assert.deepEqual(cardMenu({ kind: "still", words: false, cutaway: false }).items.map(item => item.label),
-    ["Rename…", "Change type…", "Stash", "Comment", "Delete"]);
+    ["Rename…", "Change type…", "Comment", "Delete"]);
   assert.deepEqual(cardMenu({ kind: "undefined", words: true, cutaway: false }).items.map(item => item.label),
     ["Change type…", "Comment", "Delete"]);
   assert.equal(cardMenu({ kind: "undefined", words: true, cutaway: false }).label, "Visual Undefined actions");
   assert.deepEqual(cardMenu({ kind: "placeholder", words: true, cutaway: false }).items.map(item => item.label),
-    ["Change type…", "Stash", "Comment", "Delete"]);
+    ["Change type…", "Comment", "Delete"]);
 });
 
 test("Change type lists every other type; the ones the app can save are wired", () => {
