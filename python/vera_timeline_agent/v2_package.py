@@ -1344,11 +1344,19 @@ def _validate_manifest_semantics(
             authored_source = (payload or {}).get("source", {})
             selected_page = (
                 authored_source
-                if authored_source.get("kind") == "research_page_revision"
+                if authored_source.get("kind")
+                in {"research_page_revision", "research_saved_page"}
                 else authored_source.get("identity")
                 if authored_source.get("kind") == "capture_revision"
                 else None
             )
+            if authored_source.get("kind") == "research_saved_page" and (
+                "ordinaryPdfComposite" not in event
+            ):
+                raise _error(
+                    f"visual event {event_id} shows a saved page without the "
+                    "pictures drawn from it"
+                )
             page_descriptor = page_descriptors.get(
                 cast(str, provenance.get("payloadId"))
             )

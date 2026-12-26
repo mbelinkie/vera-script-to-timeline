@@ -30,6 +30,15 @@ afterEach(async () => {
   for (const cleanup of close.splice(0)) await cleanup();
 });
 
+describe("first open of a catalog project (Research #286)", () => {
+  it("is refused, and makes nothing, unless the VERA catalog owns the projects", async () => {
+    const { service, owner, db } = await setup();
+    const projectId = randomUUID();
+    await expect(service.openCatalogProject(projectId, owner)).rejects.toMatchObject({ code: "action_not_allowed", status: 403 });
+    expect((await db.query("SELECT 1 FROM stt_projects WHERE id=$1", [projectId])).rows).toEqual([]);
+  });
+});
+
 describe("durable transition menu (#1033)", () => {
   it("saves the menu and exact Cut together under a single storage revision", async () => {
     const { service, owner } = await setup();

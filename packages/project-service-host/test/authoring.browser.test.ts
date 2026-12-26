@@ -2340,6 +2340,91 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 30_000);
 
+  it("#1888 checks narration and typed Lower Third lines in the classic editor, each with its own Undo", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const projectId = await createProject(page, origin, "Spell check browser proof");
+    const seeded = editableDocumentFixture(projectId, "The harbr sang The Code");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/classic?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    const flags = (words: string[]) => expect.poll(() => page.evaluate(() =>
+      [...CSS.highlights.get("vera-spelling") ?? []].map(range => (range as Range).toString())), { timeout: 10_000 }).toEqual(words);
+    // The check follows typing or Undo once it has been idle.
+    const flagged = (word: string) => expect.poll(() => page.evaluate(() =>
+      [...CSS.highlights.get("vera-spelling") ?? []].map(String)), { timeout: 10_000 }).toContain(word);
+    const choose = async (from: string, to: string) => {
+      await flagged(from);
+      const at = await page.evaluate(from => {
+        const range = [...CSS.highlights.get("vera-spelling")!].find(range => (range as Range).toString() === from) as Range;
+        const box = range.getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      }, from);
+      await page.mouse.click(at.x, at.y, { button: "right" });
+      const choice = page.getByRole("menu", { name: "Spelling suggestions" }).getByRole("menuitem", { name: to, exact: true });
+      await choice.waitFor();
+      // Nobody picks at once: no redraw or later check may take the menu away meanwhile.
+      await page.waitForTimeout(800);
+      await choice.click({ timeout: 1_000 });
+    };
+    const savedText = async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.text;
+    // Typed just now, so the row still has a redraw waiting.
+    await placeCaret(editor, 23);
+    await page.keyboard.type(" todayy ok");
+    await choose("todayy", "today");
+    await expect.poll(savedText).toBe("The harbr sang The Code today ok");
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(savedText).toBe("The harbr sang The Code");
+    await flags(["harbr"]);
+    expect(await editor.getAttribute("spellcheck")).toBe("false");
+    await choose("harbr", "harbor");
+    await expect.poll(savedText).toBe("The harbor sang The Code");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(savedText).toBe("The harbr sang The Code");
+    await flags(["harbr"]);
+
+    await selectText(editor, 0, 23);
+    await page.getByRole("button", { name: "Add visual" }).click();
+    await page.getByRole("menuitem", { name: "Graphic…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Place graphic" });
+    await dialog.getByLabel("Graphic template").selectOption("ev24-lower-third");
+    await dialog.getByLabel("Country", { exact: true }).selectOption("otis");
+    const line = dialog.getByLabel("Bottom Line", { exact: true });
+    await line.click();
+    await page.keyboard.type("A quiett night");
+    await flagged("quiett");
+    if (process.env.VERA_SPELLCHECK_SHOTS) await page.screenshot({ path: join(process.env.VERA_SPELLCHECK_SHOTS, "4-classic-lower-third.png") });
+    await choose("quiett", "quiet");
+    expect(await line.inputValue()).toBe("A quiet night");
+    await page.keyboard.press("ControlOrMeta+z");
+    expect(await line.inputValue()).toBe("A quiett night");
+    await choose("quiett", "quiet");
+    await dialog.getByRole("button", { name: "Place" }).click();
+    await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.overlayEvents[0]?.lowerThird?.values.bottomLineOverride).toBe("A quiet night");
+
+    // On a card in the script, at a larger writing size, the underline still sits under its letters.
+    await page.evaluate(() => { document.documentElement.style.setProperty("--authoring-zoom", "1.5"); });
+    const card = page.locator(".visual-card").filter({ hasText: "EV24 Lower Third" });
+    await card.getByText("Edit graphic fields").click();
+    const cardLine = card.getByLabel("Bottom Line", { exact: true });
+    await cardLine.fill("A quiett night");
+    await flagged("quiett");
+    const [drawn, letters] = await cardLine.evaluate(input => {
+      const style = getComputedStyle(input), probe = document.createElement("span");
+      probe.textContent = "quiett";
+      Object.assign(probe.style, { font: style.font, letterSpacing: style.letterSpacing, position: "absolute", whiteSpace: "pre" });
+      input.parentElement!.append(probe);
+      const width = probe.getBoundingClientRect().width;
+      probe.remove();
+      const range = [...CSS.highlights.get("vera-spelling")!].find(range => (range as Range).toString() === "quiett") as Range;
+      return [range.getBoundingClientRect().width, width];
+    });
+    expect(Math.abs(drawn - letters)).toBeLessThan(1);
+    await page.close();
+  }, 45_000);
+
   it("inserts selected-word and exact-gap Research footage through one Undo/save queue and survives reload", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();

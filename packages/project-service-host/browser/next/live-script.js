@@ -247,6 +247,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const view = document.defaultView;
   const lifetime = new AbortController(), { signal } = lifetime;
   let binding, writer, ended = false, lease = null, presenceEnded = null, endedForGood = false, renewing = false, renewTimer;
+  // A clean demotion is temporary; denial and held unsent work still require reload.
+  let demoted = false;
   let head = { revision: project.head.revision, digest: project.head.digest };
   let applying = false, connected = false;
   // What the page shows, which can be ahead of the document it was drawn from.
@@ -325,7 +327,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   async function renew(fresh) {
     const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
     const before = previous.readDocument();
-    if (unsentEdits || editors.has(access.role) && !editors.has(fresh.role)) ended = true;
+    if (unsentEdits) ended = true;
+    if (editors.has(access.role) && !editors.has(fresh.role)) demoted = true;
     access = { ...access, ...fresh };
     headers = { ...headers, "X-VERA-CSRF": fresh.csrfToken };
     lease = null;
@@ -412,13 +415,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // ---- the writer's side ---------------------------------------------------------
 
   const ready = () => !!binding?.readState().ready;
-  const writable = () => ready() && !ended && !binding.readState().held && editors.has(access.role) && !binding.readState().lockedOut;
+  const writable = () => ready() && !ended && !demoted && !binding.readState().held && editors.has(access.role) && !binding.readState().lockedOut;
   /** The script is locked and this person may not change it. False while a lock is only on its way. */
   const locked = () => { const { scriptLock, lockedOut } = binding.readState(); return !!scriptLock && lockedOut; };
   /** What the strip above the script shows (z59-script-lock.js), or null while it isn't known. */
   function lockState() {
     const live = binding.readState();
-    if (!live.status || ended || live.held) return null;
+    if (!live.status || ended || demoted || live.held) return null;
     return { on: !!live.scriptLock, by: live.scriptLock?.lockedByName ?? null, role: access.role };
   }
   /** The saved revision that is exactly the shared script, or null while anything is newer. */
@@ -436,7 +439,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
     if (lockedOutOf) Object.assign(status, { message: lockedFirst, kept: { instead: lockedFirst, label: lockedKept }, refused: locked() });
     if (unproven.size) return { ...status, save: "failed", message: unprovenByLock ? lockedFirst : accessHeld };
-    if (ended || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
+    if (ended || demoted || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
       return { ...status, save: "failed", message: unsent };
     if (live.status?.materialization === "unstorable") return { ...status, save: "failed", message: unstorable };
@@ -731,6 +734,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       ? { ...comments, documentRevision: next.head.revision } : comments;
     const kept = () => Promise.resolve({ ok: read !== null, json: () => Promise.resolve(read) });
     next.scriptLocked = locked();
+    // Every redraw comes through here, also one this module did not start (leaving a row after
+    // typing). Drawn without editable rows, the page needs another redraw once they are allowed.
+    if (!writable()) drawnWritable = false;
     const mode = next.headerContext?.mode, scope = new Map();
     const showing = row2Tab(row2Selected(next.headerContext?.role, sidebarPanel(params))) === "comments";
     next.commentView = matchingCommentView(read, next.head);
@@ -808,6 +814,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   }
   async function redraw() {
     drawing = true;
+    const wasWritable = writable();
     if (movedTo && movedTo.from !== selectionIn(document)?.rowId) movedTo = null;
     const place = selectionIn(document), holdPlace = place && follows.get(place.rowId);
     const basis = place && proseOf(document, place.rowId)?.textContent;
@@ -848,7 +855,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       watch?.close();
     }
     if (signal.aborted) return;
-    drawnWritable = writable();
+    // Access that came back while the page was being drawn may have missed its rows.
+    drawnWritable = wasWritable && writable();
     drawnLocked = mounted()?.scriptLocked === true;
     restoreScroll();
     paint();
@@ -892,6 +900,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   function changed() {
     if (signal.aborted || applying) return;
     if (!connected) return;
+    // Only the current replacement binding can restore clean editability.
+    if (demoted && ready() && !binding.readState().held && editors.has(access.role)) demoted = false;
     takeRefusedWords();
     writer?.refresh();
     if (!ready()) return;

@@ -5308,6 +5308,30 @@
       },
       "app": null,
       "state": "table-card.r3.unticked"
+    },
+    {
+      "id": "s03.header-row1.logo-848",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3-research-848",
+      "reference": {
+        "design": "tl1104-shell-r3-research-848",
+        "entry": "default"
+      },
+      "state": "tl1104-848.authoring-producer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "Research #848: header row 1 with the VERA logo and the two-color switch. The other header row 1 regions keep r3 as their authority (composition.json holds it), so their old badge and switch now differ from the app; judge those parts here."
     }
   ]
 }

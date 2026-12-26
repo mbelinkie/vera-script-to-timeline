@@ -103,11 +103,14 @@ export function requiredGraphqlReadBudget(projectConfigs, itemCounts) {
     + pageCount * GRAPHQL_POINTS_PER_PAGE;
 }
 
-function onePrefixedLabel(labels, prefix, issueNumber, allowUnassigned = false) {
+// A wrong label count is recorded on that one issue. Throwing here used to reject the whole
+// Project, so a single mislabelled issue stopped every board refresh.
+function onePrefixedLabel(labels, prefix, problems, allowUnassigned = false) {
   const matches = labels.filter((label) => label.startsWith(prefix));
   if (allowUnassigned && matches.length === 0) return "unassigned";
   if (matches.length !== 1) {
-    throw new Error(`Project issue #${issueNumber} must have exactly one ${prefix.slice(0, -1)} label`);
+    problems.push(`needs exactly one ${prefix.slice(0, -1)} label (has ${matches.join(", ") || "none"})`);
+    return "invalid";
   }
   return matches[0].slice(prefix.length);
 }
@@ -180,6 +183,10 @@ function parseItem(item) {
   const labels = Array.isArray(item.labels) ? item.labels : [];
   const queue = readQueueOrder(item);
   const queueControl = url === "https://github.com/mbelinkie/vera-script-to-timeline/issues/361";
+  const labelProblems = [];
+  const type = queueControl ? "operations-control" : onePrefixedLabel(labels, "type:", labelProblems);
+  const model = queueControl ? "n/a" : onePrefixedLabel(labels, "model:", labelProblems, true);
+  const effort = queueControl ? "n/a" : onePrefixedLabel(labels, "effort:", labelProblems, true);
   return {
     number,
     title,
@@ -197,10 +204,11 @@ function parseItem(item) {
     // Optional fixture-only dependencies; real data comes from the GitHub API.
     blockedBy: Array.isArray(item.blockedBy) ? item.blockedBy : null,
     status: item.status ?? "Unknown",
-    ...(item.status == null ? { evidenceConflict: true } : {}),
-    type: queueControl ? "operations-control" : onePrefixedLabel(labels, "type:", number),
-    model: queueControl ? "n/a" : onePrefixedLabel(labels, "model:", number, true),
-    effort: queueControl ? "n/a" : onePrefixedLabel(labels, "effort:", number, true),
+    ...(item.status == null || labelProblems.length ? { evidenceConflict: true } : {}),
+    ...(labelProblems.length ? { labelProblem: labelProblems.join("; ") } : {}),
+    type,
+    model,
+    effort,
     priority: optionalText(item.priority),
     size: optionalText(item.size),
     workstream: optionalText(item.workstream),

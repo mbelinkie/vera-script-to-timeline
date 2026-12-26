@@ -38,13 +38,13 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
   sourceKind: "web_page" as const };
 
 let granted = true;
-async function footage(bound: boolean, work: (s: Studio) => Promise<void>) {
+async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText) {
   const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
   try {
     const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
     seed.document.activeDraft.blocks.push(narration("Another row"));
     const [project] = await researchCatalog!.projects();
-    const quotes = [{ ...quote, researchProjectId: project!.id }];
+    const quotes = [{ ...quote, text: said, displayText: said, researchProjectId: project!.id }];
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null) };
     if (!bound) {
@@ -184,6 +184,28 @@ it("attaches a quote to words while the other person types in another row", asyn
     await expect.poll(boxes, { timeout: 15_000 }).toEqual([before, 0, "Another row and B types on"]);
     expect(await status(a)).toBe("");
   });
+}, 120_000);
+
+it("spell checks the narration around a quote, never the quote (#1888)", async () => {
+  await footage(true, async ({ rows, open }) => {
+    const page = await open("owner");
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "attached", timeout: 20_000 });
+    await caret(page, rows[0]!, 0, (await prose(page, rows[0]!).textContent())!.split(" ")[0]!.length);
+    await card.locator("[data-q30place]").click();
+    await page.locator("[data-q30go]").click();
+    // The quote is drawn in the script with its slip as it was spoken.
+    const spoken = page.locator("#z20-script").getByText("surfacedd").first();
+    await spoken.waitFor({ timeout: 15_000 });
+    await caret(page, rows[2]!, 11);
+    await page.keyboard.type(" harbr here");
+    const words = () => page.evaluate(() => [...CSS.highlights.get("vera-spelling") ?? []].map(range => ({
+      word: (range as Range).toString(), typed: !!(range as Range).startContainer.parentElement?.closest("[data-prose][contenteditable]") })));
+    await expect.poll(words, { timeout: 10_000 }).toContainEqual({ word: "harbr", typed: true });
+    expect((await words()).filter(({ word, typed }) => !typed || word === "surfacedd")).toEqual([]);
+    await spoken.click({ button: "right" });
+    expect(await page.getByRole("menu", { name: "Spelling suggestions" }).count()).toBe(0);
+  }, "A quiet clue surfacedd.");
 }, 120_000);
 
 it("keeps the Library's clip player and quotes open through both people's edits", async () => {

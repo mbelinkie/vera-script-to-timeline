@@ -34,5 +34,5 @@ export type SettingController<T> = {
 };
 export function sameJson(a: unknown, b: unknown): boolean;
 export function uuid(value: unknown): value is string;
-export function createSettingController<T, P>(kind: SettingKind<T, P>, access: SettingOptions, limits?: { readOnly?: boolean }): SettingController<T>;
+export function createSettingController<T, P>(kind: SettingKind<T, P>, access: SettingOptions, how?: { request?: (path: string, init: RequestInit) => Promise<Response> }): SettingController<T>;
 export function displayedValue<T>(state: SettingState<T>): T | null;

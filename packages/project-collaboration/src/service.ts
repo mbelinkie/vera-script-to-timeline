@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 
-import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
+import type { PrincipalRef } from "@vera/contracts";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import {
@@ -8,6 +8,7 @@ import {
   ProjectAuthError,
   ProjectSerializationConflictError,
   type ProjectAuthorizationService,
+  type ProjectDecision,
   type ScriptLock,
   type SqlClient,
   type SqlPool,
@@ -65,8 +66,8 @@ export interface LiveEvent {
 
 export interface AcceptedEdit { actorId: string; rowId: string }
 
-export type LiveAuthority = Readonly<Pick<AuthorizationDecisionRef,
-  "membershipVersion" | "admissionGeneration" | "role">>;
+export type LiveAuthority = Readonly<Pick<ProjectDecision,
+  "membershipVersion" | "admissionGeneration" | "role" | "archived">>;
 
 export interface LiveSession {
   authority?: LiveAuthority;
@@ -704,7 +705,8 @@ export class ProjectCollaborationService {
       ? await this.auth.authorizeRequest(projectId, principal, "view_document") : undefined;
     const authority = decision && Object.freeze({ role: decision.role,
       ...(decision.membershipVersion !== undefined && { membershipVersion: decision.membershipVersion }),
-      ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }) });
+      ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }),
+      ...(decision.archived && { archived: decision.archived }) });
     let mayLock = false;
     const status = await this.serial(projectId, () => this.retry(projectId, async () => {
       const updates: Uint8Array[] = [];
@@ -724,7 +726,9 @@ export class ProjectCollaborationService {
     try {
       writeSessionId = await this.auth.openWriteSession(projectId, principal);
     } catch (error) {
-      if (!(error instanceof ProjectAuthError) || error.code !== "action_not_allowed") throw error;
+      // A Viewer, or anyone in an archived project, may still look.
+      if (!(error instanceof ProjectAuthError) ||
+          (error.code !== "action_not_allowed" && error.code !== "project_archived")) throw error;
     }
     if (authority) {
       try {

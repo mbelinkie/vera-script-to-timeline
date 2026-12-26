@@ -184,10 +184,12 @@ test("Z21 real Viewer recipe preserves the editor's nested runs and saved text",
       runs, viewer: true, editable: true, name: "fixture",
     });
     assert.equal(editor.attrs.contenteditable, "true");
+    assert.equal(editor.attrs["data-vera-spelling"], "narration");
+    assert.equal(editor.spellcheck, false);
     assert.equal(viewer.attrs["data-df-lift"], "z21-prose-default");
     assert.equal(viewer.attrs["data-df-variant"], size);
     assert.equal(viewer.attrs["data-prose"], row.id);
-    for (const attr of ["role", "aria-label", "aria-multiline", "aria-readonly", "contenteditable"]) {
+    for (const attr of ["role", "aria-label", "aria-multiline", "aria-readonly", "contenteditable", "data-vera-spelling"]) {
       assert.ok(!Object.hasOwn(viewer.attrs, attr), attr);
     }
     assert.equal(textOf(viewer), row.text);

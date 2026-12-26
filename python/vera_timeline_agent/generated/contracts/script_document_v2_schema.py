@@ -153,6 +153,19 @@ class ResearchPageRevisionSourceV2(TypedDict):
     height: PositiveSafeInteger
 
 
+class ResearchSavedPageSourceV2(TypedDict):
+    kind: Literal["research_saved_page"]
+    researchProjectId: EntityId
+    sourceId: EntityId
+    savedPageId: EntityId
+    savedPageDigest: ContentHash
+    pictureWidth: PositiveSafeInteger
+    pictureHeight: PositiveSafeInteger
+    rasterDigest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
 class PagePlacementPinV2(TypedDict):
     schema: Literal["vera.page-placement-pin.v1"]
     placementId: EntityId
@@ -1046,6 +1059,7 @@ type SourceReference = (
     MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
