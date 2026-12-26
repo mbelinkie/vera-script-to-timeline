@@ -28,6 +28,30 @@ const hash = (bytes: Buffer) => "sha256:" + createHash("sha256").update(bytes).d
 const imageType = { png: "image/png", jpg: "image/jpeg" } as const;
 const locator = (id: string, ext: keyof typeof imageType) => "presenter-images/" + id + "." + ext;
 
+function jpegSwapsAxes(exif: unknown): boolean {
+  // jpeg-js 0.4.4 removes the first five bytes of the Exif identifier,
+  // leaving one NUL before the TIFF header.
+  if (!(exif instanceof Uint8Array) || exif.length < 9 || exif[0] !== 0) return false;
+  const tiff = new DataView(exif.buffer, exif.byteOffset + 1, exif.byteLength - 1);
+  const order = tiff.getUint16(0);
+  if (order !== 0x4949 && order !== 0x4d4d) return false;
+  const littleEndian = order === 0x4949;
+  if (tiff.getUint16(2, littleEndian) !== 42) return false;
+  const ifd = tiff.getUint32(4, littleEndian);
+  if (ifd < 8 || ifd + 2 > tiff.byteLength) return false;
+  const entries = tiff.getUint16(ifd, littleEndian);
+  const end = ifd + 2 + entries * 12;
+  if (end > tiff.byteLength) return false;
+  for (let entry = ifd + 2; entry < end; entry += 12) {
+    if (tiff.getUint16(entry, littleEndian) !== 0x0112) continue;
+    // Orientation is a single TIFF SHORT stored inline in the directory entry.
+    if (tiff.getUint16(entry + 2, littleEndian) !== 3 || tiff.getUint32(entry + 4, littleEndian) !== 1) return false;
+    const orientation = tiff.getUint16(entry + 8, littleEndian);
+    return orientation >= 5 && orientation <= 8;
+  }
+  return false;
+}
+
 async function preview(root: string, projectId: string, artifactId: string, still: Still | undefined) {
   if (still?.artifactId !== artifactId) return errorReply(404, "image_unavailable");
   const ext = still.projectRelativeLocator === locator(artifactId, "png") ? "png" : "jpg";
@@ -84,9 +108,18 @@ export function createPresenterImageHandler(auth: ProjectAuthorizationService, i
       if (bytes.length > MAX_PRESENTER_IMAGE_BYTES) return errorReply(413, "request_too_large");
       let width: number, height: number;
       try {
-        ({ width, height } = ext === "png" ? decodeCountdownPng(bytes) : jpeg.decode(bytes, {
-          useTArray: true, tolerantDecoding: false, maxResolutionInMP: 16, maxMemoryUsageInMB: 128,
-        }));
+        if (ext === "png") {
+          ({ width, height } = decodeCountdownPng(bytes));
+        } else {
+          // Match saved-page-picture's decoder budget so full-resolution 4:4:4
+          // photos can decode within the same 16-megapixel image limit.
+          const decoded = jpeg.decode(bytes, {
+            useTArray: true, tolerantDecoding: false, maxResolutionInMP: 16, maxMemoryUsageInMB: 512,
+          });
+          ({ width, height } = decoded);
+          // The browser applies Exif when displaying the retained original bytes.
+          if ("exifBuffer" in decoded && jpegSwapsAxes(decoded.exifBuffer)) [width, height] = [height, width];
+        }
         if (!width || !height) return errorReply(422, "invalid_image");
       } catch { return errorReply(422, "invalid_image"); }
 

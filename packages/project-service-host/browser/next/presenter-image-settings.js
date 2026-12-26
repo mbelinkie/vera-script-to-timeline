@@ -9,6 +9,7 @@ export function createPresenterImageAccess(access) {
   });
 }
 
+const maxImageBytes = 8 * 1024 * 1024;
 const refusals = {
   400: "The image couldn’t be saved. Choose the image again.",
   403: "Only a Producer can change the presenter image.",
@@ -103,6 +104,11 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
 
   async function choose(file) {
     if (upload.disabled || !settings.writable) return;
+    if (file.size > maxImageBytes) {
+      showStatus("");
+      report(refusals[413]);
+      return;
+    }
     focus.before();
     upload.disabled = true;
     report("");

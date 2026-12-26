@@ -5,6 +5,43 @@ import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
+it.each([
+  { label: "accepts a 4032×3024 phone-sized JPEG", width: 4032, height: 3024, status: 200 },
+  { label: "refuses a JPEG over 16 megapixels", width: 4000, height: 4001, status: 422 },
+  { label: "stores the displayed dimensions of a rotated JPEG", width: 160, height: 90, status: 200, rotated: true },
+])("$label", async ({ width, height, status, rotated }) => {
+  // jpeg-js encodes 4:4:4, the more memory-intensive color sampling used by some cameras.
+  let bytes = jpeg.encode({ width, height, data: Buffer.alloc(width * height * 4, 255) }).data;
+  if (rotated) {
+    // APP1 Exif segment with a big-endian Orientation tag of 6 (90° clockwise).
+    const app1 = Buffer.from("ffe100224578696600004d4d002a00000008000101120003000000010006000000000000", "hex");
+    bytes = Buffer.concat([bytes.subarray(0, 2), app1, bytes.subarray(2)]);
+  }
+  expect(bytes.length).toBeLessThan(8 * 1024 * 1024);
+  const h = await accountFixture();
+  try {
+    const path = "/authoring/projects/" + h.projectId;
+    const before = await (await h.request(path + "/settings")).json() as SettingsView;
+    const response = await h.request(path + "/presenter-image", "owner", {
+      method: "POST", body: new Uint8Array(bytes), headers: {
+        "Content-Type": "image/jpeg",
+        "X-VERA-Image-Name": "synthetic.jpg",
+        "X-VERA-Settings-Revision": String(before.settingsRevision),
+      },
+    });
+    expect(response.status).toBe(status);
+    const after = await (await h.request(path + "/settings")).json() as SettingsView;
+    if (status === 200) {
+      expect(after.settings?.presenterStill).toMatchObject(rotated ? { width: height, height: width } : { width, height });
+    } else {
+      expect(await response.json()).toEqual({ error: "invalid_image" });
+      expect(after.settingsRevision).toBe(before.settingsRevision);
+    }
+  } finally {
+    await h.stop();
+  }
+}, 20_000);
+
 it("saves and replaces the project presenter image, with two read-only retained previews for members", async () => {
   const h = await accountFixture();
   let browser: Browser | undefined;
@@ -91,12 +128,25 @@ it("saves and replaces the project presenter image, with two read-only retained 
     expect(await previews(page, first)).toEqual(saved);
     await pickerButton(page, "Replace image…").waitFor();
 
+    const oversized = { ...first, buffer: Buffer.alloc(8 * 1024 * 1024 + 1) };
+    const uploadUrl = h.origin + path + "/presenter-image";
+    let attemptedUpload = false;
+    await page.route(uploadUrl, route => {
+      attemptedUpload = true;
+      return route.abort();
+    });
+    await pick(page, oversized);
+    await card.getByRole("alert").getByText("Choose an image no larger than 8 MB.").waitFor();
+    expect(attemptedUpload).toBe(false);
+    await page.unroute(uploadUrl);
+    expect(await previews(page, first)).toEqual(saved);
+
     await pick(page, { ...first, buffer: Buffer.from("This is not a PNG") });
     await card.getByRole("alert").getByText(/valid PNG or JPEG/u).waitFor();
     expect(await previews(page, first)).toEqual(saved);
     const revision = (await read()).settingsRevision;
     expect((await upload("owner", revision, { ...first, mimeType: "image/svg+xml" })).status).toBe(415);
-    expect((await upload("owner", revision, { ...first, buffer: Buffer.alloc(8 * 1024 * 1024 + 1) })).status).toBe(413);
+    expect((await upload("owner", revision, oversized)).status).toBe(413);
     expect((await read()).settingsRevision).toBe(revision);
 
     const otherPage = await signIn("owner");
