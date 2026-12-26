@@ -373,6 +373,7 @@ describe("per-setting project settings model", () => {
         assetId: randomUUID(), contentHash: old.settingsHash, folderName: "countdown",
         projectRelativeLocator: "countdowns/sequence", frameCount: 120, width: 3840, height: 2160,
       },
+      allowJumpCuts: true,
       transitions: {
         entries: [{ id: "resolve/native/simple/cross-dissolve", startingDurationFrames: 12 }],
         defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
@@ -408,6 +409,22 @@ describe("per-setting project settings model", () => {
     const first = mergedSettings(null, old.projectId, old.id, 1, "hideEncodedBars", false);
     expect(first.settings).toMatchObject({ id: old.id, projectId: old.projectId, version: 1, hideEncodedBars: false });
     expect(sameSettingValue(null, first.settings, "hideEncodedBars")).toBe(false);
+  });
+
+  it("reads settings saved before Allow jump cuts as not allowed, without changing a byte", () => {
+    const v1 = legacySettings();
+    const v2 = mergedSettings(null, v1.projectId, v1.id, 1, "hideEncodedBars", true).settings;
+    for (const old of [v1, v2]) {
+      const checked = checkedStoredSettings(old, old.projectId, old.id);
+      expect(checked.settingsJson).toBe(JSON.stringify(old));
+      expect(checked.settings).not.toHaveProperty("allowJumpCuts");
+      expect(settingValue(old, "allowJumpCuts")).toBeNull();
+      expect(effectiveSettings(old).allowJumpCuts).toBe(false);
+      const allowed = mergedSettings(old, old.projectId, old.id, 8, "allowJumpCuts", true).settings;
+      expect(effectiveSettings(allowed).allowJumpCuts).toBe(true);
+      expect(allowed.hideEncodedBars).toBe(old.hideEncodedBars);
+    }
+    expect(effectiveSettings(null).allowJumpCuts).toBe(false);
   });
 
   it("keeps legacy countdown unset and validates thumbnail bounds and exact project shape on read and write", () => {

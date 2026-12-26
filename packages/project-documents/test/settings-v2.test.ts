@@ -50,7 +50,7 @@ describe("authorized per-setting storage", () => {
         ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: presenterStill.contentHash,
       } }],
       ["visualOnlyStillDurationMs", 3000], ["imageMotionDefault", { mode: "none" }], ["hideEncodedBars", false],
-      ["highlightAppearance", { dimPercent: 0, featherPageUnits: 40 }],
+      ["highlightAppearance", { dimPercent: 0, featherPageUnits: 40 }], ["allowJumpCuts", true],
     ];
     let revision = 0;
     let settingsId: string | undefined;
@@ -238,7 +238,11 @@ describe("authorized per-setting storage", () => {
         .rejects.toMatchObject({ status: 403 });
       await expect(service.patchSetting(projectId, actor, patch(0, "highlightAppearance", { dimPercent: 70, featherPageUnits: 9 })))
         .rejects.toMatchObject({ status: 403 });
-      expect((await service.getSettings(projectId, actor)).settingsRevision).toBe(0);
+      await expect(service.patchSetting(projectId, actor, patch(0, "allowJumpCuts", true)))
+        .rejects.toMatchObject({ status: 403 });
+      const seen = await service.getSettings(projectId, actor);
+      expect(seen.settingsRevision).toBe(0);
+      expect(seen.effective.allowJumpCuts).toBe(false);
     }
     const presenterStill = still();
     const framingProfile = { ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: presenterStill.contentHash };
@@ -254,6 +258,7 @@ describe("authorized per-setting storage", () => {
       ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, stillContentHash: "sha256:" + "d".repeat(64) } }],
       ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, wide: { ...framingProfile.wide, zoomPercent: 301 } } }],
       ["hideEncodedBars", undefined],
+      ["allowJumpCuts", "yes"],
       ["highlightAppearance", { dimPercent: 101, featherPageUnits: 5 }],
       ["highlightAppearance", { dimPercent: 55, featherPageUnits: 41 }],
       ["highlightAppearance", { dimPercent: 55 }],

@@ -164,6 +164,7 @@ class AuthoringProjectSettingsV2(TypedDict):
     visualOnlyStillDurationMs: NotRequired[PositiveSafeInteger]
     imageMotionDefault: NotRequired[SettingsImageMotionV2]
     hideEncodedBars: NotRequired[bool]
+    allowJumpCuts: NotRequired[bool]
     narrationPace: NotRequired[SettingsNarrationPaceV2]
     narratorVoice: NotRequired[SettingsNarratorVoiceV2]
     videoFormat: NotRequired[SettingsVideoFormatV2]

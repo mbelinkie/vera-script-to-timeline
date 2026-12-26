@@ -167,7 +167,7 @@ it("shows the other person's row and visual edits while a discussion is open, an
     await caret(b, rows[2]!, 0, 5);
     await prose(b, rows[2]!).dispatchEvent("mouseup");
     await b.locator('[data-cmt-selbtn="visual"]').click();
-    await b.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
+    await b.locator('[data-z51-selection-menu] [data-z51-action="select:placeholder"]').click();
     await expect.poll(() => visuals(b)).toBeGreaterThan(before);
     await expect.poll(() => visuals(viewer), { timeout: 5_000 }).toBeGreaterThan(before);
 

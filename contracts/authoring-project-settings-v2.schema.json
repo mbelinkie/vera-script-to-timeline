@@ -42,6 +42,10 @@
       "type": "boolean",
       "description": "Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off."
     },
+    "allowJumpCuts": {
+      "type": "boolean",
+      "description": "Do not flag or suggest against jump cuts between on-camera takes; absent means jump cuts are not allowed. Every join is still reported."
+    },
     "narrationPace": {
       "$ref": "#/$defs/SettingsNarrationPaceV2"
     },
