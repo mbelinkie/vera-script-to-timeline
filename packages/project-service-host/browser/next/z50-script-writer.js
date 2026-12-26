@@ -10,7 +10,7 @@
 
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
-import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
+import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveLibraryPlacement, preparedLibraryUse } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
@@ -1580,7 +1580,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * source and destination against the latest queued model. Library sources
      * are copies; the host independently authorizes and pins the exact clip.
      */
-    drag(intent, focus = null) {
+    drag(intent, focus = null, { current = () => true } = {}) {
       return run(async () => {
         group = null;
         refusal = "";
@@ -1592,9 +1592,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
           return { ok: false, message };
         };
+        if (!read().writable || !current()) return refuse("The card placement is no longer current.");
         if (failure === "conflict") return refuse(conflictSave);
+        const library = ["library-selected", "library-unattached", "library-gap"].includes(intent?.kind);
+        if (library && !await acknowledged()) return refuse("Finish saving before placing footage.");
+        if (!read().writable || !current()) return refuse("The card placement is no longer current.");
         const before = document;
-        let next, label;
+        let next, label, use;
         try {
           if (intent?.kind === "move") {
             const command = planCardMove(before, intent.source, intent.target,
@@ -1615,18 +1619,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               slotId: intent.source.slotId, startTokenId: placement.startTokenId, endTokenId: placement.endTokenId },
               { expectedSequenceVersion: intent.source.sequenceVersion });
             label = "Attach visual to words";
-          } else if (intent?.kind === "library-selected" || intent?.kind === "library-unattached") {
+          } else if (library) {
             const identity = resolveLibraryCard(before, libraryCatalog(), intent.source);
-            const placement = intent.kind === "library-selected"
-              ? resolveWordDrop(before, intent.target) : resolveUnattachedDrop(before, intent.target);
+            const placement = resolveLibraryPlacement(before, intent);
             if (!identity || !placement) return refuse("The footage or drop target changed. Choose it again.");
             next = await applyDocument("/authoring/research-insert", {
               timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
               ...identity, placement,
             });
-            if (!resolveLibraryCard(before, libraryCatalog(), intent.source)) {
+            if (!read().writable || !current() || document !== before ||
+                !resolveLibraryCard(before, libraryCatalog(), intent.source)) {
               return refuse("The footage changed before it was inserted. Choose it again.");
             }
+            use = preparedLibraryUse(before, next, identity, placement);
+            if (!use) return refuse("The prepared footage did not match the requested destination.");
             label = "Add footage";
           } else {
             return refuse("Card drop cancelled.");
@@ -1639,7 +1645,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document: before, label, focus }, next);
         changed();
-        return { ok: true, focus };
+        if (library && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        return { ok: true, focus, ...(library ? { use, undoToken: undoEpoch } : {}) };
       });
     },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */

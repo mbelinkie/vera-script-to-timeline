@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
+import { createResearchClipOccurrenceV2, indexResearchClipUsageV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
@@ -94,6 +94,83 @@ it("explains Library search and filter misses and clears them at both viewports 
     }
   });
 }, 120_000);
+
+it("places Library footage at exact destinations and jumps to each saved use (#2227)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const candidate = researchCandidate();
+    const card = page.locator(`[data-z41-card="${candidate.id}"]`);
+    const place = card.locator("[data-fplace]"), pill = card.locator("[data-fpill]");
+    const dialog = page.getByRole("dialog", { name: "Place in script" });
+    const documentNow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const uses = async () => indexResearchClipUsageV2(await documentNow())
+      .find(item => item.clipId === candidate.id && item.researchProjectId === candidate.projectId)!.scriptUses;
+    const original = (await uses())[0]!;
+    const choose = async (name: RegExp) => {
+      await place.focus();
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      await dialog.getByRole("radio", { name }).check();
+      await dialog.locator("[data-placego]").click();
+      await dialog.waitFor({ state: "hidden" });
+    };
+    const undo = async () => {
+      await page.locator("[data-undo]").click();
+      await expect.poll(async () => (await uses()).length, { timeout: 15_000 }).toBe(1);
+    };
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      await card.waitFor();
+      await place.focus();
+      await page.keyboard.press("Enter");
+      await dialog.locator("[data-placeq]").fill("no matching destination zzzz");
+      await expect.poll(() => dialog.locator("[data-placego]").isDisabled()).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      expect(await uses()).toEqual([original]);
+
+      await choose(/At the start, before/);
+      await expect.poll(async () => (await uses()).length, { timeout: 15_000 }).toBe(2);
+      const inserted = (await uses()).find(use => use.placementId !== original.placementId)!;
+      expect((await documentNow()).activeDraft.blocks[0]!.id).toBe(inserted.rowId);
+      expect((await uses()).find(use => use.placementId === original.placementId)).toEqual(original);
+      await expect.poll(() => pill.innerText()).toContain("2");
+      for (const use of [inserted, original]) {
+        await pill.click();
+        const menu = page.getByRole("menu", { name: /Script locations for/ });
+        await expect.poll(() => menu.getByRole("menuitem").count()).toBe(2);
+        await page.evaluate(() => {
+          document.addEventListener("vera:footage-jump", event => {
+            document.documentElement.setAttribute("data-test-library-jump", (event as CustomEvent).detail.use.placementId);
+          }, { once: true });
+        });
+        await menu.locator(`[data-fuseitem="${use.placementId}"]`).click();
+        await expect.poll(() => page.locator("html").getAttribute("data-test-library-jump")).toBe(use.placementId);
+      }
+      await undo();
+    }
+    await choose(/Waiting on.*Another row/);
+    await expect.poll(async () => (await uses()).length, { timeout: 15_000 }).toBe(2);
+    expect((await uses()).find(use => use.placementId !== original.placementId)?.rowId).toBe(rows[2]);
+    const waiting = (await documentNow()).activeDraft.blocks.find(row => row.id === rows[2]);
+    expect(waiting?.type === "narration" && waiting.unattachedVisuals?.length).toBe(1);
+    await undo();
+    await caret(page, rows[2]!, 0, 7);
+    await choose(/Attach to selected words.*Another/);
+    await expect.poll(async () => (await uses()).length, { timeout: 15_000 }).toBe(2);
+    const attached = (await documentNow()).activeDraft.blocks.find(row => row.id === rows[2]);
+    expect(attached?.type === "narration" && attached.text).toBe("Another row");
+    expect(attached?.type === "narration" && attached.unattachedVisuals?.length || 0).toBe(0);
+    expect((await uses()).find(use => use.placementId !== original.placementId)?.rowId).toBe(rows[2]);
+    await undo();
+
+    const viewer = await open("viewer", "&panel=library");
+    const viewCard = viewer.locator(`[data-z41-card="${candidate.id}"]`);
+    await viewCard.waitFor();
+    expect(await viewCard.locator("[data-fplace]").count()).toBe(0);
+    expect(await viewCard.locator("[data-fpill]").count()).toBe(1);
+  });
+}, 180_000);
 
 it("trims footage while the other person types, shows it to them, and undoes only the trim", async () => {
   await footage(true, async ({ h, rows, open }) => {
@@ -282,7 +359,10 @@ it("refuses a Researcher's and a Viewer's footage, quote and Sorting writes on t
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const { document, revision, digest } = before, clip = clipOf(document);
     const basis = { timelineProjectId: h.projectId, expectedRevision: revision, expectedDigest: digest, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+    const candidate = researchCandidate();
     const writes: [string, object][] = [
+      ["/research-insert", { timelineProjectId: h.projectId, document, researchProjectId: candidate.projectId, clipId: candidate.id, clipVersion: candidate.version,
+        expectedDocumentRevision: document.rowEditRevision ?? 0, placement: { kind: "gap", destination: { sectionId: null, afterRowId: null, beforeRowId: document.activeDraft.blocks[0]!.id } } }],
       ["/research-media", { ...basis, clipRowId: clip.id, action: "bind" }],
       ["/research-trim", { ...basis, command: { kind: "trim_research_clip", clipRowId: clip.id, edge: "reset" } }],
       ["/youtube-presentation", { ...basis, clientMutationId: randomUUID(), command: { kind: "edit_youtube_presentation", rowId: clip.id,

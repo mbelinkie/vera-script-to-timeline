@@ -674,11 +674,22 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, done ?? label + " completed.");
       return result;
     },
+    /** Library picker shares the canonical drag queue and its single Undo. */
+    async placeFootage(intent, { current = () => true, undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(after);
+      if (writer === owner && result.ok && result.use) document.dispatchEvent(new document.defaultView.CustomEvent("vera:footage-jump", { detail: { use: result.use } }));
+      await actionReceipt(owner, sequence, result, "Footage added to script.");
+      return result;
+    },
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
     async drag(intent, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
       const result = await writer.drag(intent, undoFocus);
-      await redraw(result.ok ? after : null);
+      await redraw(result.ok || result.committed ? after : null);
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */

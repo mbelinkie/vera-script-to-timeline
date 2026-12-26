@@ -2,6 +2,8 @@ import * as unused from "./z41-footage-unused-default.generated.js";
 import * as single from "./z41-footage-used-single-default.generated.js";
 import * as multiple from "./z41-footage-used-multiple-default.generated.js";
 import { labelColors, loggedDate } from "./z41-library-data.js";
+import { canEditAuthoring } from "./authoring-role.js";
+import { mountFootagePlacement } from "./z41-footage-placement.js";
 
 // r36 has one card; the lifted samples differ only in the usage footer. Labels
 // repeat the lifted label chip, as r36's sc-for does.
@@ -48,7 +50,7 @@ const footer = node => Object.keys(node.attrs ?? {}).find(name => name === "data
 const cardOwners = new WeakMap();
 export const ownedLibraryCard = node => cardOwners.get(node);
 
-export function renderFootageCard(document, viewport, card, colors = labelColors([card]), preview = false) {
+export function renderFootageCard(document, viewport, card, colors = labelColors([card]), preview = false, writable = true) {
   const template = footageTemplate(card);
   const { tree } = template.variants[viewport];
   const words = cardText(card), count = card.scriptCount;
@@ -85,8 +87,9 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     const part = node.tag === "mark" ? emptyMark(document, node, values(node, key))
       : template.instantiate(document, viewport, values(node, key), { path: node.path, shallow: true });
     if (node.tag === "button") {
-      if (count === 1 && own === "data-fpill") part.setAttribute("data-z41-jump", "0");
-      else if (!(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
+      if (own === "data-fpill") {
+        if (count > 1) part.setAttribute("aria-expanded", "false");
+      } else if (own !== "data-fplace" && !(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
     }
     if (node.path === LABEL + ".0") part.style?.setProperty("background-color", colors.get(label) ?? "");
     for (const child of node.children ?? []) {
@@ -106,6 +109,12 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     return part;
   }
   const root = build(tree);
+  if (!writable) {
+    root.querySelector("[data-fplace]")?.remove();
+    // Label writes are also unavailable to a read-only role.
+    root.querySelector("[data-flabadd]")?.remove();
+    for (const button of root.querySelectorAll?.("[data-flabrm]") ?? []) button.remove();
+  }
   for (const [name, v] of Object.entries({
     "data-z41-card": card.clipId, "data-z41-title": card.title, "data-z41-project": card.projectId,
     "data-z41-version": card.clipVersion, "data-z41-start-ms": card.startMs ?? "",
@@ -131,24 +140,16 @@ export function mountLibraryFootage(ctx) {
     nodes = [];
   }
   ctx.defer(dispose);
-  // "Used once" goes to the clip's one use in the script (Z31's footage jump, r36 r12Goto).
-  function jump(event) {
-    const button = event.target?.closest?.("[data-z41-jump]");
-    const card = button?.closest("[data-z41-card]");
-    if (!card || !list.contains(card)) return;
-    event.preventDefault();
-    ctx.document.dispatchEvent(new ctx.document.defaultView.CustomEvent("vera:footage-jump", {
-      detail: { clipId: card.getAttribute("data-z41-card"), index: Number(button.getAttribute("data-z41-jump")) },
-    }));
-  }
-  list.addEventListener?.("click", jump);
-  ctx.defer(() => list.removeEventListener?.("click", jump));
+  const controller = mountFootagePlacement(ctx, list, ownedLibraryCard);
+  ctx.defer(controller.dispose);
   function render() {
     const target = ctx.slots.get("libraryFootage");
     if (!target) { dispose(); return; }
-    const next = catalog.cards.map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors, Boolean(ctx.savedProject?.actorId && ctx.savedProject?.requestHeaders && card.startMs !== null)));
+    controller.close(false);
+    const writable = Boolean(ctx.edits?.writable && canEditAuthoring(ctx.savedProject?.headerContext?.role));
+    const next = (ctx.savedProject.libraryFootage?.cards ?? []).map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors, Boolean(ctx.savedProject?.actorId && ctx.savedProject?.requestHeaders && card.startMs !== null), writable));
     dispose();
-    if (ctx.edits?.writable) for (const node of next) {
+    if (writable) for (const node of next) {
       node.setAttribute("data-z53-library", "");
       if (!node.hasAttribute("data-z55-preview")) node.title = "Preview is not available yet.";
     }

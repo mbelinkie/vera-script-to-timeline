@@ -1,6 +1,6 @@
 import { scriptPageRole } from "./authoring-role.js";
 import { footageCommentAnchorId, footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
-import { footageTemplate, jumpToFootage, mountFootage } from "./z31-footage.js";
+import { footageTemplate, jumpToFootage, jumpToFootageUse, mountFootage } from "./z31-footage.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { cardCommentCount } from "../comment-model.js";
 
@@ -50,7 +50,9 @@ export default {
     // The footage jump's landing (r36 r12Goto). A Library "Used N times" or previous/next use
     // control (DF-41) asks for it with { clipId, index }; index counts uses in script order.
     const document = root.ownerDocument;
-    const jump = event => jumpToFootage(root, event.detail?.clipId, event.detail?.index);
+    const jump = event => event.detail?.use
+      ? jumpToFootageUse(root, ctx.edits?.state()?.document ?? head.document, event.detail.use)
+      : jumpToFootage(root, event.detail?.clipId, event.detail?.index);
     if (!ctx.isolated) {
       document.addEventListener("vera:footage-jump", jump);
       ctx.defer(() => document.removeEventListener("vera:footage-jump", jump));

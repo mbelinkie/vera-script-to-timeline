@@ -39,7 +39,7 @@ function pictureCaption(picture, shared, template) {
   return "Picture unavailable";
 }
 
-export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, current = () => false } = {}) {
+export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, readOnly = false, current = () => false } = {}) {
   const template = quoteTemplate(card, picture, shared);
   const usage = card.useCount === 1 ? "Used once" : "Used " + card.useCount + " times";
   const citation = card.citationParts ?? { before: card.citation, italic: "", after: "" };
@@ -74,6 +74,7 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
   root.setAttribute("draggable", "false");
   root.addEventListener("dragstart", suppress);
   for (const button of root.querySelectorAll("button")) {
+    if (readOnly && button.getAttribute("data-q30place") !== null) { button.remove(); continue; }
     if (placement && button.getAttribute("data-q30place") !== null) {
       button.removeAttribute("aria-disabled");
       button.setAttribute("draggable", "false");
@@ -173,7 +174,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   }
   function draw(entries) {
     drawn = entries;
-    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
+    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, readOnly: !ctx.edits?.writable || !canEditAuthoring(saved.headerContext?.role), placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
       ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role) }));
     list.append(...nodes);
     list.setAttribute("data-z42-state", "available");

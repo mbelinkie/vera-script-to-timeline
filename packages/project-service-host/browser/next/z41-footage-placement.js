@@ -1,0 +1,244 @@
+// r36 r13PlaceOpen uses the same lifted searchable placement window as Stash.
+// Capture every legal choice once; the writer resolves its exact basis again.
+import { rowGaps, rowLabel, rowSections } from "../row-model.js";
+import { captureLibraryCard, captureLibraryGap, captureMoveRow, captureWordDrop,
+  resolveUnattachedDrop, resolveWordDrop } from "./z53-card-drag-model.js";
+import { readSelection } from "./z51-selection-toolbar.js";
+import { renderPlacementDialog } from "./z57-stash-placement.js";
+import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
+import { scriptUsesFor, resolveScriptUse } from "./saved-research-uses.js";
+
+const quote = text => "“" + text + "”";
+const sameUse = (a, b) => a.rowId === b.rowId && a.placementId === b.placementId && a.version === b.version;
+const sectionName = heading => heading?.title || "Script";
+
+export function footageChoices(model, catalog, card, selection) {
+  const source = captureLibraryCard(model, catalog, card);
+  if (!source) return null;
+  const blocks = model.activeDraft?.blocks;
+  if (!Array.isArray(blocks)) return null;
+  const byId = new Map(blocks.map(row => [row.id, row]));
+  const choices = [];
+  const add = (kind, target, sectionId, label, searchable) => {
+    if (!target) return;
+    const section = sectionName(byId.get(sectionId));
+    const intent = Object.freeze({ kind, source, target });
+    choices.push(Object.freeze({ key: JSON.stringify([kind, target]), sectionId, section, label,
+      searchable: [section, label, searchable].filter(Boolean).join(" "), intent }));
+  };
+  for (const gap of rowGaps(blocks)) {
+    const after = byId.get(gap.afterRowId), before = byId.get(gap.beforeRowId);
+    const label = after ? "After " + quote(rowLabel(after)) :
+      before ? "At the start, before " + quote(rowLabel(before)) : "Empty section";
+    add("library-gap", captureLibraryGap(model, gap), gap.sectionId, label, [after?.text, before?.text].join(" "));
+  }
+  for (const { sectionId, rows } of rowSections(blocks)) {
+    for (const row of rows) {
+      const basis = captureMoveRow(model, row.id);
+      if (resolveUnattachedDrop(model, basis)) {
+        add("library-unattached", basis, sectionId, "Waiting on " + quote(rowLabel(row)), row.text);
+      }
+      if (selection?.row?.rowId === row.id && resolveWordDrop(model, selection)) {
+        const { startOffset, endOffset } = selection.range;
+        add("library-selected", selection, sectionId,
+          "Attach to selected words " + quote(row.text.slice(startOffset, endOffset)), row.text);
+      }
+    }
+  }
+  const preview = Object.freeze({ allowed: choices.length > 0, label: "Places one clip. The original stays in the Library." });
+  return Object.freeze({ kind: "library-footage", source: card.title, includeEnabled: false,
+    withChildren: preview, withoutChildren: preview, choices: Object.freeze(choices) });
+}
+
+export function footageUseChoices(model, card) {
+  const uses = scriptUsesFor(model, card);
+  const labels = new Map();
+  for (const { sectionId, rows } of rowSections(model?.activeDraft?.blocks)) {
+    const heading = model.activeDraft.blocks.find(row => row.id === sectionId);
+    rows.forEach((row, i) => labels.set(row.id, {
+      label: sectionName(heading) + " · row " + (i + 1), excerpt: rowLabel(row),
+    }));
+  }
+  return uses.map((use, i) => {
+    const label = labels.get(use.rowId);
+    return { use: Object.freeze({ ...use }), label: "Use " + (i + 1) + " · " + (label?.label ?? "Script"),
+      excerpt: label?.excerpt ?? "Script row" };
+  });
+}
+
+const element = (document, tag, text) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+// One controller per mounted Library; both the chooser and the use menu own
+// their focus, overlay lifetime and exact captured source.
+export function mountFootagePlacement(ctx, list, owned) {
+  const { document, frame, edits } = ctx;
+  if (!frame || !document.addEventListener) return { close() {}, dispose() {} };
+  const view = document.defaultView, saved = ctx.savedProject;
+  let active = null, disposed = false, selected = null, hold = null, pressTimer = null;
+  const model = () => edits?.state()?.document ?? saved.head?.document;
+  const catalog = () => ctx.savedProject === saved ? saved.libraryFootage : null;
+  const live = () => !disposed && ctx.savedProject === saved && ctx.slots.get("libraryFootage") === list;
+  const acquire = () => { if (!hold) hold = edits?.holdBlurRefresh?.(); };
+  const release = () => { view.clearTimeout(pressTimer); pressTimer = null; const fn = hold; hold = null; void fn?.(); };
+  function rememberSelection() {
+    const root = ctx.slots.get("z20Root"), current = model();
+    if (!root || !current?.activeDraft?.blocks) return;
+    const hit = readSelection(root, document.getSelection(), { caret: true });
+    if (!hit) return; // Focus left the script: retain the last exact selection.
+    const raw = hit.target, row = current.activeDraft.blocks.find(block => block.id === raw?.rowId);
+    selected = raw && row && raw.selection.start !== raw.selection.end ? captureWordDrop(current, {
+      ...raw, selected: true, rowVersion: row.version, sequenceVersion: row.primaryVisualSequence?.version,
+    }) : null;
+  }
+  function close(restore = true) {
+    const old = active;
+    active = null;
+    old?.node.remove();
+    for (const [node, inert] of old?.background ?? []) node.inert = inert;
+    old?.button.setAttribute("aria-expanded", "false");
+    releaseOverlay(document, close);
+    if (restore && !disposed && old?.button.isConnected) old.button.focus({ preventScroll: true });
+    release();
+  }
+  const currentCard = (root, card) => live() && root.isConnected && owned(root) === card &&
+    Boolean(captureLibraryCard(model(), catalog(), card));
+  function announce(message) {
+    const status = element(document, "span", message);
+    status.setAttribute("role", "status");
+    status.setAttribute("data-z41-use-status", "");
+    list.querySelector("[data-z41-use-status]")?.remove();
+    list.append(status);
+  }
+  function jump(use) {
+    if (!live() || !resolveScriptUse(model(), use)) { announce("That use is no longer in the script."); return; }
+    document.dispatchEvent(new view.CustomEvent("vera:footage-jump", { detail: { use } }));
+  }
+  function showUses(root, button, card) {
+    if (!currentCard(root, card)) return;
+    const choices = footageUseChoices(model(), card);
+    if (choices.length !== card.scriptCount) { announce("The uses changed. Open the Library again."); return; }
+    if (choices.length === 1) { jump(choices[0].use); return; }
+    if (!choices.length) return;
+    const menu = element(document, "div");
+    menu.setAttribute("data-fuselist", card.clipId);
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Script locations for " + card.title);
+    const info = active = { node: menu, button, root, card, choices };
+    claimOverlay(document, close);
+    for (const choice of choices) {
+      const item = element(document, "button");
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      item.setAttribute("data-fuseitem", choice.use.placementId);
+      item.append(element(document, "span", choice.label), element(document, "span", choice.excerpt));
+      item.addEventListener("click", () => {
+        if (active !== info || !currentCard(root, card)) return close(true);
+        const still = footageUseChoices(model(), card);
+        const valid = still.length === choices.length && still.every((entry, i) => sameUse(entry.use, choices[i].use));
+        close(true);
+        if (valid) jump(choice.use);
+        else announce("The uses changed. Choose the location again.");
+      });
+      menu.append(item);
+    }
+    document.body.append(menu);
+    const rect = button.getBoundingClientRect(), width = menu.offsetWidth, height = menu.offsetHeight;
+    Object.assign(menu.style, { left: Math.max(8, Math.min(rect.left, view.innerWidth - width - 8)) + "px",
+      top: Math.max(8, rect.top - height - 6) + "px" });
+    button.setAttribute("aria-expanded", "true");
+    menu.querySelector("button")?.focus({ preventScroll: true });
+  }
+  function showPlacement(root, button, card) {
+    if (!edits?.writable || !currentCard(root, card)) { release(); return; }
+    view.clearTimeout(pressTimer); pressTimer = null;
+    acquire();
+    const chooser = footageChoices(model(), catalog(), card, selected);
+    if (!chooser) { release(); return; }
+    claimOverlay(document, close);
+    const ui = renderPlacementDialog(document, ctx.viewport(), chooser);
+    const background = [...frame.children].map(node => [node, node.inert]);
+    for (const [node] of background) node.inert = true;
+    frame.append(ui.scrim);
+    const info = active = { node: ui.scrim, button, root, card, ui, background, pending: false };
+    ui.cancel.addEventListener("click", () => { if (!info.pending) close(true); });
+    ui.go.addEventListener("click", async () => {
+      const intent = ui.intent();
+      if (active !== info || info.pending || !intent || !edits.writable || !currentCard(root, card)) return;
+      info.pending = true;
+      ui.setBusy(true);
+      const focus = { selector: '[data-z41-card=' + JSON.stringify(card.clipId) + '] [data-fplace]' };
+      try {
+        await edits.placeFootage(intent, { undoFocus: focus, after: focus,
+          current: () => active === info && edits.writable && currentCard(root, card) });
+      } finally {
+        if (active === info) close(true);
+      }
+    });
+    ui.focus();
+  }
+  const trigger = target => {
+    const button = target?.closest?.("[data-fplace], [data-fpill]");
+    const root = button?.closest("[data-z41-card]");
+    return root && list.contains(root) && owned(root) && !button.hasAttribute("data-z41-unwired") ? { button, root, card: owned(root) } : null;
+  };
+  function click(event) {
+    const hit = trigger(event.target);
+    if (!hit) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (active?.button === hit.button) { close(true); return; }
+    if (active) close(false);
+    if (hit.button.hasAttribute("data-fplace")) showPlacement(hit.root, hit.button, hit.card);
+    else { release(); showUses(hit.root, hit.button, hit.card); }
+  }
+  function pointerdown(event) {
+    if (active && !active.node.contains(event.target) && !active.button.contains(event.target) && !active.ui) close(false);
+    const hit = trigger(event.target);
+    if (!active && hit?.button.hasAttribute("data-fplace") && event.button === 0) { rememberSelection(); acquire(); }
+  }
+  function pointerend() {
+    if (!active && hold) pressTimer = view.setTimeout(release, 0);
+  }
+  function keydown(event) {
+    if (!active) return;
+    if (event.key === "Escape") {
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (!active.pending) close(true);
+    } else if (active.ui) {
+      if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) event.stopImmediatePropagation();
+      if (event.key === "Tab") {
+        const nodes = [...active.ui.dialog.querySelectorAll("input, button")].filter(node => !node.disabled);
+        const at = nodes.indexOf(document.activeElement);
+        if (at < 0 || (event.shiftKey ? at === 0 : at === nodes.length - 1)) {
+          event.preventDefault(); nodes[event.shiftKey ? nodes.length - 1 : 0]?.focus();
+        }
+      }
+    } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+      const items = [...active.node.querySelectorAll("button")], at = items.indexOf(document.activeElement);
+      if (at < 0) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+        (at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus({ preventScroll: true });
+    }
+  }
+  function focusin(event) {
+    if (active && !active.ui && !active.node.contains(event.target) && event.target !== active.button) close(false);
+    if (active?.ui && !active.ui.dialog.contains(event.target)) active.ui.focus();
+  }
+  const listeners = [[list, "click", click], [document, "selectionchange", rememberSelection],
+    [document, "pointerdown", pointerdown, true], [document, "pointerup", pointerend, true],
+    [document, "pointercancel", pointerend, true], [document, "focusin", focusin, true],
+    [view, "keydown", keydown, true]];
+  for (const [target, type, handler, capture] of listeners) target.addEventListener(type, handler, capture);
+  return { close, dispose() {
+    disposed = true;
+    close(false);
+    for (const [target, type, handler, capture] of listeners) target.removeEventListener(type, handler, capture);
+    list.querySelector("[data-z41-use-status]")?.remove();
+  } };
+}

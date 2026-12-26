@@ -26,11 +26,11 @@ async function assertCards(next, viewport, expected) {
     scriptCount: Number(node.getAttribute("data-z41-script-count")), stashCount: Number(node.getAttribute("data-z41-stash-count")),
     variant: node.getAttribute("data-df-variant"), media: node.getAttribute("data-z41-media"),
     owner: node.parentElement.getAttribute("aria-label"),
-    // Preview and the single-use jump are wired; nested actions stay inert.
+    // Preview, exact use jumps and placement are wired; remaining nested actions stay inert.
     inert: [...node.querySelectorAll("button")].every(b => !b.disabled &&
       b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
         (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
-        (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1"))),
+        (b.hasAttribute("data-fpill") || b.hasAttribute("data-fplace")))),
     unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true]") ||
       node.querySelector("[data-ftrmark]").textContent !== "",
   })));
@@ -260,7 +260,8 @@ async function exerciseJump(next, expected, usage) {
     const seen = globalThis.__z41JumpEvents;
     delete globalThis.__z41JumpEvents;
     return seen;
-  }), [{ clipId: clip.id, index: 0 }]);
+  }), [{ use: { projectId: clip.projectId, clipId: clip.id,
+    version: Number(await target.getAttribute("data-z31-clip-version")), rowId: use.rowId, placementId: use.placementId, surface: "script" } }]);
   await next.waitForFunction(id => {
     const card = document.querySelector('[data-z31-footage][data-z31-clip="' + id + '"]');
     return card?.getAnimations().length === 1;

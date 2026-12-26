@@ -344,8 +344,8 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
     for(const n of walk(root)){
       if(n.tag==="button"){
         assert.equal(n.attrs.disabled,undefined);
-        // Only the one-use pill does something now: it goes to the use in the script.
-        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(count===1&&Object.hasOwn(n.attrs,"data-fpill")));
+        // Place and every used pill are live; other nested controls remain unwired.
+        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(Object.hasOwn(n.attrs,"data-fpill") || Object.hasOwn(n.attrs,"data-fplace")));
       }
       assert.ok(!["img","video","audio","a"].includes(n.tag));
       assert.ok(Object.keys(n.attrs??{}).every(k=>!/^on|src|href|draggable/u.test(k)));
@@ -423,14 +423,17 @@ test("mounted footage tooltips reflect preview availability in writable and View
     const list = new Node("div"), cleanup = [], resizes = [];
     let viewport = "1280x800";
     mountLibraryFootage({ document, viewport: () => viewport, slots: new Map([["libraryFootage", list]]),
-      savedProject: { actorId: "synthetic", requestHeaders: {}, libraryFootage: { status: "available", cards } },
+      savedProject: { actorId: "synthetic", requestHeaders: {}, headerContext: { role: writable ? "editor" : "viewer" }, libraryFootage: { status: "available", cards } },
       edits: { writable }, defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) });
     const check = () => {
       const available = list.children.find(node => node.attrs["data-z41-card"] === c);
       const unavailable = list.children.find(node => node.attrs["data-z41-card"] === d);
       assert.equal(available.title, "Preview at its logged range");
       assert.equal(unavailable.title, writable ? "Preview is not available yet." : "Preview and dragging are not available yet.");
-      for (const node of [available, unavailable]) assert.equal(Object.hasOwn(node.attrs, "data-z53-library"), writable);
+      for (const node of [available, unavailable]) {
+        assert.equal(Object.hasOwn(node.attrs, "data-z53-library"), writable);
+        assert.equal(Boolean(node.querySelector("[data-fplace]")), writable);
+      }
       assert.equal(Object.hasOwn(available.attrs, "data-z55-preview"), true);
       assert.equal(Object.hasOwn(unavailable.attrs, "data-z55-preview"), false);
     };
@@ -480,7 +483,7 @@ test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-
   assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
   assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
   assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
-    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after"].sort(),
+    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after", "[data-fuselist] button:focus"].sort(),
   "no unconditional keyboard ring or unavailable tooltip");
 });
 
@@ -536,7 +539,7 @@ test("preview wiring binds only actual card and leaves nested actions unwired", 
   assert.equal(ownedLibraryCard(new Node("div")), undefined);
   assert.equal(root.attrs.tabindex, "0");
   for (const node of walk(root).filter(n => n.tag === "button")) {
-    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle");
+    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle") || Object.hasOwn(node.attrs, "data-fplace");
     assert.equal(Object.hasOwn(node.attrs, "data-z41-unwired"), !enabled);
   }
 });
