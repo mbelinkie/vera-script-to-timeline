@@ -64,6 +64,12 @@ function routes() {
 test("route witnesses require every role, route and size exactly once and positive DOM counts", () => {
   const all = routes();
   assertRuntimeRoutes(all);
+  assert.equal(requiredRouteWitnesses["home-wired"], '[data-vera-home][href^="/?open="]:not([aria-disabled]):not([aria-describedby])');
+  const home = all.findIndex(row => row.route === "home-wired");
+  assert.ok(home >= 0);
+  assert.throws(() => assertRuntimeRoutes(all.map((row, i) => i === home ? {
+    ...row, witnesses: [{ selector: '[data-vera-home][aria-describedby="na-tip"]', count: 1 }],
+  } : row)), /Missing specific route witness/);
   assert.throws(() => assertRuntimeRoutes(all.slice(1)), /Missing runtime route enrolled\/1280x800\/script/);
   assert.throws(() => assertRuntimeRoutes([...all, all[0]]), /Duplicate runtime route/);
   assert.throws(() => assertRuntimeRoutes([{ ...all[0], witnesses: [{ selector: "#mounted", count: 0 }] }, ...all.slice(1)]), /Missing nonempty route witness/);

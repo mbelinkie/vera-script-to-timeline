@@ -92,10 +92,16 @@ async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixtu
   await load();
   await record("script", script, "[data-topline2]", "#next-footer");
   const proof = await negative(page, manifest, viewport);
-  for (const [route, selector] of [["home-tip", "[data-vera-home]"], ["research-tip", '[data-mode="research"]']]) {
-    await page.locator(selector).hover();
-    await record(route, "#na-tip");
-  }
+  // The real root wires Home to the local chooser. The non-root front-door
+  // debt remains in the source inventory, but must not masquerade as root debt.
+  const home = page.locator("[data-vera-home]");
+  assert.equal(await home.getAttribute("href"), `/?open=${encodeURIComponent(projectId)}`);
+  assert.equal(await home.getAttribute("aria-disabled"), null);
+  await home.hover();
+  assert.equal(await home.getAttribute("aria-describedby"), null);
+  await record("home-wired");
+  await page.locator('[data-mode="research"]').hover();
+  await record("research-tip", "#na-tip");
   const row = saved.document.activeDraft.blocks.find(block => block.type === "narration" &&
     block.primaryVisualSequence?.slots.some(slot => slot.payload?.kind === "on_camera") &&
     block.primaryVisualSequence.slots.some(slot => slot.payload?.researchClip));

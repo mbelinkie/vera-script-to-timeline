@@ -46,7 +46,7 @@ export function matchUnavailable(occurrences, manifest, route) {
 
 export const runtimeViewports = ["1280x800", "1024x768"];
 export const runtimeRoutes = Object.freeze({
-  enrolled: ["script", "home-tip", "research-tip", "card-menu", "clip-menu", "still-menu", "change-menu", "add-menu", "wordless-add",
+  enrolled: ["script", "home-wired", "research-tip", "card-menu", "clip-menu", "still-menu", "change-menu", "add-menu", "wordless-add",
     "selection-toolbar", "selection-menu", "graphic-menu", "sorting",
     "library-all", "library-footage", "library-quotes", "library-used", "library-unused",
     "stash", "stash-menu", "extras", "view-settings", "settings-members", "settings-general",
@@ -60,7 +60,7 @@ const menu = "#next-frame > [data-menu-pop]";
 const panel = "#next-side-panel";
 export const requiredRouteWitnesses = Object.freeze({
   script: "#z20-script [data-z20-block]",
-  "home-tip": '[data-vera-home][aria-describedby="na-tip"]',
+  "home-wired": '[data-vera-home][href^="/?open="]:not([aria-disabled]):not([aria-describedby])',
   "research-tip": '[data-mode="research"][aria-describedby="na-tip"]',
   "card-menu": menu + " [role=menuitem]",
   "clip-menu": menu + " [role=menuitem]",
