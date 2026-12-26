@@ -408,9 +408,9 @@ function members({ h, add, settings, actorId, readOnly }) {
     }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
   }
   add(list);
-  const releaseOwnership = mountCatalogOwnership({ h, add, settings, actorId, readOnly });
-  const releaseJoin = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; releaseOwnership?.(); releaseJoin?.(); };
+  const releaseOwnership = mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
+  const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
+  return () => { live = false; releaseOwnership?.(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

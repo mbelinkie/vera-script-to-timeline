@@ -17,14 +17,14 @@ export function mountCatalogJoinPolicy({ h, add, settings, readOnly }) {
   const lifetime = new AbortController(), { signal } = lifetime;
   const status = h("span", "ps-note", { role: "status" });
   row.append(status);
-  let project, busy = true, refused = false, question;
+  let project, busy = true, refreshing = false, refused = false, question, pending;
   const open = () => project?.visibility === "open_to_join";
   const editable = () => !readOnly && settings.writable && !settings.archived && project?.kind === "shared" &&
     (project.currentUserRole === "owner" || (open() && catalogProducer(project.currentUserRole)));
   function draw() {
     if (signal.aborted) return;
     field.checked = open();
-    field.disabled = busy || refused || !!question || !editable();
+    field.disabled = busy || refreshing || refused || !!question || !editable();
     about.textContent = project?.kind === "personal" ? "This personal project is private." :
       scope + (project && project.currentUserRole !== "owner" ? " Only the owner can enable this." : "");
   }
@@ -42,7 +42,7 @@ export function mountCatalogJoinPolicy({ h, add, settings, readOnly }) {
   }
   async function save(enable) {
     dismiss();
-    if (signal.aborted || busy || refused || !editable()) return;
+    if (signal.aborted || busy || refreshing || refused || !editable()) return;
     busy = true;
     status.textContent = "Saving…";
     draw();
@@ -82,7 +82,7 @@ export function mountCatalogJoinPolicy({ h, add, settings, readOnly }) {
         "Researchers can read and write Research items." : "Close this project to new members?",
       label: "Confirm",
       onCancel() { dismiss(); draw(); field.focus(); },
-      onConfirm: () => void save(enable),
+      onConfirm: () => { pending = save(enable); },
     });
     draw();
   });
@@ -90,9 +90,27 @@ export function mountCatalogJoinPolicy({ h, add, settings, readOnly }) {
     status.textContent = "Reading shared join policy…";
     draw();
     try { project = await read(); status.textContent = ""; }
-    catch { status.textContent = "Could not read the shared join policy. Reopen Project settings to retry."; }
+    catch {
+      project = undefined;
+      status.textContent = "Could not read the shared join policy. Reopen Project settings to retry.";
+    }
     finally { busy = false; draw(); }
   }
-  void load();
-  return () => lifetime.abort();
+  pending = load();
+  return {
+    release: () => lifetime.abort(),
+    async refresh() {
+      const restoreFocus = question?.contains(row.ownerDocument.activeElement);
+      dismiss();
+      refreshing = true;
+      draw();
+      // Finish any join-policy request already in flight before reading the new role.
+      await pending;
+      if (signal.aborted) return;
+      await load();
+      refreshing = false;
+      draw();
+      if (restoreFocus) focus();
+    },
+  };
 }

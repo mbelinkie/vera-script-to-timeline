@@ -89,7 +89,8 @@ function catalog(kind: Project["kind"] = "shared") {
         writes.push(body);
         expect(request.method()).toBe("PATCH");
         expect(request.headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
-        if (!isProducer(who) || (body.action.visibility === "open_to_join" && who !== "owner")) return reject(route, 403);
+        const role = member(who).role;
+        if (!isProducer(role) || (body.action.visibility === "open_to_join" && role !== "owner")) return reject(route, 403);
         if (body.expectedVersion !== project.version || project.kind !== "shared") return reject(route, 409);
         expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
         expect(body.action.type).toBe("set_visibility");
@@ -342,38 +343,60 @@ const handOn = (page: Page) => ownership(page).getByRole("button", { name: "Hand
 
 it("hands ownership to another Producer after confirmation and shows the new owner after reload", async () => {
   const fake = catalog();
+  fake.member("editor").role = "administrator";
   const page = await fake.open("owner");
   const competing = await fake.open("owner");
   try {
     await section(page, "members");
-    await handOn(page).click();
-    const row = ownership(page), recipient = row.getByRole("combobox", { name: "New owner" });
-    expect(await recipient.locator("option").allTextContents()).toEqual(["Choose a Producer", "Synthetic administrator"]);
-    await recipient.selectOption(ids.administrator);
+    const row = ownership(page), recipient = row.getByRole("combobox", { name: "Hand ownership on to" });
+    await recipient.waitFor();
+    expect(await recipient.locator("option").allTextContents()).toEqual(["Synthetic administrator", "Synthetic editor"]);
+    await recipient.selectOption(ids.editor);
     const confirm = row.getByRole("button", { name: "Hand ownership on", exact: true });
+    expect(await confirm.count()).toBe(0);
+    await handOn(page).click();
     await expect.poll(() => row.innerText()).toContain("You stay a Producer");
+    expect(await row.innerText()).toContain("Make Synthetic editor the owner");
     expect(fake.writes).toEqual([]);
     await row.getByRole("button", { name: "Cancel" }).click();
     expect(fake.writes).toEqual([]);
 
     await handOn(page).click();
-    await recipient.selectOption(ids.administrator);
     // Another tab confirms against the same two versions before this one submits.
     await section(competing, "members");
+    await ownership(competing).getByRole("combobox", { name: "Hand ownership on to" }).selectOption(ids.editor);
     await handOn(competing).click();
-    await ownership(competing).getByRole("combobox", { name: "New owner" }).selectOption(ids.administrator);
     await confirm.click();
     await expect.poll(() => row.innerText()).toContain("Ownership handed on");
-    expect(fake.owners().map(person => person.userId)).toEqual([ids.administrator]);
+    expect(fake.owners().map(person => person.userId)).toEqual([ids.editor]);
     expect(fake.member("owner").role).toBe("administrator");
+    expect(await join(page).isDisabled()).toBe(true);
     await ownership(competing).getByRole("button", { name: "Hand ownership on", exact: true }).click();
     await expect.poll(() => ownership(competing).innerText()).toContain("The catalog refused the transfer");
-    expect(fake.owners().map(person => person.userId)).toEqual([ids.administrator]);
+    expect(fake.owners().map(person => person.userId)).toEqual([ids.editor]);
     await page.reload();
     await section(page, "members");
-    await expect.poll(() => row.innerText()).toContain("Synthetic administrator owns this project");
+    await expect.poll(() => row.innerText()).toContain("Synthetic editor owns this project");
     expect(await handOn(page).count()).toBe(0);
   } finally { await Promise.all([page.context().close(), competing.context().close()]); }
+}, 30_000);
+
+it("refreshes the former owner's join control and dismisses its open confirmation after a transfer", async () => {
+  const fake = catalog();
+  const page = await fake.open("owner");
+  try {
+    await section(page, "members");
+    await join(page).click();
+    const confirmJoin = joinCard(page).getByRole("button", { name: "Confirm" });
+    await confirmJoin.waitFor();
+    await handOn(page).click();
+    await ownership(page).getByRole("button", { name: "Hand ownership on", exact: true }).click();
+    await expect.poll(() => ownership(page).innerText()).toContain("Ownership handed on");
+    expect(await confirmJoin.count()).toBe(0);
+    expect(await join(page).isDisabled()).toBe(true);
+    expect(await joinCard(page).innerText()).toContain("Only the owner can enable this");
+    expect(fake.writes).toHaveLength(1);
+  } finally { await page.context().close(); }
 }, 30_000);
 
 it("refuses transfers when either member version changed and never retries without reconfirmation", async () => {
@@ -383,7 +406,6 @@ it("refuses transfers when either member version changed and never retries witho
     await section(page, "members");
     for (const who of ["owner", "administrator"] as const) {
       await handOn(page).click();
-      await ownership(page).getByRole("combobox", { name: "New owner" }).selectOption(ids.administrator);
       fake.member(who).version += 1;
       await ownership(page).getByRole("button", { name: "Hand ownership on", exact: true }).click();
       await expect.poll(() => ownership(page).innerText()).toContain("Membership changed");
@@ -399,9 +421,8 @@ it("offers no transfer to anyone except the owner and refuses requests from all 
     const page = await fake.open(who);
     try {
       await section(page, "members");
-      if (who === "administrator") {
-        await expect.poll(() => ownership(page).innerText()).toContain("Synthetic owner owns this project");
-      }
+      await expect.poll(() => ownership(page).innerText()).toContain("Synthetic owner owns this project");
+      expect(await ownership(page).getByRole("combobox").count()).toBe(0);
       expect(await ownership(page).getByRole("button").count()).toBe(0);
       const status = await page.evaluate(async ({ path, body }) => (await fetch(path, { method: "POST",
         headers: { "Content-Type": "application/json", "X-VERA-CSRF": "synthetic-catalog-csrf" }, body: JSON.stringify(body),
