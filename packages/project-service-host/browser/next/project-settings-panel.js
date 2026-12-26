@@ -25,7 +25,7 @@ function createPanel(doc, settings) {
   function drawTitle() {
     const text = "Project settings · " + (project.title ?? "");
     title.textContent = text; title.setAttribute("title", project.title ?? ""); dialog.setAttribute("aria-label", text);
-    role.textContent = "You: " + (roleNames[project.role] ?? "Read only");
+    role.textContent = "You: " + (roleNames[settings.role] ?? "Read only");
   }
   function drawAccess() {
     readOnly = !settings.writable;
@@ -94,7 +94,7 @@ function createPanel(doc, settings) {
   function redrawAccess() {
     question?.done(false);
     const top = body.scrollTop;
-    drawAccess(); point(null);
+    drawAccess(); drawTitle(); point(null);
     release?.(true);
     moving = true;
     try { body.replaceChildren(); } finally { moving = false; }

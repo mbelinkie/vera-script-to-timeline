@@ -4,6 +4,7 @@ import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
 import { createProjectClosure } from "./project-closure.js";
+import { validMember } from "./read-project.js";
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const nextBuild = " · applies from the next build";
@@ -96,7 +97,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, signedIn = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
@@ -130,14 +131,26 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     artwork = next;
     if (before !== undefined && before !== next) onCountdown();
   });
-  const get = async path => {
+  const request = async (path, method = "GET", body) => {
     const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
-      method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]), headers: { ...access.headers },
+      method, credentials: "same-origin", cache: "no-store", redirect: "error",
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]),
+      headers: { ...access.headers, ...(body && { "Content-Type": "application/json" }) },
+      ...(body && { body: JSON.stringify(body) }),
     });
-    if (!response.ok) throw new Error("Unavailable");
-    return response.json();
+    if (!response.ok) throw Object.assign(new Error("Unavailable"), { status: response.status });
+    return response;
   };
+  const get = async path => (await request(path)).json();
+  const canManageMembers = () => signedIn && !sharedCatalog && access.role === "producer" && !access.archived;
+  const denied = error => error?.status === 401 || error?.status === 403;
+  const rosterListeners = new Set();
+  async function members() {
+    const roster = await get("/members");
+    if (roster?.projectId !== access.projectId || !Array.isArray(roster.members)) throw new Error("Invalid roster");
+    return roster.members;
+  }
+
   // The name is explicitly saved, unlike fields that save on blur. Keep the raw input
   // with the project lifetime so the navigation guard can see it even after a role redraw.
   let nameDraft;
@@ -148,9 +161,29 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     view = { ...view, ...patch };
     for (const listener of listeners) listener(view);
   };
+  function setAccess({ role, headers, archived = false }) {
+    const moved = role !== access.role || archived !== !!access.archived;
+    Object.assign(access, { role, headers, archived });
+    if (moved) emit({});
+  }
+  async function recheckMemberAccess() {
+    let fresh;
+    try {
+      fresh = await get("/access");
+      if (!validMember(fresh)) return;
+    } catch (error) {
+      if (!denied(error)) return;
+    }
+    if (!lifetime.signal.aborted && canManageMembers()) {
+      const sameActor = fresh && fresh.actorId === actorId;
+      setAccess({ role: sameActor ? fresh.role : null, headers: access.headers, archived: sameActor && fresh.archived === true });
+    }
+  }
   return {
     ...settings,
+    get role() { return access.role; },
     get writable() { return access.role === "producer"; },
+    get canManageMembers() { return canManageMembers(); },
     get archived() { return access.archived === true; },
     sharedCatalog,
     get nameDraft() { return nameDraft; },
@@ -160,17 +193,34 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
     onClosed: left => onClosed?.(left),
     /** A live role change keeps the open panel and everything typed in it. */
-    setAccess({ role, headers, archived = false }) {
-      const moved = archived !== !!access.archived;
-      Object.assign(access, { role, headers, archived });
-      if (moved) emit({});
-    },
+    setAccess,
     script,
     /** The roster, for Producers only: the server refuses it to everyone else. */
-    async members() {
-      const roster = await get("/members");
-      if (roster?.projectId !== access.projectId || !Array.isArray(roster.members)) throw new Error("Invalid roster");
-      return roster.members;
+    members,
+    onRosterChange(listener) { rosterListeners.add(listener); return () => rosterListeners.delete(listener); },
+    async changeMember(id, role) {
+      if (!canManageMembers()) throw new Error("Member management unavailable");
+      let ambiguous = false;
+      try {
+        await request("/members/" + encodeURIComponent(id), "PATCH", { role });
+      } catch (error) {
+        if (denied(error)) await recheckMemberAccess();
+        if (lifetime.signal.aborted || (error?.status < 500 && error.status !== 408)) throw error;
+        ambiguous = true;
+      }
+      if (lifetime.signal.aborted) return;
+      // A write can outlive its section. Share its fresh read with whichever roster is open now.
+      const pending = members();
+      for (const listener of rosterListeners) listener(pending);
+      let roster;
+      try { roster = await pending; }
+      catch (error) {
+        if (denied(error)) await recheckMemberAccess();
+        if (ambiguous) return "unconfirmed";
+      }
+      if (!ambiguous) return;
+      if (!roster.every(validMember)) return "unconfirmed";
+      if ((roster.find(member => member.actorId === id.toLowerCase())?.role ?? null) !== role) return "different";
     },
     /** What builds use now, for cards that can only show it. */
     async inUse() {
@@ -184,7 +234,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     show(section = view.section, sub = null) { emit({ open: true, section, sub }); },
     close() { emit({ open: false, sub: null }); },
     dispose() {
-      lifetime.abort(); listeners.clear();
+      lifetime.abort(); listeners.clear(); rosterListeners.clear();
       for (const setting of Object.values(settings)) setting.dispose();
     },
   };

@@ -62,6 +62,7 @@ let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 // Do not retire these with the classic view. Generated schema/collaboration
 // modules are handled by their existing dedicated routes.
 const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+  ["/member-controls.js", ["member-controls.js", "text/javascript; charset=utf-8"]],
   ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
   ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],

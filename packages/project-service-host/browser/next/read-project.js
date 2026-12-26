@@ -4,7 +4,7 @@ const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 const validAdmission = (value) => typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/u.test(value) && BigInt(value) <= 9223372036854775807n;
 const admissionReceipt = (member) => member.admissionGeneration === undefined ? {} : { admissionGeneration: member.admissionGeneration };
-const validMember = (member) => typeof member?.actorId === "string" &&
+export const validMember = (member) => typeof member?.actorId === "string" &&
   projectIdPattern.test(member.actorId) && isAuthoringRole(member.role) &&
   Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0 &&
   (member.admissionGeneration === undefined || validAdmission(member.admissionGeneration));
@@ -122,8 +122,13 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     throw refusal(account.status === 401 ? "signed-out" : undefined, "Project access unavailable.");
   }
   const path = `/authoring/projects/${projectId}`;
-  const refuse = status => refusal(status === 401 ? (identity.mode === "local" ? "not-connected" : "signed-out") :
-    [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
+  const refuse = status => {
+    const error = refusal(status === 401 ? (identity.mode === "local" ? "not-connected" : "signed-out") :
+      [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
+    if (error.reason === "no-access" && identity.mode === "account" && identity.membershipManagedByCatalog !== true &&
+        typeof identity.actorId === "string" && projectIdPattern.test(identity.actorId)) error.memberCode = identity.actorId;
+    return error;
+  };
   const read = () => Promise.all([get(path), get(path + "/document")]);
   let [metadata, saved] = await read();
   // Either one: another tab may make the script between these two reads.

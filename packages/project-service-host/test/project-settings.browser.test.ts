@@ -6,7 +6,7 @@ import { accountFixture } from "./account-fixture.js";
 
 let h: Awaited<ReturnType<typeof accountFixture>>, browser: Browser;
 beforeAll(async () => {
-  h = await accountFixture();
+  h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, { editor: "Sam Lee", outsider: "Sam Lee" });
   await h.addResearcher();
   browser = await chromium.launch({ headless: true, ...(process.platform === "darwin" ? { channel: "chrome" } : {}) });
 }, 60_000);
@@ -16,12 +16,18 @@ const sizes = [{ width: 1280, height: 800 }, { width: 1024, height: 768 }];
 const settingsPath = () => "/authoring/projects/" + h.projectId + "/settings";
 const stored = async () => (await (await h.request(settingsPath())).json() as { settings: Record<string, unknown> | null }).settings ?? {};
 const title = async () => (await (await h.request("/authoring/projects/" + h.projectId)).json() as { project: { title: string } }).project.title;
-async function open(who: string, viewport: typeof sizes[number]): Promise<{ context: BrowserContext; page: Page; errors: string[]; writes: string[] }> {
+async function signedInContext(who: string, viewport: typeof sizes[number]) {
   const context = await browser.newContext({ viewport });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+  return context;
+}
+async function open(who: string, viewport: typeof sizes[number], setup?: (page: Page) => Promise<void>):
+Promise<{ context: BrowserContext; page: Page; errors: string[]; writes: string[] }> {
+  const context = await signedInContext(who, viewport);
   const page = await context.newPage(), errors: string[] = [], writes: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", request => { if (["PATCH", "PUT"].includes(request.method())) writes.push(request.url()); });
+  await setup?.(page);
   await page.goto(h.origin + "/next/?project=" + h.projectId);
   await page.locator('#next-frame[data-state="ready"]').waitFor();
   return { context, page, errors, writes };
@@ -510,6 +516,198 @@ it("keeps the panel open and what was typed when the Producer role is taken away
   } finally { await change("editor"); await context.close(); }
 }, 90_000);
 
+const memberPath = (who: string) => `/authoring/projects/${h.projectId}/members/${h.actors[who]!.principalId}`;
+const accessPath = () => `/authoring/projects/${h.projectId}/access`;
+
+it("manages local members with their displayed code and rechecks refusals without presence", async () => {
+  const { context, page, errors } = await open("owner", sizes[0]!, async page => {
+    await page.route("**/authoring/account", async route => {
+      const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+      const account = await response.json() as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...account, scriptPresence: false } });
+    });
+  });
+  const outsider = await signedInContext("outsider", sizes[0]!);
+  const body = page.locator("[data-set-body]");
+  const input = body.getByLabel("Member code", { exact: true });
+  const add = body.getByRole("button", { name: "Add member", exact: true });
+  const code = (who: string) => h.actors[who]!.principalId;
+  const row = (who: string) => who === "owner"
+    ? body.locator(".ps-person").filter({ has: page.getByLabel(`Role for ${code(who)}`, { exact: true }) })
+    : body.getByRole("listitem", { name: `Sam Lee · ${code(who)}`, exact: true });
+  const group = (role: string) => body.getByRole("list", { name: new RegExp("^" + role + " · ") });
+  const remove = row("outsider").getByRole("button", { name: "Remove", exact: true });
+  const ownerActor = h.actors.owner!, editorActor = h.actors.editor!;
+  let promoted = false;
+  try {
+    const prospective = await outsider.newPage();
+    await prospective.goto(h.origin + "/?project=" + h.projectId);
+    await prospective.locator('#next-frame[data-state="error"]').waitFor();
+    expect(await prospective.locator("#next-status").innerText()).toContain("ask a Producer for access");
+    const displayed = await prospective.getByText(/^Member code: /u).innerText({ timeout: 5000 });
+    const memberCode = displayed.slice("Member code: ".length);
+    expect(memberCode).toBe(code("outsider"));
+
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    expect(await body.getByLabel("Email address to invite").count()).toBe(0);
+    await input.fill(memberCode);
+    await add.click();
+    await row("outsider").and(group("Viewers").locator("li")).waitFor();
+    expect(await body.getByText("Member added.", { exact: true }).isVisible()).toBe(true);
+    expect(await input.inputValue()).toBe("");
+
+    await row("outsider").getByRole("combobox").selectOption("editor");
+    await row("outsider").getByRole("button", { name: "Change role", exact: true }).click();
+    await row("outsider").and(group("Editors").locator("li")).waitFor();
+    expect(await row("outsider").getByRole("combobox").inputValue()).toBe("editor");
+    for (const who of ["editor", "outsider"]) {
+      const duplicate = row(who).and(group("Editors").locator("li"));
+      expect(await duplicate.locator("code").innerText()).toBe(code(who));
+      expect(await duplicate.locator("code").isVisible()).toBe(true);
+    }
+    const confirmation = page.waitForEvent("dialog");
+    const cancelling = remove.click();
+    const prompt = await confirmation;
+    await prompt.dismiss();
+    await cancelling;
+    expect(prompt.message()).toBe("Remove this member’s access immediately?");
+    expect(await row("outsider").count()).toBe(1);
+    page.once("dialog", prompt => { void prompt.accept(); });
+    await remove.click();
+    await row("outsider").waitFor({ state: "detached" });
+    expect(await row("editor").count()).toBe(1);
+    expect((await h.request(accessPath(), "outsider")).status).toBe(403);
+
+    const owner = row("owner");
+    await owner.getByRole("combobox").selectOption("viewer");
+    const lastProducer = page.waitForResponse(response => response.url().endsWith(memberPath("owner")) &&
+      response.request().method() === "PATCH");
+    await owner.getByRole("button", { name: "Change role", exact: true }).click();
+    expect((await lastProducer).status()).toBe(403);
+    await body.getByText("Access could not be changed. Keep at least one Producer; use a known member code.", { exact: true }).waitFor();
+    expect(await owner.and(group("Producers").locator("li")).count()).toBe(1);
+
+    // Lose authority only after the browser sends a member write with its old role.
+    await page.route("**" + memberPath("outsider"), async route => {
+      await h.auth.changeMembership(h.projectId, ownerActor, editorActor.principalId, "producer");
+      promoted = true;
+      await h.auth.changeMembership(h.projectId, editorActor, ownerActor.principalId, "editor");
+      await route.continue();
+    }, { times: 1 });
+    const refused = page.waitForResponse(response => response.url().endsWith(memberPath("outsider")) &&
+      response.request().method() === "PATCH");
+    await input.fill(memberCode);
+    await add.click();
+    expect((await refused).status()).toBe(403);
+    await body.getByText("Only Producers manage members.", { exact: true }).waitFor();
+    expect(await body.getByLabel("Member code", { exact: true }).count()).toBe(0);
+    expect(await body.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
+    expect((await h.request(accessPath(), "outsider")).status).toBe(403);
+    expect(errors).toEqual([]);
+  } finally {
+    await outsider.close();
+    await context.close();
+    if (promoted) {
+      await h.auth.changeMembership(h.projectId, editorActor, ownerActor.principalId, "producer");
+      await h.auth.changeMembership(h.projectId, ownerActor, editorActor.principalId, "editor");
+    }
+  }
+}, 60_000);
+
+it.each([true, false])("checks a committed member grant with a lost response (roster available: %s)", async available => {
+  const { context, page } = await open("owner", sizes[0]!);
+  const id = h.actors.outsider!.principalId;
+  const member = page.getByRole("listitem", { name: `Sam Lee · ${id}`, exact: true });
+  let grantStatus: number | undefined;
+  try {
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    await page.getByRole("list", { name: "Producers · 1", exact: true }).waitFor();
+    await page.route("**" + memberPath("outsider"), async route => {
+      const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+      grantStatus = response.status();
+      if (!available) await page.route(`**/authoring/projects/${h.projectId}/members`,
+        read => read.fulfill({ status: 503 }), { times: 1 });
+      await route.abort("failed");
+    }, { times: 1 });
+    await page.getByLabel("Member code", { exact: true }).fill(id);
+    await page.getByRole("button", { name: "Add member", exact: true }).click();
+    await expect.poll(() => grantStatus).toBe(200);
+    await page.getByText(available ? "Member added." : "Couldn’t confirm the access change. Reopen Members to check.",
+      { exact: true }).waitFor({ timeout: 5000 });
+    expect((await h.request(accessPath(), "outsider")).status).toBe(200);
+    if (!available) {
+      expect(await member.count()).toBe(0);
+      await section(page, "general");
+      await section(page, "members");
+    }
+    await member.waitFor({ timeout: 5000 });
+  } finally {
+    await context.close();
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, id, null);
+  }
+}, 30_000);
+
+it("refreshes the reopened Members section when its pending grant completes", async () => {
+  const { context, page } = await open("owner", sizes[0]!);
+  const id = h.actors.outsider!.principalId;
+  const member = page.getByRole("listitem", { name: `Sam Lee · ${id}`, exact: true });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await page.route("**" + memberPath("outsider"), async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    await page.getByLabel("Member code", { exact: true }).fill(id);
+    const started = page.waitForRequest(request => request.url().endsWith(memberPath("outsider")));
+    await page.getByRole("button", { name: "Add member", exact: true }).click();
+    await started;
+    await section(page, "general");
+    await section(page, "members");
+    await page.getByRole("list", { name: "Producers · 1", exact: true }).waitFor();
+    expect(await member.count()).toBe(0);
+    const grant = page.waitForResponse(response => response.url().endsWith(memberPath("outsider")));
+    release();
+    expect((await grant).status()).toBe(200);
+    await member.waitFor({ timeout: 5000 });
+  } finally {
+    release();
+    await context.close();
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, id, null);
+  }
+}, 30_000);
+
+it("keeps local member controls off when the signed-in host reports catalog membership", async () => {
+  const { context, page, errors } = await open("owner", sizes[0]!, async page => {
+    // Exercise the browser's catalog capability with the disposable account host.
+    await page.route("**/authoring/account", async route => {
+      const response = await h.request("/authoring/account");
+      const account = await response.json() as Record<string, unknown>;
+      await route.fulfill({ status: response.status, json: { ...account, membershipManagedByCatalog: true, scriptPresence: false } });
+    });
+    const accessPath = `/authoring/projects/${h.projectId}/access`;
+    await page.route("**" + accessPath, async route => {
+      const response = await h.request(accessPath);
+      const access = await response.json() as Record<string, unknown>;
+      await route.fulfill({ status: response.status, json: { ...access, admissionGeneration: "1" } });
+    });
+  });
+  try {
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    const body = page.locator("[data-set-body]");
+    await body.getByRole("list", { name: "Producers · 1", exact: true }).waitFor();
+    expect(await body.getByLabel("Email address to invite").count()).toBe(1);
+    expect(await body.getByLabel("Member code", { exact: true }).count()).toBe(0);
+    expect(await body.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+}, 60_000);
+
 it("lists the members to a local Producer", async () => {
   const local = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, { owner: "Olive", editor: "Edda", viewer: "Vic" }, true);
   // The local browser is the Editor's identity; make that person a Producer.
@@ -527,5 +725,6 @@ it("lists the members to a local Producer", async () => {
     await section(page, "members");
     await expect.poll(() => page.locator("[data-set-body] .ps-about").first().innerText()).toBe("3 members · 2 can write the script");
     expect((await page.locator(".ps-person-name").allInnerTexts()).length).toBe(3);
+    expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
   } finally { await context.close(); await local.stop(); }
 }, 60_000);

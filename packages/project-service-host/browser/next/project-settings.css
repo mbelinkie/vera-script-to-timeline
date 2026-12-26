@@ -128,6 +128,8 @@
 .ps-fact { font-weight: 600; color: #9aa1ab; }
 .ps-anywhere { overflow-wrap: anywhere; }
 .ps-invite { display: grid; gap: 6px; padding: 6px 0 10px; }
+.ps-member-form, .ps-member-actions { align-items: center; flex-wrap: wrap; }
+.ps-member-form > label { flex-basis: 100%; }
 .ps-roster { display: grid; }
 .ps-band { margin-top: 10px; padding: 6px 0; border-bottom: 2px solid #f2efe8; font: 700 11px/1.2 Inter, sans-serif; letter-spacing: .05em; text-transform: uppercase; }
 .ps-group-head { display: grid; gap: 2px; padding: 10px 0 6px; }

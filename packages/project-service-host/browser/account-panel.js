@@ -1,6 +1,6 @@
+import { createMemberControls, memberCodeNote, roleName } from "./member-controls.js";
+
 const node = (tag, text, props = {}) => Object.assign(document.createElement(tag), { textContent: text, ...props });
-const roles = ["producer", "editor", "viewer"];
-const roleName = (role) => role[0].toUpperCase() + role.slice(1);
 
 /** No identity credential is stored here. Capabilities are display hints only. */
 export function mountAccountPanel({ root, request, onAccess, onSessionEnded, beforeSignOut }) {
@@ -16,21 +16,19 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
   const heading = node("h2", "Manage access");
   heading.id = "account-access-heading";
   dialog.setAttribute("aria-labelledby", heading.id);
-  const note = node("p", "Add an existing member code. A script link grants no access. Research permissions are separate.");
+  const note = node("p", memberCodeNote);
   const feedback = node("p", "", { role: "status" });
   const roster = node("ul", "");
-  const form = node("form", "");
-  const label = node("label", "Member code");
-  const code = node("input", "", { required: true, autocomplete: "off" });
-  code.id = "account-member-code"; label.htmlFor = code.id;
-  code.pattern = "[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}";
-  const choose = () => {
-    const select = node("select", "");
-    for (const value of roles) select.append(node("option", roleName(value), { value }));
-    return select;
-  };
-  const selected = choose(); selected.value = "viewer"; selected.setAttribute("aria-label", "New member role");
-  form.append(label, code, selected, node("button", "Add member", { type: "submit" }));
+  const { form, code, roleControls } = createMemberControls({ feedback,
+    changeMember: async (id, nextRole) => {
+      if (catalogManaged) throw new Error("Catalog manages members");
+      await request(`/${projectId}/members/${id}`, "PATCH", { role: nextRole });
+    },
+    refresh: async action => {
+      if (action === "change") await refresh();
+      if (action === "add" || role === "producer") await loadMembers();
+    },
+  });
   const close = node("button", "Close", { type: "button" });
   close.onclick = () => dialog.close();
   dialog.addEventListener("close", () => {
@@ -98,26 +96,8 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
         roster.append(row);
         continue;
       }
-      const select = choose(); select.value = entry.role;
-      select.setAttribute("aria-label", `Role for ${entry.actorId}`);
-      const save = node("button", "Change role", { type: "button" });
-      const remove = node("button", "Remove", { type: "button" });
-      const change = async (nextRole) => {
-        save.disabled = remove.disabled = true;
-        try {
-          await request(`/${projectId}/members/${entry.actorId}`, "PATCH", { role: nextRole });
-          feedback.textContent = "Access updated.";
-          await refresh();
-          if (role === "producer") await loadMembers();
-        } catch { feedback.textContent = "Access could not be changed. Keep at least one Producer; use a known member code."; }
-        finally { save.disabled = remove.disabled = false; }
-      };
-      save.onclick = () => { void change(select.value); };
-      remove.onclick = () => {
-        if (window.confirm("Remove this member’s access immediately?")) void change(null);
-      };
       if (entry.displayName) row.append(node("span", entry.displayName));
-      row.append(node("code", entry.actorId), select, save, remove); roster.append(row);
+      row.append(node("code", entry.actorId), ...roleControls(entry)); roster.append(row);
     }
   }
   manage.onclick = async () => {
@@ -125,16 +105,6 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
     dialog.showModal();
     try { await loadMembers(); feedback.textContent = ""; if (catalogManaged) close.focus(); else code.focus(); }
     catch { roster.replaceChildren(); feedback.textContent = "Members are unavailable or you no longer have permission."; }
-  };
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    if (catalogManaged) return;
-    const button = form.querySelector("button"); button.disabled = true;
-    try {
-      await request(`/${projectId}/members/${code.value.trim()}`, "PATCH", { role: selected.value });
-      code.value = ""; feedback.textContent = "Member added."; await loadMembers();
-    } catch { feedback.textContent = "Couldn’t add this member. Ask them for their signed-in member code."; }
-    finally { button.disabled = false; }
   };
   function refresh() {
     if (mode !== "account" || !projectId) return;
