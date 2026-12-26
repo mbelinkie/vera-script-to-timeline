@@ -96,7 +96,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, signedIn = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
@@ -122,14 +122,18 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   };
   follow(settings.title, onTitle);
   follow(settings.pace, onPace);
-  const get = async path => {
+  const request = async (path, method = "GET", body) => {
     const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
-      method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]), headers: { ...access.headers },
+      method, credentials: "same-origin", cache: "no-store", redirect: "error",
+      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]),
+      headers: { ...access.headers, ...(body && { "Content-Type": "application/json" }) },
+      ...(body && { body: JSON.stringify(body) }),
     });
     if (!response.ok) throw new Error("Unavailable");
-    return response.json();
+    return response;
   };
+  const get = async path => (await request(path)).json();
+  const canManageMembers = () => signedIn && !sharedCatalog && access.role === "producer" && !access.archived;
   let view = { open: false, section: "general", sub: null };
   const listeners = new Set();
   const emit = patch => {
@@ -139,7 +143,9 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   };
   return {
     ...settings,
+    get role() { return access.role; },
     get writable() { return access.role === "producer"; },
+    get canManageMembers() { return canManageMembers(); },
     get archived() { return access.archived === true; },
     sharedCatalog,
     /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
@@ -147,7 +153,7 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     onClosed: left => onClosed?.(left),
     /** A live role change keeps the open panel and everything typed in it. */
     setAccess({ role, headers, archived = false }) {
-      const moved = archived !== !!access.archived;
+      const moved = role !== access.role || archived !== !!access.archived;
       Object.assign(access, { role, headers, archived });
       if (moved) emit({});
     },
@@ -157,6 +163,10 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
       const roster = await get("/members");
       if (roster?.projectId !== access.projectId || !Array.isArray(roster.members)) throw new Error("Invalid roster");
       return roster.members;
+    },
+    async changeMember(id, role) {
+      if (!canManageMembers()) throw new Error("Member management unavailable");
+      await request("/members/" + encodeURIComponent(id), "PATCH", { role });
     },
     /** What builds use now, for cards that can only show it. */
     async inUse() {
