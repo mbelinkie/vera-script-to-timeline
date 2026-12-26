@@ -204,6 +204,15 @@ test("#2226 Stash captures only the exact transferable occurrence, never an enti
   assert.equal(captureStashCard(doc, "wordless", "second", "second"), null);
   assert.equal(captureStashCard(doc, "wordless", "wordless", "first"), null);
   assert.ok(!cardMenu(visualOf(doc, "wordless", "second")).items.some(item => item.label === "Stash" || item.label === "Delete" || item.label === "Change type…"));
+  // Test initial admission as well as a previously captured intent. A changed
+  // snapshot alone would reject stale pinned cards even if the pin guard were
+  // removed; a newly opened menu must also refuse to discard provenance.
+  for (const field of ["researchStill", "researchQuotePicture", "pagePin", "pageFraming"]) {
+    const pinned = structuredClone(doc);
+    pinned.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload[field] = {};
+    assert.equal(captureStashCard(pinned, "row", "placed", "placed-p"), null, field);
+    assert.ok(!cardMenu(visualOf(pinned, "row", "placed")).items.some(item => item.action === "stash"), field);
+  }
   for (const mutate of [
     d => d.activeDraft.id = "new-draft",
     d => d.activeDraft.blocks[0].version++,
