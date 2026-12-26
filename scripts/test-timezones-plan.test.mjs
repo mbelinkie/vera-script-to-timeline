@@ -8,6 +8,10 @@ import { buildTimezonePlan, discoverTests } from "./test-timezones-plan.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
+test("the real timezone plan has no possible browser launch warnings", () => {
+  assert.deepEqual(buildTimezonePlan(root).warnings.filter(w => w.startsWith("Possible browser launch")), []);
+});
+
 test("timezone plan covers every root/workspace test file once, or explicitly excludes it", () => {
   const { suites, skipped } = buildTimezonePlan(root);
   const inventory = JSON.parse(readFileSync(join(root, "scripts/test-timezones-inventory.json"), "utf8"));
@@ -142,6 +146,20 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   const otherLiftFile = "scripts/df-lift/z10-report.test.mjs";
   const accountCase = "live account menu: keyboard, resize, outside dismissal and fake signout";
   const mixedFile = host + "history-panel.test.ts";
+  const authoringFile = host + "authoring.browser.test.ts";
+  put(authoringFile, [
+    'import { chromium } from "playwright";',
+    'beforeAll(async () => chromium.launch());',
+    'describe("browser authoring over the local project service", () => {',
+    '  beforeAll(async () => chromium.launch());',
+    '});',
+    'describe("pure plain clipboard grouping", () => {',
+    '  beforeAll(async () => chromium.launch());',
+    '});',
+    'describe.each(["x"])("browser authoring %s", () => {',
+    '  beforeAll(async () => chromium.launch());',
+    '});',
+  ].join("\n"));
   put(runs[0], `import { chromium as engine } from "playwright";
     test("listed launch", async () => engine.launch());
     test("server launch", async () => engine.launchServer());`);
@@ -183,6 +201,10 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   put(listFile, JSON.stringify(inventory));
   const audited = buildTimezonePlan(scratch);
   const launches = audited.warnings.filter(w => w.startsWith("Possible browser launch"));
+  // The selected suite and the root/ambiguous hooks may still run. Only the
+  // known disjoint suite's hook is outside the positive selection.
+  assert.deepEqual(launches.filter(w => w.includes(authoringFile + ":")).map(w =>
+    Number(w.split(authoringFile + ":")[1].split(" :: ")[0])), [2, 7, 10]);
   for (const [file, name] of [[runs[0], "listed launch"], [runs[0], "server launch"], [runs[2], "unlisted launch"],
     [liftFile, "new mixed launch"], [mixedFile, "pages stable identities"]]) {
     assert.ok(launches.some(w => w.includes(file + ":") && w.includes(name)), `${file}: ${name}`);

@@ -48,7 +48,7 @@ const mixedFiles = {
       omitted: ["loads the browser client under authoring CSP and enforces account revocation on a real binary connection", "#828 reconnects and saves buffered edits after the service cannot complete a handshake", "#1095 reloads a retained offline draft in the browser while showing the restored live head", "posts from an acknowledged browser capture through the composer and verified comment route"],
     },
     "authoring.browser": {
-      pattern: "^pure plain clipboard grouping preserves paragraph and row boundaries in ",
+      prefix: "pure plain clipboard grouping preserves paragraph and row boundaries in ",
       expectedTests: 9,
       omitted: ["browser authoring over the local project service (entire suite)"],
     },
@@ -136,7 +136,7 @@ function dynamicBrowserImport(node) {
 
 function containingTest(node) {
   const ancestors = [];
-  let name = null, uncertain = false;
+  let name = null, hook = false, uncertain = false;
   for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
     if (!ts.isCallExpression(parent)) continue;
     let callee = parent.expression;
@@ -153,6 +153,11 @@ function containingTest(node) {
     }
     const literal = parent.arguments[0];
     const callback = parent.arguments.includes(child) && (ts.isArrowFunction(child) || ts.isFunctionExpression(child));
+    if (ts.isIdentifier(parent.expression) && ["beforeAll", "beforeEach", "afterAll", "afterEach"].includes(parent.expression.text) &&
+        callback && child === literal) {
+      hook = true;
+      continue;
+    }
     if (!ts.isIdentifier(callee) || !["test", "it", "describe", "suite"].includes(callee.text)) {
       // An alias or named registration wrapper may contribute an unknown
       // suite prefix. Never suppress a warning on a partial runtime name.
@@ -170,7 +175,8 @@ function containingTest(node) {
       uncertain = true;
     }
   }
-  if (uncertain || name === null) return { name: null, fullName: null, flat: false };
+  if (uncertain || name === null) return { name: null, fullName: null, flat: false,
+    hookSuite: !uncertain && hook && ancestors.length ? ancestors.join(" ") : null };
   return { name, fullName: [...ancestors, name].join(" "), flat: ancestors.length === 0 };
 }
 
@@ -274,6 +280,7 @@ export function buildTimezonePlan(root) {
   }));
   assertSame(testWorkspaces(root), packages.map(({ manifest }) => manifest.name), "workspace test scripts");
   const suites = [], skipped = [], warnings = [];
+  const mixedSelections = new Map();
   const needsBrowser = file => /\.browser\.test\.[cm]?[jt]sx?$/u.test(file);
   const unsortedReason = "its name says it needs a browser, but it is not sorted as a browser test";
   // In the inventory or not, a test named for a browser never runs here until someone sorts it.
@@ -306,9 +313,10 @@ export function buildTimezonePlan(root) {
     suites.push({ id: manifest.name, kind: "vitest", command: "npm", args: [...base, ...exclude.flatMap(file => ["--exclude", file])],
       files: files.filter(file => !exclude.includes(file)).map(file => prefix + file) });
     for (const [file, selection] of mixed) {
+      mixedSelections.set(prefix + file, selection);
       suites.push({
         id: manifest.name + "/" + file, kind: "vitest", command: "npm",
-        args: [...base, file, "--testNamePattern", selection.pattern ?? exactPattern(selection.names)],
+        args: [...base, file, "--testNamePattern", selection.prefix !== undefined ? "^" + escapeRegex(selection.prefix) : exactPattern(selection.names)],
         files: [prefix + file], expectedTests: selection.expectedTests ?? selection.names.length,
       });
       for (const name of selection.omitted) skipped.push({ file: prefix + file, test: name, reason: "real Chromium case in mixed suite" });
@@ -344,6 +352,16 @@ export function buildTimezonePlan(root) {
             new RegExp(suite.args[1].slice("--test-skip-pattern=".length), "u").test(hit.name)) continue;
         if (suite.kind === "vitest" && suite.expectedTests && hit.fullName !== null &&
             !new RegExp(suite.args.at(-1), "u").test(hit.fullName)) continue;
+        // A suite hook can run whenever any descendant matches. Only omit a
+        // known hook scope if the actual positive selection cannot overlap it.
+        // Root hooks and uncertain registration wrappers still warn.
+        const selection = mixedSelections.get(file);
+        if (selection && hit.hookSuite) {
+          const scope = hit.hookSuite + " ";
+          if (selection.prefix !== undefined
+            ? !scope.startsWith(selection.prefix) && !selection.prefix.startsWith(scope)
+            : !selection.names.some(name => name.startsWith(scope))) continue;
+        }
         warnings.push("Possible browser launch in browser-free timezone plan: " + file + ":" + hit.line +
           " :: " + (hit.fullName ?? "unknown test") + "; audit the launch and explicitly exclude the browser case, preserving pure tests");
       }
