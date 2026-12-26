@@ -25,7 +25,7 @@ export default {
   },
   mount(ctx) {
     const mounted = mountZ32Cards(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,
-      ctx.viewport(), roleOf(ctx), !!ctx.edits?.writable);
+      ctx.viewport(), roleOf(ctx), !!ctx.edits?.writable, ctx.edits);
     ctx.defer(mounted.dispose);
     ctx.onResize(() => mounted.resize(ctx.viewport()));
   },

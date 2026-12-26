@@ -74,3 +74,90 @@
 #z20-script [data-df-lift="z32-still-standalone"] [data-df-node="0.2.0.0"] {
   transform: translateY(-50%);
 }
+
+/* S15 r3 page capture, below the Web Capture card's own picture and title. The values are the
+   approved design's: its placed card and "Newer capture available" note (light), its missing
+   file note for a failure (light), and its Compare captures window (dark). */
+.z32-page-capture { display: grid; gap: 6px; min-width: 0; margin-top: 6px; font: 400 11.5px/1.45 Inter, sans-serif; color: #2b2f36; cursor: default; user-select: text; }
+.z32-page-capture :is(b, small, p, dl, dd, h3) { margin: 0; font: inherit; }
+.z32-page-capture button {
+  justify-self: start; height: 28px; padding: 0 11px; border: 1px solid #8f86b8; border-radius: 6px;
+  background: #ffffff; color: #2f2a52; font: 600 12px/1 Inter, sans-serif; cursor: pointer;
+}
+.z32-page-capture button:hover:not(:disabled) { background: #e8e5f3; }
+.z32-page-capture button:disabled { opacity: .55; cursor: not-allowed; }
+.z32-page-capture :is(button, input):focus-visible { outline: 2px solid #4b4378; outline-offset: 2px; }
+.z32-page-capture .z32-page-toggle {
+  justify-self: stretch; display: flex; align-items: center; gap: 8px; height: auto; min-height: 28px;
+  padding: 4px 8px 4px 4px; border-color: #cfc8e6; text-align: left;
+}
+.z32-page-capture .z32-page-toggle > .z32-page-words:first-child { padding-left: 6px; }
+.z32-page-thumb { flex: none; width: 56px; height: 34px; box-sizing: border-box; overflow: hidden; border: 1px solid #cfc8e6; border-radius: 3px; background: #f1eff8; }
+.z32-page-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.z32-page-words { display: grid; gap: 1px; min-width: 0; }
+.z32-page-words b { font: 600 12px/1.3 Inter, sans-serif; }
+.z32-page-words small { overflow: hidden; font: 400 11px/1.3 Inter, sans-serif; color: #5b626c; text-overflow: ellipsis; white-space: nowrap; }
+.z32-page-chevron { margin-left: auto; font: 600 11px/1 Inter, sans-serif; color: #4b4378; }
+.z32-page-info { display: grid; gap: 6px; min-width: 0; padding: 8px 10px; border: 1px solid #cfc8e6; border-radius: 7px; background: #ffffff; }
+.z32-page-info dl { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 3px 8px; }
+.z32-page-info dt { color: #5b626c; }
+.z32-page-info dd { overflow-wrap: anywhere; }
+.z32-page-info p { color: #3f4650; text-wrap: pretty; }
+.z32-page-info > b { font: 600 12px/1.35 Inter, sans-serif; }
+.z32-page-info > label:not(.z32-page-accept) { display: grid; gap: 6px; font: 600 12px/1.2 Inter, sans-serif; color: #3f4650; }
+.z32-page-info input[type="url"] {
+  box-sizing: border-box; width: 100%; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid #c9cdd3;
+  border-radius: 6px; background: #ffffff; color: #16181c; font: 400 12.5px/1 Inter, sans-serif;
+}
+.z32-page-capture .z32-page-picture { display: block; width: 100%; border: 1px solid #cfc8e6; border-radius: 3px; }
+.z32-page-accept { display: flex; align-items: flex-start; gap: 8px; }
+.z32-page-accept input { flex: none; margin: 2px 0 0; accent-color: #4b4378; }
+.z32-page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.z32-page-capture .z32-page-primary { border-color: #4b4378; background: #4b4378; color: #ffffff; }
+.z32-page-capture .z32-page-primary:hover:not(:disabled) { background: #3b3462; }
+.z32-page-box { display: grid; gap: 6px; padding: 7px 9px; border: 1px solid #d1ad67; border-radius: 6px; background: #fbf3df; color: #5a4412; text-wrap: pretty; }
+.z32-page-box b { font: 600 12px/1.35 Inter, sans-serif; }
+.z32-page-box span { font: 400 11.5px/1.4 Inter, sans-serif; }
+.z32-page-newer button { border-color: #b8933f; color: #5a4412; }
+.z32-page-newer button:hover:not(:disabled) { background: #f6ead0; }
+.z32-page-failed { border-color: #e0b9b5; background: #fbf1f0; color: #3f4650; }
+.z32-page-failed b { color: #8a2f28; }
+.z32-page-failed button { border-color: #9aa1ab; color: #16181c; }
+.z32-page-bar { height: 4px; overflow: hidden; border-radius: 2px; background: #ecd9a8; }
+.z32-page-bar i { display: block; width: 30%; height: 100%; border-radius: 2px; background: #b8933f; animation: z32-page-working 1.6s ease-in-out infinite alternate; }
+@keyframes z32-page-working { to { transform: translateX(233%); } }
+@media (prefers-reduced-motion: reduce) { .z32-page-bar i { animation: none; } }
+.z32-page-quiet { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font: 500 11.5px/1.35 Inter, sans-serif; color: #5b626c; }
+.z32-page-quiet button { height: 24px; padding: 0 8px; border-color: #c9cdd3; border-radius: 5px; font-size: 11.5px; }
+
+.z32-page-layer { display: contents; }
+.z32-page-compare {
+  box-sizing: border-box; width: min(940px, calc(100vw - 48px)); max-height: calc(100vh - 106px); inset: 82px 0 0; margin: auto; padding: 16px 20px;
+  overflow: auto; border: 1px solid #2f3540; border-radius: 10px; background: #14171c; color: #e7e4dd;
+  box-shadow: 0 20px 50px rgb(0 0 0 / 50%); font: 400 12.5px/1.5 Inter, sans-serif;
+}
+.z32-page-compare[open] { display: grid; gap: 12px; }
+.z32-page-compare::backdrop { background: rgb(8 9 12 / 62%); }
+.z32-page-compare header { display: flex; align-items: center; gap: 10px; }
+.z32-page-compare h3 { flex: 1; min-width: 0; font: 600 15px/1.3 Inter, sans-serif; color: #f2efe8; outline: none; overflow-wrap: anywhere; }
+.z32-page-compare button { height: 30px; padding: 0 12px; border-color: #2f3540; background: #1c2028; color: #e7e4dd; font: 600 12.5px/1 Inter, sans-serif; }
+.z32-page-compare button:hover:not(:disabled) { background: #262b34; }
+.z32-page-compare :is(button, input):focus-visible { outline-color: #c49b50; }
+.z32-page-compare .z32-page-shut { width: 28px; height: 28px; padding: 0; font-size: 13px; }
+.z32-page-compare .z32-page-primary { padding: 0 13px; border-color: #d1ad67; background: #c49b50; color: #17120a; font-weight: 700; }
+.z32-page-compare .z32-page-primary:hover:not(:disabled) { background: #d1ad67; }
+.z32-page-compare .z32-page-primary:focus-visible { outline-color: #f2efe8; }
+.z32-page-compare .z32-page-primary:disabled { border: 1px dashed #5b626c; background: #1a1d23; color: #8b929e; opacity: 1; }
+.z32-page-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.z32-page-pair > div { display: grid; gap: 6px; align-content: start; }
+.z32-page-pair b { font: 600 12.5px/1.3 Inter, sans-serif; color: #f2efe8; }
+.z32-page-pair small { font: 400 11.5px/1.3 Inter, sans-serif; color: #c3c8d0; }
+.z32-page-pair img { display: block; width: 100%; border-radius: 3px; }
+.z32-page-scope { display: grid; gap: 5px; padding: 9px 11px; border: 1px solid #3a4048; border-radius: 7px; background: #14171c; }
+.z32-page-scope b { font: 600 12px/1.35 Inter, sans-serif; color: #f2efe8; }
+.z32-page-scope span { font: 400 12px/1.45 Inter, sans-serif; color: #c3c8d0; }
+.z32-page-compare .z32-page-actions { gap: 8px; }
+.z32-page-compare .z32-page-actions small { font: 400 11.5px/1.3 Inter, sans-serif; color: #8b929e; }
+
+/* These controls work, so the card's "Not available yet" note does not speak for them. */
+#z20-script [data-z32-kind]:has(.z32-page-capture:is(:hover, :focus-within))::after { display: none; }

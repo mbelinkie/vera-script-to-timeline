@@ -288,6 +288,114 @@
       }
     },
     {
+      "id": "z35-presenter-name-viewer-1280",
+      "region": "s03.dfz-z35-return.role-viewer",
+      "viewport": "1280x800",
+      "difference": "The presenter picture's aria-label: r36 \"Configured presenter Wren Alvarez, Tight framing\", app \"Configured presenter, Tight framing\". 1 structure difference.",
+      "reason": "The saved project stores no presenter name, so the label stays generic until it does (Producer, 2026-12-09). PR #1379, named exception z35-presenter-name.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:1 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z35-hidden-rail-origin-viewer-1280",
+      "region": "s03.dfz-z35-return.role-viewer",
+      "viewport": "1280x800",
+      "difference": "The hidden accent rail (display: none) has no box, so the gate records it at minus the chip's page position: box.x and box.y differ. 2 structure differences.",
+      "reason": "A hidden element's recorded position depends on the rows and cards above the chip, which belong to other regions. PR #1379, named exception z35-hidden-rail-origin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 box.x",
+          "div>div:1>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z35-subpixel-row-viewer-1280",
+      "region": "s03.dfz-z35-return.role-viewer",
+      "viewport": "1280x800",
+      "difference": "Viewer chip edge and glyph antialiasing: 926 differing pixels on candidate 1fdd6562. Shifting the live chip vertically by -0.46875 px removed them.",
+      "reason": "The chip's fractional position comes from the rows and cards above it. The Producer approved this Viewer crop rectangle on 2026-12-21 in #1559.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1559#issuecomment-7937712680"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 10,
+            "width": 297,
+            "height": 33
+          }
+        ]
+      }
+    },
+    {
+      "id": "z35-presenter-name-viewer-1024",
+      "region": "s03.dfz-z35-return.role-viewer",
+      "viewport": "1024x768",
+      "difference": "The presenter picture's aria-label: r36 \"Configured presenter Wren Alvarez, Tight framing\", app \"Configured presenter, Tight framing\". 1 structure difference.",
+      "reason": "The saved project stores no presenter name, so the label stays generic until it does (Producer, 2026-12-09). PR #1379, named exception z35-presenter-name.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:1 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z35-hidden-rail-origin-viewer-1024",
+      "region": "s03.dfz-z35-return.role-viewer",
+      "viewport": "1024x768",
+      "difference": "The hidden accent rail (display: none) has no box, so the gate records it at minus the chip's page position: box.x and box.y differ. 2 structure differences.",
+      "reason": "A hidden element's recorded position depends on the rows and cards above the chip, which belong to other regions. PR #1379, named exception z35-hidden-rail-origin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 box.x",
+          "div>div:1>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z35-subpixel-row-viewer-1024",
+      "region": "s03.dfz-z35-return.role-viewer",
+      "viewport": "1024x768",
+      "difference": "Viewer chip edge and glyph antialiasing: 358 differing pixels on candidate 1fdd6562. Shifting the live chip vertically by +0.328125 px removed them.",
+      "reason": "The chip's fractional position comes from the rows and cards above it. The Producer approved this Viewer crop rectangle on 2026-12-21 in #1559.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1559#issuecomment-7937712680"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 9,
+            "width": 226,
+            "height": 53
+          }
+        ]
+      }
+    },
+    {
       "id": "z45-comments-close-subpixel-1280",
       "region": "s03.dfz-z45-comments.header",
       "viewport": "1280x800",
