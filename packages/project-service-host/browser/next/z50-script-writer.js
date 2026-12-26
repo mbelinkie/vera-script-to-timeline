@@ -753,25 +753,40 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // Page changes are host transactions, never ordinary document PUTs.
   const pagePath = "/authoring/projects/" + projectId + "/document/page-authoring/";
   const pageHead = () => live ? takeSettledHead() : acknowledged();
+  const pageMoved = (occurrenceId, expectedPayload) => expectedPayload &&
+    !same(owners(document).find(item => item.payload.payloadId === occurrenceId)?.payload, expectedPayload);
+  const pageRefusal = { 400: "VERA can’t capture that link. Use the address of a public web page.",
+    403: "You can’t capture pages for this script.", 404: "That capture is no longer available.",
+    409: "This placement changed. Open it again.", 503: "Page capture isn’t set up here, or isn’t running." };
+  async function pageAnswer(route, body) {
+    const response = await send(pagePath + route, "POST", body, undefined, 40_000);
+    const value = await response.json();
+    return response.ok ? { ok: true, value } : { ok: false, status: response.status, code: value.operationCode,
+      message: pageRefusal[response.status] ?? "The page capture request was refused." };
+  }
+  // A capture changes nothing in the script. Only its basis waits in the command queue, so
+  // typing and saving go on while the host answers.
+  async function captureRequest(route, occurrenceId, command, expectedPayload) {
+    const basis = await run(async () => {
+      if (blocked() || !await pageHead()) return { ok: false, message: "Finish saving before changing this page." };
+      if (pageMoved(occurrenceId, expectedPayload)) return { ok: false, message: pageRefusal[409] };
+      return { ok: true, body: { occurrenceId, expectedRevision: revision, expectedDigest: digest, command } };
+    });
+    if (!basis.ok) return basis;
+    try { return await pageAnswer(route, basis.body); }
+    catch { return { ok: false, message: "The page capture could not be confirmed." }; }
+  }
   async function pageRequest(route, occurrenceId, command, mutationId, expectedPayload) {
     if (blocked() || !await pageHead()) return refuse("Finish saving before changing this page.");
-    if (expectedPayload && !same(owners(document).find(item => item.payload.payloadId === occurrenceId)?.payload, expectedPayload))
-      return refuse("This placement changed. Open it again.");
+    if (pageMoved(occurrenceId, expectedPayload)) return refuse(pageRefusal[409]);
     const body = { occurrenceId, expectedRevision: revision, expectedDigest: digest, command,
       ...(mutationId ? { clientMutationId: mutationId } : {}) };
-    const tries = mutationId ? 2 : 1;
-    for (let attempt = 0; attempt < tries; attempt++) {
-      try {
-        const response = await send(pagePath + route, "POST", body, undefined, 40_000);
-        const value = await response.json();
-        if (!response.ok) return { ok: false, status: response.status, code: value.operationCode,
-          message: response.status === 409 ? "This placement changed. Open it again." :
-            response.status === 503 ? "Page capture service is unavailable." : "Page capture request was refused." };
-        return { ok: true, value };
-      } catch { /* An operation replays only with the same mutation ID and basis. */ }
+    for (let attempt = 0; attempt < (mutationId ? 2 : 1); attempt++) {
+      try { return await pageAnswer(route, body); }
+      catch { /* An operation replays only with the same mutation ID and basis. */ }
     }
     return mutationId ? refuse("Page save could not be confirmed. Reload the saved script.", true) :
-      { ok: false, message: "Capture request could not be confirmed." };
+      { ok: false, message: "The page capture could not be confirmed." };
   }
   async function pageWrite(occurrenceId, command, expectedPayload) {
     group = null;
@@ -1117,7 +1132,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     pageCapture(occurrenceId, command, expectedPayload) {
       const route = ["job", "preview", "current"].includes(command.kind) ? command.kind : "acquire";
-      return run(() => pageRequest(route, occurrenceId, command, undefined, expectedPayload));
+      return captureRequest(route, occurrenceId, command, expectedPayload);
     },
     pagePlace(occurrenceId, command, focus, expectedPayload) {
       return run(async () => {

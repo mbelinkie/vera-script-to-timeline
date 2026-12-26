@@ -50,10 +50,11 @@ it("ordinary QA launcher forwards trusted disposable Page capture infrastructure
     const env = { VERA_STT_MODE: "development-qa", VERA_STT_QA_HOST: "127.0.0.1", VERA_STT_QA_PORT: String(port),
       VERA_STT_SOURCE_SHA: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
       VERA_STT_QA_IDENTITY_FILE: identityFile, VERA_STT_QA_DATABASE_URL: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account" };
-    host = await serveQaFromEnvironment(env, false, {
-      createPool: () => ({ ...h.pool, close: () => Promise.resolve() }), migrate: () => Promise.resolve([]),
-      pageAuthoring: seed.infrastructure,
-    });
+    const parts = { createPool: () => ({ ...h.pool, close: () => Promise.resolve() }), migrate: () => Promise.resolve([]),
+      pageAuthoring: seed.infrastructure };
+    // A capture file that is named but can't be used refuses the start; without one, it starts.
+    await expect(serveQaFromEnvironment({ ...env, VERA_PAGE_CAPTURE_FILE: join(directory, "absent.json") }, false, parts)).rejects.toThrow();
+    host = await serveQaFromEnvironment(env, false, parts);
     const post = (route: string, command: unknown) => fetch(`http://127.0.0.1:${port}/v1/projects/${h.projectId}/document/page-authoring/${route}`, {
       method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-vera-write-session": writeSessionId },
       body: JSON.stringify({ occurrenceId, expectedRevision: head.revision, expectedDigest: head.digest, command }),

@@ -155,6 +155,16 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     await refused({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("absent") }, "problem report token file is missing");
   });
 
+  it("starts without page capture, and refuses a named capture file it can't use", async () => {
+    expect((await prepareSharedStart(env)).infrastructure.pageCapture).toBeUndefined();
+    await refused({ VERA_STT_SHARED_PAGE_CAPTURE_FILE: at("absent-capture") }, "the page capture file");
+    await mkdir(at("captures"), { mode: 0o700 });
+    await writeFile(at("capture.json"), JSON.stringify({ version: 1, secret: "a".repeat(64), objectRoot: at("captures"),
+      databaseUrl: "postgresql://capture:synthetic@127.0.0.1:5432/vera_page_capture" }), { mode: 0o600 });
+    const capture = { VERA_STT_SHARED_PAGE_CAPTURE_FILE: at("capture.json") };
+    expect((await prepareSharedStart({ ...env, ...capture })).infrastructure.pageCapture?.objectRoot).toBe(at("captures"));
+  });
+
   it("names every missing setting at once", async () => {
     await refused({ VERA_STT_SHARED_PORT: undefined, VERA_STT_SHARED_IDENTITY: undefined, VERA_STT_SHARED_FRONT_DOOR_SECRET_FILE: undefined },
       "VERA_STT_SHARED_PORT is missing", "VERA_STT_SHARED_IDENTITY is missing", "VERA_STT_SHARED_FRONT_DOOR_SECRET_FILE is missing");

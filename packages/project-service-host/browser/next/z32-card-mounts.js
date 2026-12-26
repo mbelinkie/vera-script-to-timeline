@@ -54,7 +54,7 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
       insertCard(right, savedDocument, "z32", card.occurrenceId, element);
       const payload = pagePayload(savedDocument, card);
       if (payload && (payload.source.kind !== "unresolved_visual" || writable))
-        pageDisposers.push(mountPageCapture(element, payload, writable ? edits : null));
+        pageDisposers.push(mountPageCapture(element, payload, writable ? edits ?? null : null, card));
     }
   } catch (error) {
     dispose();

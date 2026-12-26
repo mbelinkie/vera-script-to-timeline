@@ -1,6 +1,7 @@
 import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
+import { loadPageCaptureConfig, openPageCapture, type PageCaptureConfig, type PageCaptureHost } from "./page-capture.js";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import type { Server } from "node:http";
@@ -25,7 +26,7 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_P
 import { createScriptPreviewPort, type ScriptPreviewConfig } from "./script-preview-port.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { chooseFilesOnMac, createPresenterImportHandler, PresenterImport, type PresenterImportConfig } from "./presenter-import.js";
-import { createResearchReaderPort, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
+import { createResearchReaderPort, researchClientFor, loadResearchReaders, type ResearchReaders } from "./research-readers.js";
 import { createAccountAuthoringHandler, type AccountAuthoring, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
@@ -94,6 +95,8 @@ export interface QaHostInfrastructure {
   /** Exact capture and per-principal Research verification; absent fails closed. */
   pageAuthoringPort?: PageAuthoringPort;
   pageAuthoring?: PageAuthoringInfrastructure;
+  /** The host's own capture service and worker. Absent, pages can't be captured here. */
+  pageCapture?: PageCaptureConfig;
   researchMedia?: ResearchMediaConfig;
   scriptPreview?: ScriptPreviewConfig;
   /**
@@ -254,6 +257,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let hub: CollaborationHub | undefined;
   let imports: PresenterImport | undefined;
   let previewNarration: PreviewNarration | undefined;
+  let pageCapture: PageCaptureHost | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
   let started = false;
@@ -274,6 +278,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       // First, so nothing new starts here while open connections are waited for.
       // The current step runs again on the next start.
       const importsClosed = imports?.close().catch(() => undefined);
+      const capturesClosed = pageCapture?.close().catch(() => undefined);
       drain?.stopAccepting();
       closePreview?.();
       if (shared) hub?.beginDrain();
@@ -293,6 +298,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         });
       }
       await importsClosed;
+      await capturesClosed;
       // Disconnect live editors and write any pending merged text before the pool closes.
       try {
         try { await drain?.settled(); }
@@ -413,7 +419,20 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
     const researchChoices = researchChoicePort
       ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
-    const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
+    if (infrastructure.pageCapture) {
+      try {
+        pageCapture = await openPageCapture(infrastructure.pageCapture, { auth, documents, sourceSha: config.sourceSha,
+          ...(gate && admission && { admit: () => gate.admit(admission.identity, "authoring", "materializer") }) });
+      } catch {
+        // Writing goes on without it; the card says page capture is not set up or not running.
+        process.stderr.write("Page capture is unavailable: check its database, its folder and that it was set up\n");
+      }
+    }
+    const pageAuthoring = infrastructure.pageAuthoring ?? (pageCapture || infrastructure.researchReaders ? {
+      ...(pageCapture && { capture: pageCapture.service }),
+      ...(infrastructure.researchReaders && { researchFor: researchClientFor(infrastructure.researchReaders, pool) }),
+    } : undefined);
+    const pagePort = infrastructure.pageAuthoringPort ?? (pageAuthoring && createPageAuthoringPort(pageAuthoring));
     const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
     // It publishes from its own background job, which holds no maintenance lease.
     if (infrastructure.presenterImport && config.deploymentMode === "development-qa") {
@@ -635,7 +654,11 @@ export async function serveQaFromEnvironment(
       readers: await loadResearchReaders(readersFile, protectedCheckoutRoots()),
       ...(env.VERA_RESEARCH_URL === undefined ? {} : { url: env.VERA_RESEARCH_URL }),
     };
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { ...pageInfrastructure, problemReports, historySize,
+    // Without this file a page can't be captured. Named but unusable is a refusal.
+    const captureFile = env.VERA_PAGE_CAPTURE_FILE;
+    const page = { ...(captureFile === undefined ? {} : { pageCapture: await loadPageCaptureConfig(captureFile, protectedCheckoutRoots()) }),
+      ...pageInfrastructure };
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { ...page, problemReports, historySize,
       ...(countdownRoot !== undefined ? { countdownRoot } : {}), ...(researchReaders ? { researchReaders } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
@@ -692,7 +715,7 @@ export async function serveQaFromEnvironment(
     const localFiles = researchCatalog &&
       localFilesFromEnvironment(env, config.identityFile, config.databaseName, protectedCheckoutRoots());
     return await startQaServer({ ...config, authoringToken }, {
-      ...pageInfrastructure,
+      ...page,
       ...(localFiles ? { localFiles } : {}),
       problemReports,
       presenterImport: { python: resolve(REPOSITORY_ROOT, ".venv/bin/python"), cwd: REPOSITORY_ROOT,
