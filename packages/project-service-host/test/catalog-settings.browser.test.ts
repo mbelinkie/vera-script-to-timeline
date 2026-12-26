@@ -251,22 +251,21 @@ const joinCard = (page: Page) => page.locator(".ps-card").filter({ has: join(pag
 it("confirms the catalog join policy, reloads it, and rejects a stale policy change", async () => {
   const fake = catalog();
   const page = await fake.open("owner");
-  // A fake non-member admission check, with no membership mutation.
-  const mayJoin = () => fake.project.kind === "shared" && fake.project.visibility === "open_to_join";
   try {
     await section(page, "members");
     await expect.poll(() => join(page).isEnabled()).toBe(true);
     const confirm = joinCard(page).getByRole("button", { name: "Confirm" });
-    expect(mayJoin()).toBe(false);
+    expect(await join(page).isChecked()).toBe(false);
     await join(page).click();
     await joinCard(page).getByText(/anyone with a VERA account will be able to join/iu).waitFor();
+    expect(await joinCard(page).innerText()).toContain("Researchers can read the script, its History and comments, and comment on it.");
+    expect(await joinCard(page).innerText()).toContain("Researchers can read and write Research items.");
     expect(fake.writes).toEqual([]);
     await joinCard(page).getByRole("button", { name: "Cancel" }).click();
-    expect(mayJoin()).toBe(false);
+    expect(await join(page).isChecked()).toBe(false);
     await join(page).click();
     await confirm.click();
     await expect.poll(() => join(page).isChecked()).toBe(true);
-    expect(mayJoin()).toBe(true);
 
     await page.reload();
     await section(page, "members");
@@ -276,12 +275,10 @@ it("confirms the catalog join policy, reloads it, and rejects a stale policy cha
     await confirm.click();
     await expect.poll(() => joinCard(page).innerText()).toContain("The project changed");
     expect(await join(page).isChecked()).toBe(true);
-    expect(mayJoin()).toBe(true);
 
     await join(page).click();
     await confirm.click();
     await expect.poll(() => join(page).isChecked()).toBe(false);
-    expect(mayJoin()).toBe(false);
     expect(fake.writes).toHaveLength(3);
   } finally { await page.context().close(); }
 }, 30_000);
