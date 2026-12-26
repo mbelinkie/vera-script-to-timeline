@@ -3272,9 +3272,15 @@ def test_root_child_overlay_same_track_overlap_is_refused() -> None:
         )
 
 
-@pytest.mark.parametrize("where", ["event", "script"])
+@pytest.mark.parametrize(
+    ("where", "reason"),
+    [
+        ("event", "prepared pages and the clips that play in them differ"),
+        ("script", "plays inside a YouTube page it was not built with"),
+    ],
+)
 def test_clip_inside_a_youtube_page_is_never_packaged_as_plain_footage(
-    where: str,
+    where: str, reason: str
 ) -> None:
     fixture = Path(__file__).parent / "data/authoring_v2/issue_173/compiler"
     stem = fixture / "flat"
@@ -3292,7 +3298,7 @@ def test_clip_inside_a_youtube_page_is_never_packaged_as_plain_footage(
         payload = row["primaryVisualSequence"]["slots"][0]["payload"]
         payload["youtubePresentation"] = {"enabled": True}
 
-    with pytest.raises(V2PackageError, match="plays inside a YouTube page"):
+    with pytest.raises(V2PackageError, match=reason):
         _validate_manifest_semantics(
             inputs["document"], inputs["dependencies"], manifest
         )

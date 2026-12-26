@@ -55,6 +55,11 @@ NARRATION_TRIM_OTHER_WARNING = (
     "new narration plays in full."
 )
 _SOFT_PAGE = "SAVED_PAGE_SHOT_SOFT"
+_PLAYER_REVIEW = "YOUTUBE_PLAYER_REVIEW_REQUIRED"
+_PLAYER_REVIEW_MESSAGE = (
+    "Check where the clip sits on its YouTube page. The player position was not "
+    "confirmed for this page version."
+)
 _MUSIC_WARNING_CODES = frozenset(
     {
         "MUSIC_FILE_MISSING",
@@ -690,6 +695,13 @@ def validate_temporary_presenter_report(
     warned_speech_slots: set[str] = set()
     recovery_diagnostics: list[Json] = []
     soft_pages = soft_saved_pages(manifest)
+    unchecked_players = [
+        event["provenance"]["payloadId"]
+        for event in manifest["events"]
+        if (event.get("youtubePageComposite") or {})
+        .get("player", {})
+        .get("reviewRequired")
+    ]
     for diagnostic in diagnostic_values:
         if type(diagnostic) is dict and diagnostic.get("code") == "VISUAL_UNDEFINED":
             overlay_id = _identity(diagnostic.get("entity", {}).get("id"))
@@ -800,6 +812,33 @@ def validate_temporary_presenter_report(
             )
             recovery_diagnostics.append(diagnostic)
             continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _PLAYER_REVIEW:
+            payload_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = _PLAYER_REVIEW_MESSAGE
+            _require(
+                payload_id in unchecked_players
+                and diagnostic
+                == {
+                    "code": _PLAYER_REVIEW,
+                    "id": _stable_compiler_id(
+                        f"{_PLAYER_REVIEW}:occurrence:{payload_id}:"
+                        f"youtubePresentation:{message}"
+                    ),
+                    "entity": {
+                        "kind": "occurrence",
+                        "id": payload_id,
+                        "path": "youtubePresentation",
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["manual_review"],
+                },
+                "build report contains a non-canonical YouTube player warning",
+            )
+            unchecked_players.remove(payload_id)
+            recovery_diagnostics.append(diagnostic)
+            continue
         if (
             speech_cut_compiler
             and type(diagnostic) is dict
@@ -833,6 +872,9 @@ def validate_temporary_presenter_report(
         else:
             presenter_diagnostics.append(diagnostic)
     _require(not soft_pages, "build report leaves out a soft saved page")
+    _require(
+        not unchecked_players, "build report leaves out an unconfirmed YouTube player"
+    )
     _require(
         seen_quotes == set(expected_quotes),
         "quote background warnings do not exactly cover authored intentional slates",
