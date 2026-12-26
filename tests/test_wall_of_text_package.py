@@ -9,6 +9,7 @@ import pytest
 from issue177_package_fixture import make_package_case
 from PIL import Image
 from vera_timeline_agent.build_compiler_bridge import invoke_bridge
+from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.text_plus_template import validate_text_plus_template
 from vera_timeline_agent.v2_package import (
     V2PackageError,
@@ -54,7 +55,6 @@ def test_packages_editable_title_black_carrier_and_verified_countdown(
         Image.new("RGBA", (16, 9), (255, 255, 255, ordinal * 64)).save(path)
         raw = path.read_bytes()
         frames.append({"file": name, "length": len(raw), "hash": countdown_digest(raw)})
-        case.media_paths[f"countdown:{name}"] = path
     sequence = tmp_path / "manifest.json"
     sequence.write_text(
         json.dumps(
@@ -69,22 +69,70 @@ def test_packages_editable_title_black_carrier_and_verified_countdown(
         )
     )
     case.media_paths["countdown:manifest.json"] = sequence
-    dependencies["wallOfTextCountdown"] = {
-        "assetId": asset_id,
-        "contentHash": countdown_digest(sequence.read_bytes()),
-        "frameCount": len(frames),
-    }
     case.document_path.write_text(json.dumps(document))
-    case.dependencies_path.write_text(json.dumps(dependencies))
-    needs = invoke_bridge("needs", case.document_path, case.dependencies_path).needs
-    dependencies["timeline"]["durationFrames"] = needs["durationFrames"]
-    case.dependencies_path.write_text(json.dumps(dependencies))
+    prep_project = tmp_path / "prep-project"
+    prep_project.mkdir()
+    inputs = tmp_path / "prep-inputs"
+    inputs.mkdir()
+    settings = {
+        "schemaVersion": "authoring-project-settings/v2",
+        "id": "00000000-0000-4000-8000-000000000813",
+        "projectId": document["projectId"],
+        "version": 1,
+        "settingsHash": dependencies["document"]["settingsHash"],
+        "wallOfTextCountdown": {
+            "assetId": asset_id,
+            "contentHash": countdown_digest(sequence.read_bytes()),
+            "frameCount": len(frames),
+            "width": 16,
+            "height": 9,
+        },
+    }
+    for name, data in (
+        ("settings.json", settings),
+        ("compiler-dependencies.json", dependencies),
+        ("media-paths.json", case.media_paths),
+        ("preparation-paths.json", case.preparation_paths),
+    ):
+        (inputs / name).write_text(json.dumps(data, default=str))
+
+    def prepare() -> Path:
+        return prepare_project(
+            case.document_path,
+            inputs,
+            prep_project,
+            acquire=lambda _: pytest.fail("Unexpected media acquisition"),
+            narration=lambda *_: None,
+        )
+
+    frame = tmp_path / frame_names[0]
+    original = frame.read_bytes()
+    frame.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    with pytest.raises(ValueError, match=r"Countdown frame .* differs"):
+        prepare()
+    frame.write_bytes(original)
+    handoff = prepare()
+    case.document_path = handoff / "script.json"
+    case.dependencies_path = handoff / "compiler-dependencies.json"
+    assert json.loads(case.dependencies_path.read_text())["wallOfTextCountdown"] == {
+        key: settings["wallOfTextCountdown"][key]
+        for key in ("assetId", "contentHash", "frameCount")
+    }
+    case.media_paths = {
+        key: Path(path)
+        for key, path in json.loads((handoff / "media-paths.json").read_text()).items()
+    }
+    case.preparation_paths = {
+        key: Path(path)
+        for key, path in json.loads(
+            (handoff / "preparation-paths.json").read_text()
+        ).items()
+    }
     result = invoke_bridge("compile", case.document_path, case.dependencies_path).result
     case.manifest_path.write_text(result["manifestJson"])
     case.report_path.write_text(result["reportJson"])
 
     frame = case.media_paths[f"countdown:{frame_names[0]}"]
-    original = frame.read_bytes()
     frame.write_bytes(original[:-1])
     with pytest.raises(V2PackageError, match=r"countdown frame .* different length"):
         case.build()
