@@ -96,7 +96,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, signedIn = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, signedIn = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
@@ -122,6 +122,14 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   };
   follow(settings.title, onTitle);
   follow(settings.pace, onPace);
+  // A change of artwork the server has confirmed; the first read only says what it was.
+  let artwork;
+  if (onCountdown) settings.countdown.subscribe(({ phase, current }) => {
+    if (phase !== "ready" || !current) return;
+    const next = current.value?.assetId ?? null, before = artwork;
+    artwork = next;
+    if (before !== undefined && before !== next) onCountdown();
+  });
   const request = async (path, method = "GET", body) => {
     const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
       method, credentials: "same-origin", cache: "no-store", redirect: "error",
@@ -134,6 +142,10 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   };
   const get = async path => (await request(path)).json();
   const canManageMembers = () => signedIn && !sharedCatalog && access.role === "producer" && !access.archived;
+
+  // The name is explicitly saved, unlike fields that save on blur. Keep the raw input
+  // with the project lifetime so the navigation guard can see it even after a role redraw.
+  let nameDraft;
   let view = { open: false, section: "general", sub: null };
   const listeners = new Set();
   const emit = patch => {
@@ -148,6 +160,9 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     get canManageMembers() { return canManageMembers(); },
     get archived() { return access.archived === true; },
     sharedCatalog,
+    get nameDraft() { return nameDraft; },
+    setNameDraft(value) { nameDraft = value; },
+    hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,
     /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
     closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
     onClosed: left => onClosed?.(left),

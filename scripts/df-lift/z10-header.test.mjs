@@ -421,7 +421,8 @@ test("the open Project settings panel and focused control survive resize and scr
     current: { value: "Saved name", stored: "Saved name" }, message: "" };
   const title = { state: () => name, subscribe(listener) { listener(name); return () => {}; }, open() {}, close() {} };
   const view = { open: true, section: "general", sub: null };
-  const settings = { writable: true, title, view: () => view, subscribe(listener) { listener(view); return () => {}; } };
+  const settings = { writable: true, title, hasUnsavedName: () => false, view: () => view,
+    subscribe(listener) { listener(view); return () => {}; } };
   const panel = () => host.querySelector("section");
   let cleanup = mountHeader(host, saved, media, settings);
   const original = panel();

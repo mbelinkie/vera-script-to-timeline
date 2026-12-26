@@ -7,6 +7,8 @@ import "node:timers/promises";
 import { adoptComments, REFRESH_MS, refreshComments } from "../../packages/project-service-host/browser/next/comment-refresh.js";
 import { discussionWork, projectComments, saveEdit } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 
+import { warnForUnsentComments } from "../../packages/project-service-host/browser/next/comment-work.js";
+
 const projectId = "11111111-1111-4111-8111-111111111111", me = "me";
 const head = {projectId, revision: 4, document: {projectId, schemaVersion: "script-document/v2",
   activeDraft: {blocks: [{id: "row", type: "narration", text: "hello", tokens: []}], supportingItems: []}}};
@@ -90,6 +92,37 @@ test("what someone has written belongs to the signed-in page, not to one drawing
   assert.equal(discussionWork(account), first);
   assert.equal(discussionWork({}).drafts.size, 0);
   assert.notEqual(discussionWork(null), discussionWork(null));
+});
+
+test("ordinary unload warns for unsent comment work, without exposing another account or project", () => {
+  const account = {actorId: me, projectId}, otherAccount = {actorId: "other", projectId},
+    otherProject = {actorId: me, projectId: "other"};
+  const work = discussionWork(account);
+  const warns = who => {
+    const event = {prevented: false, returnValue: true, preventDefault() { this.prevented = true; }};
+    warnForUnsentComments(event, who, view(5, [thread("a", "One")]));
+    assert.equal(event.returnValue, event.prevented ? "" : true);
+    return event.prevented;
+  };
+  assert.equal(warns(account), false);
+  work.drafts.set("new", {text: "Private unsent note"});
+  assert.equal(warns(account), true);
+  assert.equal(warns(otherAccount), false);
+  assert.equal(warns(otherProject), false);
+  assert.equal(warns(null), false);
+  work.drafts.clear();
+  work.drafts.set("new", {text: "  "});
+  assert.equal(warns(account), false);
+  work.failedReplies.set("a", {});
+  assert.equal(warns(account), true);
+  work.failedReplies.clear();
+  work.unsaved.set("a", {});
+  assert.equal(warns(account), true);
+  work.unsaved.clear();
+  work.editing = {threadId: "a", messageId: "a-m", text: "One"};
+  assert.equal(warns(account), false);
+  work.editing.text = "Changed";
+  assert.equal(warns(account), true);
 });
 
 test("a refused read is not repeated until the page has new access headers", async context => {
