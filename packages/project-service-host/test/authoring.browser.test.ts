@@ -4899,33 +4899,74 @@ describe("browser authoring over the local project service", () => {
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
         await restartHostAndDatabase();
         await page.reload();
-        const openClipAudio = async () => {
-          await selectText(editor, 11, 22);
-          await page.keyboard.press("Control+Shift+F");
-          return page.getByRole("button", { name: /^Place audio only:/u });
-        };
         const beforeClip = await read();
-        const cancelClip = await openClipAudio();
+        const library = page.locator("#footage-panel");
+        const saveStatus = page.locator("#save-status");
+        const placeClip = page.getByRole("button", { name: /^Place audio only:/u });
+        const row = beforeClip.document.activeDraft.blocks.find(block => block.id === seeded.rowId);
+        if (row?.type !== "narration") throw new Error("Expected a narration row");
+        const preparePath = "**/authoring/research-clip-audio-prepare";
+        const prepareResponse = () => page.waitForResponse(response =>
+          response.url().endsWith("/research-clip-audio-prepare") && response.request().method() === "POST");
+        await selectText(editor, 0, 10);
+        await page.keyboard.press("Control+Shift+F");
         page.once("dialog", dialog => void dialog.dismiss());
-        await cancelClip.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        await placeClip.press("Enter");
+        await expect.poll(() => saveStatus.textContent()).toContain("Logged clip audio placement cancelled.");
+        expect(await library.isVisible()).toBe(true);
         expect(await read()).toEqual(beforeClip);
         await writeLoggedClipAudioWorker(worker, 4);
-        const unavailable = await openClipAudio();
+        await selectText(editor, 11, 22);
+        const unavailable = prepareResponse();
         page.once("dialog", dialog => void dialog.accept());
-        await unavailable.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        await placeClip.click();
+        const refused = await unavailable;
+        expect(refused.status()).toBe(422);
+        expect(refused.request().postDataJSON()).toMatchObject({
+          placement: { startTokenId: row.tokens[2]!.id, endTokenId: row.tokens[3]!.id },
+        });
+        const { error } = await refused.json() as { error?: string };
+        expect(error).toContain("the saved source window could not be verified");
+        await expect.poll(() => saveStatus.textContent()).toContain("the saved source window could not be verified");
+        expect(await library.isVisible()).toBe(true);
+        expect(await read()).toEqual(beforeClip);
+        await page.route(preparePath, route => route.fulfill({
+          status: 409, json: { code: "stale-selection", error: "The selected words changed." },
+        }), { times: 1 });
+        await selectText(editor, 6, 16);
+        const staleSelection = prepareResponse();
+        page.once("dialog", dialog => void dialog.accept());
+        await placeClip.press("Enter");
+        expect((await staleSelection).request().postDataJSON()).toMatchObject({
+          placement: { startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[2]!.id },
+        });
+        await expect.poll(() => saveStatus.textContent()).toContain("The selected words changed. Choose the words again.");
+        expect(await library.isVisible()).toBe(true);
         expect(await read()).toEqual(beforeClip);
         await writeLoggedClipAudioWorker(worker);
-        const addClip = await openClipAudio();
+        await selectText(editor, 11, 22);
+        // The subsequent save can replace the success text before the document read returns.
+        const successStatus = await saveStatus.evaluateHandle(element => {
+          const status = { reported: false };
+          const observer = new MutationObserver(records => {
+            status.reported = records.some(record => [...record.addedNodes]
+              .some(node => node.textContent === "Logged clip audio added without picture."));
+            if (status.reported) observer.disconnect();
+          });
+          observer.observe(element, { childList: true });
+          return status;
+        });
         let message = "";
         page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
-        await addClip.press("Enter");
+        await placeClip.press("Enter");
+        await expect.poll(() => successStatus.evaluate(status => status.reported)).toBe(true);
         expect(message).toContain("over the selected narration");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(6);
+        await expect.poll(() => library.isVisible()).toBe(false);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
           role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
+          timing: { timelineIn: { anchor: { tokenId: row.tokens[2]!.id } },
+            timelineOut: { anchor: { tokenId: row.tokens[3]!.id } } },
         });
         expect((await read()).document.activeDraft).toEqual(before.document.activeDraft);
       } finally {
