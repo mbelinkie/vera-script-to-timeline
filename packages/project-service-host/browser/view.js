@@ -1,6 +1,8 @@
-import { canAddWallOfText, canPromoteWordless } from "./visual-only-actions.js";
-export { canAddWallOfText };
 import { lowerThirdCard } from "./lower-third.js";
+import { canAddWallOfText, canPromoteWordless } from "./visual-only-actions.js";
+
+export { canAddWallOfText };
+
 const visualKinds = {
   undefined: { label: "Visual undefined", art: "placeholder" },
   clip: { label: "Footage", art: "clip" },
