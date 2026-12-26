@@ -1,139 +1,54 @@
-import { createFloatingShell } from "./z70-floating-shell.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
-import { el } from "./z73-table-card.js";
-import { pinnedTableSchema } from "./z73-pinned-schema.js";
-import { blankTable, layoutNames, pasteTable, rangeTokens,
-  tableBasis, tableCheck, tableGroups, tableOccurrence } from "./z73-table-model.js";
+import { focusAfterSave } from "./z72-lower-third-controller.js";
+import { control, el } from "./z73-table-card.js";
+import { blankTable, layoutNames, pasteRefusal, pasteTable, rangeTokens, tableBasis, tableCheck, tableOccurrence } from "./z73-table-model.js";
+import { measureFit, renderTablePreview } from "./z73-table-preview.js";
 import { verifyWords, wordElement } from "./narration-region.js";
 import { holdSelection } from "./z22-annotations.js";
 import { resolveSelection } from "./z51-selection-model.js";
 
-function control(document, label, action, key, disabled = false) {
-  const button = el(document, "button", "", label);
-  button.type = "button";
-  button.disabled = disabled;
-  if (key) button.dataset.z73Key = key;
-  button.addEventListener("click", action);
-  return button;
-}
-function field(document, name, input, className = "z73-field") {
-  const label = el(document, "label", className, name);
-  label.append(input);
-  return label;
-}
-function input(document, type, value, key, change) {
-  const node = el(document, "input");
-  node.type = type;
-  node.dataset.z73Key = key;
-  if (type === "checkbox") node.checked = value;
-  else node.value = value;
-  node.addEventListener("change", () => change(type === "checkbox" ? node.checked : type === "number" ? node.valueAsNumber : node.value));
-  return node;
-}
-export function renderTablePreview(document, values, layout, expanded, toggle, expand) {
-  const wrap = el(document, "div", "z73-preview-wrap");
-  const caption = el(document, "div", "z73-preview-caption");
-  caption.append(el(document, "span", "", "Highlight"), el(document, "span", "", "Preview · what the graphic shows"), el(document, "span"));
-  const scene = el(document, "div", "z73-scene");
-  const button = control(document, expanded ? "⤡ Collapse" : "⤢ Expand", expand, "expand");
-  button.className = "z73-expand";
-  button.setAttribute("aria-label", expanded ? "Collapse preview" : "Expand preview");
-  const plate = el(document, "div", "z73-plate");
-  const title = el(document, "div", "z73-preview-title", values.title);
-  const groups = el(document, "div", "z73-groups");
-  const split = layout === "two_groups";
-  groups.dataset.groups = split ? "2" : "1";
-  for (const [index, group] of tableGroups(values, layout).entries()) {
-    const area = el(document, "div", "z73-group");
-    area.dataset.group = String(index);
-    const table = el(document, "table", "z73-grid");
-    const cols = el(document, "colgroup");
-    const widths = values.columnWidths ?? group.header.map(() => 1);
-    const total = widths.reduce((a, b) => a + b, 0);
-    for (const width of widths) {
-      const col = el(document, "col");
-      col.style.width = 100 * width / total + "%";
-      cols.append(col);
-    }
-    const head = el(document, "thead"), header = el(document, "tr");
-    for (const cell of group.header) {
-      const th = el(document, "th");
-      th.append(el(document, "span", "z73-cell", cell));
-      header.append(th);
-    }
-    head.append(header);
-    const body = el(document, "tbody");
-    const checks = el(document, "div", "z73-checks");
-    for (const { cells, index: rowNumber } of group.body) {
-      const tr = el(document, "tr");
-      const checked = values.highlightRows.includes(rowNumber);
-      if (checked) tr.dataset.highlighted = "true";
-      for (const cell of cells) {
-        const td = el(document, "td");
-        td.append(el(document, "span", "z73-cell", cell));
-        tr.append(td);
-      }
-      body.append(tr);
-      const checkbox = input(document, "checkbox", checked, "row-" + rowNumber, value => toggle(rowNumber, value));
-      checkbox.setAttribute("aria-label", "Highlight row " + rowNumber);
-      checks.append(field(document, String(rowNumber), checkbox, "z73-check"));
-    }
-    table.append(cols, head, body);
-    area.append(table, checks);
-    groups.append(area);
-  }
-  plate.append(title, groups);
-  scene.append(button, plate);
-  wrap.append(caption, scene);
-  return { wrap, scene, groups };
-}
+const MARKS = ["data-z73-range", "data-z73-first", "data-z73-last", "data-z73-cue", "data-z73-pickable"];
+const quote = text => "“" + text + "”";
+const TICK = "M2 6.5l2.5 2.5 5.5-6";
 
-// The preview measures its own rendered cells, not a hard-coded fixture or
-// an invented Resolve timing/fit result. Keep the title at its template size.
-function fitPreview(view, values, status) {
-  const { scene, groups } = view;
-  const cells = [...groups.querySelectorAll(".z73-cell")];
-  if (!cells.length || !scene.isConnected) return;
-  const available = size => {
-    groups.style.setProperty("--z73-text-size", String(size / 60));
-    return cells.every(cell => cell.scrollWidth <= cell.clientWidth + 1);
-  };
-  const size = values.tableTextSize;
-  let fitted = size;
-  if (!available(size)) {
-    if (values.shrinkToFit) {
-      let lo = Math.min(1, size), hi = size;
-      for (let i = 0; i < 12; i++) {
-        const mid = (lo + hi) / 2;
-        if (available(mid)) lo = mid; else hi = mid;
-      }
-      fitted = Math.min(size, Math.floor(lo * 10) / 10);
-    }
-    if (!values.shrinkToFit || !available(fitted)) {
-      status.textContent = "Text does not fit in the preview";
-      status.dataset.warning = "true";
-      available(fitted);
-      return;
-    }
-  }
-  status.textContent = fitted < size ? "Preview fits at size " + fitted : "Preview fits at size " + size;
-  delete status.dataset.warning;
-}
+// One open Table per page. The page's writer owns every save and Undo, and each save redraws the
+// script, so the open panel belongs to a session that the next mount takes over.
+function createSession(document, schema) {
+  const view = document.defaultView, marked = new Set();
+  let ctx, active = null, panel = null, shade = null, release = null, busy = false, carried = false;
 
-export function mountTablePanel(ctx, schema = pinnedTableSchema) {
-  const { document, frame, edits } = ctx;
-  let active = null, panel = null, release = null, disposed = false, pending = false;
-  let shellReady = false, ready = Promise.resolve();
-  const root = ctx.requireSlot("z20Root");
-  // Paint only the real saved word nodes; pseudo-elements do not contaminate
-  // contenteditable text, UTF-16 offsets, selection or the saved model.
-  const marks = new Set();
+  const model = () => ctx.edits?.state()?.document ?? ctx.savedProject.head.document;
+  const script = () => ctx.requireSlot("z20Root");
+  const cardOf = id => script().querySelector(`[data-z33-card="${view.CSS.escape(id)}"]`);
+  const proseOf = id => script().querySelector(`[data-prose="${view.CSS.escape(id)}"]`);
+  const writable = () => !!schema && !!ctx.edits?.writable;
+
+  // The script's marks are attributes on its own word nodes: nothing enters the text, its offsets or a selection.
   function clearMarks() {
-    for (const node of marks) {
-      for (const key of ["data-z73-range", "data-z73-first", "data-z73-last", "data-z73-cue", "data-z73-pickable"])
-        node.removeAttribute(key);
+    for (const node of marked) for (const name of MARKS) node.removeAttribute(name);
+    marked.clear();
+    for (const prose of script().querySelectorAll("[data-z73-picking]")) prose.removeAttribute("data-z73-picking");
+  }
+  function words(state = active) {
+    const row = model().activeDraft.blocks.find(block => block.id === state.rowId);
+    if (!row) return [];
+    if (state.overlayId) return rangeTokens(row, state.basis.event.timing);
+    const range = resolveSelection(model(), state.snapshot);
+    return range ? row.tokens.filter(token => token.spoken !== false && token.startOffset >= range.startOffset && token.endOffset <= range.endOffset) : [];
+  }
+  function mark(prose, tokens, values, open) {
+    const cue = values.highlightRows.length ? values.highlightWord?.tokenId : null;
+    if (open && active.picking) prose.setAttribute("data-z73-picking", "");
+    for (const [index, token] of tokens.entries()) {
+      const node = wordElement(prose, token.id);
+      if (!node) continue;
+      marked.add(node);
+      node.setAttribute("data-z73-range", open ? "open" : "");
+      if (index === 0) node.setAttribute("data-z73-first", "");
+      if (index === tokens.length - 1) node.setAttribute("data-z73-last", "");
+      if (token.id === cue && !(open && active.picking)) node.setAttribute("data-z73-cue", "");
+      if (open && active.picking) node.setAttribute("data-z73-pickable", "");
     }
-    marks.clear();
   }
   function paintMarks() {
     clearMarks();
@@ -141,376 +56,453 @@ export function mountTablePanel(ctx, schema = pinnedTableSchema) {
     try {
       for (const row of model().activeDraft.blocks) {
         if (row.type !== "narration" || row.state !== "active" || row.plainDirection) continue;
-        const prose = root.querySelector('[data-prose="' + CSS.escape(row.id) + '"]');
+        const tables = (row.overlayEvents ?? []).filter(event => event.table);
+        const placing = active && !active.overlayId && active.rowId === row.id;
+        if (!tables.length && !placing) continue;
+        const prose = proseOf(row.id);
         if (!prose || prose.textContent !== row.text) continue;
         try { verifyWords(prose, row); } catch { continue; }
-        const events = (row.overlayEvents ?? []).filter(event => event.table);
-        for (const event of events) {
-          const tokens = rangeTokens(row, event.timing);
-          const cue = event.table.values.highlightRows.length ? event.table.values.highlightWord?.tokenId : null;
-          mark(prose, tokens, cue, active?.overlayId === event.id && active.picking);
-        }
-        if (active?.rowId === row.id && !active.overlayId) {
-          const tokens = pickWords(active);
-          const cue = active.values.highlightRows.length ? active.values.highlightWord?.tokenId : null;
-          mark(prose, tokens, cue, active.picking);
-        }
+        for (const event of tables) mark(prose, rangeTokens(row, event.timing), event.table.values, active?.overlayId === event.id);
+        if (placing) mark(prose, words(), active.values, true);
       }
     } finally { restore(); }
   }
-  function mark(prose, tokens, cue, picking) {
-    for (const [i, token] of tokens.entries()) {
-      const node = wordElement(prose, token.id);
-      if (!node) continue;
-      marks.add(node);
-      node.setAttribute("data-z73-range", "");
-      if (i === 0) node.setAttribute("data-z73-first", "");
-      if (i === tokens.length - 1) node.setAttribute("data-z73-last", "");
-      if (token.id === cue) node.setAttribute("data-z73-cue", "");
-      if (picking) node.setAttribute("data-z73-pickable", "");
-    }
-  }
-  const model = () => edits?.state()?.document ?? ctx.savedProject.head.document;
-  const card = (rowId, overlayId) => document.querySelector('[data-z73-row="' + CSS.escape(rowId) + '"][data-slot="' + CSS.escape(overlayId) + '"]');
-  const focusCard = (rowId, overlayId) => card(rowId, overlayId)?.querySelector("button")?.focus({ preventScroll: true });
-  const close = (restore = true) => {
-    const previous = active;
+
+  function close(restore = true) {
+    const state = active;
+    if (!state) { releaseOverlay(document, close); return; }
+    // A field being typed in is saved, as leaving it would.
+    if (panel?.contains(document.activeElement)) document.activeElement.blur();
     active = null;
+    panel?.remove(); shade?.remove();
+    panel = shade = null;
     releaseOverlay(document, close);
-    panel?.remove(); panel = null;
-    if (previous?.overlayId) {
-      const previousCard = card(previous.rowId, previous.overlayId);
-      previousCard?.removeAttribute("data-z73-selected");
-      if (restore) focusCard(previous.rowId, previous.overlayId);
-    } else if (restore && previous) document.querySelector('[data-prose="' + CSS.escape(previous.rowId) + '"]')?.focus({ preventScroll: true });
-    const done = release; release = null; void done?.();
-    if (!disposed) paintMarks();
-  };
-  const start = state => {
-    if (!schema || !edits?.writable || disposed || pending ||
-        frame.querySelector('[data-f="float"]:not([data-z73-panel])')) return false;
+    if (state.overlayId) cardOf(state.overlayId)?.removeAttribute("data-z73-selected");
+    if (restore) (state.overlayId ? cardOf(state.overlayId)?.querySelector("button") : proseOf(state.rowId))?.focus({ preventScroll: true });
+    const done = release;
+    release = null;
+    void done?.();
+    paintMarks();
+  }
+
+  function start(state) {
+    if (!writable() || busy || ctx.frame.querySelector('[data-f="float"]:not([data-z73-panel])')) return false;
     close(false);
-    release = edits.holdBlurRefresh();
-    active = state;
+    release = ctx.edits.holdBlurRefresh();
+    active = Object.assign(state, { later: [], fit: null });
     claimOverlay(document, close);
-    if (shellReady) render(state.focus ?? "title");
-    else ready = ctx.loadBaseFiles(["z70-floating-shell.generated.css", "z70-dark-panel.css"]).then(() => {
-      shellReady = true;
-      if (!disposed && active === state) render(state.focus ?? "title");
-    }, () => {
-      if (!disposed && active === state) {
-        close(false);
-        const status = document.getElementById("next-status");
-        if (status) status.textContent = "Table fields could not be loaded. Try opening the Table again.";
-      }
-    });
+    render("title");
     return true;
-  };
-  const edit = (rowId, overlayId) => {
+  }
+  function edit(rowId, overlayId) {
     const basis = tableBasis(model(), rowId, overlayId);
     if (!basis || basis.event.table.templateRevision !== schema?.revision) return false;
     return start({ rowId, overlayId, basis, values: structuredClone(basis.event.table.values) });
-  };
-  const begin = snapshot => {
+  }
+  function begin(snapshot) {
     if (!schema || !resolveSelection(model(), snapshot)) return false;
     return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: blankTable(schema) });
-  };
-  const issue = message => {
-    if (!active) return;
-    active.message = message;
-    render(active.focus);
-  };
-  async function save(intent, label, key) {
-    if (!active || pending || !edits?.writable) return;
+  }
+
+  /** Take the saved version (this edit, or an Undo). False once the Table is gone. */
+  function refresh(state) {
+    const found = tableOccurrence(model(), state.rowId, state.overlayId);
+    if (!found) return false;
+    state.basis = tableBasis(model(), state.rowId, state.overlayId);
+    state.values = structuredClone(found.event.table.values);
+    return true;
+  }
+
+  // One change at a time. A change made while another is saving waits for it, and is applied to the result.
+  async function save(state, build, label) {
+    if (busy) { state.later.push([build, label]); return; }
+    if (!ctx.edits.writable) return;
+    const intent = build(state);
+    if (!intent) return;
+    busy = true;
+    const result = await ctx.edits.table(state.rowId, intent, schema, label, focusAfterSave(document, state.overlayId)).catch(() => ({ ok: false }));
+    busy = false;
+    const present = refresh(state);
+    if (active === state) {
+      if (!present) { close(); return; }
+      if (!result.ok) state.message = result.message || "The Table could not be saved.";
+      render();
+    }
+    const next = present && state.later.shift();
+    if (next) await save(state, ...next);
+  }
+
+  /** Change some values: in the draft before placing, or as one saved Undo step after. */
+  function change(changes, label) {
+    const state = active, apply = values => {
+      const next = { ...values, ...changes };
+      for (const [name, value] of Object.entries(changes)) if (value === undefined) delete next[name];
+      return next;
+    };
+    const values = apply(state.values);
+    if (JSON.stringify(values) === JSON.stringify(state.values)) return;
+    const check = values.tableData.length ? tableCheck(values, schema) : { ok: true };
+    state.message = check.ok ? "" : check.message.replace(/ Nothing was changed\.$/u, "");
+    if (!check.ok) { render(); return; }
+    state.values = values;
+    render();
+    if (state.overlayId) void save(state, now => ({ type: "fields", basis: now.basis, values: apply(now.basis.event.table.values) }), label);
+  }
+  function highlight(edit, label) {
     const state = active;
-    pending = true;
-    state.focus = key;
-    panel?.setAttribute("aria-busy", "true");
-    const focus = state.overlayId && intent.type !== "delete" ? { selector: '[data-z73-key="' + key + '"]' }
-      : { rowId: state.rowId, offset: state.snapshot?.endOffset ?? 0 };
-    try {
-      const result = await edits.table(state.rowId, intent, schema, label, focus, () => {
-        if (active !== state) return;
-        if (intent.type === "place" || intent.type === "delete") close(false);
-        else { state.message = ""; state.picking = false; }
-      });
-      if (!disposed && active === state && !result.ok) issue(result.message || "The Table could not be saved.");
-    } finally {
-      pending = false;
-      panel?.removeAttribute("aria-busy");
-    }
-  }
-  function fields(values, key, label = "Edit Table") {
-    if (!active || pending) return;
-    const check = tableCheck(values, schema);
-    if (!check.ok && (active.overlayId || values.tableData.length)) return issue(check.message);
-    if (!active.overlayId) { active.values = values; active.message = ""; render(key); return; }
-    void save({ type: "fields", basis: active.basis, values }, label, key);
-  }
-  function setField(name, value, key) {
-    if (!active || Object.is(active.values[name], value)) return;
-    fields({ ...active.values, [name]: value }, key);
-  }
-  function highlight(edit, key) {
-    if (!active || pending) return;
-    if (active.overlayId) { void save({ type: "highlight", basis: active.basis, edit }, "Edit Table highlight", key); return; }
-    const values = structuredClone(active.values);
-    if (edit.kind === "set_rows") values.highlightRows = edit.rows;
-    else if (edit.kind === "clear_word") delete values.highlightWord;
+    state.picking = false;
+    state.message = "";
+    if (edit.kind === "set_rows") state.values = { ...state.values, highlightRows: edit.rows };
     else {
-      const row = model().activeDraft.blocks.find(row => row.id === active.rowId);
-      const token = row.tokens.find(token => token.id === edit.tokenId);
-      if (!token) return;
-      values.highlightWord = { blockId: row.id, tokenId: token.id, quotedWord: token.value, affinity: "before", anchorVersion: row.version };
+      const row = model().activeDraft.blocks.find(block => block.id === state.rowId), token = row?.tokens.find(item => item.id === edit.tokenId);
+      const { highlightWord: _, ...rest } = state.values;
+      state.values = token ? { ...rest, highlightWord: { blockId: row.id, tokenId: token.id, quotedWord: token.value, affinity: "before", anchorVersion: row.version } } : rest;
     }
-    active.picking = false;
-    fields(values, key);
+    render();
+    if (state.overlayId) void save(state, now => ({ type: "highlight", basis: now.basis, edit }), label);
   }
-  function toggle(number, checked) {
+  function toggle(row, on) {
     const rows = new Set(active.values.highlightRows);
-    if (checked) rows.add(number); else rows.delete(number);
-    highlight({ kind: "set_rows", rows: [...rows].sort((a, b) => a - b) }, "row-" + number);
+    if (on) rows.add(row); else rows.delete(row);
+    highlight({ kind: "set_rows", rows: [...rows].sort((a, b) => a - b) }, (on ? "Highlight row " : "Clear highlight on row ") + row);
   }
-  function acceptPaste(text) {
-    if (!active || pending) return;
+  function pick(tokenId) {
+    highlight({ kind: "set_word", tokenId }, "Set highlight word");
+    panel?.querySelector('[data-z73-key="pick"]')?.focus({ preventScroll: true });
+  }
+
+  function paste(text) {
     const result = pasteTable(text, active.values, schema);
-    if (!result.ok) return issue(result.message);
+    if (!result.ok) { active.refusal = pasteRefusal(text, schema, result.message); render("paste-here"); return; }
+    active.refusal = null;
     active.pasting = false;
-    fields(result.values, "paste", "Replace Table data");
+    active.pasted = true;
+    change({ ...result.values, columnWidths: result.values.columnWidths }, "Replace Table data");
+    render("paste");
   }
-  function pickWords(state) {
-    const row = model().activeDraft.blocks.find(row => row.id === state.rowId);
-    if (!row) return [];
-    if (state.overlayId) return rangeTokens(row, state.basis.event.timing);
-    const words = resolveSelection(model(), state.snapshot);
-    return words ? row.tokens.filter(token => token.spoken !== false && token.startOffset >= words.startOffset && token.endOffset <= words.endOffset) : [];
+  // The button reads the clipboard where the browser allows it; ⌘V always works.
+  async function askPaste() {
+    const state = active;
+    state.pasting = true;
+    render("paste-here");
+    let text;
+    try { text = await view.navigator.clipboard.readText(); } catch { return; }
+    if (active === state && text) paste(text);
   }
-  function render(key) {
-    if (!active || disposed || !shellReady) return;
-    const state = active, values = state.values;
-    const prevScroll = panel?.children[1]?.scrollTop ?? 0;
-    panel?.remove();
-    panel = createFloatingShell(document, ctx.viewport(), (state.overlayId ? "" : "New ") + "EV24 Table · fields");
-    panel.dataset.z73Panel = "";
-    panel.dataset.expanded = String(!!state.expanded);
-    panel.dataset.picking = String(!!state.picking);
-    panel.querySelector("#z70-floating-title").id = "z73-table-title";
-    panel.setAttribute("aria-labelledby", "z73-table-title");
-    const x = panel.querySelector("button");
-    x.disabled = false; x.removeAttribute("aria-disabled"); x.removeAttribute("tabindex");
-    x.addEventListener("click", () => close());
-    const body = panel.children[1];
-    body.classList.add("z73-body");
-    const words = pickWords(state);
-    const range = el(document, "div", "z73-range");
-    range.append(el(document, "span", "", words.length ? "Over “" + words.map(word => word.value).join(" ") + "”" : "Table range unavailable"),
-      el(document, "span", "z73-pin", "EV24 Table · revision 1 · pinned"));
-    body.append(range);
-    const title = input(document, "text", values.title, "title", v => setField("title", v, "title"));
-    if (!state.overlayId) title.addEventListener("input", () => {
-      state.values.title = title.value;
-      const previewTitle = panel?.querySelector(".z73-preview-title");
-      if (previewTitle) previewTitle.textContent = title.value;
+
+  async function place() {
+    const state = active, range = words();
+    if (busy || !range.length) return;
+    busy = true;
+    render();
+    const result = await ctx.edits.table(state.rowId, { type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values }, schema, "Place Table",
+      { rowId: state.rowId, offset: state.snapshot.endOffset ?? 0 },
+      "Placed on " + quote(range.length > 3 ? range.slice(0, 2).map(word => word.value).join(" ") + " … " + range.at(-1).value : range.map(word => word.value).join(" ")) + " · EV24 Table revision 1")
+      .catch(() => ({ ok: false }));
+    busy = false;
+    if (active !== state) return;
+    if (!result.ok) { state.message = result.message || "The Table could not be placed."; render(); return; }
+    close(false);
+    cardOf(result.overlayId)?.querySelector("button")?.focus({ preventScroll: true });
+  }
+  function remove() {
+    const state = active;
+    void save(state, now => ({ type: "delete", basis: now.basis }), "Delete Table");
+  }
+
+  const text = (className, value) => el(document, "span", className, value);
+  const button = (label, act, key, options = {}) => {
+    const node = control(document, label, act, key, options.disabled);
+    node.className = options.className ?? "z73-button";
+    if (options.name) node.setAttribute("aria-label", options.name);
+    if (options.title) node.title = options.title;
+    if (options.pressed !== undefined) node.setAttribute("aria-pressed", String(options.pressed));
+    return node;
+  };
+  const row = (className, ...children) => { const node = el(document, "div", className); node.append(...children); return node; };
+  function field(type, key, value, act) {
+    const node = el(document, "input", "z73-input");
+    node.type = type;
+    node.dataset.z73Key = key;
+    const mine = () => active && panel?.contains(node);
+    if (type === "checkbox") {
+      node.className = "";
+      node.checked = value;
+      node.addEventListener("change", () => { if (mine()) act(node.checked); });
+      return node;
+    }
+    node.value = node.dataset.z73Was = String(value);
+    // Leaving the field counts too: a redraw while someone types gives them a new field with the same words.
+    const commit = () => { if (mine() && node.value !== node.dataset.z73Was) act(type === "number" ? node.valueAsNumber : node.value); };
+    node.addEventListener("change", commit);
+    node.addEventListener("blur", commit);
+    return node;
+  }
+
+  function layoutButtons() {
+    const { values } = active, group = el(document, "div", "z73-segments");
+    for (const [id, label] of Object.entries(layoutNames)) {
+      const possible = tableCheck({ ...values, layout: id }, schema);
+      group.append(button(label, () => change({ layout: id }, "Table layout: " + label), "layout-" + id,
+        { className: "", disabled: !possible.ok, pressed: values.layout === id, title: possible.ok ? "" : possible.message.replace(/ Nothing was changed\.$/u, "") }));
+    }
+    return group;
+  }
+  function layoutNote(layout) {
+    const { tableData } = active.values, rows = tableData.length - 1, columns = tableData[0].length, { single, twoGroups } = schema.limits;
+    if (layout === "two_groups") return "Two Groups: " + (rows > single.maxRows ? rows + " rows won’t fit one table (" + single.maxRows + "). Reads" : "reads") + " down the left, then the right.";
+    return "Single Table." + (columns < twoGroups.minColumns || columns > twoGroups.maxColumns ? " Two Groups needs " + twoGroups.minColumns + " or " + twoGroups.maxColumns + " columns." : "");
+  }
+  function sizing() {
+    const { values } = active, size = field("number", "size", values.tableTextSize, value => change({ tableTextSize: value }, "Table text size"));
+    size.min = "1";
+    size.setAttribute("aria-label", "Table text size");
+    size.classList.add("z73-size");
+    const shrink = el(document, "label", "z73-shrink");
+    shrink.append(field("checkbox", "shrink", values.shrinkToFit, value => change({ shrinkToFit: value }, "Shrink to fit")), "Shrink to fit");
+    return [size, shrink];
+  }
+  function fitText() {
+    const { fit } = active;
+    if (fit && !fit.ok) return text("z73-unfit", "Doesn’t fit at " + fit.size);
+    const node = el(document, "span", "z73-fit"), svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    for (const [name, value] of Object.entries({ width: 12, height: 12, viewBox: "0 0 12 12", "aria-hidden": "true" })) svg.setAttribute(name, value);
+    for (const [name, value] of Object.entries({ d: TICK, fill: "none", stroke: "#9fd8b8", "stroke-width": "1.8" })) path.setAttribute(name, value);
+    svg.append(path);
+    node.append(svg, "Fits at size " + (fit?.size ?? active.values.tableTextSize));
+    return node;
+  }
+  function advanced() {
+    const state = active, { values } = state, columns = values.tableData[0].length, node = el(document, "details", "z73-advanced");
+    node.open = !!state.advanced;
+    node.addEventListener("toggle", () => { state.advanced = node.open; });
+    const widths = values.columnWidths ?? Array(columns).fill(1), fields = el(document, "div", "z73-widths");
+    widths.forEach((width, index) => {
+      const input = field("number", "width-" + index, width, value => change({ columnWidths: widths.with(index, value) }, "Table column widths"));
+      input.min = "0.01"; input.step = "any";
+      const label = el(document, "label", "", values.tableData[0][index] || "Column " + (index + 1));
+      label.append(input);
+      fields.append(label);
     });
-    body.append(field(document, "Title", title, "z73-title-field"));
-    const line = el(document, "div", "z73-line");
-    const rows = values.tableData.length - 1, columns = values.tableData[0]?.length ?? 0;
-    line.append(el(document, "strong", "", "Table data"), el(document, "span", "z73-grow", rows > 0 ? rows + " rows × " + columns + " columns" : "Paste a table from a spreadsheet"),
-      control(document, state.overlayId ? "Replace data" : rows > 0 ? "Paste again" : "Paste", () => {
-        state.pasting = true; render("clipboard");
-      }, "paste"),
-      control(document, state.overlayId ? "Delete table" : "Clear", () => {
-        if (state.overlayId) { state.confirmDelete = true; render("confirm-delete"); }
-        else {
-          state.values = { ...state.values, tableData: [], highlightRows: [] };
-          delete state.values.highlightWord; delete state.values.columnWidths;
-          state.message = ""; render("clipboard");
-        }
-      }, "clear", !state.overlayId && rows < 1));
-    body.append(line);
-    if (state.confirmDelete) {
-      const confirm = el(document, "div", "z73-line");
-      confirm.append(el(document, "span", "z73-grow", "Delete this Table?"),
-        control(document, "Delete", () => void save({ type: "delete", basis: state.basis }, "Delete Table", "clear"), "confirm-delete"),
-        control(document, "Cancel", () => { state.confirmDelete = false; render("clear"); }, "cancel-delete"));
-      body.append(confirm);
+    fields.append(button("Reset widths", () => change({ columnWidths: undefined }, "Reset Table column widths"), "reset-widths", { disabled: !values.columnWidths }));
+    node.append(el(document, "summary", "", "Advanced · column widths"), fields);
+    return node;
+  }
+  const highlighted = () => {
+    const rows = active.values.highlightRows;
+    return rows.length ? text("z73-label", "Highlighted: " + (rows.length === 1 ? "row " : "rows ") + rows.join(", ")) : text("z73-label z73-quiet", "No rows highlighted");
+  };
+  function chip() {
+    const node = text("z73-word", "◆ " + active.values.highlightWord.quotedWord);
+    if (!active.values.highlightRows.length) node.dataset.dormant = "true";
+    return node;
+  }
+  function highlightRow() {
+    const state = active, { highlightRows, highlightWord } = state.values, range = words(), line = row("z73-row z73-wrap", highlighted(), text("z73-grow", ""));
+    if (state.picking) {
+      line.append(button("Picking a word…", () => {}, "pick", { className: "z73-button z73-picking", pressed: true }),
+        button("Cancel", () => { state.picking = false; render("pick"); }, "cancel-pick"));
+      // The keyboard's way to the same words: shown while it is in use.
+      const choices = row("z73-choices", ...range.map(token => button(token.value, () => pick(token.id), "word-" + token.id)));
+      choices.setAttribute("role", "group");
+      choices.setAttribute("aria-label", "Words the highlight can start at");
+      return row("z73-highlight", line, text("z73-note", "Click a word between the │ … │ marks in the script. Words outside the table’s range can’t be picked. Esc cancels."), choices);
     }
-    if (state.pasting || rows < 1) {
-      const clipboard = el(document, "textarea");
-      clipboard.dataset.z73Key = "clipboard";
-      clipboard.placeholder = "Paste spreadsheet cells here";
-      clipboard.setAttribute("aria-label", "Paste spreadsheet cells");
-      clipboard.addEventListener("paste", event => {
-        if (!event.clipboardData) return;
-        event.preventDefault();
-        acceptPaste(event.clipboardData.getData("text/plain"));
-      });
-      body.append(clipboard, control(document, "Use pasted data", () => acceptPaste(clipboard.value), "use-paste"));
-    }
-    const check = tableCheck(values, schema);
-    let view, fit;
-    if (rows > 0 && check.ok) {
-      view = renderTablePreview(document, values, check.layout, state.expanded, toggle, () => { state.expanded = !state.expanded; render("expand"); });
-      body.append(view.wrap);
-      const highlighted = values.highlightRows, word = values.highlightWord;
-      const picking = el(document, "div", "z73-highlight");
-      const actions = el(document, "div", "z73-line");
-      actions.append(el(document, "strong", "z73-grow", highlighted.length ? "Highlighted: " + (highlighted.length === 1 ? "row " : "rows ") + highlighted.join(", ") : "No rows highlighted"));
-      if (state.picking) {
-        actions.append(control(document, "Picking a word…", () => {}, "pick", true),
-          control(document, "Cancel", () => { state.picking = false; render("pick"); }, "cancel-pick"));
-      } else {
-        if (word) {
-          const chip = el(document, "span", "z73-word", "◆ " + word.quotedWord);
-          if (!highlighted.length) chip.dataset.dormant = "true";
-          actions.append(chip);
-        }
-        actions.append(control(document, word ? "Change word" : "◆ Set highlight word", () => { state.picking = true; render("cancel-pick"); }, "pick", !highlighted.length || !words.length));
-        if (word) {
-          const clear = control(document, "✕", () => highlight({ kind: "clear_word" }, "pick"), "clear-word", !highlighted.length);
-          clear.setAttribute("aria-label", "Clear highlight word");
-          actions.append(clear);
-        }
-      }
-      picking.append(actions, el(document, "span", "z73-note", state.picking ? "Click a word between the marks in the script, or choose a word below. Esc cancels."
-        : word ? (highlighted.length ? "Rows light up at “" + word.quotedWord + "”." : "“" + word.quotedWord + "” is kept. Tick a row and it comes back.")
-          : "No word set. Highlighted rows are visible throughout the Table."));
-      if (state.picking) {
-        const choices = el(document, "div", "z73-word-choices");
-        for (const token of words) choices.append(control(document, token.value, () => highlight({ kind: "set_word", tokenId: token.id }, "pick"), "word-" + token.id));
-        picking.append(choices);
-      }
-      body.append(picking);
-      const options = el(document, "div", "z73-options");
-      const layout = el(document, "div", "z73-line");
-      const segments = el(document, "div", "z73-segments");
-      for (const [id, label] of Object.entries(layoutNames)) {
-        const possible = tableCheck({ ...values, layout: id }, schema);
-        const button = control(document, label, () => setField("layout", id, "layout-" + id), "layout-" + id, !possible.ok);
-        button.setAttribute("aria-pressed", String(values.layout === id));
-        if (!possible.ok) button.title = possible.message;
-        segments.append(button);
-      }
-      layout.append(segments, el(document, "span", "z73-note", layoutNames[check.layout] + (columns > schema.limits.twoGroups.maxColumns || columns < schema.limits.twoGroups.minColumns ? ". Two Groups needs 2 or 3 columns." : ".")));
-      const size = input(document, "number", values.tableTextSize, "size", v => setField("tableTextSize", v, "size"));
-      size.min = "1"; size.setAttribute("aria-label", "Table text size");
-      const sizing = el(document, "div", "z73-line");
-      fit = el(document, "span", "z73-fit");
-      const shrink = input(document, "checkbox", values.shrinkToFit, "shrink", v => setField("shrinkToFit", v, "shrink"));
-      sizing.append(size, field(document, "Shrink to fit", shrink, "z73-shrink"), fit);
-      options.append(el(document, "strong", "", "Layout"), layout, el(document, "strong", "", "Text size"), sizing);
-      body.append(options);
-      const advanced = el(document, "details", "z73-advanced");
-      advanced.open = !!state.advanced;
-      advanced.addEventListener("toggle", () => { state.advanced = advanced.open; });
-      advanced.append(el(document, "summary", "", "Advanced · column widths"));
-      const widths = values.columnWidths ?? Array.from({ length: columns }, () => 1);
-      const widthFields = el(document, "div", "z73-widths");
-      widths.forEach((width, index) => {
-        const node = input(document, "number", width, "width-" + index, value => {
-          const next = [...widths]; next[index] = value; setField("columnWidths", next, "width-" + index);
-        });
-        node.min = "0.01"; node.step = "any";
-        widthFields.append(field(document, "Column " + (index + 1), node));
-      });
-      advanced.append(widthFields, control(document, "Reset widths", () => {
-        const next = { ...values }; delete next.columnWidths; fields(next, "reset-widths");
-      }, "reset-widths", !values.columnWidths));
-      body.append(advanced);
+    const none = !highlightRows.length;
+    if (highlightWord) line.append(chip());
+    line.append(button(highlightWord ? "Change word" : "◆ Set highlight word", () => { state.picking = true; render("pick"); }, "pick",
+      { disabled: none || !range.length, className: "z73-button" + (highlightWord ? "" : " z73-set") }));
+    if (highlightWord) line.append(button("✕", () => highlight({ kind: "clear_word" }, "Clear highlight word"), "clear-word",
+      { disabled: none, className: "z73-button z73-clear", name: "Clear highlight word", title: none ? "" : "Clear the word: rows stay lit for the whole table" }));
+    return row("z73-highlight", line, text("z73-note", highlightWord
+      ? none ? quote(highlightWord.quotedWord) + " is kept, and its marker is off the script. Tick a row and it comes back."
+        : "Rows light up at " + quote(highlightWord.quotedWord) + ". Before that, no highlight."
+      : "No word set, so highlights show for the whole table."));
+  }
+  function misfit() {
+    const { fit } = active, node = row("z73-misfit");
+    node.setAttribute("role", "alert");
+    node.append(text("z73-grow", quote(fit.text) + " is too wide for its column at size " + fit.size + ". " +
+      (fit.shrunk > 0 ? "Shrink to fit brings the table down to " + fit.shrunk + " (titles stay full size), or shorten" : "Shorten") + " the cell in your sheet and paste again."));
+    if (fit.shrunk > 0) node.append(button("Turn on Shrink to fit", () => change({ shrinkToFit: true }, "Shrink to fit"), "fit-shrink"));
+    return node;
+  }
+  function pasteHere() {
+    const zone = el(document, "div", "z73-paste-here"), mac = /Mac/u.test(view.navigator.platform);
+    zone.dataset.z73Key = "paste-here";
+    // Editable only so that every browser delivers a paste to it; nothing can be typed there.
+    zone.contentEditable = "true";
+    zone.setAttribute("role", "textbox");
+    zone.setAttribute("aria-label", "Paste a table here");
+    zone.append("Copy a range in Google Sheets or Excel, headers included,", el(document, "br"), "then paste here (" + (mac ? "⌘V" : "Ctrl+V") + ").");
+    zone.addEventListener("beforeinput", event => event.preventDefault());
+    return zone;
+  }
+  function refusal() {
+    const { title, lines } = active.refusal, node = row("z73-refusal", el(document, "strong", "", title), ...lines.map(line => text("", line)));
+    node.setAttribute("role", "alert");
+    return node;
+  }
+
+  function header(title, closeLabel, act, note) {
+    const node = row("z73-header", el(document, "h3", "", title));
+    if (note) node.append(text("z73-note", note));
+    node.append(button("✕", act, "close", { className: "z73-close", name: closeLabel }));
+    node.lastChild.setAttribute("data-f", "fclose");
+    return node;
+  }
+
+  function buildFull(check) {
+    const state = active, body = el(document, "div", "z73-body z73-full");
+    const drawn = renderTablePreview(document, state.values, check.layout, ctx.viewport(), toggle, null);
+    const rule = () => text("z73-rule", "");
+    const formatting = row("z73-formatting", text("z73-label", "Layout"), layoutButtons(), rule(), text("z73-label", "Text size"), ...sizing(), fitText(), rule(), advanced());
+    formatting.setAttribute("role", "group");
+    formatting.setAttribute("aria-label", "Formatting");
+    body.append(drawn.wrap, formatting);
+    const footer = row("z73-footer z73-full-footer", highlighted());
+    if (state.values.highlightWord) footer.append(chip());
+    footer.append(button(state.values.highlightWord ? "Change word" : "◆ Set highlight word", () => { state.expanded = false; state.picking = true; render("pick"); }, "pick",
+      { disabled: !state.values.highlightRows.length || !words().length }),
+    text("z73-note z73-grow", "Change word takes you to the script. Preview only: the real frame comes from Resolve at build."),
+    button("Back to fields", collapse, "collapse"));
+    return { drawn, nodes: [header("EV24 Table · preview", "Close preview", collapse, "Changes show here and on the card as you make them. Esc or ✕ goes back."), body, footer] };
+  }
+  function collapse() { active.expanded = false; render("expand"); }
+
+  function buildFields(check) {
+    const state = active, { values } = state, body = el(document, "div", "z73-body"), rows = Math.max(0, values.tableData.length - 1), columns = values.tableData[0]?.length ?? 0;
+    const heading = (state.overlayId ? "" : "New table · ") + "EV24 Table · fields";
+    // S17's compact pick: only the picking row, under the words, so none of them is covered.
+    if (state.picking && ctx.viewport() === "1024x768") { body.append(highlightRow()); return { nodes: [header(heading, "Close", () => close()), body] }; }
+    const range = words();
+    const title = el(document, "label", "z73-title", "Title "), titleInput = field("text", "title", values.title, value => change({ title: value }, "Table title"));
+    // The preview follows the typing; the title is saved on leaving the field.
+    titleInput.addEventListener("input", () => { const shown = panel.querySelector(".z73-plate-title"); if (shown) shown.textContent = titleInput.value; if (!state.overlayId) state.values = { ...state.values, title: titleInput.value }; });
+    title.append(titleInput);
+    const size = rows + (rows === 1 ? " row × " : " rows × ") + columns + (columns === 1 ? " column" : " columns");
+    const data = row("z73-row", text("z73-label", "Table data"), !rows ? text("z73-grow z73-data z73-quiet", "No table data yet")
+      : state.pasted ? text("z73-grow z73-data z73-good", "Pasted " + size + " · headers from the first row") : text("z73-grow z73-data", size),
+    button(!rows ? "Paste" : state.overlayId ? "Replace data" : "Paste again", () => void askPaste(), "paste"));
+    if (state.overlayId) data.append(button("Delete table", remove, "delete"));
+    else if (rows) data.append(button("Clear", () => { state.pasted = false; state.refusal = null; change({ tableData: [], highlightRows: [], highlightWord: undefined, columnWidths: undefined }, "Clear Table"); render("paste-here"); }, "clear"));
+    body.append(row("z73-over", text("", range.length ? "Over " + quote(range.map(word => word.value).join(" ")) : "The words this Table was over have changed"), text("z73-pin", "EV24 Table · revision 1 · pinned")), title, data);
+    if (state.refusal) body.append(refusal());
+    if (!rows || state.pasting) body.append(pasteHere());
+    let drawn;
+    if (rows && check.ok) {
+      drawn = renderTablePreview(document, values, check.layout, "panel", toggle, () => { state.expanded = true; render("close"); });
+      const settings = el(document, "div", "z73-settings");
+      settings.append(text("z73-label", "Layout"), row("z73-row z73-layout", layoutButtons(), text("z73-note", layoutNote(check.layout))),
+        text("z73-label", "Text size"), row("z73-row z73-sizing", ...sizing(), text("z73-grow", ""), fitText()));
+      body.append(drawn.wrap, state.fit && !state.fit.ok ? misfit() : highlightRow(), settings, advanced());
     }
     if (state.message) {
-      const error = el(document, "div", "z73-refusal", state.message);
-      error.setAttribute("role", "alert");
-      body.append(error);
+      const alert = row("z73-refusal", text("", state.message));
+      alert.setAttribute("role", "alert");
+      body.append(alert);
     }
-    if (!state.overlayId) {
-      const footer = el(document, "div", "z73-footer");
-      footer.append(el(document, "span", "z73-grow", "Place the Table over the selected words."),
-        control(document, "Cancel", () => close(), "cancel"),
-        control(document, "Place table", () => void save({ type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values }, "Place Table", "place"), "place", !check.ok));
-      panel.append(footer);
-    }
-    frame.append(panel);
-    if (state.overlayId) card(state.rowId, state.overlayId)?.setAttribute("data-z73-selected", "");
+    const unfit = !rows ? "Paste table data to place it." : !check.ok ? "Fix the table to place it." : state.fit && !state.fit.ok ? "Fix the fit to place it." : "";
+    const footer = state.overlayId ? el(document, "div", "z73-footer z73-note", "Changes apply as you make them. Each one is a single Undo.")
+      : row("z73-footer", text("z73-note z73-grow", unfit || "Places the table over the selected words. One Undo."), button("Cancel", () => close(), "cancel"),
+        button("Place table", () => void place(), "place", { className: "z73-place", disabled: !!unfit || busy }));
+    return { drawn, nodes: [header(heading, "Close", () => close()), body, footer] };
+  }
+
+  function position() {
+    Object.assign(panel.style, { left: "", top: "", right: "" });
+    if (active.expanded || !active.picking || ctx.viewport() !== "1024x768") return;
+    const last = [...marked].filter(node => node.hasAttribute("data-z73-pickable")).at(-1), prose = proseOf(active.rowId);
+    if (!last || !prose) return;
+    const frame = ctx.frame.getBoundingClientRect(), bottom = [...last.getClientRects()].at(-1).bottom - frame.top;
+    const left = prose.getBoundingClientRect().left + parseFloat(view.getComputedStyle(prose).paddingLeft) - frame.left;
+    Object.assign(panel.style, { right: "auto", left: Math.max(12, Math.min(left, frame.width - panel.offsetWidth - 12)) + "px",
+      top: Math.max(76, Math.min(bottom + 8, frame.height - panel.offsetHeight - 12)) + "px" });
+  }
+
+  function render(key, again = false) {
+    const state = active;
+    if (!state) return;
+    const at = document.activeElement, held = panel?.contains(at) && at.dataset.z73Key
+      ? { key: at.dataset.z73Key, value: at.type === "text" || at.type === "number" ? at.value : null, was: at.dataset.z73Was, range: at.type === "text" ? [at.selectionStart, at.selectionEnd] : null } : null;
+    const scroll = panel?.querySelector(".z73-body")?.scrollTop ?? 0;
+    const check = tableCheck(state.values, schema), full = !!state.expanded && check.ok && state.values.tableData.length > 1;
+    const { drawn, nodes } = full ? buildFull(check) : buildFields(check);
+    const next = el(document, "div", "z73-panel");
+    for (const [name, value] of Object.entries({ "data-z73-panel": "", "data-f": "float", role: "dialog", "data-expanded": String(full), "data-picking": String(!!state.picking),
+      "data-layout": check.ok ? check.layout : "none", "aria-label": full ? "Table preview, full size" : (state.overlayId ? "" : "New table · ") + "EV24 Table · fields" })) next.setAttribute(name, value);
+    next.append(...nodes);
+    next.addEventListener("paste", event => {
+      const target = event.target.closest?.("input");
+      if (target || !event.clipboardData || state.expanded) return;
+      event.preventDefault();
+      paste(event.clipboardData.getData("text/plain"));
+    });
+    const previous = panel;
+    panel = next;
+    if (previous) previous.replaceWith(next); else ctx.frame.append(next);
+    if (full && !shade) { shade = el(document, "div", "z73-shade"); shade.addEventListener("click", () => collapse()); next.before(shade); }
+    if (!full) { shade?.remove(); shade = null; }
+    if (state.overlayId) cardOf(state.overlayId)?.setAttribute("data-z73-selected", "");
     paintMarks();
-    if (state.picking && ctx.viewport() === "1024x768") {
-      const prose = root.querySelector('[data-prose="' + CSS.escape(state.rowId) + '"]');
-      if (prose) {
-        const top = Math.max(76, Math.min(prose.getBoundingClientRect().bottom + 8, document.defaultView.innerHeight - panel.getBoundingClientRect().height - 12));
-        panel.style.top = top + "px";
-        panel.style.insetBlockStart = top + "px";
-      }
-    }
-    body.scrollTop = prevScroll;
-    if (view && fit) fitPreview(view, values, fit);
-    if (key) panel.querySelector('[data-z73-key="' + CSS.escape(key) + '"]')?.focus({ preventScroll: true });
-    state.focus = key;
+    position();
+    next.querySelector(".z73-body").scrollTop = scroll;
+    const focus = key ?? held?.key, target = focus && next.querySelector(`[data-z73-key="${view.CSS.escape(focus)}"]`);
+    if (target) {
+      // Words typed since the last save stay as typed.
+      if (!key && held.value !== null && held.value !== held.was) target.value = held.value;
+      target.focus({ preventScroll: true });
+      if (!key && held.range) target.setSelectionRange(...held.range);
+    } else if (held || key) next.querySelector("button").focus({ preventScroll: true });
+    if (!drawn) return;
+    const fit = measureFit(drawn, state.values);
+    if (JSON.stringify(fit) === JSON.stringify(state.fit)) return;
+    state.fit = fit;
+    if (!again) render(undefined, true);
   }
-  function clicked(event) {
-    const button = event.target.closest?.("[data-z73-edit]");
-    if (!button || !edits?.writable) return;
-    const row = button.closest("[data-z73-row]");
-    if (row) edit(row.dataset.z73Row, button.dataset.z73Edit);
-  }
-  function keyboard(event) {
-    if (!active || event.key !== "Escape" || event.defaultPrevented) return;
+
+  function keydown(event) {
+    if (!active || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
     event.preventDefault(); event.stopPropagation();
-    if (active.picking) { active.picking = false; render("pick"); }
-    else if (active.expanded) { active.expanded = false; render("expand"); }
-    else close();
+    if (active.picking) { active.picking = false; render("pick"); } else if (active.expanded) collapse(); else close();
   }
-  // Clicking the original prose while picking resolves a real DOM caret offset,
-  // not the text of a potentially repeated word. The keyboard buttons provide
-  // the same exact-token action without changing the prose.
+  // While picking, a press in the script chooses a word and moves nothing else.
   function pickAt(event) {
-    if (!active?.picking || pending) return;
+    if (!active?.picking) return;
     const prose = event.target.closest?.("[data-prose]");
     if (!prose) return;
     event.preventDefault(); event.stopImmediatePropagation();
-    if (event.type !== "click" || prose.dataset.prose !== active.rowId) return;
-    const rendered = event.target.closest?.("[data-w]")?.getAttribute("data-w");
-    const current = pickWords(active);
-    if (rendered && current.some(token => token.id === rendered)) {
-      highlight({ kind: "set_word", tokenId: rendered }, "pick");
-      return;
+    if (event.type !== "click" || prose.getAttribute("data-prose") !== active.rowId) return;
+    const token = words().find(item => wordElement(prose, item.id)?.contains(event.target));
+    if (token) pick(token.id);
+  }
+  function opened(event) {
+    const target = event.target.closest?.("[data-z73-edit]");
+    if (target) edit(target.closest("[data-z73-row]").dataset.z73Row, target.dataset.z73Edit);
+  }
+
+  function mount(next) {
+    ctx = next;
+    carried = false;
+    // Saved Tables are marked in the script for readers too; only a writer's page can open one.
+    if (writable()) {
+      const listen = [["click", opened, false], ["keydown", keydown, true], ["pointerdown", pickAt, true], ["mousedown", pickAt, true], ["click", pickAt, true]];
+      for (const [type, act, capture] of listen) document.addEventListener(type, act, capture);
+      ctx.defer(() => { for (const [type, act, capture] of listen) document.removeEventListener(type, act, capture); });
+      ctx.defer(ctx.edits.subscribe(() => { if (!ctx.edits.writable) close(false); }));
+      ctx.onResize(() => { if (active) { active.fit = null; render(); } });
+      ctx.slots.set("tablePanel", { begin });
+      ctx.defer(() => ctx.slots.delete("tablePanel"));
     }
-    const caret = document.caretPositionFromPoint?.(event.clientX, event.clientY);
-    const legacy = !caret && document.caretRangeFromPoint?.(event.clientX, event.clientY);
-    const node = caret?.offsetNode ?? legacy?.startContainer, offset = caret?.offset ?? legacy?.startOffset;
-    if (!node || !prose.contains(node)) return;
-    const prefix = document.createRange();
-    prefix.selectNodeContents(prose); prefix.setEnd(node, offset);
-    const fragment = prefix.cloneContents();
-    fragment.querySelectorAll("[data-cap]").forEach(node => node.remove());
-    const at = fragment.textContent.length;
-    const token = current.find(token => token.startOffset <= at && at < token.endOffset);
-    if (token) highlight({ kind: "set_word", tokenId: token.id }, "pick");
+    ctx.defer(() => { if (!carried) { close(false); clearMarks(); } });
+    if (active?.overlayId && !busy && !refresh(active)) close(false);
+    if (active) render(); else paintMarks();
   }
-  // Saved markers are also visible before an editor opens the panel. Read-only
-  // script stages do not attach editing listeners to the surrounding page.
-  paintMarks();
-  document.addEventListener("click", clicked);
-  document.addEventListener("keydown", keyboard, true);
-  document.addEventListener("pointerdown", pickAt, true);
-  document.addEventListener("click", pickAt, true);
-  const carried = ctx.carry(() => active && structuredClone(active));
-  if (carried && edits?.writable) {
-    if (carried.overlayId) {
-      const found = tableOccurrence(model(), carried.rowId, carried.overlayId);
-      if (found) {
-        carried.basis = tableBasis(model(), carried.rowId, carried.overlayId);
-        carried.values = structuredClone(found.event.table.values);
-        start(carried);
-      }
-    } else if (model().activeDraft.id === carried.draftId && resolveSelection(model(), carried.snapshot)) start(carried);
-  }
-  return { begin, get ready() { return ready; }, resize: () => { if (active) render(active.focus); }, dispose() {
-    disposed = true;
-    close(false);
-    clearMarks();
-    document.removeEventListener("click", clicked);
-    document.removeEventListener("keydown", keyboard, true);
-    document.removeEventListener("pointerdown", pickAt, true);
-    document.removeEventListener("click", pickAt, true);
-  } };
+  return { mount, close, carry() { carried = true; return this; } };
+}
+
+export function mountTablePanel(ctx, schema, kept) {
+  const session = kept ?? createSession(ctx.document, schema);
+  session.mount(ctx);
+  return session;
 }

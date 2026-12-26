@@ -4,6 +4,19 @@ import { spokenBoundary } from "./narration-data.js";
 import { resolveSelection } from "./z51-selection-model.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 
+/** Shown when a paste is refused: what is wrong with it, and what a Table can hold. */
+export function pasteRefusal(text, schema, message) {
+  const { single, twoGroups } = schema.limits;
+  const parsed = parseTablePaste(text), rows = parsed.rows ?? [], columns = rows[0]?.length ?? 0, body = rows.length - 1;
+  const big = rows.length && rows.every(row => row.length === columns) &&
+    (columns > single.maxColumns || body > twoGroups.maxRows || body > single.maxRows && columns > twoGroups.maxColumns);
+  if (!big) return { title: "That paste can’t be used, so nothing changed.", lines: [message.replace(/ Nothing was changed\.$/u, "")] };
+  return { title: "That paste is too big for the EV24 Table, so nothing changed.", lines: [
+    "It has " + columns + " columns and " + body + " rows. One table holds up to " + single.maxColumns + " columns and " + single.maxRows +
+      " rows. Two Groups holds up to " + twoGroups.maxRows + " rows, but only with " + twoGroups.minColumns + " or " + twoGroups.maxColumns + " columns.",
+    "Trim the range in your sheet, copy it again, and paste."] };
+}
+
 const fail = message => ({ ok: false, message });
 export const layoutNames = { auto: "Auto", single: "Single Table", two_groups: "Two Groups" };
 export function blankTable(schema) {
@@ -63,7 +76,8 @@ export function tableSummary(values) {
   const rows = Math.max(0, values.tableData.length - 1), columns = values.tableData[0]?.length ?? 0;
   const highlights = values.highlightRows;
   return [values.title && "“" + values.title + "”", rows + " rows × " + columns + " columns",
-    highlights.length ? (highlights.length === 1 ? "row " : "rows ") + highlights.join(", ") + " highlighted" : ""].filter(Boolean).join(" · ");
+    !highlights.length ? "no rows highlighted" : (highlights.length === 1 ? "row " : "rows ") + highlights.join(", ") + " highlighted" +
+      (values.highlightWord ? " from ◆ “" + values.highlightWord.quotedWord + "”" : "")].filter(Boolean).join(" · ");
 }
 const anchor = (row, tokenId, quotedWord, affinity) => ({ blockId: row.id, tokenId, quotedWord, affinity, anchorVersion: row.version });
 

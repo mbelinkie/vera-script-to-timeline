@@ -221,12 +221,6 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     document, frame, compact, params, slots, edits, isolated: styleRoot !== document,
     get scriptRemountToken() { return pendingRemount ?? null; },
     viewport: () => compact.matches ? "1024x768" : "1280x800",
-    // A user-opened region can request already registered shared base assets
-    // without fetching them on the cold script. Use the same serialized cascade.
-    loadBaseFiles(files) {
-      if (!allStyles) throw new Error("Regions not prepared");
-      return loadStyles(document, allStyles, files, styleRoot);
-    },
     requireSlot(name) {
       if (!slots.has(name)) throw new Error("Missing region slot: " + name);
       return slots.get(name);

@@ -1,0 +1,130 @@
+import { el, control } from "./z73-table-card.js";
+import { tableGroups } from "./z73-table-model.js";
+
+// The approved r3 drawings, in pixels: the panel's own preview, and the full-size one at each window size.
+const DRAWN = {
+  panel: { single: { width: 432, height: 243, side: 36, top: 32, title: 15, titleLine: 23, head: 16, headText: 10, row: 12, text: 9, box: 12 },
+    two_groups: { width: 432, height: 243, side: 36, top: 28, title: 11, titleLine: 19, head: 14, headText: 9, row: 10, text: 8, box: 10 } },
+  "1280x800": { single: { width: 980, height: 551, side: 81, top: 76, title: 36, titleLine: 44, head: 34, headText: 23, row: 30, text: 21, box: 12 },
+    two_groups: { width: 980, height: 551, side: 81, top: 64, title: 25, titleLine: 43, head: 32, headText: 20, row: 23, text: 18, box: 12 } },
+  "1024x768": { single: { width: 864, height: 486, side: 71, top: 67, title: 32, titleLine: 39, head: 30, headText: 20, row: 26, text: 19, box: 12 },
+    two_groups: { width: 864, height: 486, side: 71, top: 56, title: 22, titleLine: 38, head: 28, headText: 18, row: 20, text: 16, box: 12 } },
+};
+const TEMPLATE_SIZE = 60;
+
+/** The graphic as it will read, with a checkbox beside each data row. */
+export function renderTablePreview(document, values, layout, size, toggle, expand) {
+  const drawn = DRAWN[size][layout];
+  const wrap = el(document, "div", "z73-preview");
+  const caption = el(document, "div", "z73-caption");
+  const groups = tableGroups(values, layout), split = groups.length > 1;
+  caption.append(el(document, "span", "", "Highlight"), el(document, "span", "", "Preview · what the graphic shows"),
+    el(document, "span", "", split ? "Highlight" : ""));
+  const stage = el(document, "div", "z73-stage"), scene = el(document, "div", "z73-scene");
+  for (const [name, value] of Object.entries({ width: drawn.width, height: drawn.height })) scene.style[name] = value + "px";
+  const plate = el(document, "div", "z73-plate"), title = el(document, "div", "z73-plate-title", values.title);
+  Object.assign(plate.style, { left: drawn.side + "px", right: drawn.side + "px", top: drawn.top + "px" });
+  Object.assign(title.style, { height: drawn.titleLine + "px", lineHeight: drawn.titleLine + "px", fontSize: drawn.title + "px" });
+  const grids = el(document, "div", "z73-grids");
+  grids.dataset.groups = String(groups.length);
+  const sides = [];
+  for (const group of groups) {
+    const table = el(document, "table", "z73-grid"), head = el(document, "thead"), header = el(document, "tr"), body = el(document, "tbody");
+    if (values.columnWidths) {
+      table.dataset.widths = "set";
+      const cols = el(document, "colgroup"), total = values.columnWidths.reduce((a, b) => a + b, 0);
+      for (const width of values.columnWidths) {
+        const col = el(document, "col");
+        col.style.width = 100 * width / total + "%";
+        cols.append(col);
+      }
+      table.append(cols);
+    }
+    for (const cell of group.header) {
+      const th = el(document, "th", "", cell);
+      th.style.height = drawn.head + "px";
+      header.append(th);
+    }
+    head.append(header);
+    const checks = el(document, "div", "z73-checks");
+    checks.style.paddingTop = drawn.top + 7 + drawn.titleLine + drawn.head + 1 + "px";
+    for (const { cells, index } of group.body) {
+      const tr = el(document, "tr"), checked = values.highlightRows.includes(index);
+      if (checked) tr.dataset.highlighted = "true";
+      for (const cell of cells) {
+        const td = el(document, "td", "", cell);
+        td.style.height = drawn.row + "px";
+        tr.append(td);
+      }
+      body.append(tr);
+      // The drawn box is the design's; the real checkbox lies over it, so Tab and Space reach it.
+      const label = el(document, "label", "z73-check"), box = el(document, "span", "z73-box", checked ? "✓" : "");
+      const input = el(document, "input");
+      input.type = "checkbox";
+      input.checked = checked;
+      input.dataset.z73Key = "row-" + index;
+      input.setAttribute("aria-label", "Highlight row " + index);
+      input.addEventListener("change", () => toggle(index, input.checked));
+      label.dataset.checked = String(checked);
+      label.style.height = drawn.row + 1 + "px";
+      box.style.width = box.style.height = drawn.box + "px";
+      label.append(el(document, "span", "z73-number", String(index)), box, input);
+      checks.append(label);
+    }
+    table.append(head, body);
+    grids.append(table);
+    sides.push(checks);
+  }
+  plate.append(title, grids);
+  if (expand) {
+    const button = control(document, "⤢ Expand", expand, "expand");
+    button.className = "z73-expand";
+    button.setAttribute("aria-label", "Expand preview");
+    scene.append(button);
+  }
+  scene.append(plate);
+  const left = el(document, "div", "z73-side"), right = el(document, "div", "z73-side");
+  left.append(sides[0]);
+  if (split) { sides[1].dataset.side = "right"; right.append(sides[1]); }
+  stage.append(left, scene, right);
+  wrap.append(caption, stage);
+  const setSize = value => {
+    grids.style.setProperty("--z73-text", drawn.text * value / TEMPLATE_SIZE + "px");
+    grids.style.setProperty("--z73-head", drawn.headText * value / TEMPLATE_SIZE + "px");
+  };
+  setSize(values.tableTextSize);
+  return { wrap, grids, setSize };
+}
+
+/** The first cell that a column cuts off, as drawn now. */
+function cutCell(grids) {
+  for (const table of grids.querySelectorAll("table")) {
+    const cells = [...table.querySelectorAll("th, td")];
+    if (table.dataset.widths) {
+      const cut = cells.find(cell => cell.scrollWidth > cell.clientWidth + 1);
+      if (cut) return cut;
+    } else if (table.offsetWidth > Math.ceil(grids.clientWidth / grids.children.length) + 1) {
+      return cells.reduce((widest, cell) => cell.scrollWidth > widest.scrollWidth ? cell : widest);
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether the drawn table fits at its size, and the size Shrink to fit would give. It measures this
+ * preview's own letters; only a build shows Resolve's.
+ */
+export function measureFit({ grids, setSize }, values) {
+  const size = values.tableTextSize, cut = cutCell(grids);
+  if (!cut) return { ok: true, size };
+  const text = cut.textContent;
+  let low = 0, high = Math.floor(size);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    setSize(middle);
+    if (cutCell(grids)) high = middle - 1; else low = middle;
+  }
+  const shrunk = low;
+  setSize(values.shrinkToFit && shrunk > 0 ? shrunk : size);
+  return values.shrinkToFit && shrunk > 0 ? { ok: true, size: shrunk } : { ok: false, size, shrunk, text };
+}

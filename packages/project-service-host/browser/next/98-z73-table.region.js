@@ -1,4 +1,5 @@
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
+import { pinnedTableSchema } from "./z73-pinned-schema.js";
 import { mountTablePanel } from "./z73-table-panel.js";
 
 export default {
@@ -10,10 +11,9 @@ export default {
   },
   styles: ["z73-table.css"],
   mount(ctx) {
-    const panel = mountTablePanel(ctx);
-    ctx.slots.set("tablePanel", panel);
-    ctx.defer(() => { ctx.slots.delete("tablePanel"); panel.dispose(); });
-    ctx.onResize(panel.resize);
-    return panel.ready;
+    // The open panel outlives the redraw that each of its own edits causes.
+    let session;
+    const kept = ctx.carry?.(() => session?.carry());
+    session = mountTablePanel(ctx, pinnedTableSchema, kept);
   },
 };

@@ -37,6 +37,13 @@ function stepName(item, values, label) {
   return "Edit lower third";
 }
 
+/** Where the script's focus goes after a panel saves: wherever the person now is, or the graphic's card. */
+export function focusAfterSave(document, eventId) {
+  const prose = document.activeElement?.closest?.("[data-prose]");
+  if (prose) return { rowId: prose.getAttribute("data-prose"), offset: caretOffset(prose, document.getSelection()) ?? 0 };
+  return { selector: `[data-z33-card="${document.defaultView.CSS.escape(eventId)}"]` };
+}
+
 // The lifted controls are the actual form, and the page's writer owns every save and Undo.
 // As in S17 r10, a change to a placed lower third is saved as it is made. Each save redraws the
 // script, so the open panel belongs to a session that the next mount takes over.
@@ -73,13 +80,6 @@ function createSession(document, pinned) {
     releaseOverlay(document, close);
     if (focus) (from?.isConnected ? from : cardOf(item.id))?.focus({ preventScroll: true });
     void release?.();
-  }
-
-  // Where the script's focus goes after a save: wherever the person now is.
-  function focusAfter(eventId) {
-    const prose = document.activeElement?.closest?.("[data-prose]");
-    if (prose) return { rowId: prose.getAttribute("data-prose"), offset: caretOffset(prose, document.getSelection()) ?? 0 };
-    return { selector: `[data-z33-card="${document.defaultView.CSS.escape(eventId)}"]` };
   }
 
   /** Redraw the words that follow from the fields, leaving what the person typed alone. */
@@ -150,7 +150,7 @@ function createSession(document, pinned) {
     open.forced = false;
     submitting = true;
     const result = await send("edit", { templateRevision: pinned.revision, values: next.values },
-      stepName(open.item, next.values, label), focusAfter(open.item.id));
+      stepName(open.item, next.values, label), focusAfterSave(document, open.item.id));
     submitting = false;
     if (open !== attempt) {
       const saved = attempt.last && result.ok && savedLowerThirds(liveDocument()).find(value => value.id === attempt.item.id);
@@ -158,7 +158,7 @@ function createSession(document, pinned) {
       if (last && !sameValues(saved, pinned.revision, last)) {
         await ctx.edits.visual(saved.rowId, { kind: "lower_third_action", intent: { kind: "edit",
           basis: lowerThirdEditBasis(liveDocument(), saved.rowId, saved.id), value: { templateRevision: pinned.revision, values: last } } },
-        stepName(saved, last, label), focusAfter(saved.id));
+        stepName(saved, last, label), focusAfterSave(document, saved.id));
       }
       return;
     }

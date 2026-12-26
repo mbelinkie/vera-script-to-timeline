@@ -211,35 +211,40 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   let pendingPick = null, disposed = false;
   const inside = (target) => !!target && !!open && (open.node.contains(target) || open.submenu?.contains(target));
   function showGraphicMenu(selected) {
-    if (selected.submenu) { selected.submenu.querySelector('[data-z51-action="select:table"]')?.focus(); return; }
+    if (selected.submenu) { selected.submenu.querySelector("[data-z51-action]")?.focus(); return; }
     const node = document.createElement("div");
     node.setAttribute("data-menu-pop", "1");
     node.setAttribute("data-z73-graphic-menu", "");
     node.setAttribute("role", "menu");
     node.setAttribute("aria-label", "Graphic");
-    const heading = label => {
-      const line = document.createElement("div");
-      line.className = "z73-menu-heading"; line.textContent = label; node.append(line);
+    const element = (tag, className, text) => { const made = document.createElement(tag); made.className = className; made.textContent = text; return made; };
+    const heading = (name, meaning) => {
+      const line = element("div", "z73-menu-heading", "");
+      line.append(element("strong", "", name), element("span", "", meaning));
+      node.append(line);
     };
-    heading("TRANSPARENT · over the picture");
-    for (const [name, action, hint] of [["EV24 Lower third", onLowerThird ? "select:lower-third" : null, ""], ["EV24 Quote Box", null, ""],
-      ["EV24 Table", onTable ? "select:table" : null, "Pinned revision · paste from a sheet"]]) {
-      const choice = document.createElement("button");
-      choice.type = "button"; choice.setAttribute("role", "menuitem"); choice.textContent = name;
+    heading("TRANSPARENT", "over the picture underneath");
+    for (const [name, action, detail] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2"], ["EV24 Quote Box", null, "Pinned revision"],
+      ["EV24 Table", onTable && "select:table", "Pinned revision 1 · paste from a sheet"]]) {
+      const choice = element("button", "", "");
+      choice.type = "button";
+      choice.setAttribute("role", "menuitem");
+      choice.append(element("strong", "", name), element("span", "", detail));
       if (action) choice.setAttribute("data-z51-action", action);
       else choice.setAttribute("data-z51-unwired", "");
-      if (hint) { const detail = document.createElement("span"); detail.textContent = hint; choice.append(detail); }
       node.append(choice);
     }
-    heading("OPAQUE · no templates available");
+    node.append(element("div", "z73-menu-rule", ""));
+    heading("OPAQUE", "replaces the picture");
+    node.append(element("div", "z73-menu-empty", "None set up for this project yet."));
     selected.submenu = node;
     selected.node.setAttribute("data-z73-graphic-open", "");
     frame.append(node);
     const rect = selected.node.getBoundingClientRect();
-    const left = rect.right + 296 <= window.innerWidth ? rect.right + 6 : Math.max(6, rect.left - 296);
+    const left = rect.right + 294 <= window.innerWidth ? rect.right + 4 : Math.max(6, rect.left - 294);
     node.style.left = left + "px";
     node.style.top = Math.max(6, Math.min(rect.top, window.innerHeight - node.getBoundingClientRect().height - 6)) + "px";
-    node.querySelector('[data-z51-action="select:table"]')?.focus({ preventScroll: true });
+    node.querySelector("[data-z51-action]")?.focus({ preventScroll: true });
   }
   const releasePick = intent => {
     if (pendingPick !== intent) return;
@@ -433,6 +438,18 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!open || event.isComposing || !(inside(event.target) || open.trigger.button?.contains(event.target) || open.trigger.snapshot)) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if (event.key === "Tab") { close(false); return; }
+    // The Graphic submenu, as a submenu does: Right opens it and Left goes back.
+    const graphic = open.node.querySelector('[data-z51-action="select:graphic"]');
+    if (event.key === "ArrowRight" && graphic && event.target === graphic) { event.preventDefault(); graphic.click(); return; }
+    if (event.key === "ArrowLeft" && open.submenu?.contains(event.target)) {
+      event.preventDefault();
+      const { submenu } = open;
+      open.submenu = undefined;
+      open.node.removeAttribute("data-z73-graphic-open");
+      graphic.focus();
+      submenu.remove();
+      return;
+    }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
     const items = [...(open.submenu?.contains(event.target) ? open.submenu : open.node).querySelectorAll("[role=menuitem]")];
     event.preventDefault();

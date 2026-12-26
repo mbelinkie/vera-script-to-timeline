@@ -650,17 +650,14 @@ export function createEdits({ document, status, remount }) {
       return result;
     },
     /** `schema` is the Table region's own pinned template. A Table gesture keeps its transient draft separate from the saved script. */
-    async table(rowId, intent, schema, label, focus, beforeRedraw) {
+    async table(rowId, intent, schema, label, focus, done) {
       if (!writer || !edits.writable) return { ok: false };
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.visual(rowId, { kind: "table_intent", intent, schema }, label, focus);
       if (owner !== writer) return result;
-      if (result.ok || result.committed) {
-        beforeRedraw?.(result);
-        await redraw(typeof focus === "function" ? null : focus);
-      }
-      await actionReceipt(owner, sequence, result, label + " completed.");
+      if (result.ok || result.committed) await redraw(focus);
+      await actionReceipt(owner, sequence, result, done ?? label + " completed.");
       return result;
     },
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */

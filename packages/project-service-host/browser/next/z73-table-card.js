@@ -7,6 +7,14 @@ export function el(document, tag, className, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
+export function control(document, label, action, key, disabled = false) {
+  const button = el(document, "button", "", label);
+  button.type = "button";
+  button.disabled = disabled;
+  if (key) button.dataset.z73Key = key;
+  button.addEventListener("click", action);
+  return button;
+}
 export function createTableCard(document, graphic, viewport, writable) {
   const card = el(document, "div", "z73-card");
   const values = graphic.table.values;
@@ -23,8 +31,9 @@ export function createTableCard(document, graphic, viewport, writable) {
   }
   card.setAttribute("data-z73-row", graphic.rowId);
   card.setAttribute("data-df-variant", viewport);
-  card.append(el(document, "span", "z73-badge", "GRAPHIC · TABLE"),
-    el(document, "strong", "z73-card-title", "EV24 Table · revision 1 · pinned"),
+  const type = el(document, "div");
+  type.append(el(document, "span", "z73-badge", "GRAPHIC · TABLE"));
+  card.append(type, el(document, "span", "z73-card-title", "EV24 Table · revision 1 · pinned"),
     el(document, "span", "z73-card-summary", tableSummary(values)),
     el(document, "span", "z73-card-meta", layoutNames[layout] + " · size " + values.tableTextSize));
   if (writable) {

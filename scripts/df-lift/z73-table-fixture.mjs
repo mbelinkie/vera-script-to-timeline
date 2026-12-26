@@ -1,4 +1,4 @@
-/* global globalThis */
+/* global globalThis, DataTransfer, ClipboardEvent */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { z68FixtureDocument } from "./z68-extras-fixture.mjs";
@@ -126,6 +126,13 @@ export const provisionNew = (page, options) => provision(page, options, "new");
 export const provisionSaved = (page, options) => provision(page, options, "saved");
 export const provisionUnticked = (page, options) => provision(page, options, "unticked");
 
+/** A real paste event with spreadsheet text, as ⌘V in the paste area delivers it. */
+export const pasteInto = (page, text) => page.locator(key("paste-here")).evaluate((zone, text) => {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", text);
+  zone.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+}, text);
+
 export async function openMenu(page, row) {
   const start = row.text.indexOf(range);
   assert.ok(start >= 0);
@@ -144,10 +151,9 @@ export async function prepareState(page, state, saved) {
     await page.locator('[data-z51-action="select:table"]').click();
     await page.locator(panel).waitFor();
     await page.locator(key("title")).fill(state === "groups" ? "Eurovision 2024 Grand Final" : state === "refuse" ? "Every finalist, Eurovision 2024" : title);
-    await page.locator(key("clipboard")).fill(tsv(state === "groups" ? grouped : state === "refuse" ? tooBig : tableData));
-    await page.locator(key("use-paste")).click();
+    await pasteInto(page, tsv(state === "groups" ? grouped : state === "refuse" ? tooBig : tableData));
     if (state === "paste") await page.locator(key("row-2")).check();
-    if (state === "groups") await page.locator(key("layout-two_groups")).click();
+    if (state === "groups") await page.locator(key("row-1")).check();
   } else {
     await page.locator(card).waitFor();
     if (state === "saved") return;
