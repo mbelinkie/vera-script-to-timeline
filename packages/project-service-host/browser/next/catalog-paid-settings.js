@@ -4,6 +4,12 @@ const paidServicesPath = "/paid-services";
 const paidVersion = value => Number.isInteger(value) && value >= 0 && value <= 2147483647;
 const validMicros = value => value === null || Number.isSafeInteger(value) && value >= 0;
 
+// All three cards mount together. Share their read, then allow fresh conflict reads.
+export function catalogPaidServicesReader() {
+  let pending;
+  return request => pending ??= request(paidServicesPath).finally(() => { pending = undefined; });
+}
+
 function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valueKey, draw }) {
   const client = settings.catalogSettings;
   const lifetime = new AbortController(), { signal } = lifetime;
@@ -77,13 +83,13 @@ function parseDollars(text) {
   return validMicros(micros) ? micros : undefined;
 }
 
-export function mountCatalogMonthlyLimit(context, row, { capped, uncapped, amount, summary }) {
+export function mountCatalogMonthlyLimit(context, row, { capped, uncapped, amount, summary, readServices }) {
   const save = button(context.h, "Save limit", " ps-btn-small");
   let draft;
   const control = mountCatalogControl(context, row, {
     valueKey: "limitMicros",
     async read(request) {
-      const settings = await request(paidServicesPath);
+      const settings = await readServices(request);
       return monthlyLimit(settings?.monthlyLimit);
     },
     async write(request, expectedVersion, limitMicros) {
@@ -134,6 +140,44 @@ export function mountCatalogMonthlyLimit(context, row, { capped, uncapped, amoun
   save.addEventListener("click", commit);
   amount.addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); commit(); }
+  });
+  return control.release;
+}
+
+const servicePolicies = {
+  off: ["Off", "This project does not allow this paid service."],
+  approval_required: ["Approval required", "Job approvals are unavailable, so nobody can start this paid service under this policy."],
+  producers: ["Producers", "Producers can start jobs after seeing the estimate."],
+  producers_and_editors: ["Producers and Editors", "Producers and Editors can start jobs after seeing the estimate."],
+  everyone_except_viewers: ["Everyone except Viewers", "Everyone except Viewers can start jobs after seeing the estimate."],
+};
+
+export function mountCatalogServicePolicy(context, row, { service, field, meaning, readServices }) {
+  const { h } = context;
+  field.replaceChildren(...Object.entries(servicePolicies).map(([value, [label]]) => h("option", "", { value }, label)));
+  function check(entry, canEdit) {
+    if (entry?.service !== service || !paidVersion(entry.version) || !Object.hasOwn(servicePolicies, entry.policy) ||
+        typeof canEdit !== "boolean") throw new Error("Invalid paid service policy");
+    return { policy: entry.policy, version: entry.version, canEdit };
+  }
+  const control = mountCatalogControl(context, row, {
+    valueKey: "policy",
+    async read(request) {
+      const settings = await readServices(request);
+      return check(settings?.services?.find(entry => entry?.service === service), settings?.canEdit);
+    },
+    async write(request, expectedVersion, policy) {
+      const saved = await request(paidServicesPath + "/" + service, "PUT", { policy, expectedVersion });
+      return check(saved, true);
+    },
+    draw(current, editable) {
+      field.value = current?.policy ?? "";
+      field.disabled = !editable;
+      meaning.textContent = current ? servicePolicies[current.policy][1] : "";
+    },
+  });
+  field.addEventListener("change", () => {
+    if (Object.hasOwn(servicePolicies, field.value)) void control.save(field.value);
   });
   return control.release;
 }

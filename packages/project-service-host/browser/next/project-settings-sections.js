@@ -8,7 +8,7 @@ import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
-import { mountCatalogMonthlyLimit } from "./catalog-paid-settings.js";
+import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountClosureButton } from "./project-closure.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
@@ -112,18 +112,23 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
 const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];
 function paid(context) {
   const { h, add, readOnly, settings } = context;
+  const release = [];
+  const readServices = catalogPaidServicesReader();
   add(heading(h, "Paid services", "What this project may spend money on, and who can."));
   add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
   // No provider, price or spending figure: VERA has none to show yet.
-  const service = (sub, name, about, policy, meaning) => {
+  const service = (sub, name, about, policy, meaning, key) => {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
-    add(card(h, sub, cardHead(h, name), note(h, about),
-      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), unwired(who, readOnly)), note(h, meaning, " ps-light")));
+    const live = key && settings.catalogSettings;
+    const explanation = note(h, meaning, " ps-light");
+    const row = add(card(h, sub, cardHead(h, name), note(h, about),
+      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly)), explanation));
+    if (live) release.push(mountCatalogServicePolicy(context, row, { service: key, field: who, meaning: explanation, readServices }));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
-  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval);
-  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval);
+  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval, "transcription");
+  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval, "translation");
   service("svc-tts", "Narration voices", "Natural paid voices for the temporary narration. A free basic voice on this computer comes later.", 3,
     "Producers and Editors start jobs after seeing the estimate. Anyone else except Viewers can ask a Producer to approve one job.");
   const capped = h("input", "", { type: "radio", name: "ps-limit" });
@@ -139,12 +144,12 @@ function paid(context) {
     h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", uncapped), limit("Limit to", capped),
       h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
     summary));
-  const releaseLimit = settings.catalogSettings && mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary });
+  if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
   add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
     h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
     h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly), "Prefer captions that come with the source"),
     note(h, "When a source comes with captions, VERA reads them first.")));
-  return () => { if (releaseLimit) releaseLimit(); };
+  return () => { for (const dispose of release) dispose(); };
 }
 
 const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };

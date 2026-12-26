@@ -458,3 +458,61 @@ it("#2259 saves and reloads capped and uncapped limits, validates dollars and re
   }, "/paid-service-limit", "PUT", { limitMicros: null, expectedVersion: 4 });
   expect(limit.current()).toEqual({ limitMicros: 12_345_678, version: 4 });
 });
+
+it.each([
+  ["transcription", "translation", "Online transcription"],
+  ["translation", "transcription", "Online translation"],
+])("#2258 saves and reloads %s policy independently and refuses stale or non-Producer writes", async (service, other, name) => {
+  const policy = projectSettingFake({ service, policy: "approval_required", version: 0 });
+  const suffix = "/paid-services/" + service;
+  let canWrite = true;
+  const fake = catalog("shared", async (page, root, role) => {
+    const services = () => [
+      policy.current(), { service: other, policy: "approval_required", version: 0 },
+      { service: "narration", policy: "producers_and_editors", version: 0 },
+    ].map(entry => ({ ...entry, provider: null, forYou: "not_set_up" }));
+    await page.route(origin + root + "/paid-services", route =>
+      route.fulfill({ json: { canEdit: canWrite && isProducer(role), services: services() } }));
+    await page.route(origin + root + suffix, route =>
+      policy.write(route, canWrite ? role : "viewer", "PUT", ["policy"],
+        (_, body) => ({ ...policy.current(), policy: String(body.policy) }), { provider: null, forYou: "not_set_up" }));
+  });
+  const selector = (page: Page) => page.getByRole("combobox", { name: "Who can start a job: " + name });
+  const row = (page: Page) => page.locator(service === "transcription" ? '[data-sub="svc-asr"]' : '[data-sub="svc-mt"]');
+  const page = await fake.open("owner");
+  try {
+    await section(page, "paid");
+    expect(await selector(page).getAttribute("data-ps-na")).toBeNull();
+    await expect.poll(() => selector(page).inputValue()).toBe("approval_required");
+    expect(await row(page).innerText()).toContain("Job approvals are unavailable");
+    await selector(page).selectOption("producers");
+    await expect.poll(policy.current).toEqual({ service, policy: "producers", version: 1 });
+    expect(policy.writes).toEqual([{ policy: "producers", expectedVersion: 0 }]);
+    await page.reload();
+    await section(page, "paid");
+    await expect.poll(() => selector(page).inputValue()).toBe("producers");
+    const otherName = other === "transcription" ? "Online transcription" : "Online translation";
+    await expect.poll(() => page.getByRole("combobox", { name: "Who can start a job: " + otherName }).inputValue())
+      .toBe("approval_required");
+    expect(await page.getByRole("combobox", { name: "Who can start a job: Narration voices" }).getAttribute("data-ps-na")).toBe("");
+
+    policy.compete({ service, policy: "off", version: 2 });
+    await selector(page).selectOption("everyone_except_viewers");
+    const status = row(page).getByRole("status");
+    await expect.poll(() => status.textContent()).toContain("changed");
+    expect(await selector(page).inputValue()).toBe("off");
+    expect(policy.current()).toEqual({ service, policy: "off", version: 2 });
+
+    canWrite = false;
+    await selector(page).selectOption("producers_and_editors");
+    await expect.poll(() => status.textContent()).toContain("refused");
+    expect(await selector(page).isDisabled()).toBe(true);
+  } finally { await page.context().close(); }
+
+  canWrite = true;
+  await checkPaidReadOnly(fake, async page => {
+    await expect.poll(() => selector(page).inputValue()).toBe("off");
+    expect(await selector(page).isDisabled()).toBe(true);
+  }, suffix, "PUT", { policy: "everyone_except_viewers", expectedVersion: 2 });
+  expect(policy.current()).toEqual({ service, policy: "off", version: 2 });
+}, 15_000);
