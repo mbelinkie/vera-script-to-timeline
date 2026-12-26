@@ -4905,25 +4905,50 @@ describe("browser authoring over the local project service", () => {
           return page.getByRole("button", { name: /^Place audio only:/u });
         };
         const beforeClip = await read();
+        const library = page.locator("#footage-panel");
+        const saveStatus = page.locator("#save-status");
+        const closeLibrary = () => page.getByRole("button", { name: "Close Library" }).click();
         const cancelClip = await openClipAudio();
         page.once("dialog", dialog => void dialog.dismiss());
         await cancelClip.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        await expect.poll(() => saveStatus.textContent()).toContain("Permission to acquire logged clip audio was denied.");
+        expect(await library.isVisible()).toBe(true);
         expect(await read()).toEqual(beforeClip);
+        await closeLibrary();
         await writeLoggedClipAudioWorker(worker, 4);
         const unavailable = await openClipAudio();
+        const prepareResponse = page.waitForResponse(response =>
+          response.url().endsWith("/research-clip-audio-prepare") && response.request().method() === "POST");
         page.once("dialog", dialog => void dialog.accept());
         await unavailable.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        const refused = await prepareResponse;
+        expect(refused.status()).toBe(422);
+        const { error } = await refused.json() as { error?: string };
+        expect(error).toContain("the saved source window could not be verified");
+        await expect.poll(() => saveStatus.textContent()).toContain("Logged clip audio is unavailable.");
+        expect(await library.isVisible()).toBe(true);
         expect(await read()).toEqual(beforeClip);
+        await closeLibrary();
         await writeLoggedClipAudioWorker(worker);
         const addClip = await openClipAudio();
+        // The subsequent save can replace the success text before the document read returns.
+        const successStatus = await saveStatus.evaluateHandle(element => {
+          const status = { reported: false };
+          const observer = new MutationObserver(records => {
+            status.reported = records.some(record => [...record.addedNodes]
+              .some(node => node.textContent === "Logged clip audio added without picture."));
+            if (status.reported) observer.disconnect();
+          });
+          observer.observe(element, { childList: true });
+          return status;
+        });
         let message = "";
         page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
         await addClip.press("Enter");
+        await expect.poll(() => successStatus.evaluate(status => status.reported)).toBe(true);
         expect(message).toContain("over the selected narration");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(6);
+        await expect.poll(() => library.isVisible()).toBe(false);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
           role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
         });
