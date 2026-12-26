@@ -775,23 +775,16 @@ export default {
     assert.equal(await clipTrigger.getAttribute("aria-expanded"), "false");
     assert.equal(await clipTrigger.evaluate(button => document.activeElement === button), true);
 
-    // A Still Image: Change type swaps in only representable choices without saving anything.
+    // A Research-pinned Still Image must not offer in-place type replacement
+    // or a Stash representation that would drop its retained provenance.
+    assert.ok(still.primaryVisualSequence.slots[0].payload.researchStill,
+      "the original Harbor Lights Still Image is Research-pinned");
     await stillTrigger.click();
     const stillMenu = await shown(next);
     assert.equal(stillMenu.label, "Still Image actions");
     assert.equal(await stillTrigger.getAttribute("aria-label"),
       "Visual actions: " + stillMenu.items.map(([label]) => label.replace("…", "")).join(", "));
-    assert.ok(stillMenu.items.every(([, action]) => action !== "unwired" && action !== "?"));
-    await next.locator(menu + ' [data-z51-action="type"]').click();
-    assert.deepEqual(await shown(next), { label: "Change type", role: "menu", template: "z51-menu", heading: "Change type",
-      items: [["On Camera", "change:oc"], ["Web Capture", "change:capture"],
-        ["Onscreen Placeholder", "change:placeholder"], ["Need to Find", "change:needfind"], ["Visual Undefined", "change:undefined"]] });
-    await next.keyboard.press("Home");
-    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "On Camera");
-    await next.keyboard.press("ArrowDown");
-    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Web Capture");
-    await next.keyboard.press("End");
-    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Visual Undefined");
+    assert.deepEqual(stillMenu.items, [["Rename…", "rename"], ["Reselect range", "reselect"], ["Delete", "delete"]]);
     await next.keyboard.press("Escape");
     assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
 
@@ -873,6 +866,12 @@ export default {
     // A valid source-free waiting occurrence, added only to this disposable copy.
     const waitingRow = stillRow({ document: copy });
     const nativeScenario = nativeReselectFixture(waitingRow.primaryVisualSequence.slots[0].payload);
+    // The design's original stills are pinned. Use the same source reference
+    // and rendering policies as the independent native reselect fixture, but
+    // make this occurrence explicitly unpinned *before creating the disposable
+    // project*. Never strip provenance from an existing saved project.
+    const editableSlot = waitingRow.primaryVisualSequence.slots[0];
+    editableSlot.payload = { ...nativeScenario.parent.payload, payloadId: editableSlot.payload.payloadId };
     copy.activeDraft.blocks.push(nativeScenario.row);
     const waitingId = randomUUID();
     waitingRow.unattachedVisuals = [...(waitingRow.unattachedVisuals ?? []), {
@@ -920,6 +919,23 @@ export default {
       .primaryVisualSequence.slots.find(slot => slot.id === slotId);
     const trigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${still.id}"]`);
 
+    // The positive type menu keyboard journey uses the unpinned copy,
+    // independently of the pinned-refusal journey on the original.
+    assert.equal(still.payload.researchStill, undefined);
+    await trigger.click();
+    assert.equal((await shown(next)).label, "Still Image actions");
+    await next.locator(menu + ' [data-z51-action="type"]').click();
+    assert.deepEqual(await shown(next), { label: "Change type", role: "menu", template: "z51-menu", heading: "Change type",
+      items: [["On Camera", "change:oc"], ["Web Capture", "change:capture"],
+        ["Onscreen Placeholder", "change:placeholder"], ["Need to Find", "change:needfind"], ["Visual Undefined", "change:undefined"]] });
+    await next.keyboard.press("Home");
+    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "On Camera");
+    await next.keyboard.press("ArrowDown");
+    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Web Capture");
+    await next.keyboard.press("End");
+    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Visual Undefined");
+    await next.keyboard.press("Escape");
+    assert.deepEqual(await head(), original, "menu navigation must not save");
     await excludedMenus(next, original, excludedId, head);
     await occurrenceMenus(next, original, row.id, waitingId, head);
     await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
