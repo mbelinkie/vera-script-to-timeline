@@ -9,7 +9,8 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FRONT_DOOR_HEADER, signHandover } from "../src/front-door.js";
 import { protectedCheckoutRoots } from "../src/serve.js";
-import { builtRelease, nodeProblem } from "../src/serve-shared.js";
+import { builtRelease, nodeProblem, prepareSharedStart } from "../src/serve-shared.js";
+import { createPageAuthoringPort } from "../src/page-authoring.js";
 import { SharedAdmissionGate, type AdmissionIdentity } from "../src/shared-admission-fence.js";
 import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
@@ -93,6 +94,14 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
   const signed = (path: string) => ({ [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "asset", method: "GET", path, issuedAt: Date.now(),
     sessionId: "s".repeat(43), expiresAt: Date.now() + 60_000 }) });
 
+  it("retains the explicitly supplied Page authority after ordinary shared startup checks", async () => {
+    const port = createPageAuthoringPort({});
+    const prepared = await prepareSharedStart(env, undefined, { pageAuthoringPort: port });
+    expect(prepared.infrastructure.pageAuthoringPort).toBe(port);
+    expect(prepared.infrastructure.admission.identity).toEqual(identity);
+    expect((await prepareSharedStart(env)).infrastructure.pageAuthoringPort).toBeUndefined();
+  });
+
   it("starts, serves only the front door, keeps agents out until committed, and drains on SIGTERM", async () => {
     await writeFile(at("pending"), "");
     const run = start();
@@ -144,6 +153,16 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     await chmod(at("intake.token"), 0o644);
     await refused({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("intake.token") }, "problem report token file can be read by other people");
     await refused({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("absent") }, "problem report token file is missing");
+  });
+
+  it("starts without page capture, and refuses a named capture file it can't use", async () => {
+    expect((await prepareSharedStart(env)).infrastructure.pageCapture).toBeUndefined();
+    await refused({ VERA_STT_SHARED_PAGE_CAPTURE_FILE: at("absent-capture") }, "the page capture file");
+    await mkdir(at("captures"), { mode: 0o700 });
+    await writeFile(at("capture.json"), JSON.stringify({ version: 1, secret: "a".repeat(64), objectRoot: at("captures"),
+      databaseUrl: "postgresql://capture:synthetic@127.0.0.1:5432/vera_page_capture" }), { mode: 0o600 });
+    const capture = { VERA_STT_SHARED_PAGE_CAPTURE_FILE: at("capture.json") };
+    expect((await prepareSharedStart({ ...env, ...capture })).infrastructure.pageCapture?.objectRoot).toBe(at("captures"));
   });
 
   it("names every missing setting at once", async () => {
