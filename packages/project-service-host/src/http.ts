@@ -1,3 +1,4 @@
+import { MAX_PRESENTER_IMAGE_BYTES, presenterImageRoute } from "./presenter-image-authoring.js";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -46,12 +47,14 @@ export function presenterAnalysisProject(method: string | undefined, target: str
     undefined;
 }
 
-/** Only the two exact raw authoring save targets and a presenter analysis exceed the default. */
+/** Only exact authoring save and upload targets can exceed the default. */
 function requestBodyLimit(method: string | undefined, target: string): number {
   if ((method === "POST" && target === "/authoring/command") ||
       (method === "PUT" && /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document$/u.test(target))) {
     return MAX_SCRIPT_SAVE_BODY_BYTES;
   }
+  if (method === "POST" && target.startsWith("/authoring/") &&
+      presenterImageRoute(target.slice("/authoring".length), method)) return MAX_PRESENTER_IMAGE_BYTES;
   if (presenterAnalysisProject(method, target)) return MAX_PRESENTER_ANALYSIS_BODY_BYTES;
   return MAX_PROJECT_API_BODY_BYTES;
 }

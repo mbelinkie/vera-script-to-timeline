@@ -105,7 +105,8 @@
 .ps-keyword-add { display: flex; gap: 6px; flex-wrap: wrap; }
 .ps-crops { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 .ps-crop { display: grid; gap: 6px; min-width: 0; }
-.ps-silhouette { width: 100%; aspect-ratio: 16 / 9; border: 1px solid #3a4048; border-radius: 6px; background: #2b3038 center / cover no-repeat; }
+.ps-silhouette { width: 100%; aspect-ratio: 16 / 9; border: 1px solid #3a4048; border-radius: 6px; background: #2b3038 center / cover no-repeat; position: relative; overflow: hidden; }
+.ps-presenter-preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #2b3038; }
 .ps-in-use { padding: 8px 10px; border: 1px solid #3a4048; border-radius: 6px; background: #1c2028; font: 600 12.5px/1.4 Inter, sans-serif; color: #f2efe8; }
 .ps-fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: none; min-width: 0; }
 .ps-legend { padding: 0; margin-bottom: 6px; }

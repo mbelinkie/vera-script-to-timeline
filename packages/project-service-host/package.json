@@ -31,6 +31,7 @@
     "@vera/project-documents": "0.0.0",
     "@vera/public-page-capture": "0.0.0",
     "esbuild": "0.25.12",
+    "jpeg-js": "0.4.4",
     "lib0": "0.2.120",
     "pg": "8.23.0",
     "pngjs": "7.0.0",
