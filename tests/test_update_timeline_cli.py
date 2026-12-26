@@ -980,6 +980,7 @@ def test_retry_after_later_import_reuses_archive_bin_and_first_media(
         assert setup["binName"] == "VERA update 2026-11-14 093000"
         if saves == 0:
             assert setup["archiveId"] is setup["binId"] is None
+            assert setup["saved"] is False
             assert not setup["media"]
         saves += 1
         return save_project()
@@ -987,6 +988,7 @@ def test_retry_after_later_import_reuses_archive_bin_and_first_media(
     def add_folder_with_archive(parent: Folder, name: str) -> Folder:
         setup = json.loads(marker.read_text())["setup"]
         assert setup["archiveId"] == case.project.timelines[1].GetUniqueId()
+        assert setup["saved"] is True
         assert setup["binId"] is None
         return add_folder(parent, name)
 
@@ -1152,6 +1154,58 @@ def test_failed_initial_save_does_not_fence_a_new_selection(
     monkeypatch.setattr(case.resolve, "SaveProject", save)
     case.output = tmp_path / "retry"
     assert case.run(["2"])["status"] == "updated"
+
+
+def test_save_confirmation_must_be_durable_before_archive_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    mark = cli.mark_started
+    marker = case.baseline / STARTED_NAME
+
+    def fail_save_checkpoint(*args: Any) -> None:
+        setup = args[-1]
+        if setup["saved"] is True:
+            raise OSError("save confirmation disk full")
+        mark(*args)
+
+    monkeypatch.setattr(cli, "mark_started", fail_save_checkpoint)
+    with pytest.raises(UncertainResult, match="save confirmation disk full"):
+        case.run("safe")
+    assert case.resolve.saves == 1
+    assert json.loads(marker.read_text())["setup"]["saved"] is False
+    assert case.project.timelines == [case.timeline]
+    assert not case.project.root.children
+    case.project.root.clips.append(Media("unrelated"))
+    monkeypatch.setattr(cli, "mark_started", mark)
+    case.output = tmp_path / "retry"
+    assert case.run("safe")["status"] == "updated"
+
+
+@pytest.mark.parametrize("hand_edit", [False, True])
+def test_failed_initial_save_with_unrelated_pool_change_saves_before_setup(
+    hand_edit: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    save = case.resolve.SaveProject
+    duplicate = case.timeline.DuplicateTimeline
+    monkeypatch.setattr(case.resolve, "SaveProject", lambda: False)
+    with pytest.raises(UncertainResult, match="could not save"):
+        case.run("safe")
+    case.project.root.clips.append(Media("unrelated"))
+    if hand_edit:
+        case.clip("row-1").properties["ZoomX"] = 1.25
+    monkeypatch.setattr(case.resolve, "SaveProject", save)
+
+    def duplicate_after_save(name: str) -> Timeline:
+        assert case.resolve.saves == 1
+        return duplicate(name)
+
+    monkeypatch.setattr(case.timeline, "DuplicateTimeline", duplicate_after_save)
+    case.output = tmp_path / "retry"
+    assert case.run("safe")["status"] == "updated"
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.clips) == 1
 
 
 def test_failed_initial_save_does_not_fence_hand_work(

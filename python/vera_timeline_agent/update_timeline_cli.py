@@ -278,6 +278,11 @@ def update_once(
             )
 
         def setup_recovery(setup: Mapping[str, Any]) -> str:
+            if setup.get("saved") is False:
+                return (
+                    "No archive or update bin was attempted. Preserve your work "
+                    "and retry after Resolve can save the project."
+                )
             return (
                 f"The unfinished setup is archive {setup.get('archiveName')!r} "
                 f"(ID {setup.get('archiveId')!r}) and bin {setup.get('binName')!r} "
@@ -293,16 +298,25 @@ def update_once(
             note = read_started(baseline)
             if note is not None and note.get("timelineId") == saved["timelineId"]:
                 setup = note.get("setup")
-                # No clip write was attempted, or the original was restored.
-                # Only exact pre-attempt inventories prove the setup is gone.
+                # A durable pre-save intent cannot have created any setup objects.
+                # After save, exact inventories are needed to prove rollback:
+                # even a failed native import may have created an unrecorded item.
                 try:
-                    discarded = (
-                        isinstance(setup, dict)
-                        and (
-                            setup.get("editsStarted") is False
-                            or note.get("before") == fingerprint
+                    discarded = isinstance(setup, dict) and (
+                        (
+                            setup.get("saved") is False
+                            and setup.get("archiveId") is None
+                            and setup.get("binId") is None
+                            and setup.get("media") == {}
+                            and setup.get("editsStarted") is False
                         )
-                        and native.setup_absent(project, setup)
+                        or (
+                            (
+                                setup.get("editsStarted") is False
+                                or note.get("before") == fingerprint
+                            )
+                            and native.setup_absent(project, setup)
+                        )
                     )
                 except native.NativeUpdateError as error:
                     raise NeedsAction(
@@ -938,6 +952,7 @@ def update_once(
                 "priorTimelineIds": sorted(timeline_inventory),
                 "priorBinIds": sorted(bin_inventory),
                 "priorPool": prior_pool,
+                "saved": False,
                 "editsStarted": False,
                 "media": {},
             }
@@ -962,8 +977,15 @@ def update_once(
             checkpoint()
             # A retained setup was preceded by a successful save. Do not
             # persist its partial writes just to attempt a retry.
-            if note is None and not manager.SaveProject():
-                raise native.NativeUpdateError("Resolve could not save the project")
+            if note is None:
+                if not manager.SaveProject():
+                    raise native.NativeUpdateError("Resolve could not save the project")
+                setup["saved"] = True
+                checkpoint()
+            elif setup.get("saved") is not True:
+                raise native.NativeUpdateError(
+                    "the earlier setup has no confirmed save"
+                )
             if setup["archiveId"] is None:
                 archive = native.duplicate_archive(
                     project, timeline, archive_name, setup["priorTimelineIds"]
