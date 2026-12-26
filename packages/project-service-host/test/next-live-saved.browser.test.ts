@@ -3,6 +3,7 @@ import type { SectionBlock } from "@vera/contracts/v2";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { researchRangeFixture } from "./research-range-fixture.js";
 import { failRestoreDraftReadsOnReload, restoreDraftReadAttempts, storedRestoreDrafts } from "./restore-draft-read-fixture.js";
 import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
 
@@ -454,3 +455,84 @@ it("#2229 elsewhere placement can be held, cancelled, discarded or accepted with
     await expect.poll(async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows.map(row => row.id))).toEqual([id]);
   });
 }, 90_000);
+
+it("#2229 changed Research in Stash offers Use, Keep and Cancel before Restore, with durable Undo and reload", async () => {
+  const f = await researchRangeFixture({ signedIn: true });
+  await opened(f.host, async ({ open }) => {
+    const a = await open("owner", "&panel=stash&stash-view=script");
+    const id = f.rowId;
+    const restore = a.locator(`[data-xrestore="${id}"]`);
+    const notice = a.locator("[data-z68-research-notice]");
+    const choice = (key: string) => notice.locator(`[data-z68-research-choice="${key}"]`);
+    const savedPin = async () => {
+      const { document } = await f.head();
+      const stashed = (document.stash ?? []).flatMap(bundle => bundle.rows).find(row => row.id === id);
+      const row = stashed ?? document.activeDraft.blocks.find(block => block.id === id);
+      const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+      const pin = slot?.kind === "content" && slot.payload.kind === "visual" ? slot.payload.researchClip : undefined;
+      return [Boolean(stashed), pin?.clipVersion];
+    };
+    await stashRow(a, id);
+    await restore.waitFor();
+    expect(await restore.innerText()).toBe("Restore");
+    expect(await savedPin()).toEqual([true, 3]);
+    const parked = await f.head();
+    f.change();
+
+    await restore.click();
+    await notice.waitFor();
+    expect(await notice.innerText()).toMatch(/Research now logs 02:14–02:22. Stash keeps 00:24–00:32/u);
+    await choice("cancel").click();
+    expect(await f.head()).toEqual(parked);
+
+    // Loss of Research access never offers an update, even with the old pin.
+    f.allow(false);
+    await restore.click();
+    await notice.waitFor();
+    expect(await choice("update").count()).toBe(0);
+    await choice("cancel").click();
+    expect(await f.head()).toEqual(parked);
+    f.allow(true);
+
+    await restore.click();
+    await choice("keep").click();
+    await expect.poll(savedPin).toEqual([false, 3]);
+    expect((await f.head()).revision).toBe(parked.revision + 1);
+    await a.locator("[data-undo]").click();
+    await restore.waitFor();
+    await expect.poll(savedPin).toEqual([true, 3]);
+
+    // Use is its own saved history step. Opening Sorting does not place the
+    // item until its destination is chosen and accepted; discard keeps it.
+    const beforeUse = await f.head();
+    await a.locator(`[data-more="${id}"]`).click();
+    await a.locator('[data-sact="elsewhere"]').click();
+    await choice("update").click();
+    await a.locator("[data-z56-dialog][open]").waitFor();
+    expect(await savedPin()).toEqual([true, 4]);
+    expect((await f.head()).revision).toBe(beforeUse.revision + 1);
+    await a.keyboard.press("Escape");
+    await a.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
+    await a.locator("[data-oback]").click();
+    a.once("dialog", dialog => dialog.accept());
+    await a.locator("[data-odiscardall]").click();
+    await restore.waitFor();
+    await a.locator("[data-undo]").click();
+    await expect.poll(savedPin).toEqual([true, 3]);
+    expect((await f.head()).document).toEqual(beforeUse.document);
+
+    // Direct Restore follows the exact updated saved source; it does not
+    // replace the separate active occurrence of the same Research clip.
+    await restore.click();
+    await choice("update").click();
+    await expect.poll(savedPin).toEqual([false, 4]);
+    const after = await f.head();
+    expect(after.document.activeDraft.blocks.find(block => block.id === f.otherId))
+      .toEqual(parked.document.activeDraft.blocks.find(block => block.id === f.otherId));
+    await a.reload();
+    await a.locator('#next-frame[data-state="ready"]').waitFor();
+    await prose(a, id).waitFor();
+    expect(await savedPin()).toEqual([false, 4]);
+    expect(await f.head()).toEqual(after);
+  });
+}, 120_000);

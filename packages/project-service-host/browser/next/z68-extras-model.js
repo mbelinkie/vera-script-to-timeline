@@ -298,29 +298,3 @@ export function extraTransferOperations(document, source, choice, makeId) {
   return intent && { kind: "command", command: { kind, rowIds: [source.id], destination: intent.destination,
     ...(kind === "place_stash_rows" ? { includeDescendants: false } : {}) } };
 }
-
-// Compare only versioned Research identities. A missing catalog record is not
-// evidence of equivalence; the caller must explicitly retain the saved copy.
-export async function checkExtraResearch(document, source, catalog) {
-  if (!sameExtraSource(document, source)) return "unverified";
-  const rows = (document.stash ?? []).flatMap(bundle => bundle.rows).filter(row => source.ids.includes(row.id));
-  const pins = new Map();
-  const visit = value => {
-    if (!value || typeof value !== "object") return;
-    if (value.researchClip) {
-      const pin = value.researchClip;
-      pins.set(JSON.stringify([pin.researchProjectId, pin.clipId, pin.clipVersion]), pin);
-    }
-    for (const child of Object.values(value)) visit(child);
-  };
-  rows.forEach(visit);
-  for (const pin of pins.values()) {
-    if (!pin.researchProjectId || !pin.clipId || !Number.isSafeInteger(pin.clipVersion)) return "unverified";
-    try {
-      const current = await catalog(pin.researchProjectId, pin.clipId);
-      if (!current || current.id !== pin.clipId || current.projectId !== pin.researchProjectId) return "unverified";
-      if (current.version !== pin.clipVersion) return "stale";
-    } catch { return "unverified"; }
-  }
-  return "current";
-}

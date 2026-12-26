@@ -1,4 +1,4 @@
-import { checkExtraResearch } from "./z68-extras-model.js";
+import { resolveExtraResearch, extraResearchNotice } from "./z68-research.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { mountSpelling } from "./spelling.js";
@@ -172,10 +172,28 @@ let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
+    async resolveExtraSource(source, sorting = false) {
+      const address = location.href, projectId = project.project.projectId, actor = actorId;
+      const current = () => location.href === address && savedProject?.project.projectId === projectId && actorId === actor;
+      return resolveExtraResearch({ source, sorting, current, state: () => edits.state(),
+        async compare(id) {
+          const response = await (edits.request ?? fetch)("/authoring/projects/" + projectId + "/research-choices/" + encodeURIComponent(id),
+            { method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+              headers: { ...requestHeaders }, signal: AbortSignal.timeout(40_000) });
+          return response.ok ? await response.json() : null;
+        },
+        decide: choice => extraResearchNotice(document, source.id, choice),
+        rangeChoice: (choice, view) => edits.rangeChoice(choice, view,
+          { selector: '[data-xrestore=' + JSON.stringify(source.id) + ']' }),
+      });
+    },
     async confirmSortingSources(sources) {
       for (const source of sources) {
-        const result = await checkExtraResearch(edits.state()?.document, source, (...args) => edits.stashCatalog(...args));
-        if (result !== "current" && !window.confirm("Research footage has changed or could not be verified. Keep the saved source for this placement? Cancel returns to Sorting.")) return false;
+        const result = await receipt.resolveExtraSource(source, true);
+        if (!result.ok) {
+          if (result.message) window.alert(result.message);
+          return false;
+        }
       }
       return true;
     },

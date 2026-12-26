@@ -302,17 +302,14 @@ export default {
       // Keep saved is explicit both when holding and at durable acceptance.
       const clipId = expectedIds[2];
       const clipRestore = root.locator(`[data-sitem="${clipId}"] [data-xrestore]`);
-      next.once("dialog", async prompt => {
-        assert.match(prompt.message(), /Keep the saved source/u);
-        await prompt.dismiss();
-      });
+      const notice = next.locator("[data-z68-research-notice]");
       await clipRestore.click();
+      await notice.waitFor();
+      assert.equal(await notice.locator('[data-z68-research-choice="update"]').count(), 0);
+      await notice.locator('[data-z68-research-choice="cancel"]').click();
       assert.deepEqual(await journey.readSaved(), fallbackUndone);
-      next.once("dialog", async prompt => {
-        assert.match(prompt.message(), /Keep the saved source/u);
-        await prompt.accept();
-      });
       await clipRestore.click();
+      await notice.locator('[data-z68-research-choice="keep"]').click();
       const target = fallbackUndone.document.activeDraft.blocks.find(row => row.text?.startsWith("Down at the piling"));
       assert.ok(target);
       await next.locator("[data-extra-attach-row]").filter({ hasText: target.text }).click();
@@ -322,11 +319,8 @@ export default {
       await next.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
       assert.deepEqual(await journey.readSaved(), fallbackUndone);
       await next.locator("[data-oback]").click();
-      next.once("dialog", async prompt => {
-        assert.match(prompt.message(), /Keep the saved source/u);
-        await prompt.accept();
-      });
       await next.locator("[data-oaccept]").click();
+      await notice.locator('[data-z68-research-choice="keep"]').click();
       const attached = await settle(fallbackUndone.revision);
       const source = fallbackUndone.document.stash.flatMap(bundle => bundle.rows).find(row => row.id === clipId);
       const owner = attached.document.activeDraft.blocks.find(row => row.id === target.id);

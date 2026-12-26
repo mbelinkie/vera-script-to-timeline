@@ -9,7 +9,7 @@ export function savedRangeUse(document, occurrenceId) {
   const id = lower(occurrenceId);
   const use = (pin, binding, range) => pin ? { pin, binding: binding ?? null, range: range ?? null } : null;
   const visual = owner => use(owner.researchClip, owner.frameBinding, owner.visualOnlyTiming?.selectedSourceRange);
-  for (const row of document?.activeDraft?.blocks ?? []) {
+  for (const row of [...(document?.activeDraft?.blocks ?? []), ...(document?.stash ?? []).flatMap(bundle => bundle.rows)]) {
     if (row.type === "visual_only") {
       if (lower(row.id) === id) return visual(row);
       const child = row.additionalVisuals?.find(item => lower(item.payload?.payloadId) === id);

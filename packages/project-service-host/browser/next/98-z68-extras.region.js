@@ -5,7 +5,7 @@ import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { closeExtrasAddress, openAddress, rememberArrival } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested, chooseExtraDestination } from "./z56-sorting.js";
 
-import { captureExtraRestore, sameExtraSource, checkExtraResearch } from "./z68-extras-model.js";
+import { captureExtraRestore, sameExtraSource } from "./z68-extras-model.js";
 
 // DF-68 (#1171): Stash's From the script view (TL1107 r4), on the Stash tab when
 // the address says `stash-view=script`. Z44 draws the rest of Stash.
@@ -78,12 +78,26 @@ export default {
           }
         }
         if (!["restore-extra", "elsewhere", "add-extra"].includes(key)) return;
-        const research = await checkExtraResearch(basis, source, (...args) => ctx.edits.stashCatalog(...args));
-        if (disposed || research !== "current" && !view.confirm("Research footage has changed or could not be verified. Keep the saved source? Cancel leaves the item in Stash.")) return;
+        // Keep the exact displayed destination before any trusted range write.
+        if (intent && !trial && JSON.stringify(captureExtraRestore(ctx.edits.state()?.document, source.id)) !== JSON.stringify(intent)) {
+          report("The saved item or destination changed. Choose it again."); return;
+        }
+        const research = await ctx.savedProject.resolveExtraSource(source, Boolean(trial));
+        if (!research.ok) { report(research.message); return; }
+        if (disposed && !research.updated) return;
+        source = research.source;
         if (!sameExtraSource(trial?.read().document ?? ctx.edits.state()?.document, source)) {
           report("The saved item changed. Choose it again."); return;
         }
         if (!trial && key === "restore-extra" && intent) {
+          if (research.updated) {
+            const fresh = captureExtraRestore(research.document, source.id);
+            const exact = value => value && JSON.stringify([value.kind, value.rowIds, value.groupId, value.destination, value.draftSnapshot]);
+            if (!fresh || exact(fresh) !== exact(intent)) {
+              report("The range was updated, but the original place changed. The item stays in Stash."); return;
+            }
+            intent = fresh;
+          }
           const result = await restoreExtra(ctx.edits, intent, item);
           if (!result?.ok) report(result?.message || "The item could not be restored.");
           return;

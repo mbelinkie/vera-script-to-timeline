@@ -61,7 +61,7 @@ interface SavedUse {
 /** One saved use's own verified cut and trim, found by the identity the choices API gave it. */
 export function savedResearchUse(document: ScriptDocumentV2, occurrenceId: string): SavedUse | null {
   const id = (value: string) => value.toLowerCase() === occurrenceId;
-  for (const row of document.activeDraft.blocks) {
+  for (const row of [...document.activeDraft.blocks, ...(document.stash ?? []).flatMap(bundle => bundle.rows)]) {
     if (row.type === "visual_only") {
       if (id(row.id)) return { binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange };
       const child = row.additionalVisuals?.find(({ payload }) => id(payload.payloadId));

@@ -147,6 +147,7 @@ function renderItem(document, viewport, item, parentWhere, writable, restore, me
   node.setAttribute("role", "treeitem"); // TL1107's role; the lift does not carry role attributes.
   node.append(itemPart(document, viewport, shape + ".0", item), itemPart(document, viewport, shape + ".1", item));
   const box = itemPart(document, viewport, shape + ".2", item, { shallow: true });
+  box.setAttribute("data-sbox", item.id);
   const open = itemPart(document, viewport, shape + ".2.0", item);
   if (item.kind === "clip") {
     // TL1107's no-thumbnail branch, not the sample clip's image. Keep the

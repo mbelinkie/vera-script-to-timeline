@@ -7,7 +7,7 @@ import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
-import { handleResearchRange, isResearchRangeRoute } from "../src/research-range-authoring.js";
+import { handleResearchRange, isResearchRangeRoute, savedResearchUse } from "../src/research-range-authoring.js";
 import { accountFixture } from "./account-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { changedRange, loggedRange, researchRangeFixture } from "./research-range-fixture.js";
@@ -253,4 +253,19 @@ it("previews both versions and prepares the new one through the real media worke
     const prepared = await send("prepare", { clipVersion: 4 });
     expect([prepared.status, await prepared.json()]).toEqual([200, { clipVersion: 4, buildable: true }]);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("finds a stashed Research use's exact saved frame binding and trim", async () => {
+  const row = researchOccurrence(865000);
+  const seed = JSON.parse(await readFile(new URL(
+    "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as {
+      document: import("@vera/contracts/v2").ScriptDocumentV2;
+    };
+  const document = seed.document;
+  document.activeDraft.blocks = [];
+  document.stash = [{ id: randomUUID(), rows: [row] }];
+  expect(savedResearchUse(document, row.id)).toEqual({
+    binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange,
+  });
+  expect(savedResearchUse(document, randomUUID())).toBeNull();
 });
