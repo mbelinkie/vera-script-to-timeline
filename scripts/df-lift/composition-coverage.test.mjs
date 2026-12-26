@@ -110,3 +110,10 @@ test("unavailable control declarations require scoped unique identities, exact i
     assert.throws(() => validateCoverage(candidate, map.regions), error);
   }
 });
+
+test("a retained unavailable debt cannot be laundered into a contextual exception", () => {
+  const changed = structuredClone(manifest);
+  const [row] = changed.unavailableControls.splice(0, 1);
+  changed.unavailableConditions[row.id] = row.sites;
+  assert.throws(() => assertCoverageRetained(manifest, changed), /unavailable debt became a contextual exception/);
+});

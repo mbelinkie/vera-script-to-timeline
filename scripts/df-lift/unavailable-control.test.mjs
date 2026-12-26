@@ -49,3 +49,32 @@ test("all unavailable menu choices carry distinct explicit identities across men
     }
   }
 });
+
+test("card and change-menu contextual identities correspond to actual model restrictions", () => {
+  const get = (menu, label) => {
+    const item = menu.items.find(choice => choice.label === label);
+    assert.ok(item, label);
+    return item;
+  };
+  const expectCondition = (menu, label, id) => {
+    const item = get(menu, label);
+    assert.equal(item.action, null);
+    assert.deepEqual(item.unavailable, { kind: "condition", id });
+  };
+  const open = { kind: "clip", words: true, placement: "placed", pinned: false, reselect: true, trim: true };
+  for (const [label, action] of [["Reselect range", "reselect"], ["Trim", "trim"], ["Change type…", "type"], ["Delete", "delete"]]) {
+    assert.equal(get(cardMenu(open), label).action, action);
+    assert.equal(get(cardMenu(open), label).unavailable, undefined);
+  }
+  expectCondition(cardMenu({ ...open, reselect: false }), "Reselect range", "script.menu.card.reselect.no-controller");
+  expectCondition(cardMenu({ ...open, trim: false }), "Trim", "script.menu.card.trim.no-selector");
+  expectCondition(cardMenu({ ...open, pinned: true }), "Change type…", "script.menu.card.change.restricted");
+  expectCondition(cardMenu({ ...open, kind: "oc" }), "Delete", "script.menu.card.delete.restricted");
+  for (const [label, type] of [["Still Image", "still"], ["Onscreen Placeholder", "placeholder"], ["Need to Find", "needfind"], ["Visual Undefined", "undefined"]]) {
+    assert.equal(get(typeMenu(open), label).action, "change:" + type);
+    expectCondition(typeMenu({ ...open, pinned: true }), label, "script.menu.change.restricted");
+  }
+  expectCondition(typeMenu({ ...open, placement: "waiting" }), "Visual Undefined", "script.menu.change.restricted");
+  assert.equal(get(typeMenu(open), "Graphic").unavailable.kind, "debt");
+  assert.equal(get(cardMenu({ ...open, placement: "standalone" }), "Change type…").unavailable.kind, "debt");
+});
