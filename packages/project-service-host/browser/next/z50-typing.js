@@ -649,6 +649,24 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
+    /**
+     * A change made in a graphic's open panel (#1176). It never takes focus from where the person has
+     * gone since: someone now writing in the script keeps their page until they leave its text.
+     */
+    async panel(rowId, command, label, focus) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
+      pendingBlur = null;
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.visual(rowId, command, label, focus);
+      if (owner !== writer) return result;
+      if (editableProse(document.activeElement)) typedSinceMount = true;
+      else await redraw(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) document.querySelector(focus.selector)?.focus({ preventScroll: true });
+      });
+      await actionReceipt(owner, sequence, result, label + " completed.");
+      return result;
+    },
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
     async drag(intent, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };

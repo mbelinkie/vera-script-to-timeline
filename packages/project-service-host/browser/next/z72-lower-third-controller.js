@@ -1,7 +1,6 @@
 import { lowerThirdEditBasis } from "./z72-lower-third-action.js";
 import { lowerThirdFields, savedLowerThirds } from "./z72-lower-third-model.js";
 import { createLowerThirdPanel, lowerThirdCopy, lowerThirdTemplate, mountLowerThirdAlert, resizeLowerThirdPanel } from "./z72-lower-third.js";
-import { caretOffset } from "./z50-typing.js";
 import { resolveSelection } from "./z51-selection-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
@@ -41,7 +40,8 @@ function stepName(item, values, label) {
 // As in S17 r10, a change to a placed lower third is saved as it is made. Each save redraws the
 // script, so the open panel belongs to a session that the next mount takes over.
 function createSession(document, pinned) {
-  let ctx, open = null, submitting = false, carried = false;
+  let ctx, open = null, submitting = false, carried = false, alert = null;
+  const omitted = pinned?.values.if?.properties?.country?.const ?? "otis";
 
   const find = selector => open.panel.querySelector(selector);
   const control = key => find(`[data-f="${FIELD[key]}"]`);
@@ -75,15 +75,9 @@ function createSession(document, pinned) {
     void release?.();
   }
 
-  // Where the script's focus goes after a save: wherever the person now is.
-  function focusAfter(eventId) {
-    const prose = document.activeElement?.closest?.("[data-prose]");
-    if (prose) return { rowId: prose.getAttribute("data-prose"), offset: caretOffset(prose, document.getSelection()) ?? 0 };
-    return { selector: `[data-z33-card="${document.defaultView.CSS.escape(eventId)}"]` };
-  }
-
   /** Redraw the words that follow from the fields, leaving what the person typed alone. */
   function update() {
+    if (open.year && read().country && control("country").value !== omitted && !control("year").value) { control("year").value = open.year; open.year = ""; }
     const shown = read();
     const fields = lowerThirdFields({ ...open.item, country: shown.country, year: /^\d+$/u.test(shown.year) ? Number(shown.year) : null,
       topLineOverride: shown.topOn ? shown.top : null, bottomLineOverride: shown.bottomOn ? shown.bottom : null,
@@ -93,7 +87,8 @@ function createSession(document, pinned) {
     const year = control("year");
     year.disabled = !pinned || fields.omitYear;
     year.toggleAttribute("data-z72-off", fields.omitYear);
-    if (fields.omitYear) year.value = "";
+    // Trying Otis doesn't lose the Year: S17 r10 brings it back with the next country.
+    if (fields.omitYear) { if (year.value) open.year = year.value; year.value = ""; }
     control("country").setAttribute("data-val", shown.country);
     control("country").disabled = control("topOn").disabled = control("bottomOn").disabled = !pinned;
     for (const [key, on, path, label] of [["top", shown.topOn, "0.3", "Top line"], ["bottom", shown.bottomOn, "0.4", "Bottom line"]]) {
@@ -130,11 +125,9 @@ function createSession(document, pinned) {
     update();
   }
 
-  async function send(kind, value, label, focus) {
-    const { basis } = open;
-    return ctx.edits.visual(basis.rowId, { kind: "lower_third_action", intent: { kind, basis, value } }, label, focus)
-      .catch(() => ({ ok: false }));
-  }
+  const send = (basis, values, label) => ctx.edits.panel(basis.rowId, { kind: "lower_third_action",
+    intent: { kind: "edit", basis, value: { templateRevision: pinned.revision, values } } }, label,
+  { selector: `[data-z33-card="${document.defaultView.CSS.escape(basis.eventId)}"]` }).catch(() => ({ ok: false }));
   const failed = result => result.message || "The lower third could not be saved. Close this panel and try again.";
 
   /** Save a placed lower third's fields if they differ from the saved ones. */
@@ -149,23 +142,34 @@ function createSession(document, pinned) {
     const attempt = open, label = control("country").selectedOptions[0]?.textContent ?? "";
     open.forced = false;
     submitting = true;
-    const result = await send("edit", { templateRevision: pinned.revision, values: next.values },
-      stepName(open.item, next.values, label), focusAfter(open.item.id));
+    const result = await send(open.basis, next.values, stepName(open.item, next.values, label));
     submitting = false;
-    if (open !== attempt) {
-      const saved = attempt.last && result.ok && savedLowerThirds(liveDocument()).find(value => value.id === attempt.item.id);
-      const last = saved && lowerThirdValues(attempt.last, pinned, { clearBadge: true }).values;
-      if (last && !sameValues(saved, pinned.revision, last)) {
-        await ctx.edits.visual(saved.rowId, { kind: "lower_third_action", intent: { kind: "edit",
-          basis: lowerThirdEditBasis(liveDocument(), saved.rowId, saved.id), value: { templateRevision: pinned.revision, values: last } } },
-        stepName(saved, last, label), focusAfter(saved.id));
-      }
-      return;
-    }
+    if (open !== attempt) { await finish(attempt, attempt.last ?? shown, result, label); return; }
     const item = liveItem();
     if (item) refresh(item);
     say(result.ok ? "" : failed(result));
     if (open.again) { open.again = false; if (result.ok) await commit(); }
+  }
+
+  /** The panel closed while its last words were being saved. Save what followed, or bring it back with them. */
+  async function finish(attempt, shown, result, label) {
+    const { values } = lowerThirdValues(shown, pinned, { clearBadge: true });
+    const saved = () => savedLowerThirds(liveDocument()).find(item => item.id === attempt.item.id);
+    let item = saved(), last = result;
+    if (item && values && result.ok && !sameValues(item, pinned.revision, values)) {
+      last = await send(lowerThirdEditBasis(liveDocument(), item.rowId, item.id), values, stepName(item, values, label));
+      item = saved();
+    }
+    if (last.ok || !values || item && sameValues(item, pinned.revision, values)) return;
+    if (!item || open || !ctx.edits.writable) {
+      ctx.edits.retain([shown.topOn && shown.top, shown.bottomOn && shown.bottom].filter(Boolean).join("\n"));
+      return;
+    }
+    const writing = document.activeElement?.closest?.("[data-prose]");
+    show("edit", item, lowerThirdEditBasis(liveDocument(), item.rowId, item.id), cardOf(item.id), !writing);
+    for (const key of KEYS) if (key.endsWith("On")) control(key).checked = shown[key]; else control(key).value = shown[key];
+    update();
+    say(failed(last));
   }
 
   async function place() {
@@ -175,8 +179,9 @@ function createSession(document, pinned) {
     const attempt = open, { rowId } = open.basis, known = new Set(savedLowerThirds(liveDocument()).map(item => item.id));
     submitting = true;
     find("[data-z72-place]").disabled = true;
-    const result = await send("place", { templateRevision: pinned.revision, values: next.values }, "Place EV24 Lower third",
-      { rowId, offset: open.basis.endOffset ?? 0 });
+    const result = await ctx.edits.visual(rowId, { kind: "lower_third_action", intent: { kind: "place", basis: open.basis,
+      value: { templateRevision: pinned.revision, values: next.values } } }, "Place EV24 Lower third", { rowId, offset: open.basis.endOffset ?? 0 })
+      .catch(() => ({ ok: false }));
     submitting = false;
     if (open !== attempt) return;
     if (!result.ok) { find("[data-z72-place]").disabled = false; say(failed(result)); return; }
@@ -217,7 +222,7 @@ function createSession(document, pinned) {
     open.panel.children[1].append(button);
   }
 
-  function show(kind, item, basis, from) {
+  function show(kind, item, basis, from, focus = true) {
     close(false);
     const fields = lowerThirdFields(item, pinned), template = lowerThirdTemplate(fields);
     const panel = createLowerThirdPanel(document, fields, ctx.viewport(), template);
@@ -271,7 +276,7 @@ function createSession(document, pinned) {
     const heading = find("h3");
     heading.setAttribute("tabindex", "-1");
     heading.style.outline = "none";
-    heading.focus({ preventScroll: true });
+    if (focus) heading.focus({ preventScroll: true });
   }
 
   const busy = () => submitting || !ctx.edits.writable || !!ctx.frame.querySelector('[data-f="float"]') && !open;
@@ -298,10 +303,9 @@ function createSession(document, pinned) {
   }
 
   // A saved template VERA doesn't have can't be edited: say so beside the script, with both ways out.
-  function mountAlert(item) {
+  function showAlert(item) {
+    alert?.mounted.dispose();
     const mounted = mountLowerThirdAlert(ctx.frame, ctx.requireSlot("sidePanel"), lowerThirdFields(item, pinned), ctx.viewport());
-    ctx.defer(mounted.dispose);
-    ctx.onResize(() => mounted.resize(ctx.viewport()));
     const root = ctx.frame.querySelector("[data-z72-template-missing]");
     const [choose, remove] = root.querySelectorAll("button");
     choose.disabled = remove.disabled = false;
@@ -313,7 +317,7 @@ function createSession(document, pinned) {
       await ctx.edits.visual(item.rowId, { kind: "lower_third_action", intent: { kind: "remove", basis } }, "Remove lower third",
         { rowId: item.rowId, offset: 0 });
     });
-    return choose;
+    alert = { id: item.id, mounted, choose };
   }
 
   function mount(next) {
@@ -321,13 +325,18 @@ function createSession(document, pinned) {
     carried = false;
     const script = ctx.requireSlot("z20Root"), items = savedLowerThirds(ctx.savedProject.head.document);
     const mismatched = pinned ? items.filter(item => item.templateRevision !== pinned.revision) : [];
-    const alertButton = mismatched.length ? mountAlert(mismatched[0]) : null;
+    alert = null;
+    if (mismatched.length) showAlert(mismatched[0]);
+    ctx.onResize(() => alert?.mounted.resize(ctx.viewport()));
+    ctx.defer(() => { alert?.mounted.dispose(); alert = null; });
     const cardFor = event => event.target.closest?.("[data-z33-card][data-z33-template-revision]");
     const openCard = card => {
       const id = card.getAttribute("data-z33-card"), item = savedLowerThirds(liveDocument()).find(value => value.id === id);
       if (!item) return;
-      if (item.id === mismatched[0]?.id) alertButton.focus();
-      else edit(item, card, { useCurrent: pinned && item.templateRevision !== pinned.revision });
+      if (!pinned || item.templateRevision === pinned.revision) { edit(item, card); return; }
+      // Only Choose template changes a template; its card just shows which one is meant.
+      if (alert?.id !== item.id) showAlert(item);
+      alert.choose.focus();
     };
     const click = event => { const card = cardFor(event); if (card && !event.target.closest("[data-vmore]")) openCard(card); };
     const key = event => {

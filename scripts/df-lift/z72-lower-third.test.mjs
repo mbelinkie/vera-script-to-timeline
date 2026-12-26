@@ -471,9 +471,12 @@ test("normal authoring lower-third placement, edit and remove preserve occurrenc
   assert.equal(edit.row.overlayEvents[0].payload, row.overlayEvents[0].payload);
   assert.equal(edit.row.overlayEvents[0].timing, row.overlayEvents[0].timing);
   assert.deepEqual(lowerThirdCommand(model, { kind: "remove", basis: editBasis }, newId).row.overlayEvents, []);
-  for (const stale of [{ ...editBasis, rowVersion: 1 }, { ...editBasis, eventVersion: 3 }, { ...editBasis, draftId: "other" }, { ...editBasis, projectId: "other" }]) {
+  for (const stale of [{ ...editBasis, eventVersion: 3 }, { ...editBasis, draftId: "other" }, { ...editBasis, projectId: "other" }]) {
     assert.equal(lowerThirdCommand(model, { kind: "edit", basis: stale, value }, newId), null);
   }
+  // Words typed elsewhere in the row don't make the graphic's own fields stale; placing on words does check the row.
+  assert.ok(lowerThirdCommand(model, { kind: "edit", basis: { ...editBasis, rowVersion: 1 }, value }, newId));
+  assert.equal(lowerThirdCommand(model, { kind: "place", basis: { ...basis, rowVersion: 1 }, value }, newId), null);
   assert.equal(lowerThirdCommand(model, { kind: "place", basis: { ...basis, startTokenId: "last" }, value }, newId), null);
   assert.equal(n, 2);
   assert.equal(row.overlayEvents.length, 1);
