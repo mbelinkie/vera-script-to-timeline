@@ -3,6 +3,7 @@ import { createSettingController, sameJson, settingKind, uuid } from "./setting-
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
+import { createCatalogSettingsClient } from "./catalog-settings-client.js";
 import { createProjectClosure } from "./project-closure.js";
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -153,6 +154,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     get writable() { return access.role === "producer"; },
     get archived() { return access.archived === true; },
     sharedCatalog,
+    catalogSettings: sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null,
     get nameDraft() { return nameDraft; },
     setNameDraft(value) { nameDraft = value; },
     hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,

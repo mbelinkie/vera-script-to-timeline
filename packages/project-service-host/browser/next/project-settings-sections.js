@@ -6,6 +6,7 @@ import { mountImageBackgroundCard } from "./image-background-settings.js";
 import { catalogNameLimit, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
+import { mountCatalogDescription } from "./catalog-description.js";
 import { mountClosureButton } from "./project-closure.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
@@ -34,7 +35,7 @@ const field = (h, label, control) => h("label", "ps-field", null, h("span", "ps-
 const when = (h, text) => h("div", "ps-when", null, h("span", "ps-when-label", null, "When it applies"), h("span", "ps-when-text", null, text));
 const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs });
 
-function general({ h, add, settings, readOnly, askClosure }) {
+function general({ h, add, settings, readOnly, askClosure, drafts }) {
   add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
   const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: String(settings.sharedCatalog ? catalogNameLimit : 300) });
   const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
@@ -81,9 +82,7 @@ function general({ h, add, settings, readOnly, askClosure }) {
   });
   void settings.title.open();
 
-  add(card(h, "desc", h("label", "ps-field ps-field-title", null, cardTitle(h, "Description"),
-    unwired(h("textarea", "ps-textarea", { rows: "3" }), readOnly)),
-  note(h, "A few lines on what the video is for. Shown under the name on the home page.")));
+  const releaseDescription = mountCatalogDescription({ h, add, settings, readOnly, drafts });
   const basis = (label, about) => h("label", "ps-option", null,
     unwired(h("input", "", { type: "radio", name: "ps-rights" })), h("span", "ps-option-text", null,
       h("span", "ps-option-name", null, label), note(h, about)));
@@ -104,7 +103,7 @@ function general({ h, add, settings, readOnly, askClosure }) {
     !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
-  return () => setting.release();
+  return () => { setting.release(); releaseDescription?.(); };
 }
 
 const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];

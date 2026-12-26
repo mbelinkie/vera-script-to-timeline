@@ -1,0 +1,41 @@
+// The Research routes live on the same front door as Authoring. Use the
+// Research session's CSRF token only after matching its person to this page.
+import { uuid } from "./setting-controller.js";
+
+export const catalogProducer = role => role === "owner" || role === "administrator";
+export const catalogVersion = value => Number.isSafeInteger(value) && value > 0;
+
+export function createCatalogSettingsClient({ projectId, actorId, request = fetch }) {
+  const path = "/api/projects/" + projectId;
+  async function ask(url, signal, method = "GET", body) {
+    if (!uuid(actorId) || !uuid(projectId)) throw new Error("No verified catalog session");
+    const shared = { credentials: "same-origin", cache: "no-store", redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) };
+    const session = await request("/api/session", shared);
+    const identity = session.ok ? await session.json() : null;
+    if (identity?.authenticated !== true || identity.user?.id !== actorId ||
+        typeof identity.csrfToken !== "string" || !identity.csrfToken.trim()) throw new Error("Catalog session changed");
+    const response = await request(url, { ...shared, method, headers: { "X-VERA-CSRF": identity.csrfToken,
+      ...(body && { "Content-Type": "application/json" }) }, ...(body && { body: JSON.stringify(body) }) });
+    if (!response.ok) throw Object.assign(new Error("Catalog request refused"), { status: response.status });
+    return response.status === 204 ? null : response.json();
+  }
+  function checkProject(project) {
+    if (project?.id !== projectId || !catalogVersion(project.version) || typeof project.name !== "string" ||
+        !["owner", "administrator", "editor", "researcher", "viewer"].includes(project.currentUserRole)) {
+      throw new Error("Invalid catalog project");
+    }
+    return project;
+  }
+  return {
+    async project(signal, archived) {
+      const projects = await ask("/api/projects" + (archived ? "?state=archived" : ""), signal);
+      return checkProject(projects.find(project => project?.id === projectId));
+    },
+    async patch(suffix, project, fields, signal) {
+      return checkProject(await ask(path + suffix, signal, "PATCH", {
+        ...fields, expectedVersion: project.version, idempotencyKey: crypto.randomUUID(),
+      }));
+    },
+  };
+}
