@@ -187,7 +187,8 @@ export function buildPickupScriptV2(
     return {
       id, included, reasons: group.reasons, lines: views,
       addedLineIds: views.filter((_, index) => from + index < group.from || from + index >= group.to).map(({ id: lineId }) => lineId),
-      section: included ? sectionLabel(lines[from]!.view.rowId) : null,
+      // The passage's own section, even when a line added before it is from the one above.
+      section: included ? sectionLabel(lines[group.from]!.view.rowId) : null,
       before: included ? context(from - 1) : null,
       after: included ? context(to) : null,
       readText: renderRead(read, views, annotations, included ? notesShown : new Set()),

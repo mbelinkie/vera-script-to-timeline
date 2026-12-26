@@ -9,7 +9,7 @@ const line = (id, text, readCamera = "on_camera") => ({ id, rowId: "row", endTok
 const entry = over => ({ kind: "changed", picture: "on_camera", sentences: 1, hasTakes: true, cutaway: null, availability: "available",
   changedAt: null, addedAt: null, recordedOn: null, ...over });
 const passage = (lines, readText, over = {}) => ({ id: lines[0].id, included: true, entries: [entry()], lines, addedLineIds: [], before: null, after: null, section: null, readText, ...over });
-const script = (...passages) => ({ ...head, text: "", textSha256: digest, canCreate: true, warnings: [], lastShotOn: null, hasWords: true, passages });
+const script = (...passages) => ({ ...head, text: "", textSha256: digest, canCreate: true, unlisted: 0, warnings: [], lastShotOn: null, hasWords: true, passages });
 const joined = blocks => blocks.map(block => block.kind === "note" ? block.text : block.parts.map(({ text }) => text).join("")).join("\n");
 
 test("asks only for which saved lines to read, never with words", () => {
@@ -63,12 +63,12 @@ test("a grey line has a badge at its start and at each cut", () => {
 test("Read this too moves out by one, and Don't read this also drops what was only there beside it", () => {
   const five = ["a", "b", "c", "d", "e"].map(id => line(id, id));
   const now = passage(five, "", { addedLineIds: ["a", "b", "d", "e"] });
-  assert.deepEqual(readToo(now, "before"), { before: 3, after: 2 });
-  assert.deepEqual(readToo(now, "after"), { before: 2, after: 3 });
-  assert.deepEqual(readNoMore(now, "a"), { before: 1, after: 2 });
-  assert.deepEqual(readNoMore(now, "b"), { before: 0, after: 2 });
-  assert.deepEqual(readNoMore(now, "d"), { before: 2, after: 0 });
-  assert.deepEqual(readNoMore(now, "e"), { before: 2, after: 1 });
+  assert.deepEqual(readToo(now, "before"), { before: 3 });
+  assert.deepEqual(readToo(now, "after"), { after: 3 });
+  assert.deepEqual(readNoMore(now, "a"), { before: 1 });
+  assert.deepEqual(readNoMore(now, "b"), { before: 0 });
+  assert.deepEqual(readNoMore(now, "d"), { after: 0 });
+  assert.deepEqual(readNoMore(now, "e"), { after: 1 });
 });
 
 test("only a passage that will be read is warned about, and other warnings are said once", () => {

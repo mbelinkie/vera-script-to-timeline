@@ -143,6 +143,10 @@ describe("pickup script (TL#2011, approved r3)", () => {
     expect(text({ includeSectionNavigation: true, choices: { [wordIds(b)[0]!]: { excluded: true } } })).toContain(
       "[A: First line.]\n\n[SECTION: The [old\\] harbor]\n[OC] Second line.");
     expect(text({})).not.toContain("SECTION");
+    // A line added from the section above does not take the label with it.
+    const last = withEntries(document, entry(d, "changed", 0, 1));
+    expect(buildPickupScriptV2(document, last, { includeSectionNavigation: true, choices: { [wordIds(d)[0]!]: { before: 1 } } }).text)
+      .toBe("[SECTION: The tide]\n[B: First line.]\n[OC] Second line. Third line.\n");
   });
 
   it("leaves a passage out only for this script, permits a grey left-out line to be added, and turns Create off when all are excluded", () => {

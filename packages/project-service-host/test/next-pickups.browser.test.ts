@@ -257,6 +257,40 @@ it("works from the keyboard and says what it did", async () => {
   await page.context().close();
 });
 
+it("keeps both of two quick choices, and can be used while what is recorded is still being read", async () => {
+  const page = await open(chosen);
+  await passages(page).nth(11).waitFor();
+  // Both sides of one passage, the second before the first is answered.
+  await passages(page).first().evaluate(node => { for (const button of node.querySelectorAll<HTMLElement>(".z77-context > button")) button.click(); });
+  await expect.poll(() => passages(page).first().locator(".z77-added").count(), { timeout: 10_000 }).toBe(2);
+  // Two reasons merged into one passage aside, the switch says the same count from the full script.
+  await page.getByRole("button", { name: "Full script" }).click();
+  await page.locator("[data-z77-prompter=base]").waitFor();
+  expect(await page.getByRole("button", { name: "Pickups only, 12 passages" }).count()).toBe(1);
+  await page.context().close();
+
+  const context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+  await context.addCookies([{ name: "qa_account", value: chosen.cookies.owner!.slice(11), url: chosen.origin, httpOnly: true, sameSite: "Strict" }]);
+  const slow = await context.newPage();
+  let answer = () => {};
+  const held = new Promise<void>(resolve => { answer = resolve; });
+  await slow.route(/presenter-recordings\/status$/u, async route => { await held; await route.continue(); });
+  await slow.goto(chosen.origin + "/next/?project=" + chosen.projectId);
+  await slow.locator('#next-frame[data-state="ready"]').waitFor();
+  await slow.locator("[data-prompter-btn]").click();
+  await slow.locator(".z77-actions").getByText("Loading…").waitFor();
+  expect(await slow.getByRole("button", { name: "Create prompter script" }).getAttribute("aria-disabled")).toBe("true");
+  expect(await slow.locator(".z77-options").isVisible()).toBe(false);
+  await slow.getByRole("button", { name: "Full script" }).click();
+  await slow.locator(".z77-row").first().waitFor();
+  await slow.locator('#next-frame[data-state="ready"]').waitFor();
+  answer();
+  await slow.getByRole("button", { name: "Pickups only, 12 passages" }).waitFor();
+  // The answer never takes someone away from the script they chose.
+  expect(await slow.getByRole("button", { name: "Full script" }).getAttribute("aria-pressed")).toBe("true");
+  await context.close();
+});
+
 it("opens on the full script before the first shoot, and lists every row in Pickups only", async () => {
   const page = await open(unshot, { query: "" });
   await page.locator("[data-prompter-btn]").click();

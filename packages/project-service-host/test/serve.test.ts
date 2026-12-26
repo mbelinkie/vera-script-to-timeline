@@ -681,6 +681,11 @@ describe("saved prompter export HTTP boundary", () => {
     expect((await authorized(path, { ...asked, settings: { ...asked.settings, includeBeatNumbers: true } })).status).toBe(400);
     expect(projects.mock.calls.length).toBe(reads);
 
+    // A row whose status can't be read is named, never left out silently.
+    const rowId = status.entries[0]!.rowId;
+    recording = { ...status, unreadableRowIds: [rowId], entries: status.entries.filter(entry => entry.rowId !== rowId), sentences: status.sentences.filter(sentence => sentence.rowId !== rowId) };
+    expect(await (await authorized(path, asked)).json()).toMatchObject({ unlisted: 1,
+      warnings: expect.arrayContaining([{ code: "PICKUP_ROW_UNREADABLE", blockId: rowId, message: expect.stringContaining("isn’t in this list") as string }]) as unknown[] });
     recording = { ...status, script: { ...status.script, revision: 8 } };
     const later = await authorized(path, asked);
     expect([later.status, await later.json()]).toEqual([409, { error: "saved_script_changed" }]);

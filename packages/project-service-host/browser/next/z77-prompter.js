@@ -42,7 +42,7 @@ export function mountPrompter(ctx) {
   const about = el("p");
   intro.append(heading, about);
   // #2012: the whole script, or only what still needs recording. What is left out or added lasts while this page is open.
-  let mode = null, choices = {}, shownPickups = null, warned = "";
+  let mode = null, choices = {}, shownPickups = null, warned = "", counted = null;
   const pickupsMode = () => mode === "pickups";
   const modes = el("div", "z77-switch"), fullButton = button("Full script", () => void setMode("full")),
     pickupsButton = button("Pickups only", () => void setMode("pickups")), modeCount = el("span", "z77-switch-count");
@@ -206,13 +206,16 @@ export function mountPrompter(ctx) {
   }
 
   function showCount() {
-    const count = shownPickups?.passages.length ?? recording()?.count ?? null;
+    // Two reasons to record one sentence are one passage, which only the list itself can tell.
+    const list = needs().list;
+    if (shownPickups) counted = { head: basis, list, count: shownPickups.passages.length };
+    const count = counted && counted.list === list && samePrompterHead(counted.head, head()) ? counted.count : recording()?.count ?? null;
     modeCount.textContent = count === null ? "" : String(count);
     pickupsButton.setAttribute("aria-label", "Pickups only" + (count === null ? "" : ", " + plural(count, "passage")));
   }
   /** Everything that depends on which script this is, before its words arrive. */
   function setMode(next) {
-    if (mode === next) return undefined;
+    if (mode === next) return;
     mode = next;
     explain(null);
     root.toggleAttribute("data-pickups", pickupsMode());
@@ -227,7 +230,7 @@ export function mountPrompter(ctx) {
     describe();
     clearText();
     showCount();
-    return prepare(false);
+    opened(prepare(false));
   }
   function describe() {
     const empty = shownPickups?.passages.length === 0;
@@ -267,7 +270,7 @@ export function mountPrompter(ctx) {
     group.hidden = none;
     basisText.textContent = "Pickups · " + passageCount(script);
     if (!none && chosenCount(script) < script.passages.length) paperHead.append(chooseAll); else chooseAll.remove();
-    placeNodes(text, none ? drawNothingLeft(el, script.hasWords) : drawPickups(el, script, text.children, { showContext: options.includeContext, act }));
+    placeNodes(text, none ? drawNothingLeft(el, script) : drawPickups(el, script, text.children, { showContext: options.includeContext, act }));
     text.scrollTop = top;
     showPickupWarnings(script);
     describe();
@@ -393,7 +396,9 @@ export function mountPrompter(ctx) {
     } catch (error) {
       if (!isCurrent()) return;
       root.dataset.z77Prompter = "unavailable";
-      clearText();
+      // The script has only moved on: the page stays where it is until the newer one is read. Nothing older can be copied.
+      if (error.status !== 409) clearText();
+      if (pickups) shownPickups = null;
       create.removeAttribute("data-off");
       setCreate(true); // Retry the real saved read, not a cached or partial response.
       note.remove();
@@ -467,7 +472,7 @@ export function mountPrompter(ctx) {
   const needs = () => { const status = recording()?.status; return { at: status?.script.revision, list: JSON.stringify(status?.entries) }; };
   let opened = () => {}, needed = needs();
   const initial = new Promise(resolve => { opened = resolve; });
-  const start = () => { if (!mode && opensOn()) opened(setMode(opensOn())); };
+  const start = () => { if (!mode && opensOn()) setMode(opensOn()); };
   let stopReading = () => {};
   // A new shoot changes what is left to record without changing the script. The same answer again changes nothing here.
   const follow = () => {
@@ -481,6 +486,10 @@ export function mountPrompter(ctx) {
       if (changed && pickupsMode() && shownPickups) void prepare(false);
     }) ?? (() => {});
   };
+  // Until it is known what this opens on, it says so; either script can be chosen at once.
+  setCreate(false);
+  group.hidden = true;
+  setStatus("Loading…");
   follow();
   ctx.defer(() => { stopReading(); opened(); });
   start();

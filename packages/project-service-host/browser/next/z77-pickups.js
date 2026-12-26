@@ -123,9 +123,10 @@ export function placeNodes(parent, nodes) {
 }
 
 /** What the paper says when there is nothing to list (picture 10). */
-export function drawNothingLeft(el, hasWords) {
+export function drawNothingLeft(el, { hasWords, unlisted }) {
   const node = el("div", "z77-nothing");
-  node.append(el("strong", "", hasWords ? "Everything is recorded" : "Nothing to record yet"));
+  // With a row that can't be listed, the warning above says which, and nothing here says all is done.
+  node.append(el("strong", "", unlisted ? "No other passages to record" : hasWords ? "Everything is recorded" : "Nothing to record yet"));
   if (hasWords) node.append(el("p", "", "To read a line again, mark it for pickup in Presenter takes."));
   return [node];
 }

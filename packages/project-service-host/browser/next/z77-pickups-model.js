@@ -12,7 +12,7 @@ export function pickupRequest(head, options, choices) {
 
 export function checkedPickups(script, head) {
   if (!samePrompterHead(script, head) || typeof script.text !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(script.textSha256 ?? "") ||
-      typeof script.canCreate !== "boolean" || !Array.isArray(script.warnings) || !Array.isArray(script.passages) ||
+      typeof script.canCreate !== "boolean" || !Number.isSafeInteger(script.unlisted) || !Array.isArray(script.warnings) || !Array.isArray(script.passages) ||
       script.passages.some(passage => !record(passage) || typeof passage.id !== "string" || typeof passage.included !== "boolean" ||
         typeof passage.readText !== "string" || !Array.isArray(passage.entries) || !passage.entries.length ||
         !Array.isArray(passage.addedLineIds) || !Array.isArray(passage.lines) || !passage.lines.length || !passage.lines.every(isLine) ||
@@ -120,15 +120,12 @@ const added = passage => {
   const first = passage.lines.findIndex(({ id }) => !passage.addedLineIds.includes(id));
   return { before: first, after: passage.addedLineIds.length - first };
 };
-/** The choice that also reads the grey line on this side. */
-export function readToo(passage, side) {
-  const now = added(passage);
-  return { ...now, [side]: now[side] + 1 };
-}
+/** The choice that also reads the grey line on this side. Only this side: the other may have a choice still on its way. */
+export const readToo = (passage, side) => ({ [side]: added(passage)[side] + 1 });
 /** The choice that stops reading an added sentence. One further out was only there beside it, so it goes too. */
 export function readNoMore(passage, lineId) {
   const now = added(passage), at = passage.lines.findIndex(({ id }) => id === lineId);
-  return at < now.before ? { ...now, before: now.before - 1 - at } : { ...now, after: at - (passage.lines.length - now.after) };
+  return at < now.before ? { before: now.before - 1 - at } : { after: at - (passage.lines.length - now.after) };
 }
 export const chosenCount = script => script.passages.filter(({ included }) => included).length;
 export const passageCount = script => {
