@@ -3,6 +3,7 @@ import type { SectionBlock } from "@vera/contracts/v2";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { failRestoreDraftReadsOnReload, restoreDraftReadAttempts, storedRestoreDrafts } from "./restore-draft-read-fixture.js";
 import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #1979: edits the host saves itself (Stash placement, Restore) and Sorting, with
@@ -267,5 +268,61 @@ it("tells someone who was offline during a Restore that their edits were kept as
       .toBe("A checkpoint was restored while you were offline. Your edits were kept as a draft.");
     await expect.poll(() => texts(b), { timeout: 10_000 }).toEqual(["alpha one", "beta two"]);
     expect(await savedTexts(h)).toEqual(["alpha one", "beta two"]);
+
+    // #1193: fail reads of the real retained record on the next opening.
+    // Saving the live script is independent of reading that local record.
+    const records = await storedRestoreDrafts(b);
+    expect(records).toHaveLength(1);
+    expect(JSON.stringify(records)).toContain("written offline");
+    await failRestoreDraftReadsOnReload(b);
+    let tickets = 0;
+    b.on("request", request => { if (request.url().endsWith("/collaboration-ticket")) tickets++; });
+    await b.reload();
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    const warning = "Saved Restore drafts could not be loaded.";
+    const retry = b.locator("[data-sync-retry]");
+    await expect.poll(() => status(b)).toBe(warning);
+    await expect.poll(() => b.locator("[data-sync]").innerText()).toBe("Saved");
+    const readState = () => b.evaluate<{ settled: boolean; restoreDraftReadState: string }>(
+      'import("/next/app.js").then(app => app.currentEdits())');
+    await expect.poll(readState).toMatchObject({ settled: true, restoreDraftReadState: "failed" });
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    expect(await restoreDraftReadAttempts(b)).toBe(1);
+    const connectedTickets = tickets;
+    await retry.click();
+    await expect.poll(() => restoreDraftReadAttempts(b)).toBe(2);
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    expect(await status(b)).toBe(warning);
+    await retry.click();
+    await expect.poll(() => status(b)).toBe("");
+    expect(await retry.count()).toBe(0);
+    await expect.poll(readState).toMatchObject({ settled: true, restoreDraftReadState: "ready" });
+    expect(await restoreDraftReadAttempts(b)).toBe(3);
+    expect(tickets).toBe(connectedTickets);
+    expect(await storedRestoreDrafts(b)).toEqual(records);
+    expect(await b.locator("[data-sync]").innerText()).toBe("Saved");
+    expect(await savedTexts(h)).toEqual(["alpha one", "beta two"]);
+    await caret(b, rows[0]!, 9);
+    await b.keyboard.type(" after recovery");
+    await shows(a, ["alpha one after recovery", "beta two"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one after recovery", "beta two"]);
+
+    // A member who may now only read has no save state, but can still load the drafts kept here.
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    await b.reload();
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    await expect.poll(() => status(b)).toBe(warning);
+    const label = await b.locator("[data-sync]").innerText();
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    await retry.click();
+    await expect.poll(() => restoreDraftReadAttempts(b)).toBe(2);
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    await retry.click();
+    await expect.poll(() => status(b)).toBe("");
+    expect(await retry.count()).toBe(0);
+    expect(await b.locator("[data-sync]").innerText()).toBe(label);
+    expect(label).not.toContain("Saved");
+    expect(await storedRestoreDrafts(b)).toEqual(records);
+    expect(await savedTexts(h)).toEqual(["alpha one after recovery", "beta two"]);
   });
 }, 120_000);

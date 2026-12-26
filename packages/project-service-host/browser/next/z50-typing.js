@@ -153,8 +153,11 @@ export function createEdits({ document, status, remount }) {
     // Why the project closed comes before either (Research #286).
     const closed = notice();
     const instead = !closed && retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
-    if (state) status.textContent = instead ? instead + retainedInput
-      : [closed || state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    // Words held to copy keep the one-line strip to themselves: a draft read warning gives way.
+    // Re-announce failed write replays even when the status wording is unchanged.
+    if (state) status.textContent = [!instead && (closed || state.message),
+      !closed && !retainedInput && state.draftReadWarning,
+      instead ? instead + retainedInput : retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
@@ -410,9 +413,13 @@ export function createEdits({ document, status, remount }) {
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
-    retrySave() {
+    retrySave(kind = "write") {
       const owner = writer;
       const state = owner?.read();
+      if (kind === "draft-read") {
+        if (!state?.draftReadRetry || state.refused || !["saved", "saving"].includes(state.save)) return Promise.resolve();
+        return owner.retryRestoreDraftLoad();
+      }
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
       return owner.retry();
     },
@@ -647,6 +654,24 @@ export function createEdits({ document, status, remount }) {
       if (owner !== writer) return result;
       if (result.ok || command.kind !== "set_wall_of_text_copy") await redraw(focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
+      return result;
+    },
+    /**
+     * A change made in a graphic's open panel (#1176). It never takes focus from where the person has
+     * gone since: someone now writing in the script keeps their page until they leave its text.
+     */
+    async panel(rowId, command, label, focus, done) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
+      pendingBlur = null;
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.visual(rowId, command, label, focus);
+      if (owner !== writer) return result;
+      if (editableProse(document.activeElement)) typedSinceMount = true;
+      else await redraw(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) document.querySelector(focus.selector)?.focus({ preventScroll: true });
+      });
+      await actionReceipt(owner, sequence, result, done ?? label + " completed.");
       return result;
     },
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */

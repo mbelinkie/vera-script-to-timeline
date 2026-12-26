@@ -136,6 +136,13 @@
       "uniqueItems": true,
       "items": { "$ref": "#/$defs/QuoteBoxTemplateBindingV2" }
     },
+    "productionNotes": {
+      "description": "Production-note comments frozen with the build, oldest first. Absent means the build was not told about notes; an empty array means there are none.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FrozenProductionNoteV2"
+      }
+    },
     "narrationBoundaryEvidence": {
       "type": "array",
       "items": {
@@ -261,6 +268,65 @@
     },
     "ContentHash": {
       "$ref": "script-document-v2.schema.json#/$defs/ContentHash"
+    },
+    "FrozenProductionNoteV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "note", "anchor", "status"],
+      "properties": {
+        "threadId": { "$ref": "#/$defs/EntityId" },
+        "note": {
+          "description": "The whole comment. Comments are limited to 20,000 bytes when they are saved.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "status": { "enum": ["attached", "stale"] },
+        "anchor": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId", "startTokenId", "endTokenId"],
+              "properties": {
+                "kind": { "const": "text" },
+                "blockId": { "$ref": "#/$defs/EntityId" },
+                "startTokenId": { "$ref": "#/$defs/EntityId" },
+                "endTokenId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId", "cardId"],
+              "properties": {
+                "kind": { "const": "card" },
+                "blockId": { "$ref": "#/$defs/EntityId" },
+                "cardId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId"],
+              "properties": {
+                "kind": { "const": "block" },
+                "blockId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "afterBlockId", "beforeBlockId"],
+              "properties": {
+                "kind": { "const": "between_blocks" },
+                "afterBlockId": { "$ref": "#/$defs/EntityId" },
+                "beforeBlockId": { "$ref": "#/$defs/EntityId" }
+              }
+            }
+          ]
+        }
+      }
     },
     "QuoteBoxTemplateBindingV2": {
       "type": "object",

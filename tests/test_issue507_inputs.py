@@ -223,6 +223,23 @@ def test_bar_removal_uses_frozen_project_setting(
     assert deps["authoringDefaults"].get("hideEncodedBars") is compiler_value
 
 
+def test_allowing_jump_cuts_changes_nothing_a_build_uses() -> None:
+    # #1983: the setting decides only what VERA flags and suggests.
+    frozen = []
+    for allowed in (None, False, True):
+        value = manifest()
+        settings = json.loads(value["settingsJson"])
+        settings["schemaVersion"] = "authoring-project-settings/v2"
+        if allowed is not None:
+            settings["allowJumpCuts"] = allowed
+        value["settingsJson"] = json.dumps(settings)
+        value["settingsDigest"] = digest(value["settingsJson"])
+        built = checked_compiler_dependencies(complete_dependencies(value), value, {})
+        assert b"allowJumpCuts" not in built
+        frozen.append(built.replace(value["settingsDigest"].encode(), b"settings"))
+    assert frozen[0] == frozen[1] == frozen[2]
+
+
 _DEFAULT_FORMAT = {
     "frameRate": "23.976",
     "resolution": "1920x1080",

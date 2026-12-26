@@ -221,6 +221,7 @@ def _same_frozen_authority(
             "settingsRevision",
             "settingsDigest",
             "selectedSources",
+            "productionNotesDigest",
         )
     )
 
@@ -505,6 +506,17 @@ def _checked_frozen(
             != digest
         ):
             raise AgentTransportRefusal("frozen input digest mismatch")
+    # Absent when the build has no production notes; half a pair is refused.
+    notes = value.get("productionNotesJson")
+    if (notes is None) != (value.get("productionNotesDigest") is None) or (
+        notes is not None
+        and (
+            not isinstance(notes, str)
+            or "sha256:" + hashlib.sha256(notes.encode("utf-8")).hexdigest()
+            != value["productionNotesDigest"]
+        )
+    ):
+        raise AgentTransportRefusal("frozen input digest mismatch")
     snapshot = value.get("snapshotDigest")
     if (
         not isinstance(snapshot, str)
@@ -783,7 +795,9 @@ class LocalBuildAgentService:
                     "settingsRevision",
                     "settingsDigest",
                     "selectedSources",
+                    "productionNotesDigest",
                 )
+                if key != "productionNotesDigest" or key in manifest
             },
             sort_keys=True,
             separators=(",", ":"),

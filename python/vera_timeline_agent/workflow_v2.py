@@ -39,6 +39,7 @@ from .ordinary_pdf_package import (
     shows_pdf_pictures,
 )
 from .presenter_still_crop import crop_transform, valid_crop
+from .production_notes import STAMP_KEY, is_note_event
 from .quote_template_registry import (
     QuoteRegistryError,
     QuoteTemplateRegistry,
@@ -2209,8 +2210,15 @@ def _stamp(event: Mapping[str, Any]) -> str:
 
 
 def _marker_stamp(marker: Mapping[str, Any]) -> str:
-    digest = _digest(_canonical_json(marker["provenance"]).encode("utf-8"))
-    return _canonical_json({"v2EventId": marker["id"], "v2EventSha256": digest})
+    event = marker["provenance"]
+    stamp = {
+        "v2EventId": marker["id"],
+        "v2EventSha256": _digest(_canonical_json(event).encode("utf-8")),
+    }
+    # Only a production note says what it is, so an update can find it by itself.
+    return _canonical_json(
+        {**stamp, STAMP_KEY: True} if is_note_event(event) else stamp
+    )
 
 
 def _current_readback_target(
