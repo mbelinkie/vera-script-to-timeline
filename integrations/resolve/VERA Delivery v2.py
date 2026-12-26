@@ -40,6 +40,8 @@ TI_RUNTIME_FILES = (
     "studio_graphics_runtime.py",
     "music_input.py",
     "build_jobs.py",
+    "presenter_warning_validation.py",
+    "production_notes.py",
 )
 REQUEST_KEYS = {
     "schemaVersion",

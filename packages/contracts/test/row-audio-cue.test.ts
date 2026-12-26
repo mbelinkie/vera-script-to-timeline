@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import type { RowAudioSourceV2 } from "../src/generated/contracts-v2.js";
-import { applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
+import type { MusicCueTimingV2, RowAudioSourceV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
+import { applyRowEditV2, roleLessRowAudioRoleV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import {
   nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
   ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioRoleV2, rowAudioSourceKindV2, validateRowAudioCueV2,
@@ -283,6 +283,99 @@ describe("#1035 single audio cue contract", () => {
     for (const pins of [{ from: word(1, "before") }, { from: stale, through: edge }, { from: word(1, "after"), through: edge },
       { from: word(1, "before"), through: word(0, "after") }, { from: word(1, "before"), through: { ...edge, edge: "start" } }]) {
       expect(place(pins).ok).toBe(false);
+    }
+  });
+
+  function extendedBed(endKind: "word" | "visual-edge") {
+    const { doc } = setup();
+    const spoken = (n: number) => {
+      const row = researchNote(n);
+      delete row.plainDirection;
+      row.tokens.forEach((token) => { token.spoken = true; });
+      return row;
+    };
+    const first = spoken(921000), middle = spoken(921100), direction = researchNote(921200);
+    const last = spoken(921300), outside = spoken(921400);
+    const hold: VisualOnlyBlockV2 = {
+      type: "visual_only", id: id(921500), orderKey: "hold-921500", version: 1,
+      payload: { kind: "visual", payloadId: id(921501), pictureKind: "intentional_placeholder",
+        source: { kind: "intentional_placeholder", text: "Synthetic hold" }, audioPolicy: "mute", framingPolicy: "contain" },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    };
+    const endpoint = endKind === "word" ? last : hold;
+    doc.activeDraft.blocks = [first, middle, direction, endpoint, outside];
+    const cueId = id(921900);
+    const bed = applyRowEditV2(doc, doc.rowEditRevision ?? 0, {
+      kind: "create_row_audio_span", cueId, rowId: first.id, expectedRowVersion: first.version, source: file,
+    }, undefined, undefined, [file]);
+    expect(bed.ok, JSON.stringify(bed.diagnostics)).toBe(true);
+    const revision = bed.document.rowEditRevision ?? 0;
+    const token = last.tokens[1]!;
+    const point = endKind === "word"
+      ? { kind: "word" as const, anchor: { blockId: last.id, tokenId: token.id, quotedWord: token.value,
+        anchorVersion: last.version, affinity: "after" as const } }
+      : { kind: "row_edge" as const, blockId: hold.id, edge: "start" as const };
+    const moved = applyRowEditV2(bed.document, revision, {
+      kind: "move_music_cue_endpoint", cueId, endpoint: "timelineOut", expectedRevision: revision, point,
+    });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    const saved = moved.document.rowAudioSpans![0]!;
+    expect(saved).toMatchObject({ id: cueId, startRowId: first.id, endRowId: first.id, source: file,
+      timing: { sourceInFrame: 0, timelineIn: { kind: "row_edge", blockId: first.id, edge: "start" }, timelineOut: point } });
+    return { document: moved.document, saved, first, middle, direction, endpoint, outside };
+  }
+
+  it.each(["word", "visual-edge"] as const)("#1188 routes the middle row of a Music bed extended to a %s endpoint as Effects", (kind) => {
+    const { document, saved, first, middle, direction, endpoint, outside } = extendedBed(kind);
+    const before = structuredClone(document);
+    expect(roleLessRowAudioRoleV2(document, first.id)).toBe("effects");
+    expect(roleLessRowAudioRoleV2(document, endpoint.id)).toBe(kind === "word" ? "effects" : "music");
+    expect(roleLessRowAudioRoleV2(document, outside.id)).toBe("music");
+    expect(roleLessRowAudioRoleV2(document, direction.id)).toBe("music");
+    expect(roleLessRowAudioRoleV2(document, middle.id)).toBe("effects");
+    expect(document).toEqual(before);
+
+    const revision = document.rowEditRevision ?? 0;
+    // The interval is for role-less Place only, not the explicit Music guard.
+    const explicit = applyRowEditV2(document, revision, { kind: "create_row_audio_span", cueId: id(921901),
+      rowId: middle.id, expectedRowVersion: middle.version, source: file }, undefined, undefined, [file]);
+    expect(explicit.ok, JSON.stringify(explicit.diagnostics)).toBe(true);
+    const refused = applyRowEditV2(document, revision, { kind: "delete_rows", rowIds: [endpoint.id] });
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics.map((item) => item.code)).toContain("AUDIO_REVIEW_REQUIRED");
+    expect(refused.document).toEqual(before);
+    const deleted = applyRowEditV2(document, revision, { kind: "delete_rows", rowIds: [direction.id] });
+    expect(deleted.ok, JSON.stringify(deleted.diagnostics)).toBe(true);
+    expect(deleted.document.activeDraft.blocks.map((row) => row.id)).not.toContain(direction.id);
+    expect(deleted.document.rowAudioSpans).toEqual([saved]);
+  });
+
+  it("#1188 supplements only Music with two ordered, current authored pins", () => {
+    const { document, saved, first, middle, endpoint } = extendedBed("word");
+    const timing = saved.timing!;
+    // These are isolated lookup fixtures, not assertions that invalid or
+    // incompatible cue variants can be persisted through the edit commands.
+    for (const role of ["effects", "ambience", "dialogue"] as const) {
+      expect(roleLessRowAudioRoleV2({ ...document, rowAudioSpans: [{ ...saved, role }] }, middle.id), role).toBe("music");
+    }
+    expect(roleLessRowAudioRoleV2({ ...document, rowAudioSpans: [{ ...saved, role: "music" }] }, middle.id)).toBe("effects");
+    const unknown: (MusicCueTimingV2 | undefined)[] = [
+      undefined,
+      { sourceInFrame: 0, sourceOutFrame: 24, timelineIn: timing.timelineIn! },
+      { ...timing, timelineOut: { kind: "frame", frame: 120 } },
+      { ...timing, timelineIn: timing.timelineOut!, timelineOut: timing.timelineIn! },
+      { ...timing, timelineIn: timing.timelineOut! },
+      { ...timing, timelineOut: { kind: "word", anchor: { blockId: endpoint.id,
+        tokenId: id(999999), quotedWord: "missing", anchorVersion: endpoint.version, affinity: "after" } } },
+      { ...timing, timelineOut: { kind: "row_edge", blockId: middle.id, edge: "start" } },
+    ];
+    for (const candidate of unknown) {
+      const span = { ...saved };
+      if (candidate) span.timing = candidate;
+      else delete span.timing;
+      const variant = { ...document, rowAudioSpans: [span] };
+      expect(roleLessRowAudioRoleV2(variant, middle.id), JSON.stringify(candidate)).toBe("music");
+      expect(roleLessRowAudioRoleV2(variant, first.id), "saved-row fallback").toBe("effects");
     }
   });
 

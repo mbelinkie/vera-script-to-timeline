@@ -223,6 +223,31 @@ describe("browserRestoreDraftStore", () => {
     expect(db.closes).toBe(4);
   });
 
+  it("#1193 recovers a failed client read without changing the scoped durable drafts", async () => {
+    const db = storage();
+    const store = browserRestoreDraftStore(scope);
+    const original = retained("original");
+    await store.save(original);
+    await browserRestoreDraftStore({ ...scope, actorId: "other" }).save(retained("other actor"));
+    db.abortNext = true;
+    const item = new CollaborationClient({ restoreDraftStore: store });
+    try {
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+      expect(item.retainedRestoreDrafts).toEqual([]);
+      expect(db.records.size).toBe(2);
+      db.failOpen = true;
+      item.retryRestoreDraftLoad();
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+      db.failOpen = false;
+      item.retryRestoreDraftLoad();
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+      expect(item.retainedRestoreDrafts).toEqual([original]);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+      expect(db.records.size).toBe(2);
+      expect(db.transactions.filter((transaction) => transaction.mode === "readwrite")).toHaveLength(2);
+    } finally { item.destroy(); }
+  });
+
   it("closes the database even when starting a transaction throws synchronously", async () => {
     const db = storage();
     db.failTransaction = true;
