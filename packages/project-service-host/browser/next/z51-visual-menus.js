@@ -25,8 +25,8 @@ const SELECTION_ADD_ORDER = ["clip", "oc", "still", "capture", "graphic", "place
 const STASHABLE = ["clip", "still", "capture", "graphic", "placeholder", "needfind"];
 // The types the Authoring host saves without a source picked (authoring.ts visualCommand).
 const CHANGE_TO = { undefined: { type: "visual_undefined" }, placeholder: { type: "onscreen_placeholder" },
-  needfind: { type: "need_to_find" }, still: { type: "still_image" } };
-const WORDLESS_ADD = { placeholder: "onscreen_placeholder", needfind: "need_to_find" };
+  needfind: { type: "need_to_find" }, still: { type: "still_image" }, capture: { type: "web_capture" } };
+const WORDLESS_ADD = { placeholder: "onscreen_placeholder", needfind: "need_to_find", capture: "web_capture" };
 const R36_KIND = { still: "still", "web-capture": "capture", placeholder: "placeholder", "need-to-find": "needfind", undefined: "undefined" };
 
 function kindOf(payload, pin = payload?.researchClip) {
@@ -113,7 +113,7 @@ export function typeMenu({ kind, cutaway, pinned, placement }) {
       "clip": debt("script.menu.change.clip"),
       "oc": debt("script.menu.change.oc"),
       "still": condition("script.menu.change.still.restricted"),
-      "capture": debt("script.menu.change.capture"),
+      "capture": condition("script.menu.change.restricted"),
       "graphic": debt("script.menu.change.graphic"),
       "placeholder": condition("script.menu.change.placeholder.restricted"),
       "needfind": condition("script.menu.change.needfind.restricted"),
@@ -147,7 +147,6 @@ export function selectionMenu(words, shortcut, graphics = false) {
       "clip": debt("script.menu.selection.clip"),
       "oc": debt("script.menu.selection.oc"),
       "still": debt("script.menu.selection.still"),
-      "capture": debt("script.menu.selection.capture"),
       "graphic": debt("script.menu.selection.graphic")
     };
   return { label: selectionHeading(words), items: SELECTION_ADD_ORDER.map(type => entry(KIND_NAME[type],

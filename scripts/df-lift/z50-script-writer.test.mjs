@@ -2239,6 +2239,80 @@ test("controller publishes saved receipt and focus, refuses IME, discards obsole
   assert.equal(receipts.length, 2);
 });
 
+test("S15 placement, exact receipt adoption, Undo and Redo use Page transactions rather than document PUT", async () => {
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "unresolved_visual",
+    source: { kind: "unresolved_visual", wantedPictureKind: "capture" } };
+  const initial = { ...doc({ id: "r", type: "visual_only", payload }), id: "document" };
+  const chosen = structuredClone(initial);
+  chosen.activeDraft.blocks[0].payload = { ...payload, pictureKind: "capture",
+    source: { kind: "capture_revision", captureId: "capture", revisionId: "capture-revision" } };
+  const command = { kind: "insert_local", jobId: "job", revisionId: "capture-revision", rasterDigest: "sha256:raster",
+    acknowledgeWarnings: false, expectedPreviousSelectionId: null, framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } };
+  const digestFor = r => "sha256:" + String(r).repeat(64);
+  let head = { revision: 4, digest: digestFor(4), document: initial };
+  const writes = [];
+  const request = async (path, init) => {
+    if (init.method === "GET") return { ok: true, json: async () => head };
+    assert.equal(init.method, "POST");
+    const body = JSON.parse(init.body);
+    assert.equal(body.expectedRevision, head.revision);
+    assert.equal(body.expectedDigest, head.digest);
+    assert.equal(body.occurrenceId, "p");
+    if (path.endsWith("/preview")) return { ok: true, json: async () => ({
+      identity: { revisionId: command.revisionId, rasterDigest: command.rasterDigest }, expectedPreviousSelectionId: "selection",
+    }) };
+    assert.ok(path.endsWith("/page-authoring/operations"));
+    writes.push(body);
+    const revision = head.revision + 1;
+    head = { revision, digest: digestFor(revision), document: body.command.kind === "undo" ? initial : chosen };
+    return { ok: true, json: async () => ({ revision, digest: head.digest }) };
+  };
+  let mutation = 0;
+  const writer = createScriptWriter({ projectId, head, request, headers: {}, newId: () => "mutation-" + ++mutation });
+  assert.equal((await writer.pagePlace("p", command, null, { ...payload, pictureKind: "image" })).ok, false);
+  assert.equal(writes.length, 0);
+  assert.equal((await writer.pagePlace("p", command, null, payload)).ok, true);
+  assert.deepEqual(writer.read().document, chosen);
+  assert.equal((await writer.undo()).ok, true);
+  assert.deepEqual(writes[1].command, { kind: "undo", originalRevision: 4, originalMutationId: writes[0].clientMutationId, originalCommand: command });
+  assert.deepEqual(writer.read().document, initial);
+  assert.equal((await writer.redo()).ok, true);
+  assert.equal(writes[2].command.expectedPreviousSelectionId, "selection");
+  assert.deepEqual(writer.read().document, chosen);
+});
+
+test("S15 placement is tried again on a newer script, and stops when the placement itself changed", async () => {
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "unresolved_visual",
+    source: { kind: "unresolved_visual", wantedPictureKind: "capture" } };
+  const digestFor = r => "sha256:" + String(r).repeat(64);
+  const command = { kind: "insert_local", jobId: "job", revisionId: "rev", rasterDigest: "raster", expectedPreviousSelectionId: null };
+  for (const moved of [false, true]) {
+    const at = (revision, picture) => ({ revision, digest: digestFor(revision),
+      document: { ...doc({ id: "r", type: "visual_only", payload: picture }), id: "document" } });
+    let shared = at(4, payload);
+    const writes = [];
+    const live = { state: () => ({ writable: true, save: "saved", settled: true, revision: shared.revision, digest: shared.digest }),
+      document: () => shared.document, labels: () => [], settledHead: async () => shared, acknowledged: async () => true,
+      arrived: async () => {}, recordSaved() {} };
+    const request = async (path, init) => {
+      const body = JSON.parse(init.body);
+      if (path.endsWith("/preview")) return { ok: true, json: async () => ({ identity: { revisionId: "rev", rasterDigest: "raster" },
+        expectedPreviousSelectionId: "selection-" + body.expectedRevision }) };
+      writes.push(body);
+      if (writes.length === 1) {
+        shared = at(5, moved ? { ...payload, pictureKind: "image" } : payload);
+        return { ok: false, status: 409, json: async () => ({}) };
+      }
+      return { ok: true, json: async () => ({ revision: 6, digest: digestFor(6) }) };
+    };
+    const writer = createScriptWriter({ projectId, head: shared, request, headers: {}, live });
+    assert.equal((await writer.pagePlace("p", command, null, payload)).ok, !moved);
+    assert.deepEqual(writes.map(body => [body.expectedRevision, body.command.expectedPreviousSelectionId]),
+      moved ? [[4, null]] : [[4, null], [5, "selection-5"]]);
+    if (!moved) assert.notEqual(writes[0].clientMutationId, writes[1].clientMutationId);
+  }
+});
+
 test("spelling correction uses the normal queued edit and exactly one isolated undo entry", async () => {
   const { w, fake } = writer({}, doc(row("r1", "hel")));
   globalThis.CSS ??= { escape: String };

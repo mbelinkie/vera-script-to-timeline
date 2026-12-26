@@ -475,6 +475,16 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
+    pageCapture(occurrenceId, command, expectedPayload) {
+      return writer?.read().writable ? writer.pageCapture(occurrenceId, command, expectedPayload) : Promise.resolve({ ok: false });
+    },
+    async pagePlace(occurrenceId, command, focus, expectedPayload) {
+      const owner = writer;
+      if (!owner?.read().writable) return { ok: false };
+      const result = await owner.pagePlace(occurrenceId, command, focus, expectedPayload);
+      if (result.ok && owner === writer) await redraw();
+      return result;
+    },
     /** #84: Keep or Use one changed Research range; only an accepted Use redraws. */
     async rangeChoice(choice, view, focus) {
       const owner = writer;
@@ -942,8 +952,8 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
 
 // Page-owned: a native press can move focus out of prose before the browser
 // delivers its click. Hold only History gestures (including a gesture leaving
-// the dialog) and presses in the side panel, whose own rows, labels and threads are
-// drawn again too; then let the normal blur reconciliation run when focus departs.
+// the dialog) and presses in the side panel and a page capture, whose own rows, labels,
+// threads and buttons are drawn again too; then let the normal blur reconciliation run when focus departs.
 export function mountHistoryBlur(document, edits) {
   const view = document.defaultView;
   let gesture = null, focusTimer;
@@ -964,7 +974,8 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
-        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel")) return;
+        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&
+        !event.target?.closest?.(".z32-page-capture")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
   };
   const pointerup = event => {

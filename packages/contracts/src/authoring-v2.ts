@@ -336,7 +336,7 @@ export type VisualSequenceEditCommandV2 =
       payloadId: string;
       startTokenId: string;
       endTokenId: string;
-      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined";
+      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture";
     }
   | {
       /** Attach to words (D113): give a waiting visual the whole selection; neighbours make room as for a range change. */

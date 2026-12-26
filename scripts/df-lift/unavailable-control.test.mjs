@@ -78,3 +78,17 @@ test("card and change-menu contextual identities correspond to actual model rest
   assert.equal(get(typeMenu(open), "Graphic").unavailable.kind, "debt");
   assert.equal(get(cardMenu({ ...open, placement: "standalone" }), "Change type…").unavailable.kind, "debt");
 });
+
+test("merged Web Capture actions no longer masquerade as unavailable debt", () => {
+  const choice = (menu) => menu.items.find(item => item.label === "Web Capture");
+  const open = { kind: "still", placement: "placed", pinned: false };
+  for (const item of [choice(typeMenu(open)), choice(typeMenu({ ...open, placement: "waiting" })),
+    choice(addMenu({ wordless: true })), choice(selectionMenu({ text: "hello" }, "Alt+F"))]) {
+    assert.ok(item?.action);
+    assert.equal(item.unavailable, undefined);
+  }
+  assert.deepEqual(choice(typeMenu({ ...open, pinned: true })).unavailable,
+    { kind: "condition", id: "script.menu.change.restricted" });
+  assert.deepEqual(choice(addMenu({ wordless: false })).unavailable,
+    { kind: "debt", id: "script.menu.add.capture" });
+});

@@ -34,7 +34,7 @@ async function open(page, origin, project, size, params = {}) {
   assert.equal(await page.locator(ready).getAttribute("data-project-id"), project);
 }
 
-async function capture(page, role, viewport, route, selectors, manifest) {
+async function capture(page, role, viewport, route, selectors, manifest, folder) {
   const witnesses = [];
   for (const selector of new Set([requiredRouteWitnesses[route], ...selectors])) {
     const nodes = page.locator(selector).filter({ visible: true });
@@ -43,8 +43,10 @@ async function capture(page, role, viewport, route, selectors, manifest) {
   }
   const actualRole = await page.locator("[data-topline1] [data-chip]").textContent();
   assert.equal(actualRole, runtimeRoleLabels[role]);
+  const artifact = `${role}-${viewport}-${route}.png`;
+  await page.screenshot({ path: path.join(folder, artifact), fullPage: false, animations: "disabled" });
   const controls = matchUnavailable(await page.evaluate(collectUnavailable), manifest, [role, viewport, route].join("/"));
-  return { role, actualRole, viewport, route, witnesses, controls };
+  return { role, actualRole, viewport, route, witnesses, controls, artifact };
 }
 
 async function negative(page, manifest, viewport) {
@@ -85,10 +87,10 @@ async function negative(page, manifest, viewport) {
   return ["missing-id-rejected", "unknown-id-rejected", "restored"];
 }
 
-async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixture, prompter) {
+async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixture, prompter, folder) {
   const { origin, projectId, saved } = ctx;
   const load = (params = {}, project = projectId) => open(page, origin, project, size, params);
-  const record = async (route, ...selectors) => receipts.push(await capture(page, "enrolled", viewport, route, selectors, manifest));
+  const record = async (route, ...selectors) => receipts.push(await capture(page, "enrolled", viewport, route, selectors, manifest, folder));
   await load();
   await record("script", script, "[data-topline2]", "#next-footer");
   const proof = await negative(page, manifest, viewport);
@@ -236,10 +238,10 @@ async function provisionLostDiscussions(ctx) {
   return { ...fixture, saved: head, lost: ids[0], stashed: ids[1] };
 }
 
-async function accountWalk(page, ctx, viewport, size, manifest, receipts, lostFixture) {
+async function accountWalk(page, ctx, viewport, size, manifest, receipts, lostFixture, folder) {
   const { editor, projectId, saved } = ctx;
   await open(page, editor.origin, projectId, size);
-  const record = async (route, ...selectors) => receipts.push(await capture(page, "editor", viewport, route, selectors, manifest));
+  const record = async (route, ...selectors) => receipts.push(await capture(page, "editor", viewport, route, selectors, manifest, folder));
   await record("script", script);
   await open(page, editor.origin, projectId, size, { panel: "comments" });
   const read = () => page.evaluate(readSeedComments, "/authoring/projects/" + projectId + "/comments");
@@ -296,10 +298,10 @@ export default {
       const prompter = await provisionZ77Base(page, { baseProjectId: projectId });
       const lostFixture = await provisionLostDiscussions(ctx);
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
-        receipt.negatives.push({ viewport, checks: await enrolledWalk(enrolled, ctx, viewport, size, manifest, receipt.routes, fixture, prompter) });
-        await accountWalk(accountPage, ctx, viewport, size, manifest, receipt.routes, lostFixture);
+        receipt.negatives.push({ viewport, checks: await enrolledWalk(enrolled, ctx, viewport, size, manifest, receipt.routes, fixture, prompter, folder) });
+        await accountWalk(accountPage, ctx, viewport, size, manifest, receipt.routes, lostFixture, folder);
         await open(viewerPage, viewer.origin, projectId, size);
-        receipt.routes.push(await capture(viewerPage, "viewer", viewport, "script", [script], manifest));
+        receipt.routes.push(await capture(viewerPage, "viewer", viewport, "script", [script], manifest, folder));
       }
       assert.deepEqual(await readSaved(), saved, "runtime inventory never edits the saved script");
       Object.assign(receipt, runtimeSummary(receipt.routes, manifest));

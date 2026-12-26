@@ -517,15 +517,6 @@
       ]
     },
     {
-      "id": "script.menu.change.capture",
-      "area": "menus-dialogs",
-      "control": "Change type to Web Capture",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1179",
-      "sites": [
-        "z51-visual-menus.js#typeMenu"
-      ]
-    },
-    {
       "id": "script.menu.change.graphic",
       "area": "menus-dialogs",
       "control": "Change type to Graphic",
@@ -564,7 +555,7 @@
     {
       "id": "script.menu.add.capture",
       "area": "menus-dialogs",
-      "control": "Add Web Capture",
+      "control": "Add Web Capture from + Visual in a row with words",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
       "sites": [
         "z51-visual-menus.js#addMenu"
@@ -628,15 +619,6 @@
       "id": "script.menu.selection.still",
       "area": "menus-dialogs",
       "control": "Add Still Image on selected words",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
-      "sites": [
-        "z51-visual-menus.js#selectionMenu"
-      ]
-    },
-    {
-      "id": "script.menu.selection.capture",
-      "area": "menus-dialogs",
-      "control": "Add Web Capture on selected words",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
       "sites": [
         "z51-visual-menus.js#selectionMenu"

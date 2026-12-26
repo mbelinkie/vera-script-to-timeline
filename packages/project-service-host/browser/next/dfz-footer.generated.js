@@ -197,7 +197,26 @@ export const variants = {
               "slot": "0.4:data-zone"
             }
           },
-          "children": []
+          "children": [
+            {
+              "tag": "button",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.0",
+              "attrs": {
+                "data-preview-toggle": {
+                  "slot": "0.4.0:data-preview-toggle"
+                },
+                "aria-expanded": "false",
+                "type": "button"
+              },
+              "children": [
+                {
+                  "slot": "0.4.0.0:text"
+                }
+              ]
+            }
+          ]
         }
       ]
     },
@@ -291,6 +310,16 @@ export const variants = {
         "key": "0.4:data-zone",
         "kind": "data-zone",
         "semantic": "div"
+      },
+      {
+        "key": "0.4.0:data-preview-toggle",
+        "kind": "data-preview-toggle",
+        "semantic": "button"
+      },
+      {
+        "key": "0.4.0.0:text",
+        "kind": "text",
+        "semantic": "button"
       }
     ],
     "diagnostics": [
@@ -510,7 +539,26 @@ export const variants = {
               "slot": "0.4:data-zone"
             }
           },
-          "children": []
+          "children": [
+            {
+              "tag": "button",
+              "namespace": "http://www.w3.org/1999/xhtml",
+              "supported": true,
+              "path": "0.4.0",
+              "attrs": {
+                "data-preview-toggle": {
+                  "slot": "0.4.0:data-preview-toggle"
+                },
+                "aria-expanded": "false",
+                "type": "button"
+              },
+              "children": [
+                {
+                  "slot": "0.4.0.0:text"
+                }
+              ]
+            }
+          ]
         }
       ]
     },
@@ -604,6 +652,16 @@ export const variants = {
         "key": "0.4:data-zone",
         "kind": "data-zone",
         "semantic": "div"
+      },
+      {
+        "key": "0.4.0:data-preview-toggle",
+        "kind": "data-preview-toggle",
+        "semantic": "button"
+      },
+      {
+        "key": "0.4.0.0:text",
+        "kind": "text",
+        "semantic": "button"
       }
     ],
     "diagnostics": [

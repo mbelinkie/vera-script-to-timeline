@@ -3787,7 +3787,7 @@ describe("development QA service bootstrap and shutdown", () => {
     }
   }, 90_000);
 
-  it("saves and reloads a Still Image with no picture chosen, and refuses every other unpicked media type", async () => {
+  it("saves and reloads a Still Image with no picture chosen, and refuses every other unpicked media type but a Web Capture", async () => {
     const h = await harness();
     try {
       const { document, source } = pictureMoveFixture();
@@ -3812,13 +3812,20 @@ describe("development QA service bootstrap and shutdown", () => {
         expectedSequenceVersion: row.primaryVisualSequence!.version + 1,
         command: { kind: "change_visual_type", blockId: row.id, slotId, to } });
       // Every media type that needs a pick is still refused with nothing picked or with a pick
-      // (the media pickers own those); only the picture-less Still Image is let through.
+      // (the media pickers own those). Only the picture-less Still Image is let through, and since
+      // #1179 a Web Capture, whose page is added on its own card by a page command.
       const media = { kind: "media_reference", mediaId: randomUUID() };
-      for (const to of [{ type: "footage" }, { type: "web_capture" }, { type: "graphic" },
+      for (const to of [{ type: "footage" }, { type: "web_capture", source: media }, { type: "web_capture", extra: true }, { type: "graphic" },
         { type: "still_image", source: media }, { type: "footage", source: media },
         { type: "still_image", extra: true }, { type: "still_image", source: undefined, description: "x" }]) {
         expect((await authorized("command", retype(to))).status, JSON.stringify(to)).toBe(400);
       }
+      const capture = await commandResult(await authorized("command", retype({ type: "web_capture" })));
+      expect(capture.ok, JSON.stringify(capture.diagnostics)).toBe(true);
+      expect(validateScriptDocumentV2(capture.document).valid).toBe(true);
+      expect((capture.document.activeDraft.blocks.find((block) => block.id === row.id) as NarrationBlockV2)
+        .primaryVisualSequence!.slots.find((slot) => slot.id === slotId)).toMatchObject({ payload: { payloadId,
+          pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", wantedPictureKind: "capture" } } });
       const still = await commandResult(await authorized("command", retype({ type: "still_image" })));
       expect(still.ok, JSON.stringify(still.diagnostics)).toBe(true);
       expect(validateScriptDocumentV2(still.document).valid).toBe(true);
