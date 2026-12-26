@@ -298,7 +298,8 @@ it("keeps the place and the section filter in Stash", async () => {
 
 it("keeps a long saved row to one line without losing its text or crowding Stash actions", async () => {
   const long = "W".repeat(200);
-  await studio(["alpha one", long, "short row"], async ({ h, rows, open }) => {
+  const shared = "Environmental commissioners investigating the harbor ";
+  await studio(["alpha one", long, "short row", shared + "collapse", shared + "closure"], async ({ h, rows, open }) => {
     const editor = await open("editor");
     for (const id of rows.slice(1)) {
       await prose(editor, id).hover();
@@ -330,6 +331,17 @@ it("keeps a long saved row to one line without losing its text or crowding Stash
       expect(geometry).toEqual({ whiteSpace: "nowrap", overflow: "hidden", ellipsis: "ellipsis",
         oneLine: true, clipped: true, actionsFit: true });
       expect(await region.locator(`[data-sitem="${rows[2]!}"] [data-open]`).textContent()).toBe("Saved row · short row");
+      // Two rows with the same opening still show the words that tell them apart.
+      for (const [at, word] of [[3, "collapse"], [4, "closure"]] as const) {
+        const similar = region.locator(`[data-sitem="${rows[at]!}"] [data-open]`);
+        expect(await similar.textContent()).toBe("Saved row · Environmental commissioners investigating… " + word);
+        expect(await similar.evaluate(node => {
+          const words = document.createRange();
+          words.selectNodeContents(node);
+          const end = [...words.getClientRects()].at(-1)!, box = node.getBoundingClientRect();
+          return end.right <= box.right + 1 && end.bottom <= box.bottom + 1;
+        })).toBe(true);
+      }
       await more.click();
       await page.locator('[data-smenu] [data-sact="place"]').waitFor();
       await page.keyboard.press("Escape");

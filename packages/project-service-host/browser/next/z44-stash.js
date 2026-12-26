@@ -290,6 +290,7 @@ function renderEntry(document, viewport, entry, model) {
   }
   if (entry.kind === "row") {
     content.setAttribute("data-z44-saved-row", "1");
+    if (entry.toldApartBy) content.setAttribute("data-z44-told-apart", "");
     const provenance = sourceSection(model, entry.rowId);
     if (provenance) {
       const line = document.createElementNS("http://www.w3.org/1999/xhtml", "span");

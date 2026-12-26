@@ -233,6 +233,27 @@ test("saved row names cap long tokens and cue-only titles without changing saved
   assert.deepEqual(saved, before);
 });
 
+test("a cut saved row name keeps the words that tell it from a similar row, and whole characters", () => {
+  const saved = sample();
+  const doc = saved.head.document, shared = "Environmental commissioners investigating the harbor ";
+  doc.stash[0].rows.push(note("collapse", shared + "collapse"), note("closure", shared + "closure"),
+    note("tail", shared + "x".repeat(200)), note("film", "🎬".repeat(60)));
+  doc.stashOutline.push(...["collapse", "closure", "tail", "film"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+  const [collapse, closure, tail, film] = projectZ44(doc).sections[0].entries.filter(entry => entry.kind === "row");
+  assert.equal(stashName(collapse, 80), "Environmental commissioners investigating… collapse");
+  assert.equal(stashName(collapse, 40), "Environmental commissioners in… collapse");
+  assert.equal(stashName(closure, 40), "Environmental commissioners inv… closure");
+  assert.equal(stashName(tail, 40), "Environm… " + "x".repeat(29) + "…");
+  assert.equal(stashName(film, 40), "🎬".repeat(39) + "…");
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated);
+    const toldApart = id => root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === id)
+      .one("[data-z44-saved-row]").getAttribute("data-z44-told-apart");
+    assert.deepEqual([toldApart("collapse"), toldApart("closure")], ["", ""]);
+    assert.ok(toldApart("film") == null);
+  }
+});
+
 const picture = "data:image/png;base64,iVBORw0KGgo=";
 const timeline = "00000000-0000-4000-8000-000000000001";
 const research = "00000000-0000-4000-8000-000000000002";

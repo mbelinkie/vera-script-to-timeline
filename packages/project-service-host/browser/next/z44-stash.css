@@ -142,20 +142,19 @@
   left: calc(100% + 13px);
 }
 
-/* A saved row is a one-line projection, not a wrapped note. Keep the
-   provenance and other content siblings visible and the menu reachable. */
+/* A saved row is a one-line name, not a wrapped note. The words sit in the button's own
+   text element, which carries the note's captured pre-wrap, so both need the nowrap. A
+   name that ends in the words telling it from a similar row still wraps to show them. */
 [data-df-family="z44-stash"][data-df-variant] [data-z44-saved-row] {
   min-width: 0;
 }
-[data-df-family="z44-stash"][data-df-variant] [data-z44-saved-row] > [data-open] {
+[data-df-family="z44-stash"][data-df-variant] [data-z44-saved-row]:not([data-z44-told-apart]) > [data-open] {
   min-width: 0;
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The words sit in the button's own text element, which carries the note's
-   captured pre-wrap, so the button's nowrap alone does not reach them. */
-[data-df-family="z44-stash"][data-df-variant] [data-z44-saved-row] > [data-open] > [data-df-node] {
+[data-df-family="z44-stash"][data-df-variant] [data-z44-saved-row]:not([data-z44-told-apart]) > [data-open] > [data-df-node] {
   white-space: nowrap;
 }
