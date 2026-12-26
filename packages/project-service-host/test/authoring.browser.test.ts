@@ -4781,15 +4781,17 @@ describe("browser authoring over the local project service", () => {
         const { dependencies } = JSON.parse(readFileSync(DOCUMENT_FIXTURE, "utf8")) as { dependencies: CompilerDependenciesV2 };
         const timing = dependencies.narrationTimingMaps[0]!;
         dependencies.document = { ...dependencies.document, projectId, documentId: seeded.document.id };
+        const [firstTiming, ...remainingTimings] = narration.tokens.map((token, index) => ({
+          tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
+          startTime: index ? sourceDurationV2(index, { numerator: 4, denominator: 1 }) : { numerator: 0, denominator: 1 },
+          audibleEnd: sourceDurationV2(index + 1, { numerator: 4, denominator: 1 }),
+          endBasis: "evidenced_audible_end" as const,
+        }));
+        if (!firstTiming) throw new Error("Prepared narration requires at least one token");
         dependencies.narrationTimingMaps = [{ ...timing, blockId: narration.id, blockRevision: narration.version,
           textHash: digest(narration.text), audioHash,
           audio: { ...timing.audio!, audioHash, durationSamples: 48000 },
-          tokens: narration.tokens.map((token, index) => ({
-            tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
-            startTime: index ? sourceDurationV2(index, { numerator: 4, denominator: 1 }) : { numerator: 0, denominator: 1 },
-            audibleEnd: sourceDurationV2(index + 1, { numerator: 4, denominator: 1 }),
-            endBasis: "evidenced_audible_end" as const,
-          })),
+          tokens: [firstTiming, ...remainingTimings],
         }];
         await writeFile(join(preparedInputs, "script.json"), JSON.stringify(seeded.document));
         await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify(dependencies));
