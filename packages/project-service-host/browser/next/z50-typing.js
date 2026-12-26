@@ -153,8 +153,11 @@ export function createEdits({ document, status, remount }) {
     // Why the project closed comes before either (Research #286).
     const closed = notice();
     const instead = !closed && retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
-    if (state) status.textContent = instead ? instead + retainedInput
-      : [closed || state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    // Words held to copy keep the one-line strip to themselves: a draft read warning gives way.
+    // Re-announce failed write replays even when the status wording is unchanged.
+    if (state) status.textContent = [!instead && (closed || state.message),
+      !closed && !retainedInput && state.draftReadWarning,
+      instead ? instead + retainedInput : retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
@@ -410,9 +413,13 @@ export function createEdits({ document, status, remount }) {
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
-    retrySave() {
+    retrySave(kind = "write") {
       const owner = writer;
       const state = owner?.read();
+      if (kind === "draft-read") {
+        if (!state?.draftReadRetry || state.refused || !["saved", "saving"].includes(state.save)) return Promise.resolve();
+        return owner.retryRestoreDraftLoad();
+      }
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
       return owner.retry();
     },
