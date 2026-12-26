@@ -3106,6 +3106,13 @@ function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput:
   return { ok: true, document, dependencies, documentDiagnostics: validDocument.diagnostics };
 }
 
+function countdownPictureBlockers({ events, diagnostics }: Pick<ReturnType<typeof resolvePlan>, "events" | "diagnostics">) {
+  // The compiler tolerates VISUAL_UNDEFINED only for a slot that emitted a forced-Preview slate.
+  const slatedSlots = new Set(events.filter(event => event.kind === "placeholder").map(event => event.provenance.slotId));
+  return diagnostics.filter(item => (item.severity === "blocking" || item.severity === "error")
+    && !(item.code === "VISUAL_UNDEFINED" && item.entity.id && slatedSlots.has(item.entity.id)));
+}
+
 /** Derive countdown placements from the frozen visible picture order. */
 export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: unknown, countdownAssetFrames: number): WallCountdownPlanResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput, true);
@@ -3118,10 +3125,7 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles, undefined, true);
-    // The compiler tolerates VISUAL_UNDEFINED only for a slot that emitted a forced-Preview slate.
-    const slatedSlots = new Set(resolved.events.filter(event => event.kind === "placeholder").map(event => event.provenance.slotId));
-    const blocking = resolved.diagnostics.filter(item => (item.severity === "blocking" || item.severity === "error")
-      && !(item.code === "VISUAL_UNDEFINED" && item.entity.id && slatedSlots.has(item.entity.id)));
+    const blocking = countdownPictureBlockers(resolved);
     if (blocking.length) return fail(...blocking.map(item => ({
       code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}),
     })));
@@ -3183,21 +3187,39 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
+    const walls = document.activeDraft.blocks.filter(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
+    const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
-    if (hasWallOfText(document)) {
+    const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
+    if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
+    if (walls.length) {
       const asset = dependencies.wallOfTextCountdown;
       if (asset) {
-        const countdowns = planWallCountdownsV2(document, dependencies, asset.frameCount);
-        if (!countdowns.ok) return refuse(...countdowns.diagnostics);
-        const trackIndex = Math.max(0, ...dependencies.tracks.filter(track => track.kind === "video").map(track => track.index)) + 1;
-        for (const { wallPayloadId, predecessorEventId, recordRange, sourceRange } of countdowns.entries) {
-          const title = resolved.events.find(event => event.kind === "wall_of_text" && event.provenance.payloadId === wallPayloadId)?.wallOfText;
-          if (!title) return refuse({ code: "COMPILATION_PRECONDITION_FAILED",
-            message: "A countdown placement has no compiled Wall of Text title.", entityId: wallPayloadId });
-          title.countdown = { predecessorEventId, recordRange, sourceRange, trackIndex };
+        // Keep the ordinary build report when picture resolution has already
+        // explained why the predecessor cannot be trusted.
+        if (!pictureBlocked) {
+          const countdowns = planWallCountdownsV2(document, dependencies, asset.frameCount);
+          const placementIssue = (rowId: string, message: string, code: BuildDiagnosticV2["code"]) =>
+            resolved.diagnostics.push(diagnostic(code, message, entity("block", rowId, "wallOfTextCountdown")));
+          if (!countdowns.ok) {
+            for (const issue of countdowns.diagnostics) {
+              const affected = walls.filter(row => row.id === issue.entityId);
+              for (const row of affected.length ? affected : walls) {
+                placementIssue(row.id, "Wall of Text countdown: " + issue.message,
+                  issue.code === "TRACK_ROLE_COLLISION" ? issue.code : "SOURCE_MAPPING_MISMATCH");
+              }
+            }
+          } else {
+            const trackIndex = Math.max(0, ...dependencies.tracks.filter(track => track.kind === "video").map(track => track.index)) + 1;
+            for (const { wallRowId, wallPayloadId, predecessorEventId, recordRange, sourceRange } of countdowns.entries) {
+              const title = resolved.events.find(event => event.kind === "wall_of_text" && event.provenance.payloadId === wallPayloadId)?.wallOfText;
+              if (title) title.countdown = { predecessorEventId, recordRange, sourceRange, trackIndex };
+              else placementIssue(wallRowId, "A countdown placement has no compiled Wall of Text title.", "SOURCE_MAPPING_MISMATCH");
+            }
+          }
         }
       } else {
         resolved.diagnostics.push(diagnostic("WALL_COUNTDOWN_NOT_SET",
@@ -3205,8 +3227,6 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
           entity("document", document.id, "wallOfTextCountdown"), undefined, ["none"], "warning"));
       }
     }
-    const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
-    if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();
     for (const map of [...dependencies.narrationTimingMaps, ...dependencies.narrationBoundaryEvidence ?? []]) if (map.audio) sourcesById.set(map.audio.narrationAssetId, { id: map.audio.narrationAssetId, narrationAudio: map.audio });
     for (const descriptor of dependencies.occurrenceResolutions) {

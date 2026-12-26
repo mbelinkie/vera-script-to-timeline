@@ -294,6 +294,13 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
     slot.payload = { kind: "undefined", payloadId: "00000000-0000-4000-8000-0000000093f1", description: "Pick" };
     document.activeDraft.blocks.push(wall());
     expectRefusal(document, dependencies, 72, "VISUAL_UNDEFINED");
+    const ordinary = compileTimelineV2(document, dependencies);
+    const configured = compileTimelineV2(document, withCountdown(dependencies, 72));
+    expect(ordinary).toMatchObject({ ok: true, report: { status: "blocked",
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "VISUAL_UNDEFINED" })]) } });
+    if (!ordinary.ok) throw new Error(JSON.stringify(ordinary));
+    expect(configured).toMatchObject({ ok: true, report: { status: "blocked",
+      diagnostics: ordinary.report.diagnostics.filter(item => item.code !== "WALL_COUNTDOWN_NOT_SET") } });
   });
 
   it("refuses a missing overlay role even when the compiler falls back to a named track", () => {
@@ -345,6 +352,13 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
   it("refuses two top-track pictures ending at the wall cut", () => {
     const { document, dependencies } = twoOverlays(3000, "same", 3000);
     expectRefusal(document, dependencies, 72, "TRACK_ROLE_COLLISION");
+    expect(compileTimelineV2(document, withCountdown(dependencies, 72))).toMatchObject({
+      ok: true, report: { status: "blocked", diagnostics: expect.arrayContaining([
+        expect.objectContaining({ code: "TRACK_ROLE_COLLISION",
+          message: expect.stringMatching(/countdown.*ambiguous/iu),
+          entity: { kind: "block", id: wall().id, path: "wallOfTextCountdown" } }),
+      ]) },
+    });
   });
 
   it("refuses staggered same-track overlays that overlap inside the countdown range", () => {
