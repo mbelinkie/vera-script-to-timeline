@@ -3,8 +3,9 @@
 import { uuid } from "./setting-controller.js";
 
 export const catalogUnavailable = "The shared VERA catalog is unavailable on this host.";
+const roles = ["owner", "administrator", "editor", "researcher", "viewer"];
 export const catalogProducer = role => role === "owner" || role === "administrator";
-export const catalogVersion = value => Number.isSafeInteger(value) && value > 0;
+const catalogVersion = value => Number.isSafeInteger(value) && value > 0;
 
 export function createCatalogSettingsClient({ projectId, actorId, request = fetch }) {
   const path = "/api/projects/" + projectId;
@@ -23,7 +24,7 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
   }
   function checkProject(project) {
     if (project?.id !== projectId || !catalogVersion(project.version) || typeof project.name !== "string" ||
-        !["owner", "administrator", "editor", "researcher", "viewer"].includes(project.currentUserRole)) {
+        !roles.includes(project.currentUserRole)) {
       throw new Error("Invalid catalog project");
     }
     return project;
@@ -32,6 +33,20 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
     async project(signal, archived) {
       const projects = await ask("/api/projects" + (archived ? "?state=archived" : ""), signal);
       return checkProject(projects.find(project => project?.id === projectId));
+    },
+    async members(signal) {
+      const members = await ask(path + "/members", signal);
+      if (!Array.isArray(members) || members.some(person => person?.projectId !== projectId || !uuid(person.userId) ||
+          !roles.includes(person.role) || !catalogVersion(person.version) || typeof person.displayName !== "string" ||
+          !person.displayName.trim()) || new Set(members.map(person => person.userId)).size !== members.length) {
+        throw new Error("Invalid catalog roster");
+      }
+      return members.map(({ userId, role, version, displayName }) => ({ userId, role, version, displayName }));
+    },
+    async transfer(targetUserId, expectedOwnerVersion, expectedTargetVersion, signal) {
+      const receipt = await ask(path + "/members/transfer", signal, "POST",
+        { targetUserId, expectedOwnerVersion, expectedTargetVersion });
+      if (receipt !== null) throw new Error("Invalid ownership transfer receipt");
     },
     async patch(suffix, project, fields, signal) {
       return checkProject(await ask(path + suffix, signal, "PATCH", {

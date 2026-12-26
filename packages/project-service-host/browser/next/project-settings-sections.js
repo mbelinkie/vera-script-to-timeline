@@ -6,6 +6,7 @@ import { mountImageBackgroundCard } from "./image-background-settings.js";
 import { catalogNameLimit, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
+import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountClosureButton } from "./project-closure.js";
@@ -407,11 +408,9 @@ function members({ h, add, settings, actorId, readOnly }) {
     }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
   }
   add(list);
-  add(h("div", "ps-card ps-own", null, cardTitle(h, "Ownership"),
-    note(h, "The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on."),
-    !readOnly && h("div", "ps-actions", null, unwired(button(h, "Hand ownership on…")))));
+  const releaseOwnership = mountCatalogOwnership({ h, add, settings, actorId, readOnly });
   const releaseJoin = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; releaseJoin?.(); };
+  return () => { live = false; releaseOwnership?.(); releaseJoin?.(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */
