@@ -97,10 +97,12 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       expect(await panel.getByRole("button",{name:"Attach to selected words"}).getAttribute("aria-disabled")).toBe("true");
       const word = row.tokens[0]!;
       await selectText(page,page.locator(`[data-prose="${row.id}"]`),word.startOffset,word.endOffset);
-      await page.getByRole("button",{name:"Select words for reattachment"}).click();
+      await expect.poll(()=>page.getByRole("button",{name:"Attach discussion here"}).count()).toBe(1);
       await expect.poll(()=>panel.locator("[data-cmt-reat]").innerText()).toContain("Selected: “"+word.value+"”");
       expect(await f.read()).toEqual(before);
+      await expect.poll(()=>page.evaluate(()=>CSS.highlights.get("vera-reattach-selection")?.size ?? 0)).toBe(1);
       await panel.getByRole("button",{name:"Cancel",exact:true}).click();
+      expect(await page.evaluate(()=>CSS.highlights.has("vera-reattach-selection"))).toBe(false);
       expect(await panel.locator("[data-cmt-reat]").count()).toBe(0);
       expect(await f.read()).toEqual(before);
       await panel.getByRole("button",{name:"Reattach…"}).click();
@@ -113,6 +115,7 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       await panel.getByRole("button",{name:"Attach to selected card"}).click();
       await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toMatchObject({
         status:"attached",anchor:{kind:"card",blockId:row.id,cardId:slot.id}});
+      await focused(panel.locator("[data-cmt-composer]"));
       const attachedCard = await f.read();
       expect(attachedCard.commentRevision).toBe(before.commentRevision+1);
       expect(attachedCard.threads.find(t=>t.id===id)?.messages).toEqual(original?.messages);
@@ -137,10 +140,10 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       panel = await openThread(page,wordsId);
       await panel.getByRole("button",{name:"Reattach…"}).click();
       await selectText(page,page.locator(`[data-prose="${row.id}"]`),word.startOffset,word.endOffset);
-      await page.getByRole("button",{name:"Select words for reattachment"}).click();
+      await expect.poll(()=>page.getByRole("button",{name:"Attach discussion here"}).count()).toBe(1);
       await expect.poll(()=>panel.locator("[data-cmt-reat]").innerText()).toContain("Selected: “"+word.value+"”");
       expect(await f.read()).toEqual(after);
-      await panel.getByRole("button",{name:"Attach to selected words"}).click();
+      await page.getByRole("button",{name:"Attach discussion here"}).click();
       await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===wordsId)?.attachment).toMatchObject({
         status:"attached",anchor:{kind:"text",blockId:row.id,startTokenId:word.id,endTokenId:word.id}});
       const wordsAfter = await f.read();

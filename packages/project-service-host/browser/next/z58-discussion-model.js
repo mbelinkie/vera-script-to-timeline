@@ -1,7 +1,7 @@
 // DF-58 (#1165): one saved discussion in r36's discussion view (S03 Comment
 // Discussion r32, `cmPanel`), from the saved comment view only.
 import { sameCommentAnchor } from "../comment-model.js";
-import { commentTargets, firstLast } from "./z45-comments-model.js";
+import { commentTargets, firstLast, commentCardType, commentCardLabel } from "./z45-comments-model.js";
 import { canEditAuthoring, isAuthoringRole } from "./authoring-role.js";
 import { textAttachmentRange } from "./z22-data.js";
 import { COMMENT_TYPES, TYPE_ORDER, commentTime, typeName, typeOf } from "./comment-types.js";
@@ -94,7 +94,6 @@ const explanations = {
   "Row in Stash": "Its row was stashed.",
   "Row deleted": "Its row was deleted.",
 };
-const visualTypes = {clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic", on_camera: "On Camera"};
 const locationKeys = {"Words edited": "edited", "Visual removed": "removed", "Rows moved apart": "moved",
   "Row in Stash": "stash", "Row deleted": "deleted"};
 
@@ -130,7 +129,7 @@ export function discussionView(view, head, threadId, actorId) {
   let context = "", contextLines;
   if (anchor.kind === "text" && typeof quotedText === "string") context = quote(quotedText);
   else if (attached && anchor.kind === "card") {
-    const type = visualTypes[card.pictureKind ?? card.kind] ?? "Visual";
+    const type = commentCardType(card);
     const title = typeof card.displayName === "string" && card.displayName.trim();
     context = title ? type + " · " + title : type;
     contextLines = [{text: context, kind: "card"}];
@@ -269,7 +268,7 @@ export function reattachCards(head) {
       ...(row.additionalVisuals ?? []).map(item => [item.payload.payloadId, item.payload])] : [];
     return cards.filter(([id]) => id && cards.filter(([other]) => other === id).length === 1)
       .map(([cardId, card]) => ({anchor: {kind: "card", blockId: row.id, cardId},
-        label: (card.displayName?.trim() || visualTypes[card.pictureKind ?? card.kind] || "Visual") +
+        label: commentCardLabel(card) +
           " · in " + quote(firstLast(row.text) || "visual row")}));
   });
 }

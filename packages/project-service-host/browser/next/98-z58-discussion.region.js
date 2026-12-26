@@ -1,3 +1,4 @@
+import { proseRange } from "./z51-selection-toolbar.js";
 import { sameCommentAnchor } from "../comment-model.js";
 import { matchingCommentView } from "./z22-data.js";
 import { canEditAuthoring } from "./authoring-role.js";
@@ -132,7 +133,25 @@ function mountDiscussion(ctx) {
     !!commentDestination(saved.commentDiscussions.view, saved.head, openId, saved.headerContext?.role);
   const canReattach = () => statusAvailable() && canEditAuthoring(saved.headerContext?.role) && !refreshRequired && !statusRetry && !createRetry &&
     !saved.commentDiscussions.confirmed?.length && !!saved.captureReattachment && !!saved.submitReattachment;
-  const cancelReattach = () => { if (!work.reattach?.retry && !work.sending) work.reattach = null; };
+  const paintReattach = () => {
+    const highlights = document.defaultView?.CSS?.highlights;
+    const Highlight = document.defaultView?.Highlight;
+    highlights?.delete("vera-reattach-selection");
+    const anchor = work.reattach?.capture?.anchor;
+    if (!highlights || !Highlight || anchor?.kind !== "text") return;
+    const row = saved.head.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
+    const prose = ctx.frame.querySelector(`[data-prose="${CSS.escape(anchor.blockId)}"]`);
+    const first = row?.tokens?.find(token => token.id === anchor.startTokenId);
+    const last = row?.tokens?.find(token => token.id === anchor.endTokenId);
+    if (!prose || !first || !last || first.startOffset >= last.endOffset) return;
+    const range = proseRange(prose, {startOffset:first.startOffset, endOffset:last.endOffset});
+    if (range?.toString() === row.text.slice(first.startOffset,last.endOffset))
+      highlights.set("vera-reattach-selection", new Highlight(range));
+  };
+  ctx.defer(() => document.defaultView?.CSS?.highlights?.delete("vera-reattach-selection"));
+  const cancelReattach = () => {
+    if (!work.reattach?.retry && !work.sending) { work.reattach = null; paintReattach(); }
+  };
   const validReattach = () => {
     const intent = work.reattach;
     if (!intent || work.sending) return;
@@ -146,6 +165,7 @@ function mountDiscussion(ctx) {
   };
   const render = () => {
     validReattach();
+    paintReattach();
     clear();
     const view = openView();
     if (work.editing?.threadId === openId) {
@@ -561,11 +581,19 @@ function mountDiscussion(ctx) {
     ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
   };
 
-  const pickReattach = async (intent, anchor) => {
+  const pickReattach = async (intent, anchor, preview = false) => {
     if (!alive || !intent || work.reattach !== intent || !canReattach() || work.sending || intent.retry ||
         anchor?.kind !== intent.mode || !reattachCurrent(intent, saved.commentDiscussions.view, saved.head)) return;
+    // Live selection previews are read-only. Only an explicit toolbar click
+    // attaches words; the panel button can confirm the same captured proof.
+    const same = sameCommentAnchor(intent.selectionAnchor, anchor);
+    if (preview && same && (intent.capture || reattachPicking)) return;
+    if (!preview && anchor.kind === "text" && same && intent.capture && !reattachPicking) {
+      await confirmReattach();
+      return;
+    }
     // A second selection supersedes the first even while its capture is pending.
-    const staged = {...intent, capture:null, preview:null};
+    const staged = {...intent, capture:null, preview:null, selectionAnchor:anchor};
     work.reattach = staged;
     reattachPicking = true;
     render();
@@ -588,11 +616,13 @@ function mountDiscussion(ctx) {
     } finally {
       if (alive && work.reattach === staged) {
         reattachPicking = false;
-        redraw('data-cmt-act="attach"');
+        render();
+        if (!preview && anchor.kind === "text" && staged.capture) await confirmReattach();
+        else if (!preview) focus('data-cmt-act="attach"');
       }
     }
   };
-  const receivePick = event => void pickReattach(event.detail.intent, event.detail.anchor);
+  const receivePick = event => void pickReattach(event.detail.intent, event.detail.anchor, event.detail.preview);
   ctx.frame.addEventListener("vera-reattach-pick", receivePick);
   ctx.defer(() => ctx.frame.removeEventListener("vera-reattach-pick", receivePick));
   const confirmReattach = async () => {
@@ -602,6 +632,7 @@ function mountDiscussion(ctx) {
     work.sending = true;
     statusNotice = "";
     redraw('data-cmt-act="attach"');
+    let attached = false;
     try {
       const result = await saved.submitReattachment(intent, () => postReattach(page, intent, intent.capture, {retry:intent.retry}));
       work.reattach = result.retry ? {...intent, retry:result.retry} : null;
@@ -616,10 +647,11 @@ function mountDiscussion(ctx) {
         result.denied ? "Comment editing access changed. Reload before trying again." :
         result.refreshRequired ? (result.changed ? "Discussion attached. Reload to see it." : "Couldn’t refresh the discussion. Reload before trying again.") :
         result.changed ? "" : "The discussion or selection changed. Review it and choose again.";
+      attached = result.changed && !result.refreshRequired && !result.denied && !result.retry;
       showComments(result);
     } finally {
       work.sending = false;
-      if (alive && openId) redraw(work.reattach ? 'data-cmt-act="attach"' : "data-cmt-close");
+      if (alive && openId) redraw(work.reattach ? 'data-cmt-act="attach"' : attached ? "data-cmt-composer" : "data-cmt-close");
       else if (!alive) ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
     }
   };
@@ -650,7 +682,7 @@ function mountDiscussion(ctx) {
         cancelReattach(); reattachPicking = false; redraw('data-cmt-act="reattach"');
       } else if (action === "attach") void confirmReattach();
       else if (work.reattach && !work.reattach.retry && !work.sending && canReattach()) {
-        work.reattach = {...work.reattach, mode:action === "choose-card" ? "card" : "text", capture:null, preview:null};
+        work.reattach = {...work.reattach, mode:action === "choose-card" ? "card" : "text", capture:null, preview:null, selectionAnchor:null};
         reattachPicking = false;
         redraw('data-cmt-act="' + action + '"');
       }
@@ -823,6 +855,7 @@ function mountDiscussion(ctx) {
   const again = () => {
     caughtUp();
     validReattach();
+    paintReattach();
     if (openId && node && shownOf(openView()) === drawnView) {
       list()?.setAttribute("data-z58-hidden", "");
       // The redrawn script has not been told which words are open.

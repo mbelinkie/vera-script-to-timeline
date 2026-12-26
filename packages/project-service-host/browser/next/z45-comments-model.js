@@ -6,6 +6,9 @@ import { commentTime, typeName, typeOf } from "./comment-types.js";
 const groupNames = Object.freeze({active: "Active", orph: "Orphaned comments", res: "Resolved"});
 const kindOrder = Object.freeze({text: 0, card: 1, block: 2, between_blocks: 3});
 const nonempty = value => typeof value === "string" && !!value.trim();
+const visualTypes = {clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic", on_camera: "On Camera"};
+export const commentCardType = card => visualTypes[card?.pictureKind ?? card?.kind] ?? "Visual";
+export const commentCardLabel = card => nonempty(card?.displayName) ? card.displayName.trim() : commentCardType(card);
 const quote = text => "“" + text + "”";
 // r36 cuts at 108 code units; never leave half a surrogate pair before the "…".
 const cut = (text, length) => /[\uD800-\uDBFF]/u.test(text[length - 1] ?? "") ? text.slice(0, length - 1) : text.slice(0, length);
@@ -47,7 +50,7 @@ export function commentTargets(view, head) {
   const stashContains = id => (stashItems ??= new Set((projectZ44(head.document)?.sections ?? [])
     .flatMap(section => section.entries.map(entry => entry.rowId)))).has(id);
   const rowName = id => names.get(id) ?? "Removed row";
-  const rowLabel = id => firstLast(byId.get(id)?.row.text) || rowName(id);
+  const rowLabel = id => firstLast(byId.get(id)?.row.text ?? stashed.get(id)?.text) || rowName(id);
   const messageIds = new Set();
   const targets = [];
   for (const thread of view.threads) {
@@ -83,8 +86,7 @@ export function commentTargets(view, head) {
         between_blocks: next?.index === position.index + 1 ? "Gap no longer attached" : "Rows moved apart",
         block: "Row no longer attached"}[anchor.kind];
     const target = anchor.kind === "text" ? "Words in " + quote(rowLabel(rowId)) :
-      anchor.kind === "card" ? "Visual · " + (attached && nonempty(card?.displayName) ? card.displayName.trim() :
-        attached ? "Visual" : "Removed visual") :
+      anchor.kind === "card" ? "Visual · " + (attached ? commentCardLabel(card) : "Removed visual") :
       anchor.kind === "between_blocks" ? "Gap before " + quote(rowLabel(anchor.beforeBlockId)) :
       "Whole row · " + quote(rowName(rowId));
     const destination = !attached && !view.waiting && rowId && (position && names.has(rowId) && !stashed.has(rowId)

@@ -373,6 +373,6 @@ test("Reselect ownership suppresses pending and new ordinary selection toolbars"
 test("explicit reattachment selection never advertises Add comment or Add visual", () => {
   const picks = actions(4,7,{writable:true,reattaching:true,commentable:true});
   assert.deepEqual(picks.map(({key,label,available})=>({key,label,available})),
-    [{key:"comment",label:"Select words for reattachment",available:true}]);
+    [{key:"comment",label:"Attach discussion here",available:true}]);
   assert.equal(actions(4,7,{writable:true,reattaching:true,commentable:false})[0].available,false);
 });

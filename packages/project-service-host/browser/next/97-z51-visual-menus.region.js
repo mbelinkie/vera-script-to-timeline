@@ -28,11 +28,11 @@ export default {
         ? (snapshot, from) => ctx.slots.get("openLowerThird")?.(snapshot, from) : undefined,
       onTable: pinnedTableSchema ? snapshot => ctx.slots.get("tablePanel")?.begin(snapshot) : undefined }) : null;
     const reattach = () => discussionWork(ctx.savedProject.commentAccount).reattach;
-    const pick = anchor => {
+    const pick = (anchor, preview = false) => {
       const intent = reattach();
       if (!intent) return ctx.savedProject.openComment?.(anchor);
       if (intent.mode !== anchor.kind || !ctx.savedProject.commentAccount?.canStatus) return false;
-      ctx.frame.dispatchEvent(new CustomEvent("vera-reattach-pick", {detail:{intent,anchor}}));
+      ctx.frame.dispatchEvent(new CustomEvent("vera-reattach-pick", {detail:{intent,anchor,preview}}));
       return true;
     };
     // Capture phase owns explicit card picks before normal card/menu handlers.
@@ -62,7 +62,7 @@ export default {
       commentable: () => reattach() ? reattach().mode === "text" && ctx.savedProject.commentAccount?.canStatus :
         ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
       reattaching: reattach,
-      onComment: pick,
+      onComment: pick, onReattachPreview: anchor => pick(anchor, true),
       onSelection: () => menus?.close(), menuOpen: () => menus?.isSelectionOpen(),
       onLeave: () => ctx.edits?.leave(null), placementOwns: () => ctx.slots.get("quotePlacement")?.owns(), reselectOwns: () => reselect?.owns() });
     if (writable && !viewer) {
