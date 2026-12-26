@@ -18,11 +18,11 @@ const view = (commentRevision = 9, resolved = false) => ({projectId, documentRev
       ...(resolved ? [{kind: "resolve", actorId}] : [])]}]});
 const response = (body, status = 200) => Response.json(body, {status});
 function fixture({mode = "account", initialAccess = access, fresh = access, leaseId = lease,
-  submit, read = () => response(view(10, true))} = {}) {
+  submit, read = () => response(view(10, true)), page, onAccessEnded} = {}) {
   const calls = [];
   const request = async (path, options) => {
     calls.push({path, options});
-    if (path.endsWith("/access")) return response(fresh);
+    if (path.endsWith("/access")) return typeof fresh === "function" ? fresh() : response(fresh);
     if (path.endsWith("/write-session")) return response({writeSessionId: leaseId});
     if (path.endsWith("/operations")) {
       const input = JSON.parse(options.body);
@@ -33,7 +33,7 @@ function fixture({mode = "account", initialAccess = access, fresh = access, leas
     throw Error(path);
   };
   const capability = createCommentAccountCapability({mode, projectId, access: initialAccess,
-    headers: {"X-VERA-CSRF": "synthetic", "X-VERA-Authoring": "1"}, request});
+    headers: {"X-VERA-CSRF": "synthetic", "X-VERA-Authoring": "1"}, request, page, onAccessEnded});
   return {calls, capability, saved: {head, commentAccount: capability, commentDiscussions: {view: view(), openable: new Set(["thread"])}}};
 }
 test("status request uses the observed state, explicit action and exact revision", () => {
@@ -89,6 +89,75 @@ test("disposed authority cannot acquire or use a lease", async () => {
   f.capability.dispose();
   assert.equal((await postStatus(f.saved,"thread","resolve",{makeId})).changed,false);
   assert.equal(f.calls.length,0);
+});
+
+const lifecycle = (page, type, persisted) => page.dispatchEvent(Object.assign(new Event(type), {persisted}));
+const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+const newComment = {expectedCommentRevision: 9, clientMutationId: mutation,
+  operation: {kind: "create", threadId: lease, messageId: actorId, body: "After Back", mentionActorIds: [],
+    anchor: {kind: "block", blockId: "row"}}};
+
+test("cached page returns recheck access and preserve the comment capability on every Back", async () => {
+  const page = new EventTarget(), viewer = {...access, role: "viewer"};
+  const f = fixture({page, initialAccess: viewer, fresh: viewer});
+  for (let cycle = 0; cycle < 2; cycle++) {
+    const before = f.calls.length;
+    lifecycle(page, "pagehide", true);
+    assert.equal(f.capability.active, true);
+    lifecycle(page, "pageshow", false);
+    assert.equal(f.calls.length, before, "ordinary pageshow must not recheck access");
+    lifecycle(page, "pageshow", true);
+    assert.equal(f.calls.length, before + 1, "cached return must proactively check access");
+    await nextTurn();
+    assert.equal(f.capability.canComment, true);
+    await f.capability.create(newComment);
+    assert.deepEqual(f.calls.slice(before).map(({path, options}) => [path.split(projectId)[1], options.method]),
+      [["/access", "GET"], ["/access", "GET"], ["/comments/operations", "POST"]]);
+  }
+  lifecycle(page, "pagehide", false);
+  assert.equal(f.capability.active, false, "real unload still disposes the capability");
+  const before = f.calls.length;
+  lifecycle(page, "pageshow", true);
+  await assert.rejects(f.capability.create(newComment), {status: 403});
+  assert.equal(f.calls.length, before);
+});
+
+test("cached return with revoked or changed access ends authority before any comment mutation", async () => {
+  const initialAccess = {...access, admissionGeneration: "7"};
+  for (const fresh of [() => response({}, 401), () => response({}, 403),
+    {...initialAccess, actorId: lease}, {...initialAccess, role: "viewer"},
+    {...initialAccess, membershipVersion: 3}, {...initialAccess, admissionGeneration: "8"}]) {
+    const page = new EventTarget();
+    let ended = 0;
+    const f = fixture({page, initialAccess, fresh, onAccessEnded: () => ended++});
+    lifecycle(page, "pagehide", true);
+    lifecycle(page, "pageshow", true);
+    assert.equal(f.calls.length, 1, "access is checked before a comment is attempted");
+    await nextTurn();
+    assert.equal(f.capability.active, false);
+    assert.equal(f.capability.canComment, false);
+    assert.equal(ended, 1);
+    await assert.rejects(f.capability.create(newComment), {status: 403});
+    lifecycle(page, "pageshow", true);
+    assert.equal(f.calls.length, 1, "disposed authority cannot resume or submit");
+  }
+});
+
+test("a transient cached-return access failure leaves normal per-operation verification intact", async () => {
+  const page = new EventTarget();
+  let unavailable = true, ended = 0;
+  const f = fixture({page, fresh: () => unavailable ? response({}, 503) : response(access), onAccessEnded: () => ended++});
+  lifecycle(page, "pagehide", true);
+  lifecycle(page, "pageshow", true);
+  assert.equal(f.calls.length, 1);
+  await nextTurn();
+  assert.equal(f.capability.active, true);
+  assert.equal(ended, 0);
+  await assert.rejects(f.capability.create(newComment), {status: 503});
+  assert.equal(f.calls.filter(call => call.options.method === "POST").length, 0);
+  unavailable = false;
+  await f.capability.create(newComment);
+  assert.equal(f.calls.filter(call => call.options.method === "POST").length, 1);
 });
 
 test("exact replay can confirm a lost status receipt, without modifying its CAS basis", async () => {

@@ -46,6 +46,26 @@ const marked = (page: Page, rowId: string) => prose(page, rowId).locator("[data-
   [nodes.map(node => node.textContent).join(""), nodes.length ? getComputedStyle(nodes[0]!).backgroundColor : ""]);
 const citation = { wash: "rgb(230, 231, 240)", open: "rgb(211, 214, 229)" };
 
+it("posts a new comment after a persisted pagehide and pageshow without reloading (#2189)", async () => {
+  await studio(["hello wide world"], async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=comments");
+    // Dispatch the same lifecycle events as Back/Forward Cache, without depending on
+    // Chromium's cache eligibility for this particular test environment.
+    await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await caret(page, rows[0]!, 6, 10);
+    await prose(page, rows[0]!).dispatchEvent("mouseup");
+    await page.locator('[data-cmt-selbtn="comment"]').click();
+    await composer(page).fill("After Back");
+    await page.locator("[data-cmt-post]").click();
+    await expect.poll(async () => (await saved(h)).threads.map(entry => entry.messages.map(({ body }) => body)))
+      .toEqual([["After Back"]]);
+    expect(await status(page)).toBe("");
+  });
+}, 90_000);
+
 it("keeps the chosen type of an unsent comment, and its words' look, through both people's edits", async () => {
   await studio(["hello wide world", "second row"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner", "&panel=comments"), open("editor", "&panel=comments")]);

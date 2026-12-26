@@ -347,8 +347,8 @@ async function start() {
     actorId = verifiedActor;
     membershipVersion = verifiedMembershipVersion;
     admissionGeneration = accountAccess?.admissionGeneration;
-    commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
-    addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
+    commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders,
+      page: window, onAccessEnded: () => frame.dispatchEvent(new CustomEvent("vera-comments-changed"))});
     // An enrolled local Editor or Producer saves here; a signed-in session writes
     // through its live script (#1979), opened above.
     const context = project.headerContext;
