@@ -1,6 +1,7 @@
 /* global document, getComputedStyle -- the evaluate callbacks run in the page. */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
 import { captureComposition } from "./composition-coverage.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
@@ -104,7 +105,7 @@ async function assertCollapse(page) {
 }
 
 // A summary is an inspection action, not a selection, move or save.
-async function assertSummary(page) {
+async function assertSummary(page, viewport, evidence) {
   const list = page.locator(body);
   const url = page.url();
   const first = list.locator("[data-orow]").first();
@@ -123,6 +124,16 @@ async function assertSummary(page) {
   assert.equal(await detail.locator("[data-z56-full-visuals] > div").count(), 3);
   assert.equal(await first.evaluate(el => el === document.activeElement), true);
   assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "false");
+  // Keep the expanded state separate from the locked collapsed composition.
+  // The receipt records geometry only; an image-capable reviewer judges the PNG.
+  const panel = await detail.boundingBox();
+  const listBox = await list.boundingBox();
+  const rowBox = await first.boundingBox();
+  assert.ok(panel && listBox && rowBox && panel.width > 0 && panel.height > 0);
+  assert.ok(panel.x >= listBox.x && panel.x + panel.width <= listBox.x + listBox.width + 1,
+    "expanded content stays inside the Sorting list");
+  assert.ok(panel.y >= rowBox.y + rowBox.height - 1, "expanded content follows its summary");
+  await captureComposition(page, "sorting", viewport, path.join(evidence, "summary-expanded"));
   await page.keyboard.press("Space");
   assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "true");
   assert.equal(await first.getAttribute("aria-expanded"), "true");
@@ -253,7 +264,7 @@ export default {
         await assertCollapse(next);
         await next.waitForLoadState("networkidle");
         const beforeInert = [requests.length, frames.length];
-        await assertSummary(next);
+        await assertSummary(next, viewport, evidence);
         await assertChromeInert(next, requests, frames, saved);
         assert.deepEqual([requests.length, frames.length], beforeInert, "inspection and inert controls make no requests");
         await assertPending(next, viewport, requests, frames, saved);
