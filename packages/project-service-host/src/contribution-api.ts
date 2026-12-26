@@ -43,6 +43,8 @@ function parseFilter(query: Readonly<Record<string, string>>) {
       new Date(from).toISOString() !== from || new Date(to).toISOString() !== to || Date.parse(from) > Date.parse(to)) throw invalid();
   } else if (from !== undefined || to !== undefined) throw invalid();
   if (query.afterReferenceId !== undefined && query.afterReferenceId.length > 1024) throw invalid();
+  // A refresh is a new capture, so it can't continue an older one's pages.
+  if (query.refresh !== undefined && (query.refresh !== "true" || query.afterReferenceId !== undefined)) throw invalid();
   return { range, showRemoved, actorId, limit, from, to };
 }
 
@@ -82,12 +84,21 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
       // Read and authorize the reviewed state afresh; do not record a visit.
       reviewed = await review.readReviewed(projectId, principal, view.boundaryToken);
       // The reader, not the browser, verifies and recovers the frozen cutoff.
-      if (query.afterReferenceId === undefined) {
-        view = { ...view, reviewed };
+      if (query.refresh) {
+        // The same open page looking again (#793): capture what has arrived, but keep
+        // the prior visit, which a new visit would move up to this page's own opening.
+        const captured = await reader.capture(projectId, principal);
+        cutoff = captured.cutoff;
+        view = { ...view, boundaryToken: captured.boundaryToken, capturedAt: Date.now(), reviewed };
         viewToken = sign(view);
-      } else reviewed = view.reviewed;
-      cutoff = await auth.withAuthorizedMutation(projectId, principal, "view_document", async db =>
-        await reader.verifyBoundaryInTransaction(db, projectId, principal, view.boundaryToken));
+      } else {
+        if (query.afterReferenceId === undefined) {
+          view = { ...view, reviewed };
+          viewToken = sign(view);
+        } else reviewed = view.reviewed;
+        cutoff = await auth.withAuthorizedMutation(projectId, principal, "view_document", async db =>
+          await reader.verifyBoundaryInTransaction(db, projectId, principal, view.boundaryToken));
+      }
     } else {
       const captured = await reader.capture(projectId, principal);
       const visit = await review.recordVisit(projectId, principal, captured.boundaryToken);

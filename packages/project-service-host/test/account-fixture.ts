@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
-import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
+import { applyProjectCommentsMigration, applyProjectContributionReviewMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, ProjectDocumentService,
   type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
@@ -38,7 +38,8 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   database?: { db: PGlite; pool: QaPgPool },
   accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability">,
   seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice,
-  presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void }) {
+  presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void },
+  contributionSigningKey?: Uint8Array) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   // A measurement may bring its own disposable database and real connection pool.
   const db = database?.db ?? new PGlite(); await db.waitReady;
@@ -113,6 +114,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(presenter && { presenterImport: presenter.imports }),
       ...accountResearch,
       ...(previewVoice && { previewVoice }),
+      ...(contributionSigningKey && { contributionSigningKey }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];
@@ -121,7 +123,9 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       await applyProjectIdeasMigration(db); await applyProjectSubtitleCopiesMigration(db);
       await applyProjectPresenterRecordingsMigration(db);
       await applyProjectDictionaryMigration(db);
-      await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db); return [];
+      await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db);
+      if (contributionSigningKey) await applyProjectContributionReviewMigration(db);
+      return [];
     } });
     let host = await startHost(true);
     setupHost = host;

@@ -78,6 +78,12 @@ export async function readFrontDoorSecret(path: string, repositoryRoots: readonl
   return secret;
 }
 
+/** #793: its own key for contribution tokens, so the host needs no second secret. A changed
+ * front-door secret only ends the views that are open; what each person reviewed is stored. */
+export function contributionKey(secret: string): Uint8Array {
+  return createHmac("sha256", secret).update("vera-contributions/v1").digest();
+}
+
 export interface FrontDoor {
   sessions: BrowserAccountPort;
   verifiedIdentity: VerifiedCatalogIdentityPort;

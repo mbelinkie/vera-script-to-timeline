@@ -7,7 +7,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
-import { PROJECT_COMMENTS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
+import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
 import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ScriptSpeech } from "./preview-authoring.js";
@@ -32,6 +32,8 @@ export interface AccountMode {
   sessions?: BrowserAccountPort;
   /** Isolated snapshot gateways have no shared Script room. */
   scriptPresence?: boolean;
+  /** #793: the host's contribution routes are on. The page asks for nothing until its account says so. */
+  contributions?: boolean;
 }
 function reply(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: {
@@ -242,10 +244,11 @@ export function createAccountAuthoringHandler(
     if (!reportsProblem && !url.pathname.startsWith("/authoring/")) return await assets.handle(request);
     const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
+    const contributions = mode.contributions === true && PROJECT_CONTRIBUTIONS_PATH.test(apiPath);
     const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
-    if ((url.search && !comments && !history && !researchRead) || !sameOriginBrowser(request)) {
+    if ((url.search && !comments && !contributions && !history && !researchRead) || !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -259,6 +262,7 @@ export function createAccountAuthoringHandler(
       const { session, principal } = await verifiedSession(request, origin, mode, auth);
       if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken,
         ...(mode.scriptPresence === false && { scriptPresence: false }),
+        ...(mode.contributions === true && { contributions: true }),
         ...(auth.sharedCatalog && { membershipManagedByCatalog: true }) });
       if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
@@ -276,11 +280,12 @@ export function createAccountAuthoringHandler(
         /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath);
       // The lock is a Producer's setting, not an edit: its own transaction checks the role.
       const scriptLock = PROJECT_SCRIPT_LOCK_PATH.test(apiPath) && request.method === "PUT";
-      if (comments || history || reportsProblem || buildRoute || scriptLock) {
+      if (comments || contributions || history || reportsProblem || buildRoute || scriptLock) {
         // The comments service checks the operation's current role and lease in
         // the transaction, including on replay. Viewer discussion needs no lease.
         // Checkpoint creation/approval also have their own transactional role checks;
         // unlike Restore they never mutate the live document or require a write lease.
+        // Contributions read, or move one person's own reviewed position (#793).
         const headers = new Headers({ authorization: session.authorization });
         for (const key of ["content-type", "x-vera-write-session"]) {
           const value = request.headers.get(key);

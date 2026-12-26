@@ -180,6 +180,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     }
   } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
   return { savedProject: { ...result, headerContext }, get, actorId, membershipVersion, accountAccess,
+    ...(identity.mode === "account" && identity.contributions === true && { contributions: true }),
     ...(identity.membershipManagedByCatalog === true && { sharedCatalog: true }) };
 }
 

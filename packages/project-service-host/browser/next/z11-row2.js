@@ -89,6 +89,15 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
       for (const badge of button.querySelectorAll("[data-fpcount]")) badge.remove();
       for (const badge of next.querySelectorAll("[data-fpcount]")) button.append(badge);
     },
+    /** Only the pending count changes, so the button keeps its focus. */
+    updateContributions(contributions) {
+      current = { ...current, contributions };
+      const button = host.querySelectorAll("[data-cxbtn]")[0];
+      if (!button) return;
+      const next = renderRow2(host.ownerDocument, renderedViewport, state, current).querySelectorAll("[data-cxbtn]")[0];
+      button.setAttribute("aria-label", next.getAttribute("aria-label"));
+      button.replaceChildren(...next.childNodes);
+    },
     /** Only the Recording count changes, so the tab keeps its focus. */
     updateRecording(recording) {
       current = { ...current, recording };
