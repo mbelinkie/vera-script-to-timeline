@@ -58,8 +58,10 @@ async function fixture() {
     const block = (JSON.parse(row.document_json) as ScriptDocumentV2).activeDraft.blocks.find(({ id }) => id === rowId);
     return block?.type === "narration" ? block.text : undefined;
   };
+  const disconnect = async () => { socket.close(); await socket.closed; };
   return { ...h, send, preview, head, saved, type, waiting, frozenText, text: () => rowText(client, rowId),
-    stop: async () => { socket.close(); await h.stop(); } };
+    restart: async () => { await disconnect(); await h.restart(); },
+    stop: async () => { await disconnect(); await h.stop(); } };
 }
 
 let h: Awaited<ReturnType<typeof fixture>>;
@@ -84,7 +86,10 @@ it("#2027 leaves typed words alone when a build request is refused or only repea
     ["a Viewer repeating an Editor's request", "viewer", earlier, { status: 403 }],
     ["an Editor asking for a Release", "editor", release, { status: 403 }],
     ["a Release of a missing checkpoint", "owner", release, { status: 404 }],
-    ["one key used for two requests", "editor", { ...earlier, mode: "studio" }, { status: 409, body: { error: "idempotency_conflict" } }],
+    ["an Editor starting Studio without a handoff", "editor", { ...h.preview(opened), mode: "studio" }, { status: 403 }],
+    ["one key used for two requests", "editor", { ...earlier, selectedSources: [
+      { sourceId: randomUUID(), revision: "v1", sha256: earlier.expectedDigest },
+    ] }, { status: 409, body: { error: "idempotency_conflict" } }],
     ["a malformed request", "editor", { ...earlier, idempotencyKey: "x" }, { status: 400 }],
     ["the script before the typed words", "editor", h.preview(opened), { status: 409, body: { error: "stale_snapshot" } }],
     ["another live edit", "editor", { ...h.preview(opened), expectedLiveSequence: 1 }, { status: 409, body: { error: "stale_snapshot" } }],
@@ -183,4 +188,33 @@ it("#2027 leaves typed words alone for reads that do not show the script and for
   await h.type("Typed before asking what is recorded");
   const typed = await h.head();
   expect(await h.send("viewer", "/presenter-recordings/status")).toMatchObject({ status: 200, body: { script: { revision: typed.revision + 1 } } });
+});
+
+it("takes back a handoff at the Producer's accepted live edit and remembers it after restart", async () => {
+  const client = new CollaborationClient();
+  const socket = await connectCollaborationSocket(client,
+    `${h.origin.replace("http", "ws")}/v1/projects/${h.projectId}/collaboration`, { Authorization: h.bearers.owner! });
+  try {
+    await client.whenSynced();
+    const head = await h.head();
+    const requestId = randomUUID();
+    const requests = "/build-requests";
+    expect(await h.send("owner", requests, { requestId, editorId: h.actors.editor!.principalId,
+      kind: "finished_video", note: "Synthetic handoff", sourceRevision: head.revision, sourceDigest: head.digest }))
+      .toMatchObject({ status: 201, body: { status: "sent" } });
+
+    await h.type("Editor can still make changes at this point");
+    expect(await h.send("editor", requests)).toMatchObject({ status: 200, body: { request: { status: "sent" } } });
+    const row = h.document.activeDraft.blocks.find(block => block.type === "narration")!;
+    editRow(client, row.id, () => "Producer change takes back the request");
+    await client.whenSynced();
+    expect(await h.send("owner", requests + "/" + requestId))
+      .toMatchObject({ status: 200, body: { request: { status: "taken_back" } } });
+    expect(await h.head()).toEqual(head);
+  } finally {
+    socket.close();
+    await socket.closed;
+  }
+  await h.restart();
+  expect(await h.send("owner", "/build-requests")).toMatchObject({ status: 200, body: { request: null } });
 });

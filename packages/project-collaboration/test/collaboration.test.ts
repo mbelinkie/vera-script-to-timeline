@@ -1489,6 +1489,56 @@ describe("live collaboration", () => {
     await h.hub.close();
   });
 
+  it("#1184 sends edits kept from an earlier visit once, beside what others wrote, and only as their writer", async () => {
+    const h = await harness(["hello world", "second row"]);
+    const [row, other] = h.rowIds as [string, string];
+    const online = client(), before = client();
+    const owner = await link(h.hub, h.projectId, h.owner, online);
+    const first = await link(h.hub, h.projectId, h.editor, before);
+    await settle(owner, first);
+    expect(before.unsentUpdate()).toBeUndefined();
+    first.drop();
+    editRow(before, row, text => text + " offline");
+    const kept = before.unsentUpdate()!;
+    editRow(online, row, text => "Oh " + text);
+    editRow(online, other, text => text + " too");
+    await settle(owner);
+
+    // Somebody else's page could not send them even if it had them.
+    const stranger = client();
+    const intruding = await link(h.hub, h.projectId, h.owner, stranger);
+    await settle(owner, intruding);
+    const again = client();
+    const returned = await link(h.hub, h.projectId, h.editor, again);
+    await settle(owner, returned);
+    expect(again.adopt({ ...kept, restoreRevision: kept.restoreRevision + 1 })).toBe(false);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    expect(again.adopt(kept)).toBe(true);
+    expect(again.hasUnsyncedChanges).toBe(true);
+    await settle(owner, returned);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    expect(rowText(online, other)).toBe("second row too");
+    // Taking them twice, or the first page coming back as well, repeats nothing.
+    expect(again.adopt(kept)).toBe(true);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    const second = await link(h.hub, h.projectId, h.editor, before);
+    await settle(owner, returned, second);
+    expect(before.hasUnsyncedChanges).toBe(false);
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    // They are not this visit's edits to undo.
+    expect(again.undoManager.canUndo()).toBe(false);
+
+    first.drop();
+    second.drop();
+    editRow(before, row, text => text + " secret");
+    expect(stranger.adopt(before.unsentUpdate()!)).toBe(true);
+    await settle(owner, intruding);
+    expect(stranger.failure).toBe("client_identity_conflict");
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    await h.hub.close();
+  });
+
   it.each([false, true])("#1095 keeps offline edits across Restore (first storage write fails: %s)", async (failFirstWrite) => {
     const h = await harness();
     const row = h.rowIds[0]!;
