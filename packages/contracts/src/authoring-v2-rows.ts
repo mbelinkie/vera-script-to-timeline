@@ -1807,13 +1807,12 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     const nextFlat = flattenedCoverage(after, span.startRowId, span.endRowId);
     const touches = moved.has(span.startRowId) || moved.has(span.endRowId) || oldRows?.some((id) => moved.has(id)) || oldFlat?.some((id) => moved.has(id)) || JSON.stringify(oldRows) !== JSON.stringify(nextRows) || JSON.stringify(oldFlat) !== JSON.stringify(nextFlat);
     if (!touches) continue;
-    const problem = () => diagnostic("AUDIO_REVIEW_REQUIRED", "This audio-span edit has no adopted audible policy. Review it explicitly before moving these rows.");
+    const problem = () => diagnostic("AUDIO_REVIEW_REQUIRED", "This edit could change when a sound plays. Check where the sound starts and ends before trying again.");
     if (!oldRows || command.kind === "stash_rows" || command.kind === "stash_group_rows" || command.kind === "restore_stash" || command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") return problem();
     if (span.role === "dialogue") return problem();
     if ((span.role ?? "music") !== "music") continue;
-    // Cues pinned to the same row keep their relationship when that row moves within its section.
-    const movingTogether = command.kind === "move_rows" && moved.has(span.startRowId) &&
-      priorLocations.find((part) => part.rows.some((row) => row.id === span.startRowId))?.id === command.destination.sectionId &&
+    // Cues pinned to the same row keep their relationship when that row moves intact.
+    const movingTogether = (command.kind === "move_rows" || command.kind === "move_section") && moved.has(span.startRowId) &&
       isRowBound(span, span.startRowId);
     const overlaps = spans.some((other, otherIndex) => otherIndex !== index && (other.role ?? "music") === "music" &&
       !(movingTogether && isRowBound(other, span.startRowId)) &&

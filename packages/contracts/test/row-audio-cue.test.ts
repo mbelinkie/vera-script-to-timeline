@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { RowAudioSourceV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
-import { applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, type RowEditCommandV2 } from "../src/authoring-v2-rows.js";
 import {
   nominalRowAudioGainDb, planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioLevelOffsetV2, validateRowAudioLowAttenuationDb,
   ROW_AUDIO_LOW_ATTENUATION_DB_DEFAULT, rowAudioOverlapProvenanceV2, rowAudioRoleV2, rowAudioSourceKindV2, validateRowAudioCueV2,
@@ -254,13 +254,15 @@ describe("#1035 single audio cue contract", () => {
     expect(validateRowAudioCueV2(cue!)).toEqual([]);
   });
 
-  it.each([false, true])("#1194 keeps two unlabelled sounds together when their row moves (explicit pins: %s)", (pinned) => {
+  function layeredSounds(pinned: boolean, withSections: boolean) {
     const { doc } = setup();
     const row = doc.activeDraft.blocks[0]!;
     const next = researchNote(920800);
     delete next.plainDirection;
     next.tokens.forEach((token) => { token.spoken = true; });
-    doc.activeDraft.blocks.push(next);
+    const firstSection = { type: "section" as const, id: id(920400), version: 1, orderKey: "first-section", title: "First" };
+    const secondSection = { ...firstSection, id: id(920401), orderKey: "second-section", title: "Second" };
+    doc.activeDraft.blocks = withSections ? [firstSection, row, secondSection, next] : [row, next];
     const pins = pinned ? {
       from: { kind: "row_edge" as const, blockId: row.id, edge: "start" as const },
       through: { kind: "row_edge" as const, blockId: row.id, edge: "end" as const },
@@ -273,12 +275,29 @@ describe("#1035 single audio cue contract", () => {
     expect(second.ok, JSON.stringify(second.diagnostics)).toBe(true);
     const [one, two] = second.document.rowAudioSpans!;
     expect({ ...two, id: one!.id }).toEqual(one);
-    const moved = applyRowEditV2(second.document, second.document.rowEditRevision ?? 0, {
+    return { document: second.document, row, next, firstSection, secondSection };
+  }
+
+  it.each([false, true])("#1194 keeps two unlabelled sounds together when their row moves (explicit pins: %s)", (pinned) => {
+    const { document, row, next } = layeredSounds(pinned, false);
+    const moved = applyRowEditV2(document, document.rowEditRevision ?? 0, {
       kind: "move_rows", rowIds: [row.id], destination: { sectionId: null, afterRowId: next.id, beforeRowId: null },
     });
     expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
     expect(moved.document.activeDraft.blocks.map(({ id }) => id)).toEqual([next.id, row.id]);
-    expect(moved.document.rowAudioSpans).toEqual([one, two]);
+    expect(moved.document.rowAudioSpans).toEqual(document.rowAudioSpans);
+  });
+
+  it.each(["move_rows", "move_section"] as const)("#1194 preserves both sounds during %s", (kind) => {
+    const { document, row, next, firstSection, secondSection } = layeredSounds(true, true);
+    const command: RowEditCommandV2 = kind === "move_rows"
+      ? { kind, rowIds: [row.id], destination: { sectionId: secondSection.id, afterRowId: next.id, beforeRowId: null } }
+      : { kind, sectionId: firstSection.id, destination: { afterSectionId: secondSection.id, beforeSectionId: null } };
+    const moved = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    const expected = kind === "move_rows" ? [firstSection, secondSection, next, row] : [secondSection, next, firstSection, row];
+    expect(moved.document.activeDraft.blocks.map(({ id }) => id)).toEqual(expected.map(({ id }) => id));
+    expect(moved.document.rowAudioSpans).toEqual(document.rowAudioSpans);
   });
 
   it("#1194 limits an unlabelled sound to the chosen words, and refuses pins that are not current", () => {
