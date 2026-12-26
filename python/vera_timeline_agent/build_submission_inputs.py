@@ -165,6 +165,38 @@ class TrustedBuildInputAuthority(Protocol):
     ) -> Mapping[str, Any] | None: ...
 
 
+def _dependencies_validator() -> jsonschema.Draft202012Validator:
+    contracts = Path(__file__).resolve().parents[2] / "contracts"
+    schemas = [
+        json.loads((contracts / name).read_bytes())
+        for name in (
+            "script-document-v2.schema.json",
+            "compiler-dependencies-v2.schema.json",
+        )
+    ]
+    registry: Registry[Any] = Registry().with_resources(
+        (item["$id"], Resource.from_contents(item)) for item in schemas
+    )
+    return jsonschema.Draft202012Validator(
+        schemas[1], registry=registry, format_checker=jsonschema.FormatChecker()
+    )
+
+
+def bound_ordinary_pdf_dependencies(checked: bytes, deliveries: Any) -> bytes:
+    """Add only locally prepared, verified PDF deliveries to checked metadata."""
+    try:
+        bound = {**json.loads(checked), "ordinaryPdfDeliveries": deliveries}
+        if not deliveries or (
+            next(_dependencies_validator().iter_errors(bound), None) is not None
+        ):
+            raise FrozenInputRefusal("invalid ordinary PDF delivery")
+        return json.dumps(
+            bound, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+    except (OSError, ValueError, TypeError, KeyError, jsonschema.SchemaError):
+        raise FrozenInputRefusal("invalid ordinary PDF delivery") from None
+
+
 def checked_compiler_dependencies(
     raw: Mapping[str, Any] | None,
     manifest: Mapping[str, Any],
@@ -174,20 +206,7 @@ def checked_compiler_dependencies(
     if raw is None or not isinstance(raw, dict):
         raise FrozenInputRefusal("trusted compiler metadata required")
     try:
-        contracts = Path(__file__).resolve().parents[2] / "contracts"
-        schemas = [
-            json.loads((contracts / name).read_bytes())
-            for name in (
-                "script-document-v2.schema.json",
-                "compiler-dependencies-v2.schema.json",
-            )
-        ]
-        registry: Registry[Any] = Registry().with_resources(
-            (item["$id"], Resource.from_contents(item)) for item in schemas
-        )
-        validator = jsonschema.Draft202012Validator(
-            schemas[1], registry=registry, format_checker=jsonschema.FormatChecker()
-        )
+        validator = _dependencies_validator()
         if next(validator.iter_errors(raw), None) is not None:
             raise FrozenInputRefusal("invalid compiler-dependencies/v2 metadata")
         doc = json.loads(manifest["documentJson"])
@@ -221,6 +240,9 @@ def checked_compiler_dependencies(
                 raise FrozenInputRefusal("compiler source identity not accepted")
         if raw["preparedMedia"]:
             raise FrozenInputRefusal("unverified prepared media in frozen metadata")
+        if "ordinaryPdfDeliveries" in raw:
+            # Only the local PDF step may bind these, after verifying the bytes.
+            raise FrozenInputRefusal("unverified PDF pictures in frozen metadata")
         # The submitted project settings own the opt-in. Compiler metadata
         # may be supplied separately but cannot change that decision.
         defaults = dict(raw["authoringDefaults"])
@@ -239,6 +261,10 @@ def checked_compiler_dependencies(
             "framingProfile", DEFAULT_PRESENTER_FRAMING
         )
         projected = {**raw, "authoringDefaults": defaults}
+        # Only the submission says which production notes this build has.
+        projected.pop("productionNotes", None)
+        if manifest.get("productionNotesJson") is not None:
+            projected["productionNotes"] = json.loads(manifest["productionNotesJson"])
         if next(validator.iter_errors(projected), None) is not None:
             raise FrozenInputRefusal("invalid frozen compiler defaults")
         return json.dumps(

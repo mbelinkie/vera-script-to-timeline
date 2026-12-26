@@ -1,7 +1,9 @@
 """Resolve-side steps of the changed-rows update: read, archive, swap, reopen.
 
 Every write here is one the #327 experiment measured on Studio 21.1.1 build
-10. Nothing in this module retries a native call.
+10, except taking a VERA marker off a clip cut or copied by hand and putting a
+new one on (``unstamp``, ``restamp_copies``), which is NOT measured. Nothing in
+this module retries a native call.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .observe_timeline_cli import _vera_stamps
+from .production_notes import without_notes
 from .workflow_v2 import _read_track_items
 
 MEASURED_VERSION = [21, 1, 1, 10]
@@ -28,6 +31,7 @@ READABLE = (
 UNREADABLE = (
     "the content of colour grades (only the node count is compared)",
     "the settings inside Fusion compositions and effects",
+    "speed changes and audio fades you made by hand",
 )
 _REPLACED_FIELDS = frozenset(
     {"name", "mediaId", "sourceStart", "sourceEnd", "markers", "takes"}
@@ -205,17 +209,23 @@ def unread_facts(value: Mapping[str, Any]) -> list[str]:
 
 
 def unexpected_changes(
-    before: Mapping[str, Any], after: Mapping[str, Any], replaced: Mapping[str, bool]
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    replaced: Mapping[str, bool],
+    *,
+    notes_changed: bool = False,
 ) -> list[str]:
     """Differences the update did not intend. Empty means hand work was kept.
 
     ``replaced`` maps each clip the update touched to whether its picture was
     swapped (``True``) or only its VERA marker replaced (``False``).
+    ``notes_changed`` leaves VERA's production-note markers to their own check.
     """
     problems: list[str] = []
     if before["bounds"] != after["bounds"]:
         problems.append("timeline length changed")
-    if before["markers"] != after["markers"]:
+    kept = without_notes if notes_changed else lambda markers: markers
+    if kept(before["markers"]) != kept(after["markers"]):
         problems.append("timeline markers changed")
     old = {row["id"]: row for row in before["items"]}
     new = {row["id"]: row for row in after["items"]}
@@ -340,8 +350,9 @@ def swap_picture(item: Any, media: Any, start: int, duration: int) -> None:
     )
 
 
-def restamp(item: Any, event_id: str, stamp: str) -> None:
-    """Replace the clip's VERA marker so the new baseline can identify it."""
+def unstamp(item: Any) -> int:
+    """Take VERA's own marker off a clip. Returns the frame it was on."""
+    place = 0
     markers = item.GetMarkers()
     _require(isinstance(markers, Mapping), "clip markers are unreadable")
     for frame, marker in dict(markers).items():
@@ -356,11 +367,36 @@ def restamp(item: Any, event_id: str, stamp: str) -> None:
             _require(
                 item.DeleteMarkerAtFrame(frame), "could not remove the old VERA marker"
             )
+            place = frame
+    _require(not _vera_stamps(item), "the old VERA marker is still there")
+    return place
+
+
+def restamp(item: Any, event_id: str, stamp: str) -> None:
+    """Replace the clip's VERA marker so the new baseline can identify it."""
+    place = unstamp(item)
     _require(
-        item.AddMarker(0, "Cyan", "VERA v2 event", event_id, 1, stamp),
+        item.AddMarker(place, "Cyan", "VERA v2 event", event_id, 1, stamp),
         "could not add the new VERA marker",
     )
     _require(_vera_stamps(item) == [stamp], "the new VERA marker did not read back")
+
+
+def restamp_copies(
+    items: Mapping[str, Any],
+    copies: Mapping[str, str | None],
+    stamps: Mapping[str, str],
+) -> None:
+    """Keep the marker true on clips he made by cutting or copying VERA's.
+
+    A copy of a clip that only slid gets that clip's new marker. A copy of one
+    that left or changed is now simply his, so it loses VERA's marker.
+    """
+    for uid, event_id in copies.items():
+        if event_id is None:
+            unstamp(items[uid])
+        else:
+            restamp(items[uid], event_id, stamps[event_id])
 
 
 def save_close_reopen(manager: Any, project: Any, name: str, uid: str) -> Any:

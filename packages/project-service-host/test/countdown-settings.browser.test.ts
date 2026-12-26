@@ -56,6 +56,7 @@ it("real settings gear copies PNGs, preserves a refused replacement, reloads the
       await page.goto(h.origin + "/next/?project=" + h.projectId);
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       await page.locator("[data-gear]").click();
+      await page.locator('[data-set-nav="video"]').click();
       const row = page.locator('[data-sub="wot"]');
       await row.locator("[data-wot-choose]").waitFor({ state: "visible" });
       await capture(page, "not-set");
@@ -75,9 +76,18 @@ it("real settings gear copies PNGs, preserves a refused replacement, reloads the
         expect(await row.locator("[data-wot-cap]").textContent()).toBe("Frame 2 of 2");
         await capture(page, `refusal-${index + 1}`);
       }
+      // The host's size refusal, without sending it a real 1 GB folder.
+      const uploads = "**/countdown/uploads";
+      await page.route(uploads, route => route.fulfill({ status: 422, json: { error: "too_large", message: "too_large" } }));
+      await picker.setInputFiles(replacement);
+      await expect.poll(() => row.locator("[data-wot-ref]").innerText()).toContain("more than 1 GB, which is the limit");
+      expect(await row.locator("[data-wot-keep]").textContent()).toBe("Still using countdown.");
+      await capture(page, "refusal-too-large");
+      await page.unroute(uploads);
       await page.reload();
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       await page.locator("[data-gear]").click();
+      await page.locator('[data-set-nav="video"]').click();
       await expect.poll(() => row.locator("[data-wot-cap]").textContent()).toBe("Frame 2 of 2");
       for (const role of ["editor", "viewer"]) {
         const readOnly = await browser.newContext({ viewport: size });
@@ -87,6 +97,7 @@ it("real settings gear copies PNGs, preserves a refused replacement, reloads the
           await other.goto(h.origin + "/next/?project=" + h.projectId);
           await expect.poll(() => other.locator("#next-frame").getAttribute("data-state")).toBe("ready");
           await other.locator("[data-gear]").click();
+          await other.locator('[data-set-nav="video"]').click();
           const otherRow = other.locator('[data-sub="wot"]');
           await expect.poll(() => otherRow.locator("[data-wot-cap]").textContent()).toBe("Frame 2 of 2");
           expect(await otherRow.locator("[data-wot-thumb]").isVisible()).toBe(false);

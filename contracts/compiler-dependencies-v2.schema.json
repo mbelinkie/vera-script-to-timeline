@@ -60,6 +60,10 @@
       "minimum": -60,
       "maximum": 0
     },
+    "rowAudioTreatment": {
+      "description": "Frozen Producer sound defaults (#646). Omitted keeps the earlier short fades and the refusal of unacknowledged speech over narration.",
+      "$ref": "#/$defs/RowAudioTreatmentV2"
+    },
     "musicBindings": {
       "description": "Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.",
       "type": "array",
@@ -77,6 +81,18 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/PreparedMediaBindingV1"
+      }
+    },
+    "ordinaryPdfDeliveries": {
+      "description": "Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/OrdinaryPdfDeliveryV1" }
+    },
+    "youtubePages": {
+      "description": "Verified page pictures for enabled YouTube presentations. Absent when none is enabled.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/YouTubePageInputV1"
       }
     },
     "presenterAlignmentResolutions": {
@@ -108,6 +124,13 @@
       "type": "array",
       "uniqueItems": true,
       "items": { "$ref": "#/$defs/QuoteBoxTemplateBindingV2" }
+    },
+    "productionNotes": {
+      "description": "Production-note comments frozen with the build, oldest first. Absent means the build was not told about notes; an empty array means there are none.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FrozenProductionNoteV2"
+      }
     },
     "narrationBoundaryEvidence": {
       "type": "array",
@@ -234,6 +257,65 @@
     },
     "ContentHash": {
       "$ref": "script-document-v2.schema.json#/$defs/ContentHash"
+    },
+    "FrozenProductionNoteV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "note", "anchor", "status"],
+      "properties": {
+        "threadId": { "$ref": "#/$defs/EntityId" },
+        "note": {
+          "description": "The whole comment. Comments are limited to 20,000 bytes when they are saved.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "status": { "enum": ["attached", "stale"] },
+        "anchor": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId", "startTokenId", "endTokenId"],
+              "properties": {
+                "kind": { "const": "text" },
+                "blockId": { "$ref": "#/$defs/EntityId" },
+                "startTokenId": { "$ref": "#/$defs/EntityId" },
+                "endTokenId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId", "cardId"],
+              "properties": {
+                "kind": { "const": "card" },
+                "blockId": { "$ref": "#/$defs/EntityId" },
+                "cardId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId"],
+              "properties": {
+                "kind": { "const": "block" },
+                "blockId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "afterBlockId", "beforeBlockId"],
+              "properties": {
+                "kind": { "const": "between_blocks" },
+                "afterBlockId": { "$ref": "#/$defs/EntityId" },
+                "beforeBlockId": { "$ref": "#/$defs/EntityId" }
+              }
+            }
+          ]
+        }
+      }
     },
     "QuoteBoxTemplateBindingV2": {
       "type": "object",
@@ -718,6 +800,29 @@
         }
       }
     },
+    "RowAudioTreatmentV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defaultFadeMs", "speechOverNarration"],
+      "properties": {
+        "defaultFadeMs": {
+          "description": "Fade in and out for each saved role when the cue saves no fade. A default shortens to fit a short cue.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["music", "ambience", "effects", "dialogue"],
+          "properties": {
+            "music": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "ambience": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "effects": { "type": "integer", "minimum": 0, "maximum": 8000 },
+            "dialogue": { "type": "integer", "minimum": 0, "maximum": 8000 }
+          }
+        },
+        "speechOverNarration": {
+          "description": "Speech over narration builds with a warning. Neither sound is muted.",
+          "const": "warn"
+        }
+      }
+    },
     "MusicBindingV2": {
       "description": "Precompile music resolution: only verified ready files may become emitted music events.",
       "oneOf": [
@@ -1024,7 +1129,7 @@
           "$ref": "#/$defs/NonNegativeRationalTime"
         },
         "loggedTimeAtPackageOrigin": {
-          "$ref": "#/$defs/NonNegativeRationalTime"
+          "$ref": "#/$defs/RationalTime"
         },
         "audioHash": {
           "$ref": "#/$defs/ContentHash"
@@ -1105,8 +1210,385 @@
       "description": "Exact independently verified saved Page identity, not merely equal raster bytes.",
       "oneOf": [
         { "$ref": "script-document-v2.schema.json#/$defs/LocalPageCaptureIdentityV2" },
-        { "$ref": "script-document-v2.schema.json#/$defs/ResearchPageRevisionSourceV2" }
+        { "$ref": "script-document-v2.schema.json#/$defs/ResearchPageRevisionSourceV2" },
+        { "$ref": "script-document-v2.schema.json#/$defs/ResearchSavedPageSourceV2" }
       ]
+    },
+    "OrdinaryPdfRectV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "OrdinaryPdfGeometryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "compositor",
+        "footprint"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/OrdinaryPdfRectV1"
+        },
+        "compositor": {
+          "$ref": "#/$defs/OrdinaryPdfRectV1"
+        },
+        "footprint": {
+          "$ref": "#/$defs/OrdinaryPdfRectV1"
+        }
+      }
+    },
+    "OrdinaryPdfArtifactV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "digest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "OrdinaryPdfMatteV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "firstFrame",
+        "endFrame",
+        "pictureDigest",
+        "receiptDigest",
+        "artifact"
+      ],
+      "properties": {
+        "firstFrame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "endFrame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "pictureDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "receiptDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "artifact": {
+          "$ref": "#/$defs/OrdinaryPdfArtifactV1"
+        }
+      }
+    },
+    "OrdinaryPdfCameraFrameV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frame",
+        "geometry"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "geometry": {
+          "$ref": "#/$defs/OrdinaryPdfGeometryV1"
+        }
+      }
+    },
+    "OrdinaryPdfSequenceFrameV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frame",
+        "geometry",
+        "picture"
+      ],
+      "properties": {
+        "frame": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "geometry": {
+          "$ref": "#/$defs/OrdinaryPdfGeometryV1"
+        },
+        "picture": {
+          "$ref": "#/$defs/OrdinaryPdfArtifactV1"
+        }
+      }
+    },
+    "OrdinaryPdfSegmentV1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "firstFrame",
+            "endFrame",
+            "kind",
+            "cameraBaked",
+            "picture",
+            "frames",
+            "mattes"
+          ],
+          "properties": {
+            "firstFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "endFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "kind": {
+              "const": "still"
+            },
+            "picture": {
+              "$ref": "#/$defs/OrdinaryPdfArtifactV1"
+            },
+            "cameraBaked": {
+              "const": true
+            },
+            "frames": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfCameraFrameV1"
+              }
+            },
+            "mattes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfMatteV1"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "firstFrame",
+            "endFrame",
+            "kind",
+            "cameraBaked",
+            "manifestDigest",
+            "frames",
+            "mattes"
+          ],
+          "properties": {
+            "firstFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "endFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "kind": {
+              "const": "sequence"
+            },
+            "cameraBaked": {
+              "const": true
+            },
+            "manifestDigest": {
+              "$ref": "#/$defs/ContentHash"
+            },
+            "frames": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfSequenceFrameV1"
+              }
+            },
+            "mattes": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfMatteV1"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "firstFrame",
+            "endFrame",
+            "kind",
+            "frames"
+          ],
+          "properties": {
+            "firstFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "endFrame": {
+              "$ref": "#/$defs/NonNegativeSafeInteger"
+            },
+            "kind": {
+              "const": "fill"
+            },
+            "frames": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/OrdinaryPdfCameraFrameV1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "OrdinaryPdfPinV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectId",
+        "selectedPage",
+        "rasterArtifactId",
+        "pdfArtifactId",
+        "pdfDigest",
+        "manifestDigest",
+        "pageIndex"
+      ],
+      "properties": {
+        "projectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "selectedPage": {
+          "$ref": "#/$defs/SelectedPageIdentityV2"
+        },
+        "rasterArtifactId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pdfArtifactId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pdfDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "manifestDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "pageIndex": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
+    "OrdinarySavedPagePinV1": {
+      "description": "A delivery drawn from a saved page's strips instead of a PDF. The selected page names the exact version.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "selectedPage"],
+      "properties": {
+        "projectId": { "$ref": "#/$defs/EntityId" },
+        "selectedPage": { "$ref": "script-document-v2.schema.json#/$defs/ResearchSavedPageSourceV2" }
+      }
+    },
+    "OrdinaryPdfDeliveryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "payloadId",
+        "pin",
+        "clock",
+        "output",
+        "boundaryFill",
+        "segments"
+      ],
+      "properties": {
+        "payloadId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pin": {
+          "oneOf": [
+            { "$ref": "#/$defs/OrdinaryPdfPinV1" },
+            { "$ref": "#/$defs/OrdinarySavedPagePinV1" }
+          ]
+        },
+        "clock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "in",
+            "out",
+            "fps"
+          ],
+          "properties": {
+            "in": {
+              "$ref": "#/$defs/RationalTime"
+            },
+            "out": {
+              "$ref": "#/$defs/RationalTime"
+            },
+            "fps": {
+              "$ref": "#/$defs/RationalRate"
+            }
+          }
+        },
+        "output": {
+          "$ref": "#/$defs/PixelSizeV1"
+        },
+        "boundaryFill": {
+          "enum": [
+            "black",
+            "transparent"
+          ]
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OrdinaryPdfSegmentV1"
+          }
+        }
+      }
+    },
+    "YouTubePageInputV1": {
+      "description": "raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payloadId", "capture", "raster", "clip"],
+      "properties": {
+        "payloadId": { "$ref": "#/$defs/EntityId" },
+        "capture": { "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCapturePinV2" },
+        "raster": { "$ref": "#/$defs/PixelSizeV1" },
+        "clip": { "$ref": "#/$defs/PixelSizeV1" },
+        "framing": {
+          "$ref": "script-document-v2.schema.json#/$defs/YouTubePresentationCropV2",
+          "description": "The one framing held for this use. Absent when the placement moves the camera or lights a highlight."
+        }
+      }
+    },
+    "PixelSizeV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "height": { "$ref": "#/$defs/PositiveSafeInteger" }
+      }
     },
     "OccurrenceMediaResolutionV2": {
       "type": "object",
@@ -1546,7 +2028,29 @@
         }
       }
     },
-    "PreparedStillBackgroundV1": {
+    "BlurredCopyStillBackgroundV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "const": "blurred_copy"
+        }
+      }
+    },
+    "StillBackgroundV1": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SolidStillBackgroundV1"
+        },
+        {
+          "$ref": "#/$defs/BlurredCopyStillBackgroundV1"
+        }
+      ]
+    },
+    "PreparedSolidStillBackgroundV1": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1570,6 +2074,36 @@
           "$ref": "#/$defs/PositiveSafeInteger"
         }
       }
+    },
+    "PreparedBlurredCopyStillBackgroundV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "mode": {
+          "const": "blurred_copy"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "PreparedStillBackgroundV1": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PreparedSolidStillBackgroundV1"
+        },
+        {
+          "$ref": "#/$defs/PreparedBlurredCopyStillBackgroundV1"
+        }
+      ]
     },
     "PreparedMediaBindingV1": {
       "type": "object",

@@ -52,8 +52,13 @@ export function commentTextRangeV2(
     tokens: tokens.map(({ id, value }) => ({ id, value })) };
 }
 
+export interface CommentVersionV2 { body: string; mentionActorIds: string[] }
 export interface CommentMessageV2 {
   id: string; actorId: string; body: string; mentionActorIds: string[];
+  /** Every earlier text, oldest first. Absent until the author edits the message. */
+  versions?: CommentVersionV2[];
+  /** The deleted first message of a thread that still has replies. Its body is empty and it has no versions. */
+  deleted?: true;
 }
 export interface CommentAttachmentV2 {
   anchor: CommentAnchorV2;
@@ -89,6 +94,10 @@ export type CommentOperationV2 = Attribution & (
   /** An omitted type is ordinary, which is how every comment saved before types existed reads. */
   | ({ kind: "create"; threadId: string; type?: CommentTypeV2 } & Anchored & MessageInput)
   | ({ kind: "reply"; threadId: string } & MessageInput)
+  /** Only the message's own author, in any thread state. The earlier text is kept as a version. */
+  | ({ kind: "edit"; threadId: string } & MessageInput)
+  /** Only the message's own author. Its text and earlier versions leave the history with it. */
+  | { kind: "delete"; threadId: string; messageId: string }
   | { kind: "resolve"; threadId: string }
   | { kind: "reopen"; threadId: string }
   | ({ kind: "reattach"; threadId: string } & Anchored)
@@ -97,12 +106,40 @@ export type CommentOperationV2 = Attribution & (
       stashNoteReturnsV1?: string[]; liveStashParkThreadsV1?: string[] }
   | { kind: "undo_document"; document: ScriptDocumentV2; undoOfOperationId: string }
 );
+type Written = Extract<CommentOperationV2, { kind: "create" | "reply" | "edit" }>;
+type Redacted<T> = T extends unknown ? Omit<T, "body" | "mentionActorIds"> & { redacted: true } : never;
+/** What is left of a create, reply or edit once its message is deleted: enough to replay, none of its words. */
+export type RedactedCommentOperationV2 = Redacted<Written>;
+export type CommentRecordV2 = CommentOperationV2 | RedactedCommentOperationV2;
+export function redactCommentOperationV2(op: Written): RedactedCommentOperationV2 {
+  const kept: Partial<Written> = { ...op };
+  delete kept.body;
+  delete kept.mentionActorIds;
+  return { ...kept, redacted: true } as RedactedCommentOperationV2;
+}
+export const isRedactedCommentOperationV2 = (op: CommentRecordV2): op is RedactedCommentOperationV2 => "redacted" in op;
+
+type DocumentOperationKind = "replace_document" | "undo_document";
+export type CommentThreadOperationV2 = Exclude<CommentRecordV2, { kind: DocumentOperationKind }>;
+/**
+ * History folded into one starting point. Every comment operation is kept whole, with the
+ * revision it made and the digest its receipt named. Only the script copies of older
+ * document edits are left out: each one is already an immutable saved script revision.
+ * Deleting a comment removes its words from here too, wherever the deletion itself is saved.
+ */
+export interface CompactedCommentsV2 {
+  revision: number;
+  threads: CommentThreadV2[];
+  operations: { revision: number; digest: string; operation: CommentThreadOperationV2 }[];
+}
 export interface CommentStateV2 {
+  /** The script `history` starts from: the first one, or the one at `compacted.revision`. */
   initialDocument: ScriptDocumentV2;
+  compacted?: CompactedCommentsV2;
   document: ScriptDocumentV2;
   revision: number;
   threads: CommentThreadV2[];
-  history: CommentOperationV2[];
+  history: CommentRecordV2[];
 }
 export type CommentResultV2 = { ok: true; state: CommentStateV2 } | { ok: false; state: CommentStateV2; error: string };
 
@@ -149,15 +186,22 @@ export function validateCommentAnchorCaptureV2(value: unknown, anchor: CommentAn
   return capture as unknown as CommentAnchorCaptureV2;
 }
 
-function operationInput(value: unknown): CommentOperationV2 {
+function operationInput(value: unknown, replay = false): CommentRecordV2 {
   const op = record(value);
-  const names = op.kind === "create" ? "id actorId kind threadId anchor messageId body mentionActorIds"
-    : op.kind === "reply" ? "id actorId kind threadId messageId body mentionActorIds"
+  const redacted = Object.hasOwn(op, "redacted");
+  // Only a saved history can hold a redacted operation; no caller can submit one.
+  if (redacted && (!replay || op.redacted !== true || !["create", "reply", "edit"].includes(op.kind as string))) {
+    throw new Error("Unsupported operation fields.");
+  }
+  const allNames = op.kind === "create" ? "id actorId kind threadId anchor messageId body mentionActorIds"
+    : op.kind === "reply" || op.kind === "edit" ? "id actorId kind threadId messageId body mentionActorIds"
+      : op.kind === "delete" ? "id actorId kind threadId messageId"
       : op.kind === "resolve" || op.kind === "reopen" ? "id actorId kind threadId"
         : op.kind === "reattach" ? "id actorId kind threadId anchor"
           : op.kind === "complete_stash_return" ? "id actorId kind threadId anchor"
           : op.kind === "replace_document" ? "id actorId kind document"
             : op.kind === "undo_document" ? "id actorId kind document undoOfOperationId" : "";
+  const names = redacted ? allNames.replace(" body mentionActorIds", " redacted") : allNames;
   if (!names) throw new Error("Unsupported comment operation.");
   const capture = (op.kind === "create" || op.kind === "reattach" || op.kind === "complete_stash_return") && Object.hasOwn(op, "anchorCapture");
   const typed = op.kind === "create" && Object.hasOwn(op, "type");
@@ -189,7 +233,7 @@ function operationInput(value: unknown): CommentOperationV2 {
     if (capture) validateCommentAnchorCaptureV2(op.anchorCapture, anchor);
   }
   if ("mentionActorIds" in op && (!Array.isArray(op.mentionActorIds) || !Array.from(op.mentionActorIds).every(nonempty) || new Set(op.mentionActorIds).size !== op.mentionActorIds.length)) throw new Error("Mentions must be distinct stable actor IDs.");
-  return op as unknown as CommentOperationV2;
+  return op as unknown as CommentRecordV2;
 }
 
 function attachment(document: ScriptDocumentV2, anchor: CommentAnchorV2): CommentAttachmentV2 | null {
@@ -383,6 +427,21 @@ function followStashNoteCopy(
   return target;
 }
 
+/** Where an attachment's own target is in another saved version of the script, or null.
+ * Words and cards keep their IDs when a split or join moves them to another row. */
+export function commentAnchorInDocumentV2(
+  document: ScriptDocumentV2, { anchor, tokens }: Pick<CommentAttachmentV2, "anchor" | "tokens">,
+): CommentAnchorV2 | null {
+  const found = (candidate: CommentAnchorV2) => {
+    const target = attachment(document, candidate);
+    return target && sameAuthoringJsonV2(target.tokens, tokens) ? target.anchor : null;
+  };
+  const own = found(anchor);
+  if (own || anchor.kind !== "text" && anchor.kind !== "card") return own;
+  const moved = document.activeDraft.blocks.flatMap(({ id }) => found({ ...anchor, blockId: id }) ?? []);
+  return moved.length === 1 ? moved[0]! : null;
+}
+
 function capturedAttachment(document: ScriptDocumentV2, op: Anchored): CommentAttachmentV2 | null {
   if (op.anchorCapture && op.anchorCapture.projectId !== document.projectId) return null;
   const target = attachment(document, op.anchor);
@@ -426,12 +485,73 @@ export function createCommentStateV2(document: ScriptDocumentV2): CommentStateV2
   return { initialDocument: structuredClone(parsed.document), document: parsed.document, revision: 0, threads: [], history: [] };
 }
 
+/** Saved history only: a message whose words are already gone, until its own delete is reached. */
+type ReplayedMessage = CommentMessageV2 & { awaitingDelete?: true };
+const isAwaitingDelete = (message: CommentMessageV2): boolean => (message as ReplayedMessage).awaitingDelete === true;
+const awaitingDelete = (id: string, actorId: string): ReplayedMessage => ({ id, actorId, body: "", mentionActorIds: [], awaitingDelete: true });
+
+function addMessage(messages: CommentMessageV2[], op: Extract<CommentRecordV2, { kind: "create" | "reply" }>) {
+  messages.push(isRedactedCommentOperationV2(op) ? awaitingDelete(op.messageId, op.actorId)
+    : { id: op.messageId, actorId: op.actorId, body: op.body, mentionActorIds: [...op.mentionActorIds] });
+}
+
+/** The author's own new text; the earlier one is kept as a version. */
+function editMessage(messages: CommentMessageV2[], op: Extract<CommentRecordV2, { kind: "edit" }>) {
+  const message = messages.find((message) => message.id === op.messageId);
+  if (!message || message.deleted) throw new Error("Missing comment message.");
+  if (message.actorId !== op.actorId) throw new Error("Only the author can edit a comment.");
+  if (isRedactedCommentOperationV2(op) !== isAwaitingDelete(message)) throw new Error("Deleted comment text is still saved.");
+  if (isRedactedCommentOperationV2(op)) return;
+  if (message.body === op.body) throw new Error("Comment edit has no change.");
+  message.versions = [...message.versions ?? [], { body: message.body, mentionActorIds: message.mentionActorIds }];
+  message.body = op.body;
+  message.mentionActorIds = [...op.mentionActorIds];
+}
+
 /** A sequential local transaction; refusal returns the original state, including its history. */
 export function applyCommentOperationV2(state: CommentStateV2, expectedRevision: number, input: CommentOperationV2): CommentResultV2 {
+  return applyRecord(state, expectedRevision, input, false);
+}
+
+function hasOperation(state: CommentStateV2, matches: (op: CommentRecordV2) => boolean): boolean {
+  return state.history.some(matches) || !!state.compacted?.operations.some(({ operation }) => matches(operation));
+}
+
+type MessageThread = Omit<CommentThreadV2, "attachment">;
+function removeMessage(threads: MessageThread[], thread: MessageThread, op: Extract<CommentRecordV2, { kind: "delete" }>, replay: boolean): void {
+  const message = thread.messages.find((message) => message.id === op.messageId);
+  if (!message || message.deleted) throw new Error("Missing comment message.");
+  if (message.actorId !== op.actorId) throw new Error("Only the author can delete a comment.");
+  // A saved history whose delete kept the words is not one this code wrote.
+  if (replay && !isAwaitingDelete(message)) throw new Error("Deleted comment text is still saved.");
+  // With nothing left but a deleted first message, the whole thread goes.
+  if (!thread.messages.some((item) => item !== message && !item.deleted)) threads.splice(threads.indexOf(thread), 1);
+  else if (thread.messages[0] === message) {
+    thread.messages[0] = { id: message.id, actorId: message.actorId, body: "", mentionActorIds: [], deleted: true };
+  } else thread.messages.splice(thread.messages.indexOf(message), 1);
+}
+
+function redactMessage<T extends CommentRecordV2>(op: T, messageId: string): T | RedactedCommentOperationV2 {
+  return (op.kind === "create" || op.kind === "reply" || op.kind === "edit") && op.messageId === messageId &&
+    !isRedactedCommentOperationV2(op) ? redactCommentOperationV2(op) : op;
+}
+
+/** Folded history holds the words twice: in its operations and in the threads they made. */
+function redactCompacted(compacted: CompactedCommentsV2, messageId: string): CompactedCommentsV2 {
+  const operations = compacted.operations.map((entry) => {
+    const operation = redactMessage(entry.operation, messageId);
+    return operation === entry.operation ? entry : { ...entry, operation };
+  });
+  if (operations.every((entry, index) => entry === compacted.operations[index])) return compacted;
+  return { ...compacted, operations, threads: compacted.threads.map((thread) => ({ ...thread,
+    messages: thread.messages.map((message) => message.id === messageId ? awaitingDelete(message.id, message.actorId) : message) })) };
+}
+
+function applyRecord(state: CommentStateV2, expectedRevision: number, input: CommentRecordV2, replay: boolean): CommentResultV2 {
   try {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision !== state.revision || expectedRevision === Number.MAX_SAFE_INTEGER) throw new Error("Stale comment revision.");
-    const op = operationInput(input);
-    if (state.history.some((prior) => prior.id === op.id)) throw new Error("Duplicate operation ID.");
+    const op = operationInput(input, replay);
+    if (hasOperation(state, (prior) => prior.id === op.id)) throw new Error("Duplicate operation ID.");
     const next = { ...state, document: structuredClone(state.document), threads: structuredClone(state.threads), history: [...state.history] };
     if (op.kind === "replace_document" || op.kind === "undo_document") {
       const document = createCommentStateV2(op.document).document;
@@ -545,7 +665,8 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
     } else {
       let thread = next.threads.find((thread) => thread.id === op.threadId);
       if (op.kind === "create") {
-        if (thread) throw new Error("Duplicate thread ID.");
+        // A deleted thread or message never gives its ID back.
+        if (hasOperation(state, (prior) => prior.kind === "create" && prior.threadId === op.threadId)) throw new Error("Duplicate thread ID.");
         const target = capturedAttachment(next.document, op);
         if (!target) throw new Error("Missing or ambiguous anchor target.");
         thread = { id: op.threadId, type: op.type ?? "ordinary", attachment: target, resolved: false, messages: [] };
@@ -554,8 +675,14 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
       if (!thread) throw new Error("Missing comment thread.");
       if (op.kind === "reply" && thread.type === "citation") throw new Error("Citation comments do not accept replies.");
       if (op.kind === "create" || op.kind === "reply") {
-        if (next.threads.some((item) => item.messages.some((message) => message.id === op.messageId))) throw new Error("Duplicate message ID.");
-        thread.messages.push({ id: op.messageId, actorId: op.actorId, body: op.body, mentionActorIds: [...op.mentionActorIds] });
+        if (hasOperation(state, (prior) => (prior.kind === "create" || prior.kind === "reply") && prior.messageId === op.messageId)) throw new Error("Duplicate message ID.");
+        addMessage(thread.messages, op);
+      } else if (op.kind === "delete") {
+        removeMessage(next.threads, thread, op, replay);
+        next.history = next.history.map((prior) => redactMessage(prior, op.messageId));
+        if (next.compacted) next.compacted = redactCompacted(next.compacted, op.messageId);
+      } else if (op.kind === "edit") {
+        editMessage(thread.messages, op);
       } else if (op.kind === "resolve" || op.kind === "reopen") {
         const resolved = op.kind === "resolve";
         if (thread.resolved === resolved) throw new Error("Thread already has that resolution state.");
@@ -593,24 +720,122 @@ export function applyCommentOperationV2(state: CommentStateV2, expectedRevision:
   }
 }
 
+function isDocumentOperation(op: CommentRecordV2): op is Extract<CommentOperationV2, { kind: DocumentOperationKind }> {
+  return op.kind === "replace_document" || op.kind === "undo_document";
+}
+
+/** How many operations a state holds, including compacted ones. Deletions, at most one a message, are not counted. */
+export function commentOperationCountV2(state: CommentStateV2): number {
+  return (state.compacted?.operations.filter(({ operation }) => operation.kind !== "delete").length ?? 0) +
+    state.history.filter((op) => op.kind !== "delete").length;
+}
+
+/** The saved form is `head`, the operations joined by commas, then `tail`. */
+export function commentStatePartsV2(state: CommentStateV2): { head: string; operations: string[]; tail: string } {
+  const { compacted, initialDocument } = state;
+  const saved = JSON.stringify(compacted
+    ? { schemaVersion: "authoring-comments/v2", compacted, initialDocument, operations: [] }
+    : { schemaVersion: "authoring-comments/v1", initialDocument, operations: [] });
+  return { head: saved.slice(0, -2), operations: state.history.map((op) => JSON.stringify(op)), tail: "]}" };
+}
+
+/**
+ * Fold older history into a starting point. With `keepLatestEdit`, the latest document edit
+ * and all after it stay, so its Undo can still be verified. `digests` names the saved-state
+ * digest of each folded comment operation's receipt, by revision.
+ */
+export function compactCommentStateV2(
+  state: CommentStateV2, keepLatestEdit: boolean, digests: ReadonlyMap<number, string>,
+): CommentStateV2 {
+  // A verified Undo can only be replayed after the edit it undid.
+  const count = keepLatestEdit ? state.history.findLastIndex((op) => op.kind === "replace_document") : state.history.length;
+  if (count <= 0) return state;
+  let base = startingState(state.initialDocument, state.compacted);
+  const operations = [...state.compacted?.operations ?? []];
+  for (const op of state.history.slice(0, count)) {
+    const result = applyRecord(base, base.revision, op, true);
+    if (!result.ok) throw new Error(result.error);
+    base = result.state;
+    if (isDocumentOperation(op)) continue;
+    const digest = digests.get(base.revision);
+    if (!digest) throw new Error("A folded comment operation needs its receipt digest.");
+    operations.push({ revision: base.revision, digest, operation: op });
+  }
+  return { ...state, initialDocument: base.document, history: state.history.slice(count),
+    compacted: { revision: base.revision, threads: base.threads, operations } };
+}
+
+function startingState(document: ScriptDocumentV2, compacted: CompactedCommentsV2 | undefined): CommentStateV2 {
+  const state = createCommentStateV2(document);
+  return compacted ? { ...state, compacted, revision: compacted.revision, threads: structuredClone(compacted.threads) } : state;
+}
+
+/** The kept operations must account for every thread, message and resolution. */
+function compactedInput(value: unknown): CompactedCommentsV2 {
+  const saved = record(value);
+  fields(saved, "revision threads operations");
+  if (!Number.isSafeInteger(saved.revision) || Number(saved.revision) < 1 ||
+    !Array.isArray(saved.threads) || !Array.isArray(saved.operations)) throw new Error("Invalid compacted comments.");
+  const threads: MessageThread[] = [];
+  const ids = new Set<string>(), threadIds = new Set<string>(), messageIds = new Set<string>();
+  let last = 0;
+  for (const item of saved.operations as unknown[]) {
+    const entry = record(item);
+    fields(entry, "revision digest operation");
+    const op = operationInput(entry.operation, true);
+    if (isDocumentOperation(op) || !nonempty(entry.digest) || !Number.isSafeInteger(entry.revision) ||
+      Number(entry.revision) <= last || Number(entry.revision) > Number(saved.revision) || ids.has(op.id)) throw new Error("Invalid compacted comment operation.");
+    last = Number(entry.revision);
+    ids.add(op.id);
+    let thread = threads.find((candidate) => candidate.id === op.threadId);
+    if (op.kind === "create" ? threadIds.has(op.threadId) : !thread) throw new Error("Invalid compacted comment thread.");
+    if (op.kind === "create") {
+      threadIds.add(op.threadId);
+      threads.push(thread = { id: op.threadId, type: op.type ?? "ordinary", resolved: false, messages: [] });
+    }
+    if (op.kind === "create" || op.kind === "reply") {
+      if (messageIds.has(op.messageId)) throw new Error("Invalid compacted comment message.");
+      messageIds.add(op.messageId);
+      addMessage(thread!.messages, op);
+    } else if (op.kind === "edit") editMessage(thread!.messages, op);
+    else if (op.kind === "delete") removeMessage(threads, thread!, op, true);
+    else if (op.kind !== "reattach" && op.kind !== "complete_stash_return") thread!.resolved = op.kind === "resolve";
+  }
+  const kept = (saved.threads as unknown[]).map((item) => {
+    const { attachment: target, ...thread } = record(item);
+    const { anchor, status, tokens, quotedText } = record(target);
+    anchorInput(anchor);
+    if (status !== "attached" && status !== "stale" || !Array.isArray(tokens) ||
+      quotedText !== null && typeof quotedText !== "string") throw new Error("Invalid compacted comment attachment.");
+    return thread;
+  });
+  if (!sameAuthoringJsonV2(kept, threads)) throw new Error("Compacted comments do not match their operations.");
+  return saved as unknown as CompactedCommentsV2;
+}
+
 /** Local value round trip via validated replay, not durable service storage. */
 export function serializeCommentStateV2(state: CommentStateV2): string {
-  const json = JSON.stringify({ schemaVersion: "authoring-comments/v1", initialDocument: state.initialDocument, operations: state.history });
+  const { head, operations, tail } = commentStatePartsV2(state);
+  const json = head + operations.join(",") + tail;
   const replayed = deserializeCommentStateV2(json);
   if (!sameAuthoringJsonV2(state, replayed)) throw new Error("Comment state does not match its operation history.");
   return json;
 }
 export function deserializeCommentStateV2(json: string): CommentStateV2 {
   const saved = record(JSON.parse(json) as unknown);
-  fields(saved, "schemaVersion initialDocument operations");
-  if (saved.schemaVersion !== "authoring-comments/v1" || !Array.isArray(saved.operations)) throw new Error("Unsupported comment save format.");
+  const folded = saved.schemaVersion === "authoring-comments/v2";
+  fields(saved, "schemaVersion initialDocument operations" + (folded ? " compacted" : ""));
+  if (!folded && saved.schemaVersion !== "authoring-comments/v1" || !Array.isArray(saved.operations)) throw new Error("Unsupported comment save format.");
   const document = deserializeAuthoringDocumentV2(JSON.stringify(saved.initialDocument));
   if (!document.ok) throw new Error("Invalid saved comment document.");
-  let state = createCommentStateV2(document.document);
+  let state = startingState(document.document, folded ? compactedInput(saved.compacted) : undefined);
   for (const operation of saved.operations) {
-    const result = applyCommentOperationV2(state, state.revision, operationInput(operation));
+    const result = applyRecord(state, state.revision, operationInput(operation, true), true);
     if (!result.ok) throw new Error(result.error);
     state = result.state;
+  }
+  if (state.threads.some((thread) => thread.messages.some(isAwaitingDelete))) {
+    throw new Error("Redacted comment has no deletion.");
   }
   return state;
 }

@@ -90,6 +90,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Named transition built as cut_insufficient_handles: {warning}")
         for warning in completed.music_warnings:
             print(f"Music warning: {warning}")
+        for warning in completed.narration_trim_warnings:
+            print(f"Narration trim not used: {warning}")
+        for warning in completed.omitted_notes:
+            print(warning)
         for event_id, outcome in completed.bar_removal_outcomes:
             print(f"Black bar removal for {event_id}: {outcome}")
         token_configured = bool(os.environ.get("VERA_STT_QA_AUTHORING_TOKEN"))

@@ -11,6 +11,8 @@ export const MAX_COMMENT_MENTIONS = 25;
 const SHAPES = {
   create: ["kind", "threadId", "messageId", "body", "mentionActorIds", "anchor"],
   reply: ["kind", "threadId", "messageId", "body", "mentionActorIds"],
+  edit: ["kind", "threadId", "messageId", "body", "mentionActorIds"],
+  delete: ["kind", "threadId", "messageId"],
   resolve: ["kind", "threadId"],
   reopen: ["kind", "threadId"],
   reattach: ["kind", "threadId", "anchor"],
@@ -92,7 +94,9 @@ export function trustedCommentOperation(
   }
 
   const messageId = requireUuid(input.messageId);
-  if (typeof input.body !== "string" || !input.body.trim() ||
+  if (kind === "delete") return { kind, id, actorId, threadId, messageId };
+  // PostgreSQL cannot process these characters, so such a comment could never be deleted (#1351).
+  if (typeof input.body !== "string" || !input.body.trim() || /[\0\p{Surrogate}]/u.test(input.body) ||
       Buffer.byteLength(input.body, "utf8") > MAX_COMMENT_BODY_BYTES) {
     throw new ProjectDocumentInputError("Invalid comment message body.");
   }
@@ -105,7 +109,7 @@ export function trustedCommentOperation(
     throw new ProjectDocumentInputError("Duplicate comment mentions.");
   }
   const message = { id, actorId, threadId, messageId, body: input.body, mentionActorIds };
-  if (kind === "reply") return { ...message, kind };
+  if (kind === "reply" || kind === "edit") return { ...message, kind };
   if (kind === "create") {
     if (hasType && !isCommentTypeV2(input.type)) throw new ProjectDocumentInputError("Unsupported comment type.");
     // Ordinary is stored untyped, so it is one request with, and saves the same bytes as, a client that sends no type.

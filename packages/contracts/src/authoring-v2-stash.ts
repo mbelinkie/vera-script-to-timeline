@@ -4,6 +4,7 @@ import { serializeAuthoringDocumentV2, type RowEditResultV2 } from "./authoring-
 import { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
+import { lostPresenterChoicesV2, settlePresenterChoicesV2 } from "./presenter-choices.js";
 import { invalidateChangedStashSourceLinksV2 } from "./authoring-v2-stash-checklist.js";
 
 export type StashedRowV2 = RowStashBundleV2["rows"][number];
@@ -25,6 +26,7 @@ const fatalDocumentDiagnostics = new Set([
   "YOUTUBE_PRESENTATION_INVALID",
   "STASH_GROUP_INVALID",
   "RESEARCH_STASH_INVALID",
+  "PRESENTER_CHOICES_INVALID",
   "WALL_OF_TEXT_NOT_EXCLUSIVE",
 ]);
 
@@ -106,6 +108,9 @@ export function applyStashRowEditV2(
     return refused(document, "STASH_ROW_JSON_INVALID", "The edited row must be losslessly representable as saved JSON.");
   }
 
+  settlePresenterChoicesV2(document, working);
+  const lost = lostPresenterChoicesV2(document, working);
+  if (lost) return { ok: false, document, diagnostics: [{ ...lost, jsonPath: "/stash" }] };
   invalidateChangedStashSourceLinksV2(document, working);
   const after = validateScriptDocumentV2(working);
   // Draft content is untouched; parked semantic problems remain visible warnings until restore.

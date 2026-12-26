@@ -50,6 +50,7 @@ function describeSource(source: VisualPayload["source"]): string {
     case "media_reference": return "The media file was dropped";
     case "capture_revision": return "The web capture was dropped";
     case "research_page_revision": return "The Research Page was dropped";
+    case "research_saved_page": return "The saved page was dropped";
     case "graphic_revision": return "The graphic was dropped";
     case "url": return `The link ${source.url} was dropped`;
     case "intentional_placeholder": return `The placeholder text "${source.text}" was dropped`;

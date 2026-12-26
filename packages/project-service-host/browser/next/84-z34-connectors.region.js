@@ -1,3 +1,4 @@
+import { scriptPageRole } from "./authoring-role.js";
 import { capTemplates, mountConnectors } from "./z34-connectors.js";
 
 export default {
@@ -11,11 +12,11 @@ export default {
     "z34-overlay-close-base.generated.css",
     "z34-connectors.css",
   ],
-  styleStates: ctx => capTemplates(ctx.savedProject.headerContext?.role),
+  styleStates: ctx => capTemplates(scriptPageRole(ctx.savedProject)),
   mount(ctx) {
     const root = ctx.requireSlot("z20Root");
     const mounted = mountConnectors(root, ctx.savedProject.head.document,
-      ctx.viewport(), ctx.savedProject.headerContext?.role);
+      ctx.viewport(), scriptPageRole(ctx.savedProject));
     ctx.defer(mounted.dispose);
     ctx.onResize(() => mounted.resize(ctx.viewport()));
     // All sibling mounts and loaded fonts must settle before measuring.
@@ -29,6 +30,13 @@ export default {
     };
     schedule();
     ctx.document.fonts.ready.then(schedule);
+    // A script redraw gives the reader's scroll position back next, so the cards must
+    // already have their final heights: a frame later the page would move under them.
+    // Fonts still loading schedule their own measurement.
+    ctx.onRedrawSettled?.(() => {
+      view.cancelAnimationFrame(frame);
+      mounted.resize(ctx.viewport());
+    });
     view.addEventListener("resize", schedule);
     ctx.defer(() => {
       disposed = true;

@@ -37,6 +37,148 @@ function narrationOf(item: CollaborationClient, row: string): NarrationBlockV2 {
   return block;
 }
 
+describe("#1193 retained draft client", () => {
+  const stored: RetainedRestoreDraft = {
+    id: "stored", restoreRevision: 1, root: { document: { text: "previous draft" } },
+  };
+
+  it("reports failed reads independently of live sync and retries only storage", async () => {
+    const load = vi.fn<() => Promise<RetainedRestoreDraft[]>>()
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockRejectedValueOnce(new Error("read failed again"))
+      .mockResolvedValueOnce([stored]);
+    const save = vi.fn();
+    const item = client({ restoreDraftStore: { load, save } });
+    const send = vi.fn();
+    const remote = new Y.Doc();
+    const observed: unknown[] = [];
+    item.onChange(() => observed.push(item.restoreDraftReadState));
+    try {
+      item.attach({ send, close: () => undefined });
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) }));
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+      expect(observed).toContain("failed");
+      expect(item.state).toBe("synced");
+      expect(item.failure).toBeUndefined();
+      expect(item.retainedRestoreDrafts).toEqual([]);
+      send.mockClear();
+      observed.length = 0;
+      item.retryRestoreDraftLoad();
+      expect(item.restoreDraftReadState).toBe("loading");
+      item.retryRestoreDraftLoad();
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+      expect(observed).toEqual(["loading", "failed"]);
+      expect(load).toHaveBeenCalledTimes(2);
+      item.retryRestoreDraftLoad();
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+      expect(item.retainedRestoreDrafts).toEqual([stored]);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+      expect(item.state).toBe("synced");
+      expect(send).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+    } finally { remote.destroy(); }
+  });
+
+  it("distinguishes a synchronous read failure, an empty successful read and an absent store", async () => {
+    const load = vi.fn<() => RetainedRestoreDraft[]>()
+      .mockImplementationOnce(() => { throw new Error("unavailable"); })
+      .mockReturnValueOnce([]);
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const observed: unknown[] = [];
+    item.onChange(() => observed.push(item.restoreDraftReadState));
+    expect(item.restoreDraftReadState).toBe("loading");
+    await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+    expect(observed).toContain("failed");
+    item.retryRestoreDraftLoad();
+    await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+    expect(item.retainedRestoreDrafts).toEqual([]);
+    item.retryRestoreDraftLoad();
+    expect(load).toHaveBeenCalledTimes(2);
+    const noStore = client();
+    noStore.retryRestoreDraftLoad();
+    expect(noStore.restoreDraftReadState).toBe("idle");
+  });
+
+  it("merges a delayed load with the current retained draft exactly once", async () => {
+    let complete!: (drafts: RetainedRestoreDraft[]) => void;
+    const load = vi.fn(() => new Promise<RetainedRestoreDraft[]>((resolve) => { complete = resolve; }));
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const remote = new Y.Doc();
+    try {
+      item.attach({ send: () => undefined, close: () => undefined });
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) }));
+      item.doc.getMap("fixture").set("local", "in flight");
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote), restoreRevision: 1 }));
+      await vi.waitFor(() => expect(item.hasPendingRestoreDraft).toBe(false));
+      const current = item.retainedRestoreDrafts[0]!;
+      complete([stored, { ...current, root: {} }]);
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+      expect(item.retainedRestoreDrafts).toEqual([stored, current]);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+    } finally { remote.destroy(); }
+  });
+
+  it.each([false, true])("ignores a completed read after destroy (reject: %s)", async (reject) => {
+    let finish!: () => void;
+    const load = vi.fn(() => new Promise<RetainedRestoreDraft[]>((resolve, fail) => {
+      finish = () => reject ? fail(new Error("late failure")) : resolve([stored]);
+    }));
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const notify = vi.fn();
+    item.onChange(notify);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    item.destroy();
+    notify.mockClear();
+    finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(item.retainedRestoreDrafts).toEqual([]);
+    expect(item.restoreDraftReadState).toBe("loading");
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each(["restore_epoch_mismatch", "script_locked", "broadcast"] as const)(
+    "rejects waiters for locally retained edits (%s), but permits a fresh live sync", async (reason) => {
+      let finish!: () => void;
+      const item = client({ restoreDraftStore: {
+        load: () => [stored],
+        save: () => new Promise<void>((resolve) => { finish = resolve; }),
+      } });
+      const remote = new Y.Doc();
+      const transport = { send: () => undefined, close: () => undefined };
+      const update = encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) });
+      const result = () => item.whenSynced().then(() => "resolved", (error: Error) => error.message);
+      try {
+        item.attach(transport);
+        item.receive(update);
+        await expect(item.whenSynced()).resolves.toBeUndefined();
+        item.doc.getMap("fixture").set("local", "in flight");
+        const before = [result(), result()];
+        if (reason === "broadcast") {
+          item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote), restoreRevision: 1 }));
+        } else {
+          item.receive(encodeMessage({ type: "refused", body: { seq: 1, code: reason } }));
+        }
+        expect(item.hasPendingRestoreDraft).toBe(true);
+        const pending = result();
+        const refusal = reason === "broadcast" ? "restore_epoch_mismatch" : reason;
+        const settled = vi.fn();
+        void Promise.all([...before, pending]).then(settled);
+        // The server has refused the edit, even before local persistence completes.
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith([refusal, refusal, refusal]));
+        finish();
+        await vi.waitFor(() => expect(item.hasPendingRestoreDraft).toBe(false));
+        item.attach(transport);
+        item.receive(update);
+        expect(await Promise.all([...before, pending])).toEqual([refusal, refusal, refusal]);
+        await expect(item.whenSynced()).resolves.toBeUndefined();
+        expect(item.retainedRestoreDrafts).toHaveLength(2);
+      } finally { remote.destroy(); }
+    },
+  );
+});
+
 describe("live collaboration", () => {
   // The first harness otherwise pays for cold PGlite startup and six migrations.
   // Keep that fixture setup outside the lease-recovery test’s five-second budget.
@@ -715,6 +857,20 @@ describe("live collaboration", () => {
     expect(runs.find((run) => run.text.includes("hello"))?.actorId).toBe(h.owner.principalId);
   });
 
+  it("lists live history in the order it happened past the ninth entry", async () => {
+    const h = await harness(["hello world"]);
+    const [row] = h.rowIds as [string];
+    const writer = client();
+    const connection = await link(h.hub, h.projectId, h.owner, writer);
+    await settle(connection);
+    for (let edit = 0; edit < 11; edit++) {
+      editRow(writer, row, (text) => text + "!");
+      await settle(connection);
+    }
+    const order = (await h.collaboration.history(h.projectId, h.owner)).map(({ liveSequence }) => liveSequence);
+    expect(order).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+
   it("keeps a merge that fails validation, reports it as not buildable, and loses no text", async () => {
     const h = await harness(["hello world", "second row"]);
     const [row, other] = h.rowIds as [string, string];
@@ -1362,6 +1518,7 @@ describe("live collaboration", () => {
       editor.drop();
       editRow(offline, row, (text) => text.replace("hello", "goodbye"));
       const draftRoot = offline.read();
+      const waiter = offline.whenSynced().then(() => "resolved", (error: Error) => error.message);
 
       const { documentRevision: revision, documentDigest: digest, liveSequence } = online.status!;
       const restored = await h.documents.restoreCheckpoint(h.projectId, h.owner, checkpointId, {
@@ -1405,6 +1562,8 @@ describe("live collaboration", () => {
       offline.retry();
       expect(rowText(offline, row)).toBe("hello world");
       expect(offline.hasAcknowledgedDocument).toBe(true);
+      expect(await waiter).toBe("restore_epoch_mismatch");
+      await expect(offline.whenSynced()).resolves.toBeUndefined();
       expect(offline.retainedRestoreDrafts).toEqual(savedDrafts);
       expect(offline.hasKeptOfflineRestoreDraft).toBe(true);
       resumed.drop();
@@ -1435,7 +1594,9 @@ describe("live collaboration", () => {
       await settle(editor);
       editor.drop();
       editRow(offline, row, (text) => text + " offline");
+      const waiter = offline.whenSynced();
       await settle(await link(h.hub, h.projectId, h.editor, offline));
+      await expect(waiter).resolves.toBeUndefined();
       expect(offline.state).toBe("synced");
       expect(rowText(offline, row)).toBe("hello world offline");
       expect(offline.retainedRestoreDrafts).toEqual([]);

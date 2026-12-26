@@ -28,7 +28,6 @@ import type {
   FailAttemptResponse,
   LeaseProof,
   PrincipalRef,
-  PublicPageCaptureProvenanceV1,
   RecordNavigationStartRequest,
   RecordNavigationStartResponse,
   RecordRevisionUseDecisionRequest,
@@ -62,6 +61,10 @@ import {
   type JsonValue,
 } from "./crypto.js";
 import type { CaptureDatabase, SqlClient } from "./database.js";
+import { pdfPageManifestDigest, readPdfPageManifest, verifyPdfPagePin,
+  type PdfPagePinV1, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
+import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
+import { insertPdfRepresentation, verifyOptionalPdf, type PdfResourceEnvelope } from "./pdf-representation-store.js";
 import { RestrictedRequestCipher } from "./envelope.js";
 import { captureFailureRecovery, CaptureServiceError, sanitizedDenial } from "./errors.js";
 import {
@@ -81,11 +84,12 @@ import {
   CAPTURE_PROFILE_V1_DIGEST,
   CAPTURE_PROFILE_V2,
   CAPTURE_PROFILE_V2_DIGEST,
-  OUTPUT_HEIGHT,
-  OUTPUT_WIDTH,
+  YOUTUBE_WATCH_CAPTURE_PROFILE,
 } from "./profile.js";
 import { RasterVerificationError, verifyPng } from "./raster.js";
-import { validateProvenance } from "./contracts.js";
+import { validateCaptureObservationProvenance } from "./contracts.js";
+import { observationProfileName, observationSchemaVersion, type CaptureObservationProvenance } from "./observation-provenance.js";
+import { qualifiedWatchVideoId } from "./youtube-watch.js";
 
 type ExternalReference = DraftOccurrenceReference | VersionedExternalReference;
 type AcquisitionPolicy = CreateCaptureRequest["acquisitionPolicy"];
@@ -112,12 +116,14 @@ function profileFor(
   ) {
     return CAPTURE_PROFILE_V2;
   }
+  if (profileId === YOUTUBE_WATCH_CAPTURE_PROFILE.profileId && profileVersion === 4) return YOUTUBE_WATCH_CAPTURE_PROFILE;
   return null;
 }
 
 function profileForDigest(profileDigest: string): SupportedCaptureProfile | null {
   if (profileDigest === CAPTURE_PROFILE_V1_DIGEST) return CAPTURE_PROFILE_V1;
   if (profileDigest === CAPTURE_PROFILE_V2_DIGEST) return CAPTURE_PROFILE_V2;
+  if (profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest) return YOUTUBE_WATCH_CAPTURE_PROFILE;
   return null;
 }
 
@@ -125,6 +131,7 @@ function assertRegionForProfile(
   profileVersion: number,
   region: CreateCaptureRequest["regionIntent"],
 ): void {
+  if (profileVersion === 4 && region.kind !== "full_viewport") throw new CaptureServiceError("request_invalid", "The qualified watch profile requires a full viewport.", false);
   const isPassageText = (
     value: unknown,
     maximum: number,
@@ -361,6 +368,8 @@ export interface CaptureServiceDependencies {
   readonly objects: ImmutableObjectStorePort;
   readonly references: AuthoringReferencePort;
   readonly workerAuthorization: WorkerAuthorizationPort;
+  /** Explicit internal qualification; the normal v1 wire/worker cannot opt in. */
+  readonly inspectQualifiedPdf?: PdfObservationQualification["inspect"];
   readonly id?: () => string;
   readonly now?: () => Date;
 }
@@ -504,12 +513,13 @@ export class CaptureService {
       principal,
       "capture_create",
     );
-    this.assertProfile(request.captureProfileId, request.captureProfileVersion);
+    await this.assertProfileAdmitted(request.captureProfileId, request.captureProfileVersion);
     assertRegionForProfile(
       request.captureProfileVersion,
       request.regionIntent,
     );
     const inspected = this.inspectOrDeny(request.requestedUrl);
+    if (request.captureProfileVersion === 4 && !qualifiedWatchVideoId(inspected.canonicalUrl)) throw new CaptureServiceError("request_invalid", "The qualified watch profile requires an exact public watch URL.", false);
     const captureId = this.id();
     const settings = this.captureSettings(
       inspected.canonicalUrl,
@@ -682,12 +692,13 @@ export class CaptureService {
       principal,
       "capture_configure",
     );
-    this.assertProfile(request.captureProfileId, request.captureProfileVersion);
+    await this.assertProfileAdmitted(request.captureProfileId, request.captureProfileVersion);
     assertRegionForProfile(
       request.captureProfileVersion,
       request.regionIntent,
     );
     const inspected = this.inspectOrDeny(request.requestedUrl);
+    if (request.captureProfileVersion === 4 && !qualifiedWatchVideoId(inspected.canonicalUrl)) throw new CaptureServiceError("request_invalid", "The qualified watch profile requires an exact public watch URL.", false);
     const keyDigest = sha256(request.idempotencyKey);
     const fingerprint = sha256({
       captureId: request.captureId,
@@ -1952,6 +1963,84 @@ export class CaptureService {
     );
   }
 
+  /** Separate negotiated representation lookup, not a change to the v1 revision view. */
+  async readPageRepresentationManifest(projectId: string, revisionId: string,
+    reference: ExternalReference, principal: PrincipalRef):
+    Promise<{ manifest: PdfPageRepresentationManifestV1; manifestDigest: string;
+      resources: PdfResourceEnvelope } | null> {
+    const record = await this.readAuthorizedRepresentation(projectId, revisionId, reference, principal);
+    return record && { manifest: record.manifest, manifestDigest: record.manifestDigest, resources: record.resources };
+  }
+
+  /** Resolve only the pinned PDF. A missing/corrupt artifact is not a PNG read. */
+  async readPinnedPdfArtifact(pin: PdfPagePinV1, reference: ExternalReference, principal: PrincipalRef):
+    Promise<{ manifest: PdfPageRepresentationManifestV1; bytes: Buffer }> {
+    const record = await this.readAuthorizedRepresentation(pin.projectId, pin.revisionId, reference, principal);
+    if (!record?.objectStoreId) throw new CaptureServiceError(
+      "object_verification_unavailable", "The pinned PDF is unavailable; explicitly select the registered PNG to recover.");
+    // Rechecked for the PDF itself, so its audit entry names its own decision.
+    const authorization = await this.dependencies.authorization.authorize(pin.projectId, principal, "capture_read");
+    let bytes: Buffer;
+    try {
+      bytes = await this.dependencies.objects.read(record.objectStoreId);
+      verifyPdfPagePin(record.manifest, pin, bytes);
+    } catch {
+      throw new CaptureServiceError("object_verification_unavailable",
+        "The pinned PDF failed exact verification; explicitly select the registered PNG to recover.");
+    }
+    const requestId = this.id();
+    await this.dependencies.database.transaction(async (client) => {
+      await this.appendAudit(client, { projectId: pin.projectId, objectId: pin.revisionId,
+        objectKind: "capture_revision", principal, requestId, correlationId: requestId },
+      "artifact_read", null, null, "served", {
+        accessClass: "project_visual", artifactId: pin.pdfArtifactId,
+        authorizationDecisionId: authorization.decisionId, kind: "capture_pdf", referenceKind: reference.kind,
+      }, this.now());
+    });
+    return { manifest: record.manifest, bytes };
+  }
+
+  private async readAuthorizedRepresentation(projectId: string, revisionId: string,
+    reference: ExternalReference, principal: PrincipalRef) {
+    // Reuse the exact selection/protection/occurrence authorization and raster
+    // byte verification. A project ID or an opaque artifact ID is not a grant.
+    const raster = await this.readRasterArtifact(projectId, revisionId, reference, principal);
+    const row = await this.dependencies.database.transaction(async client => {
+      if (!await this.representationTableInstalled(client)) return null;
+      const result = await client.query<{ manifest: unknown; manifest_digest: Uint8Array;
+        pdf_object_store_id: string | null; resource_envelope: unknown }>(
+        `SELECT manifest, manifest_digest, pdf_object_store_id, resource_envelope FROM capture_revision_pdf_representations
+          WHERE project_id=$1 AND revision_id=$2 AND raster_artifact_id=$3`,
+        [projectId, revisionId, raster.descriptor.artifactId]);
+      return result.rows[0] ?? null;
+    });
+    if (!row) return null;
+    const provenance = this.parseProvenance((await this.readRestrictedProvenance(projectId, revisionId,
+      reference, principal)).bytes);
+    try {
+      const manifest = readPdfPageManifest(json(row.manifest));
+      const manifestDigest = pdfPageManifestDigest(manifest);
+      const actual = raster.descriptor;
+      const profile = profileForDigest(provenance.request.captureProfileDigest);
+      if (manifestDigest !== digestString(row.manifest_digest) ||
+          manifest.projectId !== projectId || manifest.revisionId !== revisionId ||
+          manifest.captureId !== provenance.identity.captureId ||
+          manifest.sourceDigest !== provenance.request.requestedUrlDigest ||
+          !profile || manifest.profile.id !== profile.profileId || manifest.profile.version !== profile.profileVersion ||
+          manifest.viewport.width !== profile.render.viewportWidth || manifest.viewport.height !== profile.render.viewportHeight ||
+          manifest.deviceScaleFactor !== profile.render.deviceScaleFactor ||
+          manifest.profile.digest !== provenance.request.captureProfileDigest ||
+          manifest.raster.artifactId !== actual.artifactId || manifest.raster.digest !== actual.digest ||
+          manifest.raster.byteLength !== actual.byteLength || manifest.raster.width !== actual.width ||
+          manifest.raster.height !== actual.height ||
+          (manifest.outcome === "pdf") !== (row.pdf_object_store_id !== null)) throw new Error("representation mismatch");
+      return { manifest, manifestDigest, objectStoreId: row.pdf_object_store_id,
+        resources: json<PdfResourceEnvelope>(row.resource_envelope) };
+    } catch {
+      throw new CaptureServiceError("object_verification_unavailable", "The retained PDF representation failed verification.");
+    }
+  }
+
   async claimLease(request: ClaimLeaseRequest): Promise<ClaimLeaseResponse> {
     await this.dependencies.workerAuthorization.authorize(
       request.workerInstallationId,
@@ -2653,6 +2742,7 @@ export class CaptureService {
 
   async commitAttempt(
     request: CommitAttemptRequest,
+    optionalPdf?: PdfObservation,
   ): Promise<CommitAttemptResponse> {
     const claims = await this.verifyLeaseCapability(request.lease);
     if (request.commitNonce !== claims.commitNonce) this.invalidLease();
@@ -2672,14 +2762,27 @@ export class CaptureService {
       claims,
       "provenance",
     );
+    const configured = await this.captureConfigurationForCapability(claims);
+    const expectedProfile = profileForDigest(claims.profileDigest);
+    if (
+      !expectedProfile ||
+      configured.captureProfileId !== expectedProfile.profileId ||
+      configured.captureProfileVersion !== expectedProfile.profileVersion
+    ) {
+      throw new CaptureServiceError(
+        "object_verification_unavailable",
+        "The capture profile no longer matches the immutable job configuration.",
+        false,
+      );
+    }
     let verifiedRaster: ReturnType<typeof verifyPng>;
-    let provenance: PublicPageCaptureProvenanceV1;
+    let provenance: CaptureObservationProvenance;
     try {
       verifiedRaster = verifyPng(rasterCandidate.bytes, {
-        expectedWidth: OUTPUT_WIDTH,
-        expectedHeight: OUTPUT_HEIGHT,
-        maxBytes: CAPTURE_PROFILE_V1.limits.rasterBytes,
-        maxPixels: CAPTURE_PROFILE_V1.limits.outputPixels,
+        expectedWidth: expectedProfile.render.viewportWidth * expectedProfile.render.deviceScaleFactor,
+        expectedHeight: expectedProfile.render.viewportHeight * expectedProfile.render.deviceScaleFactor,
+        maxBytes: expectedProfile.limits.rasterBytes,
+        maxPixels: expectedProfile.limits.outputPixels,
       });
       provenance = this.parseProvenance(provenanceCandidate.bytes);
     } catch (error) {
@@ -2695,19 +2798,6 @@ export class CaptureService {
       }
       throw error;
     }
-    const configured = await this.captureConfigurationForCapability(claims);
-    const expectedProfile = profileForDigest(claims.profileDigest);
-    if (
-      !expectedProfile ||
-      configured.captureProfileId !== expectedProfile.profileId ||
-      configured.captureProfileVersion !== expectedProfile.profileVersion
-    ) {
-      throw new CaptureServiceError(
-        "object_verification_unavailable",
-        "The capture profile no longer matches the immutable job configuration.",
-        false,
-      );
-    }
     this.assertRevisionProvenance(
       provenance,
       claims,
@@ -2717,6 +2807,13 @@ export class CaptureService {
       expectedProfile,
     );
 
+    // This argument is only available to the internal in-process worker, not
+    // the v1 wire. Never publish an unqualified or non-full-viewport PDF.
+    const representation = expectedProfile.profileVersion === 4
+      ? this.dependencies.inspectQualifiedPdf
+        ? await verifyOptionalPdf(optionalPdf ?? { outcome: "raster_only", reason: "not_qualified" }, rasterCandidate.bytes, expectedProfile, this.dependencies.inspectQualifiedPdf)
+        : { outcome: "raster_only", reason: "not_qualified" } as const
+      : undefined;
     const job = await this.loadJobForCapability(claims);
     const initiatingPrincipal: PrincipalRef = {
       principalKind: job.initiating_principal_kind,
@@ -2896,7 +2993,7 @@ export class CaptureService {
             false,
           );
         }
-        validateProvenance(finalProvenance);
+        validateCaptureObservationProvenance(finalProvenance);
         const finalStage = await this.dependencies.objects.stage(
           {
             grantId: this.id(),
@@ -2925,7 +3022,7 @@ export class CaptureService {
           claims,
           provenanceArtifactId,
           promotedProvenance,
-          now,
+          now, finalProvenance.schemaVersion,
         );
         await client.query(
           `INSERT INTO capture_provenance_manifests (
@@ -2934,8 +3031,8 @@ export class CaptureService {
               manifest_digest, manifest_length, redaction_version,
               sanitized_summary, created_at
             ) VALUES ($1, $2, $3, $4, $5, 'revision_observation', $6,
-                      'public-page-capture-provenance/v1', $7, $8,
-                      'vera-url-redaction-v1', $9::jsonb, $10)`,
+                      $7, $8, $9,
+                      'vera-url-redaction-v1', $10::jsonb, $11)`,
           [
             claims.projectId,
             provenanceId,
@@ -2943,6 +3040,7 @@ export class CaptureService {
             claims.jobId,
             claims.plannedAttemptId,
             provenanceArtifactId,
+            finalProvenance.schemaVersion,
             digestBytes(promotedProvenance.digest),
             promotedProvenance.byteLength,
             JSON.stringify({
@@ -2957,6 +3055,15 @@ export class CaptureService {
         const revisionNumber = integer(
           captureResult.rows[0].next_revision_number,
         );
+        if (representation) {
+          await insertPdfRepresentation(client, this.dependencies.objects, {
+            projectId: claims.projectId, captureId: claims.captureId, revisionId,
+            jobId: claims.jobId, attemptId: claims.plannedAttemptId, leaseEpoch: claims.leaseEpoch,
+            sourceDigest: finalProvenance.request.requestedUrlDigest, profile: expectedProfile,
+            raster: { artifactId: rasterArtifact.artifact_id, digest: verifiedRaster.digest,
+              byteLength: verifiedRaster.byteLength, width: verifiedRaster.width, height: verifiedRaster.height },
+          }, representation, now, this.id);
+        }
         await client.query(
           `INSERT INTO capture_revisions (
               project_id, revision_id, capture_id, configuration_version,
@@ -3133,11 +3240,9 @@ export class CaptureService {
     const terminal = evidence.terminal;
     const configured = await this.captureConfigurationForCapability(claims);
     const expectedProfile = profileForDigest(claims.profileDigest);
-    const expectedProfileName =
-      expectedProfile?.profileVersion === CAPTURE_PROFILE_V2.profileVersion
-        ? "vera-public-page-capture-v2"
-        : "vera-public-page-capture-v1";
+    const expectedProfileName = observationProfileName(expectedProfile?.profileVersion ?? 0);
     if (
+      evidence.schemaVersion !== observationSchemaVersion(expectedProfile?.profileVersion ?? 0) ||
       evidence.recordType !== "terminal_attempt_evidence" ||
       evidence.identity.projectId !== claims.projectId ||
       evidence.identity.captureId !== claims.captureId ||
@@ -3239,7 +3344,7 @@ export class CaptureService {
         claims,
         provenanceArtifactId,
         promoted,
-        now,
+        now, evidence.schemaVersion,
       );
       await client.query(
         `INSERT INTO capture_provenance_manifests (
@@ -3248,8 +3353,8 @@ export class CaptureService {
             manifest_digest, manifest_length, redaction_version,
             sanitized_summary, created_at
           ) VALUES ($1, $2, $3, $4, $5, 'terminal_attempt_evidence', $6,
-                    'public-page-capture-provenance/v1', $7, $8,
-                    'vera-url-redaction-v1', $9::jsonb, $10)`,
+                    $7, $8, $9,
+                    'vera-url-redaction-v1', $10::jsonb, $11)`,
         [
           claims.projectId,
           provenanceId,
@@ -3257,6 +3362,7 @@ export class CaptureService {
           claims.jobId,
           claims.plannedAttemptId,
           provenanceArtifactId,
+          evidence.schemaVersion,
           digestBytes(promoted.digest),
           promoted.byteLength,
           JSON.stringify({
@@ -3567,11 +3673,11 @@ export class CaptureService {
     }
   }
 
-  private parseProvenance(bytes: Buffer): PublicPageCaptureProvenanceV1 {
+  private parseProvenance(bytes: Buffer): CaptureObservationProvenance {
     let value: unknown;
     try {
       value = JSON.parse(bytes.toString("utf8"));
-      validateProvenance(value);
+      validateCaptureObservationProvenance(value);
       if (
         canonicalJson(value as JsonValue) !==
         bytes.toString("utf8")
@@ -3585,7 +3691,7 @@ export class CaptureService {
         false,
       );
     }
-    return value as PublicPageCaptureProvenanceV1;
+    return value as CaptureObservationProvenance;
   }
 
   private async captureConfigurationForCapability(
@@ -3626,7 +3732,7 @@ export class CaptureService {
   }
 
   private assertRevisionProvenance(
-    provenance: PublicPageCaptureProvenanceV1,
+    provenance: CaptureObservationProvenance,
     claims: LeaseClaims,
     raster: ReturnType<typeof verifyPng>,
     request: CommitAttemptRequest,
@@ -3634,10 +3740,7 @@ export class CaptureService {
     profile: SupportedCaptureProfile,
   ): void {
     const output = provenance.output;
-    const profileName =
-      profile.profileVersion === CAPTURE_PROFILE_V2.profileVersion
-        ? "vera-public-page-capture-v2"
-        : "vera-public-page-capture-v1";
+    const profileName = observationProfileName(profile.profileVersion);
     const highlightRects = output?.highlightRects ?? [];
     const geometryValid =
       output !== null &&
@@ -3663,6 +3766,7 @@ export class CaptureService {
         ? highlightRects.length > 0
         : highlightRects.length === 0);
     if (
+      provenance.schemaVersion !== observationSchemaVersion(profile.profileVersion) ||
       provenance.recordType !== "revision_observation" ||
       provenance.identity.projectId !== claims.projectId ||
       provenance.identity.captureId !== claims.captureId ||
@@ -4010,6 +4114,7 @@ export class CaptureService {
     artifactId: string,
     promoted: PromotedObject,
     now: Date,
+    schemaVersion: CaptureObservationProvenance["schemaVersion"],
   ): Promise<void> {
     if (
       promoted.projectId !== claims.projectId ||
@@ -4032,7 +4137,7 @@ export class CaptureService {
         ) VALUES ($1, $2, 'capture_provenance', 'restricted_provenance',
                   $3, $4, $5, 'application/json', NULL, NULL, 'json',
                   'not_applicable', 'not_applicable',
-                  'public-page-capture-provenance/v1', 'canonical_json_schema',
+                  $8, 'canonical_json_schema',
                   1, $6, 1, $7, $6)`,
       [
         claims.projectId,
@@ -4042,6 +4147,7 @@ export class CaptureService {
         promoted.byteLength,
         now,
         claims.workerInstallationId,
+        schemaVersion,
       ],
     );
   }
@@ -4049,7 +4155,7 @@ export class CaptureService {
   private async computeChange(
     baseline: BaselineRow | null,
     currentArtifact: ArtifactRow,
-    currentProvenance: PublicPageCaptureProvenanceV1,
+    currentProvenance: CaptureObservationProvenance,
     claims: LeaseClaims,
   ): Promise<ComputedChange> {
     if (!baseline) {
@@ -4127,7 +4233,7 @@ export class CaptureService {
 
   private async finalizeProvenance(
     client: SqlClient,
-    candidate: PublicPageCaptureProvenanceV1,
+    candidate: CaptureObservationProvenance,
     current: CurrentLease,
     authorization: AuthorizationDecisionRef,
     raster: ArtifactRow,
@@ -4137,7 +4243,7 @@ export class CaptureService {
     status: "ready" | "review_required",
     warningCodes: readonly string[],
     now: Date,
-  ): Promise<PublicPageCaptureProvenanceV1> {
+  ): Promise<CaptureObservationProvenance> {
     const configuration = await client.query<
       ConfigurationSecretRow & {
         readonly capture_profile_id: string;
@@ -4186,10 +4292,7 @@ export class CaptureService {
         false,
       );
     }
-    const profileName =
-      profile.profileVersion === CAPTURE_PROFILE_V2.profileVersion
-        ? "vera-public-page-capture-v2"
-        : "vera-public-page-capture-v1";
+    const profileName = observationProfileName(profile.profileVersion);
     const classification =
       change.signal === "initial_observation"
         ? "first_observation"
@@ -4281,7 +4384,7 @@ export class CaptureService {
         retryNumber: current.attempt
           ? current.attempt.attempt_number - 1
           : 0,
-        retryBudget: 2 as const,
+        retryBudget: profile.limits.retries,
         leaseHistory,
         milestones,
       },
@@ -4293,13 +4396,13 @@ export class CaptureService {
           mediaType: "image/png" as const,
         },
         encoding: "png" as const,
-        width: OUTPUT_WIDTH as 3840,
-        height: OUTPUT_HEIGHT as 2160,
+        width: raster.width,
+        height: raster.height,
         capturedRegion: {
           x: 0,
           y: 0,
-          width: OUTPUT_WIDTH,
-          height: OUTPUT_HEIGHT,
+          width: raster.width,
+          height: raster.height,
         },
         highlightRects: candidate.output?.highlightRects ?? [],
         decoder: "pngjs-7",
@@ -4341,7 +4444,7 @@ export class CaptureService {
       },
       terminal: null,
     };
-    return final as unknown as PublicPageCaptureProvenanceV1;
+    return final as unknown as CaptureObservationProvenance;
   }
 
   private async insertChangeSignal(
@@ -4674,6 +4777,7 @@ export class CaptureService {
         const provenance = this.parseProvenance(bytes);
         if (
           artifact.mime_type !== "application/json" ||
+          artifact.provenance_schema !== provenance.schemaVersion ||
           provenance.recordType !== "revision_observation" ||
           provenance.identity.projectId !== projectId ||
           provenance.identity.revisionId !== revisionId
@@ -4930,6 +5034,23 @@ export class CaptureService {
       false,
       ["/lease/leaseCapability"],
     );
+  }
+
+  /** The watch profile's records need the opt-in representation tables. It does
+   * not need a PDF inspector: without one, a watch capture keeps only its PNG. */
+  private async assertProfileAdmitted(profileId: string, profileVersion: number): Promise<void> {
+    this.assertProfile(profileId, profileVersion);
+    if (profileVersion !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileVersion) return;
+    const installed = await this.dependencies.database.transaction(
+      client => this.representationTableInstalled(client));
+    if (!installed) throw new CaptureServiceError(
+      "request_invalid", "The capture profile is not supported.", false, ["/captureProfileId"]);
+  }
+
+  private async representationTableInstalled(client: SqlClient): Promise<boolean> {
+    const found = await client.query<{ table_name: string | null }>(
+      "SELECT to_regclass('capture_revision_pdf_representations')::text AS table_name");
+    return Boolean(found.rows[0]?.table_name);
   }
 
   private assertProfile(profileId: string, profileVersion: number): void {

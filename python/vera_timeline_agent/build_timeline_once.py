@@ -11,7 +11,7 @@ import json
 import os
 import re
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -30,11 +30,14 @@ from .build_jobs import (
 from .build_stage_receipt import hash_file
 from .music_input import (
     MusicResolution,
+    match_row_audio_treatment,
     music_event_id,
     resolve_music_bindings,
     verify_music_pins,
 )
 from .package_cache import default_cache_root
+from .presenter_warning_validation import narration_trim_warnings
+from .production_notes import omitted_note_warnings
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
@@ -62,6 +65,9 @@ class BuildOptions:
     package_cache: Path | None = None
     resolve_app: Path | None = None
     quote_template_registry: QuoteTemplateRegistry | None = None
+    # A Build uses the sound defaults frozen by Prep Media. An Update passes those
+    # of the finished build instead, or None if it had none.
+    row_audio_treatment: Mapping[str, Any] | Literal["prepared"] | None = "prepared"
 
 
 @dataclass(frozen=True)
@@ -93,6 +99,8 @@ class DeliveryResult:
     denominator: int
     named_transition_cuts: tuple[str, ...] = ()
     music_warnings: tuple[str, ...] = ()
+    narration_trim_warnings: tuple[str, ...] = ()
+    omitted_notes: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
 
 
@@ -313,6 +321,10 @@ def compile_prepared(
         original = _read_json(inputs.dependencies)
         media = _read_json(inputs.media_paths) if inputs.media_paths else {}
         resolved = resolve_music_bindings(document, original, media)
+        if options.row_audio_treatment != "prepared":
+            match_row_audio_treatment(
+                resolved.dependencies, options.row_audio_treatment
+            )
         if (
             hash_file(inputs.script) != source_hash
             or hash_file(inputs.dependencies) != original_deps_hash
@@ -879,8 +891,11 @@ def deliver_compiled(
                 "MUSIC_SOURCE_SHORTER",
                 "MUSIC_SPAN_INVALID",
                 "MUSIC_SETTINGS_UNSUPPORTED",
+                "SPEECH_OVER_NARRATION",
             }
         ),
+        narration_trim_warnings=narration_trim_warnings(_read_json(compiled.report)),
+        omitted_notes=omitted_note_warnings(_read_json(compiled.report)),
         bar_removal_outcomes=tuple(
             (outcome["eventId"], outcome.get("reason", "applied"))
             for outcome in native.get("barRemovalOutcomes", ())

@@ -2,17 +2,29 @@
 
 The stable [Timezone checkpoint](../.github/workflows/timezones.yml) workflow
 (`timezones.yml`, job `timezones`) runs the unchanged `npm run test:timezones`
-matrix in UTC, America/New_York and Pacific/Chatham. Its audited inventory,
+matrix in UTC, America/New_York and Pacific/Chatham. Its
 assertions, report validation and failure exit status are unchanged. It runs
 only on manual dispatch or daily at **08:17 UTC** (`17 8 * * *`); GitHub may
 delay scheduled runs. Do not dispatch ordinary `Validate` just to obtain
 timezone evidence. Required `TypeScript and Python`, review and ordinary
 main CI remain unchanged.
 
-The inventory itself is checked in required CI (`npm run test:ci`), without
-running the matrix: a PR that adds a test file must list it in
-`scripts/test-timezones-inventory.json`, after checking whether it launches a
-browser (then also exclude it in `scripts/test-timezones-plan.mjs`).
+`scripts/test-timezones-inventory.json` lists the test files someone has
+checked for browser use. It never blocks a merge or stops the nightly run. A
+test file missing from it runs anyway, with a warning, unless its name contains
+`.browser.`, which skips it with a warning. To clear a warning, list the file; if
+it launches a browser, also exclude it in `scripts/test-timezones-plan.mjs`. A
+listed `.browser.` file without that exclusion is still skipped, with a warning.
+
+The planner also checks planned source for direct Playwright browser-type
+launches (including aliased/namespace imports and dynamic imports), even in
+listed files with ordinary names. It warns with the file, line and test name
+when a launch might still execute. Audit the exact case and preserve pure tests;
+listing the file alone does not clear this warning. This is advisory static
+analysis, not a general call-graph proof: indirect helpers and computed names
+require manual review. The three Z10 keyboard/layout/redraw cases from #1689
+remain in ordinary Chromium coverage only; repeating them in three time zones
+is not worth the runtime because they do not test timezone behavior.
 
 After the last PR of a dependency chain merges, identify its final merged
 main SHA (not the PR head). Run one checkpoint on that SHA when exact-head

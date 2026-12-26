@@ -1,12 +1,15 @@
 import type { PrincipalRef, CaptureJobView } from "@vera/contracts";
 import { pageSource, ResearchReadError, type createResearchClient } from "@vera/contracts/research-clip-client";
+import { SavedPageMismatchError } from "@vera/contracts/saved-page";
 import { ProjectDocumentError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
-  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture,
+  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, SavedPagePicture, savedPageSource,
+  withdrawPageCaptureHandoff, writePageCaptureHandoff,
   type AuthoringReferencePort, type CaptureService } from "@vera/public-page-capture";
 
-type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster">;
+type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster"> &
+  Partial<Pick<ReturnType<typeof createResearchClient>, "exactSavedPage" | "exactSavedPageWords" | "exactSavedPageStrip">>;
 export interface PageAuthoringInfrastructure {
   /** Must resolve a fresh credential for the supplied authenticated actor, never a shared host bearer. */
   researchFor?: (principal: PrincipalRef) => Promise<ResearchClient>;
@@ -36,6 +39,8 @@ async function checked<T>(work: () => Promise<T>): Promise<T> {
   try { return await work(); }
   catch (error) {
     if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
+    if (error instanceof SavedPageMismatchError)
+      throw new ProjectDocumentError("version_conflict", 409, { operationCode: "saved_page_mismatch" });
     if (error instanceof ResearchReadError || error instanceof CaptureServiceError) {
       const code = error instanceof CaptureServiceError ? error.code : "research_read_refused";
       if (error.status === 401 || error.status === 403) throw new ProjectAuthError("action_not_allowed", 403);
@@ -97,6 +102,23 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
         throw new ProjectDocumentError("version_conflict", 409);
       return (await readPinnedResearchPage(client, pageSource(key.researchProjectId, latest))).revision;
     }),
+    readSavedPage: (principal, pin, strip) => checked(async () => {
+      const client = await infra.researchFor?.(principal);
+      if (!client?.exactSavedPageWords || !client.exactSavedPageStrip) throw new Error("No saved page authority.");
+      if (strip === undefined) {
+        const { page, text } = await client.exactSavedPageWords(pin);
+        return { page, text };
+      }
+      const picture = await client.exactSavedPageStrip(pin, strip);
+      return { mimeType: picture.strip.mimeType, base64: picture.bytes.toString("base64") };
+    }),
+    savedPageSource: (principal, pin) => checked(async () => {
+      const client = await infra.researchFor?.(principal);
+      if (!client?.exactSavedPage || !client.exactSavedPageStrip) throw new Error("No saved page authority.");
+      const { exactSavedPage, exactSavedPageStrip } = client;
+      return savedPageSource(pin, new SavedPagePicture(await exactSavedPage(pin),
+        async index => (await exactSavedPageStrip(pin, index)).bytes));
+    }),
     verifyLocal: (principal, reference, identity) => checked(async () => {
       if (!infra.capture) throw new Error("No capture authority.");
       await readPinnedLocalCapture(infra.capture, identity, reference, principal);
@@ -106,4 +128,36 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
       return stageAuthoringCapture(infra.capture, principal, reference, { commandId: operation.clientMutationId, ...operation.command });
     }),
   };
+}
+
+const noCapture = (): Promise<never> => Promise.reject(
+  new CaptureServiceError("capture_worker_unavailable", "Page capture is not set up."));
+const NO_CAPTURE = { createCapture: noCapture, getCapture: noCapture, requestCaptureJob: noCapture,
+  getRevision: noCapture, selectRevision: noCapture, readRasterArtifact: noCapture };
+
+/** Verify the saved script's page captures for Prep Media (#319). The caller names
+ * the exact saved revision it is building; a newer save refuses. */
+export async function preparePageBuildInputs(
+  documents: Pick<ProjectDocumentService, "getDocument">, infra: PageAuthoringInfrastructure,
+  input: { projectId: string; principal: PrincipalRef; expectedRevision: number; expectedDigest: string;
+    /** Trusted host paths, never request fields. */ projectRoot: string; inputDirectory: string },
+) {
+  return await checked(async () => {
+    const { projectId, principal } = input;
+    // Before any check, so a refusal can't leave an earlier authorization usable.
+    await withdrawPageCaptureHandoff(input.inputDirectory);
+    const head = await documents.getDocument(projectId, principal);
+    if (head.revision !== input.expectedRevision || head.digest !== input.expectedDigest)
+      throw new ProjectDocumentError("version_conflict", 409);
+    const { document } = head;
+    return await writePageCaptureHandoff(document, {
+      projectId, principal, projectRoot: input.projectRoot,
+      // Each occurrence replaces occurrenceId with its own payload ID.
+      reference: { kind: "draft_occurrence", projectId, resourceId: document.id,
+        resourceVersionDigest: document.liveContentHash, occurrenceId: document.id },
+      service: infra.capture ?? NO_CAPTURE,
+      ...(infra.capture && { pinnedLocal: infra.capture }),
+      ...(infra.researchFor && { researchPages: await infra.researchFor(principal) }),
+    }, input.inputDirectory);
+  });
 }

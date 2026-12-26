@@ -39,6 +39,10 @@ const optionLabels = [
   ["placeholder", "Onscreen Placeholder"], ["needfind", "Need to Find"],
 ];
 const actionLabel = "Visual actions: Trim, Change type, Stash, Comment, Delete";
+// A Still Image's ⋯ names exactly the items in its menu (z51-visual-menus.js cardMenu).
+// A standalone card opens no menu yet, so it keeps r36's label.
+const cardActionLabel = card => card.kind !== "still" || card.placement === "standalone" ? actionLabel :
+  "Visual actions: Rename, " + (card.canReselect ? "Reselect range, " : "") + "Change type, Stash, Comment, Delete";
 
 const notes = new Map([
   ["need-to-find", "Full-frame visual request. Narration is VO over this range; found footage replaces the request without changing its row-local ordinal or exact anchors."],
@@ -65,6 +69,8 @@ const z32Headline = card => card.detail ?? (card.kind === "placeholder" ? "Place
 // sentence end, at most 42 characters; a still or capture with no picture shows its title.
 function thumbText(card) {
   if (card.kind === "need-to-find") return "NEED TO FIND";
+  // A web address is too long for the small picture, and is the title beside it anyway.
+  if (card.kind === "web-capture" && card.url && card.detail) return "WEB CAPTURE";
   if (card.kind !== "placeholder") return z32Headline(card);
   const text = (card.detail || "PLACEHOLDER").split("—")[0].trim().split(/(?<=[.:])\s/u)[0] || "PLACEHOLDER";
   return text.slice(0, 42);
@@ -82,7 +88,7 @@ export function z32Bindings(card, template, viewport) {
   function action(path) {
     values[path + ":data-vmore"] = id;
     values[path + ":aria-haspopup"] = "menu";
-    values[path + ":aria-label"] = actionLabel;
+    values[path + ":aria-label"] = cardActionLabel(card);
     values[path + ".0:text"] = "⋯";
   }
   function body(path) {
@@ -154,6 +160,7 @@ export function createZ32Card(document, card, viewport, role) {
   root.setAttribute("data-z32-payload", card.payloadId);
   root.setAttribute("data-z32-kind", card.kind);
   root.setAttribute("data-z32-placement", card.placement);
+  if (card.cutaway) root.setAttribute("data-z32-cutaway", "true");
   root.setAttribute("data-z32-order", String(card.ordinal));
   root.setAttribute("data-z32-pending", String(card.pending));
   root.setAttribute("data-z32-selected", String(card.selected));

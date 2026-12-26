@@ -28,7 +28,7 @@ it("exposes only current access and Producer roster; validates membership mutati
       expect((await req("/members", "GET", who)).status).toBe(403);
       expect((await req(`/members/${h.viewer.principalId}`, "PATCH", who, { role: "producer" })).status).toBe(403);
     }
-    for (const data of [{ role: "owner" }, { role: 3 }, { role: "viewer", actorId: h.owner.principalId }, {}]) {
+    for (const data of [{ role: "owner" }, { role: "administrator" }, { role: 3 }, { role: "viewer", actorId: h.owner.principalId }, {}]) {
       expect((await req(`/members/${h.viewer.principalId}`, "PATCH", "owner", data)).status).toBe(400);
     }
     expect((await req(`/members/${randomUUID()}`, "PATCH", "owner", { role: "editor" })).status).toBe(403);
@@ -41,6 +41,18 @@ it("exposes only current access and Producer roster; validates membership mutati
     await expect(h.auth.authorizeRequest(id, h.editor, "edit_document", session)).rejects.toMatchObject({ status: 403 });
     expect((await req("/document", "PUT", "editor", { expectedRevision: before.revision,
       clientMutationId: randomUUID(), document: before.document })).status).toBe(403);
+    expect((await h.service.getDocument(id, h.owner)).revision).toBe(before.revision);
+    expect((await req(`/members/${h.editor.principalId}`, "PATCH", "owner", { role: "researcher" })).status).toBe(200);
+    expect(await (await req("/access", "GET", "editor")).json()).toEqual({
+      actorId: h.editor.principalId, role: "researcher", membershipVersion: 3,
+    });
+    expect((await req("/document", "GET", "editor")).status).toBe(200);
+    expect((await req("/members", "GET", "editor")).status).toBe(403);
+    expect((await req(`/members/${h.viewer.principalId}`, "PATCH", "editor", { role: "producer" })).status).toBe(403);
+    expect((await req("/write-session", "POST", "editor", {})).status).toBe(403);
+    expect((await req("/document", "PUT", "editor", { expectedRevision: before.revision,
+      clientMutationId: randomUUID(), document: before.document })).status).toBe(403);
+    await expect(h.auth.authorizeRequest(id, h.editor, "comment")).resolves.toMatchObject({ role: "researcher" });
     expect((await h.service.getDocument(id, h.owner)).revision).toBe(before.revision);
     await req(`/members/${h.editor.principalId}`, "PATCH", "owner", { role: "editor" });
     await expect(h.auth.authorizeRequest(id, h.editor, "edit_document", session)).rejects.toMatchObject({ status: 403 });

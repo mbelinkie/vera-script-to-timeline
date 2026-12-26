@@ -9,7 +9,8 @@
 // Areas:
 //   python       - Python tests (6 shards)
 //   service_host - service-host tests (2 shards)
-//   design       - design fidelity shards, r30 versus r36, C0 sheet, lift drift
+//   design       - design seed, r30 versus r36, C0 sheet, and unless skipped by
+//                  their own lists below, design fidelity shards and lift drift
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import path from "node:path";
@@ -54,7 +55,7 @@ export const RULES = Object.freeze([
   // Service-host tests feed only the service-host jobs, except the test app
   // host the design jobs start (scripts/visual-fidelity-capture.mjs,
   // scripts/seed-design-script.mjs) and what it imports.
-  { pattern: /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port)\.ts$/, areas: SERVICE_HOST_AND_DESIGN },
+  { pattern: /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port|clip-breaker-fidelity-fixture|youtube-presentation-(seed|capture)-fixture|research-binding-proof-media)\.ts$/, areas: SERVICE_HOST_AND_DESIGN },
   { pattern: /^packages\/project-service-host\/test\//, areas: Object.freeze(["service_host"]) },
 
   // Service host, its workspace dependencies and the web UI it serves.
@@ -68,6 +69,10 @@ export const RULES = Object.freeze([
   { pattern: /^packages\/word-timing\//, areas: PYTHON },
   { pattern: /^(tests|fixtures|integrations|experiments|tools|out|output)\//, areas: PYTHON },
   { pattern: /^scripts\/(word-timing\/|[^/]+\.py$)/, areas: PYTHON },
+
+  // The Python Build agent runs this adapter and the masks it draws (#1871).
+  { pattern: /^packages\/(public-page-capture|spotlight-matte)\/src\//, areas: PYTHON },
+  { pattern: /^packages\/public-page-capture\/test\/support\/ordinary-pdf-build-host\.ts$/, areas: PYTHON },
 
   // The QA backup and restore operators, run by the service-host tests.
   { pattern: /^scripts\/stt-qa-[^/]+\.sh$/, areas: Object.freeze(["service_host"]) },
@@ -113,6 +118,42 @@ export function affectsLift(filePath, options) {
   return areasForPath(filePath, options).includes("design") && !LIFT_UNAFFECTED.some((pattern) => pattern.test(filePath));
 }
 
+// The design fidelity jobs compare pictures of the seeded app with the locked
+// designs. These design-area paths never reach that app: neither the page, nor
+// the host that serves it, nor the Python worker it starts imports them.
+// ci-areas.test.mjs traces those imports and fails if one is reached; then
+// remove it here. Anything else that selects design, unknown paths included,
+// runs the comparison. The design seed still runs for all of them.
+const FIDELITY_UNAFFECTED = Object.freeze([
+  // Tests, except the one fixture the app host imports.
+  /^packages\/(contracts|project-authorization|project-builds|project-collaboration|project-documents)\/test\/(?!issue-367-fixture\.ts$)/,
+  // Test data, except the script the app host seeds from.
+  /^tests\/data\/(?!authoring_v2\/)/,
+  // Command-line tools and backend modules the app host does not import.
+  /^packages\/contracts\/src\/(issue-(144|189|191|192)-|outbound-review|presenter-framing|selective-outbound)[^/]*\.ts$/,
+  /^packages\/contracts\/src\/(graphic-provenance|prompter-export-cli|research-clip-cli|review-word-cuts-cli|shoot-registration|subtitle-captions)\.ts$/,
+  /^packages\/project-service-host\/src\/(export-authoring|local-relink-verifier|migrate-shared|qa-smoke|qa-smoke-checks|relocate-archive|serve-shared)\.ts$/,
+  // Python: narration, building, Resolve read-back, review and presenter work.
+  // The app host's Research media worker and presenter import (#1966) use many others, so not python/ as a whole.
+  /^python\/vera_timeline_agent\/narration\/(?!(__init__|cache|models|normalize)\.py$)[^/]+\.py$/,
+  /^python\/vera_timeline_agent\/(after_effects_inspection|companion_readiness|inbound_|issue\d+_|prep_media(_inputs|_narration)?\.|recorded_(?!word_evidence\.py$)|resolve_inventory|review_(?!(ingest|proxy)\.py$)|roundtrip_|three_way_compare|timeline_)[^/]*py$/,
+  /^python\/vera_timeline_agent\/build_(agent_service|compile_stage|composition|composition_cli|jobs_cli|media_stage|music_warnings|narration_stage|package_stage|studio_[^/]+|submission_inputs|timeline_cli)\.py$/,
+  /^python\/vera_timeline_agent\/presenter_(approvals|approvals_cli|audio|conform|framing|framing_mapping|master|source)\.py$/,
+  /^python\/vera_timeline_agent\/(changed_rows|observe_timeline|readback_timeline|update_timeline|studio_assembly|studio_assembly_acceptance|studio_graphics|studio_graphics_workflow|studio_spike)_cli\.py$/,
+]);
+
+// The app host imports these too, though on their own they select no design job.
+// Beside a path listed above they keep the comparison running, as before.
+const FIDELITY_REACHED = /^(packages\/(public-page-capture|spotlight-matte)\/(?!test\/)|scripts\/clip-breaker-fidelity-state\.mjs$)/;
+
+/** Whether one changed path can change what the design fidelity jobs draw. */
+export function affectsFidelity(filePath, options) {
+  if (options?.locked?.has(filePath) || FIDELITY_REACHED.test(filePath)) return true;
+  // Runtime Markdown is prose that only tests read.
+  if (runtimeMarkdownPaths.has(filePath)) return false;
+  return areasForPath(filePath, options).includes("design") && !FIDELITY_UNAFFECTED.some((pattern) => pattern.test(filePath));
+}
+
 const allAreas = () => Object.fromEntries(AREAS.map((area) => [area, true]));
 
 export function classifyAreas(options) {
@@ -124,6 +165,12 @@ export function classifyAreas(options) {
 export function classifyLift(options) {
   const changed = changedIn(options);
   return !changed || changed.paths.some((filePath) => affectsLift(filePath, changed));
+}
+
+/** Whether the design fidelity jobs must run; true whenever the changes are unknown. */
+export function classifyFidelity(options) {
+  const changed = changedIn(options);
+  return !changed || changed.paths.some((filePath) => affectsFidelity(filePath, changed));
 }
 
 /** The pull request's changed paths and locked docs, or null to run everything. */
@@ -161,7 +208,7 @@ function main() {
   };
   const areas = classifyAreas(options);
   if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
-  const lines = [...AREAS.map((area) => `${area}=${areas[area]}`), `lift=${classifyLift(options)}`];
+  const lines = [...AREAS.map((area) => `${area}=${areas[area]}`), `lift=${classifyLift(options)}`, `fidelity=${classifyFidelity(options)}`];
   console.log(lines.join("\n"));
   appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
 }

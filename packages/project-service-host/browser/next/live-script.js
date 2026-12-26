@@ -1,0 +1,1019 @@
+// #1979: the shared script behind a signed-in session on /next/.
+//
+// One live connection (browser/live-authoring.js, the old editor's client) owns
+// the document, the merge, the saves and this person's Undo. The existing writer
+// (z50-script-writer.js) still prepares every command; `port` is where it hands
+// over the result. This module's own job is the screen: showing a collaborator's
+// change without disturbing what the person here is in the middle of doing.
+import { textEdit } from "./z50-script-writer.js";
+import { overlayOpen } from "./z64-overlays.js";
+import { matchingCommentView } from "./z22-data.js";
+import { commentPanelView } from "./z45-comments-model.js";
+import { readDiscussions } from "./z58-discussion-state.js";
+import { row2Selected, row2Tab, sidebarPanel } from "./z11-row2-data.js";
+import footage from "./81-z31-footage.region.js";
+
+const firstHeadMs = 2_500;
+const savedHeadMs = 6_000;
+const acknowledgeMs = 12_000;
+// Text is painted at once. A full redraw also moves brackets, cards and counts;
+// it waits for a short pause in someone's typing, but not for long.
+const quietMs = 400;
+const longestQuietMs = 1_500;
+const retryMs = 150;
+const renewMs = 5_000;
+// Room to type between the redraws of someone else's row edits.
+const betweenRedrawsMs = 700;
+
+const unsent = "Couldn’t save the script. Your unsaved changes are still here.";
+const unstorable = "Live changes cannot be saved yet";
+const accessEnded = "Your access to this script changed. Copy anything you want to keep, then reload the page.";
+// While words are held for comparison a reload would lose them, so it does not ask for one.
+const accessHeld = "Your access to this script changed. Copy anything you want to keep.";
+const draftReadMessage = "Saved Restore drafts could not be loaded.";
+const keptDraft = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
+// #2046. In the person's own words where it can be: "saved" is only ever said of what was.
+const lockedFirst = "The script was locked before your last change was saved.";
+const lockedKept = "The script was locked before this was saved. Copy it here: ";
+const lockedRefusal = "The script is locked, so that change was not made.";
+const unsettled = "Finish saving the script, then try again.";
+const stillMoving = "The script kept changing while that was being saved. Try again.";
+const unknownOutcome = "The answer was lost. Check whether the change is in the script before trying again.";
+// Long enough to find a gap between the keys of someone who types without a pause.
+const savingMs = 12_000;
+// The host waits two seconds for this page before it locks the script (hub.ts).
+const finishingMs = 2_000;
+const deliveries = 4;
+const redeliverMs = 700;
+const editors = new Set(["editor", "producer"]);
+
+// ---- what changed between two documents ---------------------------------------
+
+const bookkeeping = new Set(["rowEditRevision", "liveHeadSequence", "liveStateVector", "liveContentHash"]);
+// An anchor's own copy of its word follows the text; nothing is drawn from it.
+const followsText = (key, value) => key === "version" || key === "quotedWord" ? undefined : value;
+function withoutText(document) {
+  const { activeDraft, ...rest } = document;
+  for (const key of bookkeeping) delete rest[key];
+  return JSON.stringify([rest, { ...activeDraft, blocks: activeDraft.blocks.map(row => {
+    if (row.type !== "narration") return row;
+    const { text: _text, tokens: _tokens, ...shape } = row;
+    return shape;
+  }) }], followsText);
+}
+/** The narration rows whose words differ, or null when anything else differs too. */
+export function changedTextRows(before, after) {
+  if (before === after) return [];
+  if (withoutText(before) !== withoutText(after)) return null;
+  return after.activeDraft.blocks.filter((row, i) => row.text !== before.activeDraft.blocks[i].text).map(row => row.id);
+}
+
+/**
+ * Move an edit made on `before` onto `now`, the same row since changed elsewhere.
+ * As the shared document merges a late save: typed words are always kept, and words
+ * that are no longer where they were are never removed on a guess.
+ */
+export function moveEdit(before, now, edit) {
+  const peer = textEdit(before, now);
+  if (!peer) return edit;
+  const shift = peer.insertedText.length - (peer.endOffset - peer.startOffset);
+  if (edit.endOffset <= peer.startOffset) return edit;
+  if (edit.startOffset >= peer.endOffset)
+    return { ...edit, startOffset: edit.startOffset + shift, endOffset: edit.endOffset + shift };
+  if (!edit.insertedText) return null;
+  const at = peer.startOffset + peer.insertedText.length;
+  return { ...edit, startOffset: at, endOffset: at };
+}
+/**
+ * Where a caret goes when someone else splits or joins the row it is in: to the row
+ * that now holds the same words. Null while its own row still does.
+ */
+export function wordsMovedTo(shown, next, rowId, text, offset) {
+  const rows = next.activeDraft.blocks.filter(row => row.type === "narration" && row.text);
+  if (!text) return null;
+  const own = rows.find(row => row.id === rowId);
+  if (!own) {
+    // A whole-row join retains the moved token IDs and shifts their saved-text
+    // offsets. Equal text alone cannot identify the moved words.
+    const source = shown.activeDraft.blocks.find(row => row.id === rowId);
+    if (source?.type !== "narration" || source.text !== text || !source.tokens?.length ||
+        !Number.isInteger(offset) || offset < 0 || offset > text.length ||
+        next.activeDraft.blocks.some(row => row.id === rowId)) return null;
+    const known = new Set(shown.activeDraft.blocks.filter(row => row.type === "narration").map(row => row.id));
+    const first = source.tokens[0];
+    const joined = [];
+    for (const row of rows) {
+      if (!known.has(row.id) || row.state !== "active" || row.plainDirection === true) continue;
+      const tokens = row.tokens ?? [];
+      const start = tokens.findIndex(token => token.id === first.id);
+      if (start < 0) continue;
+      const shift = tokens[start].startOffset - first.startOffset;
+      if (!Number.isInteger(shift) || shift < 0 || shift + text.length > row.text.length ||
+          row.text.slice(shift, shift + text.length) !== text) continue;
+      if (source.tokens.every((token, i) => {
+        const moved = tokens[start + i];
+        return moved?.id === token.id && moved.value === token.value &&
+          moved.startOffset === token.startOffset + shift && moved.endOffset === token.endOffset + shift;
+      })) joined.push({ rowId: row.id, offset: shift + offset });
+    }
+    return joined.length === 1 ? joined[0] : null;
+  }
+  const known = new Set(shown.activeDraft.blocks.map(row => row.id));
+  if (offset <= own.text.length || !text.startsWith(own.text)) return null;
+  for (const row of rows) {
+    const at = known.has(row.id) ? -1 : text.indexOf(row.text, own.text.length);
+    if (at >= 0 && offset >= at && offset <= at + row.text.length) return { rowId: row.id, offset: offset - at };
+  }
+  return null;
+}
+
+// ---- text in the page ------------------------------------------------------------
+
+const proseOf = (document, rowId) => document.querySelector(`[data-prose="${CSS.escape(rowId)}"]`);
+const proseAt = node => (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.("[data-prose]") ?? null;
+
+function textOffset(prose, node, at) {
+  const range = prose.ownerDocument.createRange();
+  range.selectNodeContents(prose);
+  range.setEnd(node, at);
+  return range.toString().length;
+}
+function textPoint(prose, offset) {
+  const walker = prose.ownerDocument.createTreeWalker(prose, 4 /* SHOW_TEXT */);
+  let last = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (offset <= node.data.length) return [node, offset];
+    offset -= node.data.length;
+    last = node;
+  }
+  return last ? [last, last.data.length] : [prose, 0];
+}
+/** A caret or a selection inside one row, by saved-text offsets in the direction it was made. */
+function selectionIn(document) {
+  const selection = document.getSelection();
+  if (!selection?.rangeCount) return null;
+  const prose = proseAt(selection.anchorNode);
+  if (!prose || proseAt(selection.focusNode) !== prose) return null;
+  return { rowId: prose.getAttribute("data-prose"), focused: document.activeElement === prose,
+    anchor: textOffset(prose, selection.anchorNode, selection.anchorOffset),
+    focus: textOffset(prose, selection.focusNode, selection.focusOffset) };
+}
+function select(prose, anchor, focus) {
+  const from = textPoint(prose, anchor), to = anchor === focus ? from : textPoint(prose, focus);
+  const selection = prose.ownerDocument.getSelection();
+  if (selection.anchorNode === from[0] && selection.anchorOffset === from[1] &&
+      selection.focusNode === to[0] && selection.focusOffset === to[1]) return;
+  selection.setBaseAndExtent(...from, ...to);
+}
+/** Make a row read `text`, editing its text nodes in place as typing does. */
+export function paintText(prose, text) {
+  const document = prose.ownerDocument;
+  const edit = textEdit(prose.textContent, text);
+  if (!edit) return;
+  const nodes = [];
+  const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
+  for (let node = walker.nextNode(), start = 0; node; node = walker.nextNode()) {
+    nodes.push([node, start]);
+    start += node.data.length;
+  }
+  const host = nodes.find(([node, start]) => edit.startOffset <= start + node.data.length);
+  for (const [node, start] of nodes) {
+    const from = Math.max(edit.startOffset, start), to = Math.min(edit.endOffset, start + node.data.length);
+    if (from < to) node.deleteData(from - start, to - from);
+  }
+  if (edit.insertedText) {
+    if (host) host[0].insertData(edit.startOffset - host[1], edit.insertedText);
+    else prose.prepend(document.createTextNode(edit.insertedText));
+  }
+  // As in z50-typing: a break at the very end has no line box of its own.
+  if (text.endsWith("\n") && prose.lastChild?.nodeName !== "BR") prose.append(document.createElement("br"));
+}
+
+// ---- the person's place in the page ------------------------------------------------
+
+/** Keep what is being read where it is while content above it changes height. */
+function holdScroll(document) {
+  const scroller = () => document.getElementById("next-page-scroller");
+  const now = scroller();
+  if (!now) return () => {};
+  const { top, bottom } = now.getBoundingClientRect();
+  const seen = [...now.querySelectorAll("[data-z20-block]")]
+    .map(block => ({ id: block.getAttribute("data-z20-block"), box: block.getBoundingClientRect() }))
+    .filter(({ box }) => box.bottom > top && box.top < bottom);
+  const caretRow = proseAt(document.activeElement)?.getAttribute("data-prose");
+  seen.sort((a, b) => (b.id === caretRow) - (a.id === caretRow));
+  return () => {
+    const next = scroller();
+    if (!next) return;
+    for (const { id, box } of seen) {
+      const block = next.querySelector(`[data-z20-block="${CSS.escape(id)}"]`);
+      // Sorting may have opened meanwhile: a row that is not showing holds no place in its list.
+      if (!block?.getClientRects().length) continue;
+      const moved = block.getBoundingClientRect().top - box.top;
+      if (Math.abs(moved) >= 1) next.scrollTop += moved;
+      return;
+    }
+  };
+}
+/** The same control after a redraw: its place among the controls of the same row or panel. */
+function holdControl(document) {
+  const active = document.activeElement;
+  if (!active || active === document.body || proseAt(active)) return null;
+  const control = "button, a, input, select, textarea, [tabindex]";
+  const block = active.closest("[data-z20-block]");
+  const owner = block ? `[data-z20-block="${CSS.escape(block.getAttribute("data-z20-block"))}"]`
+    : active.closest("[id]") ? "#" + CSS.escape(active.closest("[id]").id) : null;
+  const at = owner ? [...document.querySelector(owner).querySelectorAll(control)].indexOf(active) : -1;
+  const own = active.id && !block ? "#" + CSS.escape(active.id) : null;
+  return () => {
+    if (active.isConnected) return active;
+    // Never from where they have gone since: their next keys belong there.
+    const now = document.activeElement;
+    if (now && now !== document.body) return now;
+    const next = own ? document.querySelector(own) : at < 0 ? null
+      : document.querySelector(owner)?.querySelectorAll(control)[at];
+    next?.focus({ preventScroll: true });
+    return next;
+  };
+}
+
+/**
+ * Connect a signed-in session to its shared script. `mounted()` is the saved
+ * project the regions were last drawn from; `opening()` is true while the page
+ * replaces its regions for another reason, and `drawn()` once it has first been drawn.
+ */
+export async function openLiveScript({ document, frame, edits, access, project, headers, get, params,
+  mounted, opening = () => false, drawn = () => frame.dataset.state === "ready", createWriter, request = fetch }) {
+  const { openLiveAuthoring } = await import("/live-authoring.js");
+  const view = document.defaultView;
+  const lifetime = new AbortController(), { signal } = lifetime;
+  let binding, writer, ended = false, lease = null, presenceEnded = null, endedForGood = false, renewing = false, renewTimer;
+  // A clean demotion is temporary; denial and held unsent work still require reload.
+  let demoted = false;
+  let head = { revision: project.head.revision, digest: project.head.digest };
+  let applying = false, connected = false;
+  // What the page shows, which can be ahead of the document it was drawn from.
+  let shown = project.head.document, drawnFrom = shown, drawing = false;
+  // `behind`: someone else's change still needs a redraw. `drawnWritable`: a page
+  // drawn before the shared script arrived has no editable rows yet.
+  // `movedTo`: the row that took the caret's words in someone else's split or join.
+  // `known` and `peerRows`: rows someone else has worked in, which this person's
+  // Undo or Redo must not remove. Yjs re-creates undone words under the undoer's
+  // own ID, so the authors in the shared tree cannot answer this later.
+  const peerRows = new Set();
+  let unprovenByLock = false;
+  let known = shown;
+  // A renewed connection reads the same script as a new object; that is not a change.
+  let sameAsDrawn = null;
+  let movedTo = null, behind = false, restoring = false, drawnWritable = false;
+  // `drawnLocked`: the page shows the locked script. `takenRefusals` and `takenWords`: how much
+  // of what a lock refused has been offered to copy; `lockedOutOf` stays true once anything was.
+  let drawnLocked = false, takenRefusals = 0, takenWords = 0, lockedOutOf = false;
+  let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
+  const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unsentRows = new Set(), unproven = new Map();
+  let lastCommit = null;
+
+  // ---- connection ------------------------------------------------------------
+
+  // One connection per page. The header's presence owns its lifetime and the
+  // verified access behind it (z10-presence.js); the script owns the document.
+  async function connect() {
+    const own = await openLiveAuthoring(access, 0, { signal, beforeLock: finishTyping, onAccessEnded: terminal => {
+      if (own !== binding && binding !== undefined) return;
+      endedForGood = terminal;
+      // Nobody listens while a connection is still being handed over; openPresence reports it then.
+      if (presenceEnded) reportEnded();
+      else writer?.refresh();
+    } });
+    binding = own;
+    binding.subscribe(changed);
+  }
+  // The host is about to lock the script. Everything typed here reaches the shared script
+  // first: a section name still in its field, a command on its way, a composed character.
+  async function finishTyping() {
+    const field = document.activeElement;
+    if (field?.matches?.("[data-secedit]")) field.blur();
+    const stopAt = view.performance.now() + finishingMs;
+    do { await new Promise(resolve => view.setTimeout(resolve, 0)); }
+    while (!signal.aborted && view.performance.now() < stopAt && (composing || writer?.busy() || edits.pendingWriting()));
+  }
+  // The header re-reads the membership and hands it back; only if it cannot is the session over.
+  function reportEnded() {
+    renewing = !endedForGood;
+    view.clearTimeout(renewTimer);
+    if (renewing) renewTimer = view.setTimeout(() => { renewing = false; if (!signal.aborted) writer?.refresh(); }, renewMs);
+    writer?.refresh();
+    presenceEnded(endedForGood);
+  }
+  async function openPresence(fresh, _generation, { signal: presenceSignal, onAccessEnded }) {
+    if (binding.readState().held || fresh.membershipVersion !== access.membershipVersion ||
+        fresh.admissionGeneration !== access.admissionGeneration) await renew(fresh);
+    else binding.resume();
+    presenceSignal.throwIfAborted();
+    const own = binding;
+    presenceEnded = onAccessEnded;
+    presenceSignal.addEventListener("abort", () => {
+      if (presenceEnded !== onAccessEnded) return;
+      presenceEnded = null;
+      own.pause();
+    }, { once: true });
+    // The membership changed again before this connection was ready.
+    if (own.readState().held) reportEnded();
+    return { readPresence: () => own.readPresence(), subscribe: listener => own.subscribe(listener),
+      setPresence: presence => own.setPresence(presence) };
+  }
+  // Signed out, or no longer a member: nothing typed from here on could be saved.
+  openPresence.denied = () => { ended = true; writer?.refresh(); };
+  // A changed membership ends the old client for good. What it never sent is kept to copy.
+  async function renew(fresh) {
+    const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
+    const before = previous.readDocument();
+    if (unsentEdits) ended = true;
+    if (editors.has(access.role) && !editors.has(fresh.role)) demoted = true;
+    access = { ...access, ...fresh };
+    headers = { ...headers, "X-VERA-CSRF": fresh.csrfToken };
+    lease = null;
+    releaseFollows();
+    movedTo = null;
+    peerRows.clear();
+    connected = false;
+    // Held before the new connection takes over: it knows nothing of these words and reads as saved.
+    if (unsentEdits && before) for (const row of before.activeDraft.blocks)
+      if (unsentRows.has(row.id) && row.text) unproven.set(row.id, row.text);
+    await connect();
+    previous.close();
+    await until(() => binding.readState().held || ready() && binding.readState().status, firstHeadMs);
+    connected = true;
+    unsentRows.clear();
+    takenRefusals = takenWords = 0;
+    known = binding.readDocument() ?? known;
+    if (shown === mounted()?.head.document && JSON.stringify(shown) === JSON.stringify(known)) shown = sameAsDrawn = known;
+    behind = true;
+    changed();
+    later(0);
+  }
+
+  // A lock got there first (#2046). The client starts again from the shared script, so
+  // what it could not store is held here before the page is redrawn without it.
+  function takeRefusedWords() {
+    const { lockRefusals, refusedWords } = binding.readState();
+    if (lockRefusals === takenRefusals) return;
+    takenRefusals = lockRefusals;
+    lockedOutOf = true;
+    for (const { rowId, text } of refusedWords.slice(takenWords)) { unproven.set(rowId, text); unprovenByLock = true; }
+    takenWords = refusedWords.length;
+    releaseFollows();
+    unsentRows.clear();
+    movedTo = null;
+  }
+
+  // Only the shared script shows which of those words were saved, and it can arrive
+  // after another renewal. Ask before anything here is redrawn from it. Held words are
+  // offered to copy unless the shared row is exactly the same: a longer row that already
+  // has them still offers a copy nobody needed, which loses nothing.
+  function keepUnproven() {
+    if (!unproven.size) return;
+    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, row.text]));
+    const waiting = [...unproven];
+    unproven.clear();
+    unprovenByLock = false;
+    for (const [id, words] of waiting) if (now.get(id) !== words) edits.retain(words);
+    writer?.refresh();
+  }
+
+  // A command is prepared by the host under this person's own write session.
+  async function openLease() {
+    const response = await request(`/authoring/projects/${access.projectId}/write-session`, { method: "POST",
+      credentials: "same-origin", cache: "no-store", redirect: "error", body: "{}",
+      headers: { ...headers, "Content-Type": "application/json" }, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+    if (!response.ok) throw new Error("Edit could not be applied.");
+    return (await response.json()).writeSessionId;
+  }
+  async function send(path, options) {
+    const attempt = async () => {
+      lease ??= openLease();
+      const own = lease;
+      let writeSession;
+      // A lost answer keeps the write session: the same request must be repeatable, and
+      // the host lets only the session that made a Stash edit undo it.
+      try { writeSession = await own; } catch (error) { if (lease === own) lease = null; throw error; }
+      return request(path, { ...options, headers: { ...options.headers, "X-VERA-CSRF": headers["X-VERA-CSRF"],
+        "X-VERA-Write-Session": writeSession } });
+    };
+    const response = await attempt();
+    // The gateway checks the write session before anything runs, so an ended one may be renewed
+    // once. Any other refusal keeps it: a new one could no longer undo this one's Stash edits.
+    if (response.status !== 403) return response;
+    const refusal = await response.clone().json().catch(() => null);
+    // Every command shows a refusal's own words, so this one is put into words here.
+    if (refusal?.error === "script_locked") return new Response(
+      JSON.stringify({ error: lockedRefusal, diagnostics: [{ message: lockedRefusal }] }), { status: 403 });
+    if (refusal?.error !== "action_not_allowed") return response;
+    lease = null;
+    return attempt();
+  }
+
+  // ---- the writer's side ---------------------------------------------------------
+
+  const ready = () => !!binding?.readState().ready;
+  const writable = () => ready() && !ended && !demoted && !binding.readState().held && editors.has(access.role) && !binding.readState().lockedOut;
+  /** The script is locked and this person may not change it. False while a lock is only on its way. */
+  const locked = () => { const { scriptLock, lockedOut } = binding.readState(); return !!scriptLock && lockedOut; };
+  /** What the strip above the script shows (z59-script-lock.js), or null while it isn't known. */
+  function lockState() {
+    const live = binding.readState();
+    if (!live.status || ended || demoted || live.held) return null;
+    return { on: !!live.scriptLock, by: live.scriptLock?.lockedByName ?? null, role: access.role };
+  }
+  /** The saved revision that is exactly the shared script, or null while anything is newer. */
+  function savedHead() {
+    const { status, acknowledged, failure } = binding.readState();
+    if (!ready() || !acknowledged || failure !== undefined || status?.materialization !== "current" ||
+        typeof status.documentDigest !== "string") return null;
+    return { document: binding.readDocument(), revision: status.documentRevision, digest: status.documentDigest,
+      liveSequence: status.liveSequence };
+  }
+  function state() {
+    const live = binding.readState(), at = savedHead();
+    const status = { ...head, writable: writable(), lock: lockState(), save: "saved", message: "",
+      settled: at?.revision === head.revision && at.digest === head.digest,
+      restoreDraftReadState: live.restoreDraftReadState,
+      draftReadWarning: live.restoreDraftReadState === "failed" ? draftReadMessage : "",
+      draftReadRetry: false };
+    if (live.keptOfflineRestoreDraft) status.message = keptDraft;
+    if (lockedOutOf) Object.assign(status, { message: lockedFirst, kept: { instead: lockedFirst, label: lockedKept }, refused: locked() });
+    if (unproven.size) return { ...status, save: "failed", message: unprovenByLock ? lockedFirst : accessHeld };
+    if (ended || demoted || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
+    if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
+      return { ...status, save: "failed", message: unsent };
+    if (live.status?.materialization === "unstorable") return { ...status, save: "failed", message: unstorable };
+    if (live.hasUnsyncedChanges) status.save = "saving";
+    status.draftReadRetry = !signal.aborted && !ended && !demoted && !live.held &&
+      live.canRetryRestoreDraftLoad === true;
+    return status;
+  }
+  const until = (done, ms) => new Promise(resolve => {
+    let stop = () => {};
+    const finish = value => { stop(); view.clearTimeout(limit); signal.removeEventListener("abort", aborted); resolve(value); };
+    const aborted = () => finish(false);
+    const limit = view.setTimeout(() => finish(false), ms);
+    signal.addEventListener("abort", aborted, { once: true });
+    const check = () => { if (done()) finish(true); };
+    stop = binding.subscribe(check);
+    check();
+  });
+  // ---- edits the host saves itself -------------------------------------------------
+  // Stash placement, footage binding, presentation and Restore are saved by the host
+  // against one exact revision. It folds the result into the shared script, which
+  // brings it here and to everyone else like any other person's change.
+
+  async function settledHead() {
+    if (!savedHead()) {
+      if (!await port.acknowledged()) return null;
+      // Reading the script makes the host write what was typed instead of waiting for a pause.
+      await get(`/authoring/projects/${access.projectId}/document`).catch(() => null);
+      await until(savedHead, savedHeadMs);
+    }
+    return savedHead();
+  }
+  /** The same, once the page itself names that revision and has its comments. */
+  async function shownHead() {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (!await settledHead()) return null;
+      takeSavedHead();
+      await taking;
+      const at = savedHead();
+      if (at?.revision === head.revision && at.digest === head.digest) return at;
+    }
+    return null;
+  }
+  /** Until the shared script here includes what the host saved as `revision`. */
+  const arrived = revision => until(() => ready() && binding.readState().acknowledged &&
+    binding.readState().status.documentRevision >= revision, savedHeadMs);
+  /**
+   * Save `operation(document)` as one Stash change. Someone else's save can get in
+   * first: nothing was written then, and it is prepared again on the newer script.
+   * A lost answer is asked for again with the same ID, which can never save it twice.
+   */
+  async function saveExtras(operation, more = {}) {
+    for (const stopAt = view.performance.now() + savingMs; view.performance.now() < stopAt && !signal.aborted;) {
+      const at = await settledHead();
+      if (!at) return { ok: false, message: unsettled };
+      const body = JSON.stringify({ expectedRevision: at.revision, clientMutationId: view.crypto.randomUUID(),
+        operation: operation(at.document), ...more, liveHead: { digest: at.digest, liveSequence: at.liveSequence } });
+      let response;
+      for (let delivery = 0; delivery < deliveries && !signal.aborted; delivery++) {
+        if (delivery) await new Promise(resolve => view.setTimeout(resolve, redeliverMs * delivery));
+        response = await send(`/authoring/projects/${access.projectId}/document/extras-operations`, { method: "POST",
+          credentials: "same-origin", cache: "no-store", redirect: "error", headers: { ...headers, "Content-Type": "application/json" },
+          body, signal: AbortSignal.any([signal, AbortSignal.timeout(acknowledgeMs)]) }).catch(() => undefined);
+        if (response && response.status < 500) break;
+      }
+      if (!response || response.status >= 500) return { ok: false, message: unknownOutcome };
+      const reply = await response.json().catch(() => null), sent = JSON.parse(body);
+      if (response.ok) {
+        if (reply?.projectId !== access.projectId || reply.clientMutationId !== sent.clientMutationId ||
+            reply.revision !== at.revision + 1) return { ok: false, message: unknownOutcome };
+        await arrived(reply.revision);
+        return { ok: true, clientMutationId: sent.clientMutationId, operation: sent.operation, warnings: reply.warnings };
+      }
+      if (response.status === 409 && reply?.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE") {
+        if (reply?.error !== "version_conflict") return { ok: false, message: unknownOutcome };
+        continue;
+      }
+      return { ok: false, incompatible: response.status === 409, message: "The saved Stash action was refused" +
+        (reply?.operationCode ? " (" + reply.operationCode + ")" : "") + ". Choose again." };
+    }
+    return { ok: false, message: stillMoving };
+  }
+  const rowOf = (doc, id) => doc?.activeDraft.blocks.find(row => row.id === id);
+
+  // Follow the exact words of a row from what it reads now.
+  function follow(rowId, basis) {
+    const watch = basis === undefined ? null : binding.watchRowText(rowId, basis);
+    if (watch) follows.set(rowId, watch);
+    return watch;
+  }
+  function releaseFollows(rowId) {
+    for (const [id, watch] of follows) if (rowId === undefined || id === rowId) { watch.close(); follows.delete(id); }
+  }
+  // The rows holding the caret or selection, whenever the page and script agree on them.
+  function followPlace() {
+    const place = selectionIn(document);
+    for (const id of follows.keys()) if (id !== place?.rowId) releaseFollows(id);
+    if (!place || !ready()) return;
+    const text = rowOf(binding.readDocument(), place.rowId)?.text;
+    const watch = follows.get(place.rowId);
+    if (watch && watch.basis === text && !watch.changed) return;
+    if (proseOf(document, place.rowId)?.textContent !== text) return;
+    releaseFollows(place.rowId);
+    follow(place.rowId, text);
+  }
+
+  function labelled(direction) {
+    return binding ? binding.history(direction).map(({ label }) => ({ label })) : [];
+  }
+  const port = {
+    document: () => binding.readDocument(),
+    state,
+    labels: labelled,
+    unchangedSinceLast: () => lastCommit !== null && binding.readDocument() === lastCommit,
+    applyRow: (document, command) => binding.editRow(document, document.rowEditRevision ?? 0, command),
+    rebase(rowId, before, edit) {
+      const watch = follows.get(rowId);
+      const range = watch?.basis === before ? watch.map(edit.startOffset, edit.endOffset, true) : null;
+      if (range) return { ...edit, startOffset: range.start, endOffset: range.end };
+      return moveEdit(before, rowOf(binding.readDocument(), rowId)?.text ?? "", edit);
+    },
+    /** A key typed into a row someone else has just joined into another: the row that has its words. */
+    relocate(rowId, before, edit) {
+      const next = binding.readDocument();
+      const to = edit.startOffset === edit.endOffset && !rowOf(next, rowId)
+        ? wordsMovedTo(shown, next, rowId, before, edit.startOffset) : null;
+      return to && { rowId: to.rowId, edit: { ...edit, startOffset: to.offset, endOffset: to.offset } };
+    },
+    /** Map a chosen caret or range to the same words when its command finally runs. */
+    follow(rowId) {
+      const watch = binding.watchRowText(rowId, rowOf(binding.readDocument(), rowId)?.text);
+      const words = chosen => {
+        if (!watch?.changed || chosen.kind === "join") return chosen;
+        const range = chosen.kind === "split" ? watch.map(chosen.offset, chosen.offset, false)
+          : watch.map(chosen.startOffset, chosen.endOffset, true);
+        return range && (chosen.kind === "split" ? { ...chosen, offset: range.start }
+          : { ...chosen, startOffset: range.start, endOffset: range.end });
+      };
+      words.close = () => watch?.close();
+      return words;
+    },
+    commit(basis, next, entry, typing = {}) {
+      const previous = binding.history("undo").at(-1);
+      applying = true;
+      try {
+        if (!binding.change(basis, next, { label: entry.label, draftEdit: typing.draftEdit,
+          continueUndo: typing.continueUndo, groupTyping: typing.groupTyping })) return false;
+      } finally { applying = false; }
+      known = lastCommit = binding.readDocument();
+      const action = binding.history("undo").at(-1);
+      if (action && action !== previous) {
+        const kinds = doc => new Map(doc.activeDraft.blocks.map(row => [row.id, row.type]));
+        const had = kinds(basis), has = kinds(next);
+        entries.set(action, { focus: entry.focus, reverseFocus: entry.reverseFocus, split: entry.split,
+          // Also a cleared row typed into again: its words are new even if the row is not.
+          created: [...has.keys()].filter(id => had.get(id) !== has.get(id)),
+          removed: [...had.keys()].filter(id => had.get(id) !== has.get(id)) });
+      }
+      const rowId = typing.rowId;
+      if (rowId !== undefined) {
+        typedRows.add(rowId);
+        unsentRows.add(rowId);
+        // A page still missing someone else's row must not count as shown because of this key.
+        if (typing.shown && shown === basis) { shown = lastCommit; followPlace(); }
+        else paint(typing.shown ? undefined : { rowId, offset: typing.caret });
+      }
+      return true;
+    },
+    /** This person's own last steps. Yjs keeps everyone else's words out of them. */
+    async step(direction, steps = 1) {
+      const undoing = direction === "undo", name = undoing ? "Undo" : "Redo";
+      const first = binding.history(direction).at(-1);
+      if (!first || !writable()) return { ok: false };
+      const count = undoing ? steps : batches.get(first) ?? 1;
+      const start = binding.readDocument();
+      let focus = null, done = 0, message;
+      for (const action of binding.history(direction).slice(-count).reverse()) {
+        const entry = entries.get(action), before = binding.readDocument();
+        const refused = `${name} ${action.label} could not be applied because the affected edit changed.`;
+        // Typing here while the host answered for the step before is newer, and was not asked for.
+        if (binding.history(direction).at(-1) !== action || !writable()) { message = refused; break; }
+        // Undoing "Add row" or a split, or redoing a deletion, removes a row.
+        // Someone else's work in it is not this person's to remove.
+        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && rowOf(before, id));
+        if (action.extras) {
+          const result = await entry.replay(direction);
+          if (!result.ok) {
+            message = result.incompatible ? refused : result.message;
+            if (result.incompatible) binding.dropHistory(direction, action);
+            break;
+          }
+          binding.completeExtrasHistory(direction, action);
+        } else {
+          applying = true;
+          try {
+            if (theirs || !binding[direction]()) {
+              message = refused;
+              // It stays refused. Kept, it would block every earlier step behind it.
+              binding.dropHistory(direction, action);
+              break;
+            }
+          } finally { applying = false; }
+        }
+        done++;
+        batches.delete(action);
+        const after = known = binding.readDocument();
+        focus = (undoing ? entry?.focus : entry?.reverseFocus ?? entry?.focus) ?? null;
+        if (focus?.rowId !== undefined) {
+          const row = rowOf(after, focus.rowId);
+          const edit = row && textEdit(rowOf(before, focus.rowId)?.text ?? row.text ?? "", row.text ?? "");
+          focus = row ? { rowId: row.id, offset: edit ? edit.startOffset + edit.insertedText.length
+            : Math.min(focus.offset ?? 0, row.text?.length ?? 0) } : null;
+        }
+      }
+      if (undoing && done > 1) batches.set(binding.history("redo").at(-1), done);
+      lastCommit = null;
+      return { ok: done > 0 && message === undefined, partial: done > 0 && message !== undefined, message,
+        document: start && binding.readDocument(), focus };
+    },
+    async acknowledged() {
+      const settledState = () => { const live = binding.readState(); return !live.hasUnsyncedChanges || live.failure !== undefined; };
+      return await until(settledState, acknowledgeMs) && state().save !== "failed";
+    },
+    settledHead, shownHead, arrived, saveExtras, send,
+    /** One Undo step for something the host saved itself; `entry.replay(direction)` reverses or repeats it. */
+    recordSaved(label, entry) {
+      binding.recordSaved(label, {});
+      entries.set(binding.history("undo").at(-1), entry);
+      lastCommit = null;
+    },
+    top: direction => { const action = binding.history(direction).at(-1); return action && entries.get(action); },
+    retry: () => binding.retry(),
+    retryRestoreDraftLoad() {
+      if (state().draftReadRetry) binding.retryRestoreDraftLoad();
+    },
+    /** A Producer's switch. Resolves once the host has done it and this page has been told. */
+    async setScriptLock(on) {
+      const response = await request(`/authoring/projects/${access.projectId}/script-lock`, { method: "PUT",
+        credentials: "same-origin", cache: "no-store", redirect: "error", body: JSON.stringify({ locked: on }),
+        headers: { ...headers, "Content-Type": "application/json" }, signal: AbortSignal.any([signal, AbortSignal.timeout(acknowledgeMs)]) })
+        .catch(() => null);
+      return !!response?.ok && await until(() => !!binding.readState().scriptLock === on, savedHeadMs);
+    },
+    redrawSoon() { behind = true; later(0); },
+    openPresence,
+    close,
+  };
+
+  // ---- comments drawn on the script -----------------------------------------------
+
+  // Comment evidence counts only for the exact saved revision it was read at, so a
+  // newer revision and its comments are taken together.
+  let comments = null, taking = null;
+  const commentsPath = `/authoring/projects/${access.projectId}/comments`;
+  const reading = async (path, options) => {
+    const response = await get(path, options);
+    if (path === commentsPath) {
+      const fresh = response.ok ? await response.clone().json().catch(() => null) : null;
+      if (fresh) keepComments(fresh);
+      else comments = null;
+    }
+    return response;
+  };
+  /** Reads can be answered out of order, and other regions make their own: the newest one counts. */
+  function keepComments(fresh) {
+    const newer = fresh.commentRevision - (comments?.commentRevision ?? -1);
+    if (newer > 0 || newer === 0 && fresh.documentRevision >= comments.documentRevision) comments = fresh;
+  }
+  /** Whether `document` is, word for word, what is saved as `revision`. */
+  function savedAs(revision, document) {
+    const { status, acknowledged } = binding.readState();
+    return ready() && acknowledged && status?.materialization === "current" && status.documentRevision === revision &&
+      [document, document === mounted()?.head.document ? sameAsDrawn : null].includes(binding.readDocument());
+  }
+  function takeSavedHead() {
+    const { status } = binding.readState();
+    if (taking || !connected || status?.materialization !== "current" || typeof status.documentDigest !== "string" ||
+        status.documentRevision === head.revision && status.documentDigest === head.digest) return;
+    taking = (async () => {
+      await reading(commentsPath).catch(() => null);
+      head = { revision: status.documentRevision, digest: status.documentDigest };
+    })().finally(() => {
+      taking = null;
+      if (signal.aborted) return;
+      writer?.refresh();
+      changed();
+    });
+  }
+  /**
+   * Fill a project about to be drawn with the comments read at its revision, as the
+   * comment regions' own reads do. Nothing here may wait on the network or a module:
+   * the old rows are removed next, and a click into one meanwhile would be lost.
+   */
+  async function withComments(next) {
+    // The page can be drawn from a script that has since been saved, unchanged, under a newer revision.
+    const read = comments !== null && savedAs(comments.documentRevision, next.head.document)
+      ? { ...comments, documentRevision: next.head.revision } : comments;
+    const kept = () => Promise.resolve({ ok: read !== null, json: () => Promise.resolve(read) });
+    next.scriptLocked = locked();
+    // Every redraw comes through here, also one this module did not start (leaving a row after
+    // typing). Drawn without editable rows, the page needs another redraw once they are allowed.
+    if (!writable()) drawnWritable = false;
+    const mode = next.headerContext?.mode, scope = new Map();
+    const showing = row2Tab(row2Selected(next.headerContext?.role, sidebarPanel(params))) === "comments";
+    next.commentView = matchingCommentView(read, next.head);
+    next.commentPanelView = commentPanelView(read, next.head, showing);
+    if (showing) next.commentDiscussions = await readDiscussions(kept, next.head, mode, scope);
+    await footage.read({ savedProject: next, params }, kept, scope);
+  }
+  async function refreshComments() {
+    await reading(commentsPath).catch(() => null);
+  }
+
+  // ---- showing a collaborator's change ------------------------------------------------
+
+  /** Put the words on screen now, in place, with this person's caret on the same words. */
+  function paint(ownCaret) {
+    const next = binding.readDocument();
+    if (!next || composing || drawing || edits.redrawing && !restoring) return;
+    const drawn = mounted()?.head.document;
+    if (drawn && drawn !== drawnFrom) { drawnFrom = drawn; shown = drawn; }
+    const rows = changedTextRows(shown, next);
+    // Rows whose words changed can be painted even when the rest needs a redraw.
+    const known = new Set(shown.activeDraft.blocks.map(row => row.id));
+    const ids = rows ?? next.activeDraft.blocks.filter(row => row.type === "narration" && known.has(row.id) &&
+      rowOf(shown, row.id).type === "narration" && rowOf(shown, row.id).text !== row.text).map(row => row.id);
+    if (ownCaret && !ids.includes(ownCaret.rowId)) ids.push(ownCaret.rowId);
+    const place = selectionIn(document);
+    if (!rows && !ownCaret && place?.focused && place.anchor === place.focus)
+    {
+      const to = wordsMovedTo(shown, next, place.rowId, proseOf(document, place.rowId).textContent, place.focus);
+      if (to) movedTo = { ...to, from: place.rowId };
+    }
+    let restoreScroll;
+    for (const id of ids) {
+      const prose = proseOf(document, id), text = rowOf(next, id).text ?? "";
+      if (!prose || prose.textContent === text) continue;
+      restoreScroll ??= holdScroll(document);
+      const mine = place?.rowId === id ? place : null;
+      const watch = follows.get(id);
+      const at = !mine ? null : ownCaret?.rowId === id ? { start: ownCaret.offset, end: ownCaret.offset }
+        : watch?.basis === prose.textContent ? watch.map(Math.min(mine.anchor, mine.focus), Math.max(mine.anchor, mine.focus), false) : null;
+      paintText(prose, text);
+      edits.paintedText(id, text);
+      if (at) select(prose, ...(mine.anchor <= mine.focus ? [at.start, at.end] : [at.end, at.start]));
+    }
+    restoreScroll?.();
+    if (rows) shown = next;
+    followPlace();
+  }
+
+  // What a script redraw leaves mounted, with its focus and everything typed in it. None of
+  // it may hold back someone else's edit: it can stay open for as long as its reader likes.
+  const staysOpen = "#next-z10-header, #next-side-panel, [data-z62-history], .z55-player";
+  // Never redraw under a gesture, an open menu or dialog, or a field being filled in.
+  function inTheMiddle() {
+    // The Sorting list stands in for the script and follows it by itself. A pending
+    // Restore reloads this page once it is confirmed.
+    const { sorting, restoreLocked } = writer.read();
+    if (sorting || restoreLocked) return true;
+    if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
+        !drawn() || overlayOpen(document)) return true;
+    const active = document.activeElement;
+    if (active?.matches?.("input, textarea, select") && frame.contains(active) && !active.closest(staysOpen)) return true;
+    if (document.querySelector("[data-cmt-selbar], [data-z54-dragging]")) return true;
+    return [...frame.querySelectorAll('[role="dialog"], [role="menu"], dialog[open]')]
+      .some(node => !node.closest(staysOpen + ', [data-f="float"]') && node.getClientRects().length > 0);
+  }
+  // A row someone else removed while words were being typed into it here.
+  function keepRemovedWords() {
+    const active = proseAt(document.activeElement), id = active?.getAttribute("data-prose");
+    if (id === undefined || !typedRows.has(id)) return;
+    const next = binding.readDocument(), words = active.textContent;
+    const elsewhere = [...next.activeDraft.blocks, ...(next.stash ?? []).flatMap(bundle => bundle.rows)]
+      .some(row => (row.text ?? "").includes(words));
+    if (!elsewhere) edits.retain(words);
+  }
+  async function redraw() {
+    drawing = true;
+    const wasWritable = writable();
+    if (movedTo && movedTo.from !== selectionIn(document)?.rowId) movedTo = null;
+    const place = selectionIn(document), holdPlace = place && follows.get(place.rowId);
+    const basis = place && proseOf(document, place.rowId)?.textContent;
+    // Followed separately: painting moves on from the current one.
+    const watch = holdPlace?.basis === basis && !holdPlace.changed ? binding.watchRowText(place.rowId, basis) : null;
+    const control = holdControl(document), restoreScroll = holdScroll(document);
+    if (place?.focused && !movedTo) keepRemovedWords();
+    const moved = movedTo;
+    movedTo = null;
+    try {
+      await edits.refresh(taking => {
+        drawing = false;
+        restoring = true;
+        try { paint(); } finally { restoring = false; }
+        const goes = place && moved ? { ...place, rowId: moved.rowId, anchor: moved.offset, focus: moved.offset } : place;
+        const row = goes && rowOf(binding.readDocument(), goes.rowId);
+        const prose = row && proseOf(document, row.id);
+        if (!prose) {
+          if (!taking) return null;
+          if (!control && proseAt(document.activeElement) === null && document.activeElement !== document.body &&
+              !document.activeElement?.closest?.("textarea")) document.activeElement.blur?.();
+          control?.();
+          return null;
+        }
+        const low = Math.min(goes.anchor, goes.focus), high = Math.max(goes.anchor, goes.focus);
+        const at = !moved && watch?.map(low, high, false) || { start: Math.min(low, row.text.length), end: Math.min(high, row.text.length) };
+        const writing = goes.focused && prose.isContentEditable;
+        // They have since gone elsewhere on the page: only say where their keys belong.
+        if (!taking) return writing ? { rowId: row.id, offset: at.end } : null;
+        if (writing) { taking(prose); prose.focus({ preventScroll: true }); }
+        // A selection left in the script must not take focus out of a field beside it.
+        if (!writing && document.activeElement?.matches("input, textarea, select")) return null;
+        select(prose, ...(place.anchor <= place.focus ? [at.start, at.end] : [at.end, at.start]));
+        return writing ? { rowId: row.id, offset: at.end } : null;
+      });
+    } finally {
+      drawing = false;
+      watch?.close();
+    }
+    if (signal.aborted) return;
+    // Access that came back while the page was being drawn may have missed its rows.
+    drawnWritable = wasWritable && writable();
+    drawnLocked = mounted()?.scriptLocked === true;
+    restoreScroll();
+    paint();
+  }
+  // Someone who may now write needs editable rows. Someone who no longer may keeps
+  // the page as it is, and the writer refuses their keys. A lock is drawn both ways.
+  const drawnFor = () => drawnLocked === locked() && (drawnWritable || !writable());
+  const upToDate = () => [mounted()?.head.document, sameAsDrawn].includes(binding.readDocument()) && drawnFor();
+  // The earliest request stands: steady typing must not keep putting a redraw off.
+  function later(ms) {
+    const at = view.performance.now() + ms;
+    if (timer !== undefined && dueAt <= at) return;
+    view.clearTimeout(timer);
+    dueAt = at;
+    timer = view.setTimeout(() => { timer = undefined; void settle(); }, ms);
+  }
+  async function settle() {
+    if (signal.aborted || !connected || !ready() || !behind) return;
+    if (!mounted() || writer.busy() || inTheMiddle()) { later(retryMs); return; }
+    paint();
+    if (upToDate()) { behind = false; waitingSince = 0; movedTo = null; return; }
+    const now = view.performance.now();
+    const wordsOnly = drawnFor() && changedTextRows(shown, binding.readDocument()) !== null;
+    waitingSince ||= now;
+    if (!movedTo && selectionIn(document)?.focused && now - redrawn < betweenRedrawsMs) { later(betweenRedrawsMs - (now - redrawn)); return; }
+    if (wordsOnly) {
+      // The words are already on screen. Someone writing or selecting here is left alone;
+      // leaving the script's text redraws, as after their own typing.
+      const place = selectionIn(document);
+      if (place?.focused || place && place.anchor !== place.focus) return;
+      const quiet = now - quietSince;
+      if (quiet < quietMs && now - waitingSince < longestQuietMs) { later(quietMs - quiet); return; }
+    }
+    waitingSince = 0;
+    await redraw();
+    redrawn = view.performance.now();
+    if (signal.aborted) return;
+    behind = !upToDate();
+    if (behind) later(retryMs);
+  }
+  function changed() {
+    if (signal.aborted || applying) return;
+    if (!connected) return;
+    // Only the current replacement binding can restore clean editability.
+    if (demoted && ready() && !binding.readState().held && editors.has(access.role)) demoted = false;
+    takeRefusedWords();
+    writer?.refresh();
+    if (!ready()) return;
+    keepUnproven();
+    if (!binding.readState().hasUnsyncedChanges) unsentRows.clear();
+    takeSavedHead();
+    const next = binding.readDocument();
+    if (next !== known) {
+      const was = new Map(known.activeDraft.blocks.map(row => [row.id, JSON.stringify(row, followsText)]));
+      for (const row of next.activeDraft.blocks)
+        if (was.has(row.id) && was.get(row.id) !== JSON.stringify(row, followsText)) peerRows.add(row.id);
+      known = next;
+    }
+    if (next === shown && drawnFor()) return;
+    behind = true;
+    quietSince = view.performance.now();
+    paint();
+    later(0);
+  }
+
+  // ---- lifetime ------------------------------------------------------------------------
+
+  function close() {
+    if (signal.aborted) return;
+    view.clearTimeout(timer);
+    view.clearTimeout(renewTimer);
+    unsubscribe();
+    releaseFollows();
+    lifetime.abort();
+    binding?.close();
+  }
+  const listen = (target, type, listener) => target.addEventListener(type, listener, { signal, capture: true });
+  listen(document, "pointerdown", () => { pointer = true; });
+  for (const type of ["pointerup", "pointercancel", "dragend"]) listen(document, type, () => { pointer = false; });
+  listen(view, "blur", () => { pointer = false; });
+  listen(document, "compositionstart", () => { followPlace(); composing = true; });
+  listen(document, "compositionend", () => { composing = false; if (connected) later(0); });
+  listen(document, "selectionchange", () => {
+    if (composing || drawing || !connected) return;
+    followPlace();
+    if (behind) later(retryMs);
+  });
+  listen(document, "focusout", event => {
+    const id = proseAt(event.target)?.getAttribute("data-prose");
+    if (id && !drawing) typedRows.delete(id);
+    if (behind) later(retryMs);
+  });
+  // A redraw for this person's own command can finish after someone else's change arrived.
+  const unsubscribe = edits.subscribe(() => { if (behind && !edits.redrawing) later(0); });
+  frame.addEventListener("vera-comments-changed", () => { void refreshComments(); }, { signal });
+
+  await connect();
+  writer = createWriter({ live: port, request: send });
+  await until(() => ready() && binding.readState().status, firstHeadMs);
+  connected = true;
+  // The page has not been drawn yet: draw it from the shared script, at its saved revision.
+  const first = binding.readState();
+  if (first.ready) {
+    shown = drawnFrom = known = binding.readDocument();
+    if (first.status?.materialization === "current" && typeof first.status.documentDigest === "string")
+      head = { revision: first.status.documentRevision, digest: first.status.documentDigest };
+    project.head = { ...project.head, document: shown, ...head };
+  }
+  drawnWritable = writable();
+  drawnLocked = project.scriptLocked = locked();
+  const page = {
+    writer, reading, withComments, keepComments,
+    showsRevision: revision => savedAs(revision, mounted()?.head.document),
+    /** The same chosen words in the script as it is saved now, or null if they have changed. */
+    async freshComment(capture, account) {
+      const { blockId, startTokenId, endTokenId } = capture.anchor;
+      try {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          await page.current();
+          const { head } = mounted();
+          if (head.revision === capture.documentRevision) return capture;
+          const row = rowOf(head.document, blockId);
+          const [from, to] = [startTokenId, endTokenId].map(id => row?.tokens?.find(token => token.id === id));
+          if (!from || !to || row.text.slice(from.startOffset, to.endOffset) !== capture.liveText.quote) return null;
+          const fresh = await account.capture(head, capture.anchor);
+          if (fresh) return fresh.liveText?.quote === capture.liveText.quote ? fresh : null;
+        }
+      } catch { /* Not known here: the service checks the words it was given. */ }
+      return capture;
+    },
+    /** The page as saved, drawn and with its comments: what a new comment is captured against. */
+    async current() {
+      const saved = () => {
+        const { status, acknowledged } = binding.readState();
+        return acknowledged && status?.materialization === "current" && status;
+      };
+      // Someone else can go on typing meanwhile: take whichever saved revision holds still.
+      for (let attempt = 0; ; attempt++) {
+        if (attempt === 3 || !ready() || !await until(saved, savedHeadMs)) throw new Error("The script is not saved yet.");
+        takeSavedHead();
+        await taking;
+        const status = saved();
+        if (status && status.documentRevision === head.revision && status.documentDigest === head.digest) break;
+      }
+      const drawn = mounted();
+      if (drawn.head.revision === head.revision && drawn.head.document === binding.readDocument()) return;
+      await redraw();
+    },
+  };
+  return page;
+}

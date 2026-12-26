@@ -29,6 +29,7 @@ TI_RUNTIME_FILES = (
     "transition_delivery_v2.py",
     "workflow_v2_launcher.py",
     "native_image_motion.py",
+    "ordinary_pdf_package.py",
     "presenter_still_crop.py",
     "resolve_native_owner.py",
     "workflow_v2_parent.py",
@@ -37,6 +38,8 @@ TI_RUNTIME_FILES = (
     "lower_third_native.py",
     "ev24_fusion_spike.py",
     "studio_graphics_runtime.py",
+    "presenter_warning_validation.py",
+    "production_notes.py",
 )
 REQUEST_KEYS = {
     "schemaVersion",

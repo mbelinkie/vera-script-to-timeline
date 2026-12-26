@@ -27,7 +27,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
-  applyProjectSubtitleCopiesMigration,
+  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
 } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
@@ -37,6 +37,7 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "../src/serve.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { prepareTransitionFixture, transitionEvidenceFixture } from "./transition-evidence-fixture.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { CaptureRaster, PresentationPins, YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
@@ -105,7 +106,9 @@ declare global {
 // server-side loader that does not exist in Chromium.
 async function exposeVisualTestApi(page: Page): Promise<void> {
   await page.route("**/app.js", async (route) => {
-    const response = await route.fetch();
+    // A fresh connection each time: a kept-alive one can be closed by the host's 3 s idle limit
+    // just as it is reused, which failed this fetch with ECONNRESET and hung the page load.
+    const response = await route.fetch({ headers: { ...route.request().headers(), connection: "close" } });
     await route.fulfill({ response, body: `${await response.text()}\nwindow.__veraVisualTest = { queueCommand, queueVisualCommand, queueResearchClipInsert, queueResearchStillInsert, researchCatalogGet, researchStillCatalogGet, researchTrimBasis, queueResearchTrim, openScript, projectedPrimaryRow, renderEditor, invalidateProjection };` });
   });
 }
@@ -148,6 +151,7 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
     return [];
@@ -392,7 +396,7 @@ async function appRequest(
 }
 
 async function createProject(page: Page, origin: string, title: string): Promise<string> {
-  await page.goto(origin);
+  await page.goto(origin + "/classic");
   await page.locator("#new-project-title").fill(title);
   await page.locator("#new-project-form button[type=submit]").click();
   await page.locator("#script-rows").waitFor({ state: "visible" });
@@ -967,11 +971,68 @@ describe("browser authoring over the local project service", () => {
     }
   }, 90_000);
 
-  it("#700 names the app Authoring on home and saved-script entry points", async () => {
+  it("DF-65 creates and reopens a saved script at the rebuilt root, with classic access retained", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     try {
       await page.goto(origin);
+      await page.locator("#new-project-title").fill("Cutover fixture");
+      await page.locator("#new-project-form button[type=submit]").click();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      const projectId = new URL(page.url()).searchParams.get("project")!;
+      expect(projectId).toBeTruthy();
+      expect(new URL(page.url()).pathname).toBe("/");
+      expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(projectId);
+      expect(await page.title()).toBe("Cutover fixture · VERA Authoring");
+      await page.getByRole("button", { name: "Add row", exact: true }).click();
+      await page.locator("[data-prose][contenteditable]").waitFor();
+      await page.keyboard.type("Saved at the rebuilt address");
+      await expect.poll(async () => {
+        const saved = await appRequest(page, `/authoring/projects/${projectId}/document`);
+        return (saved.body as SavedDocument).document.activeDraft.blocks[0];
+      }).toMatchObject({ text: "Saved at the rebuilt address" });
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(await page.locator("[data-prose]").first().innerText()).toBe("Saved at the rebuilt address");
+      // The chooser may paint before its module loads. Holding that module must
+      // leave the classic shortcut inert rather than navigate to an unrelated chooser.
+      let releaseChooser = () => {};
+      const chooserHeld = new Promise<void>((resolve) => { releaseChooser = resolve; });
+      const chooserModule = (url: URL) => url.pathname === "/app.js";
+      await page.route(chooserModule, async (route) => { await chooserHeld; await route.continue(); });
+      try {
+        await page.locator("[data-vera-home]").click();
+        await page.locator("#home-view").waitFor({ state: "visible" });
+        expect(await page.locator("#other-editor").getAttribute("href")).toBeNull();
+        expect(await page.locator("#other-editor").getAttribute("aria-disabled")).toBe("true");
+        expect(await page.locator("#open-project-form button[type=submit]").isDisabled()).toBe(true);
+      } finally { releaseChooser(); }
+      await expect.poll(() => page.locator("#open-script-link").inputValue()).toBe(projectId);
+      await expect.poll(() => page.locator("#other-editor").getAttribute("href")).toBe(`/classic?project=${projectId}`);
+      await page.unroute(chooserModule);
+      await page.locator("#other-editor").click();
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      expect(new URL(page.url()).pathname).toBe("/classic");
+      expect(new URL(page.url()).searchParams.get("project")).toBe(projectId);
+      await page.reload();
+      await page.locator("#script-rows").waitFor({ state: "visible" });
+      await page.goto(origin);
+      await page.locator("#open-script-link").fill(`${origin}/next/?project=${projectId}`);
+      await page.locator("#open-project-form button[type=submit]").click();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(new URL(page.url()).pathname).toBe("/");
+      expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(projectId);
+      await page.goto(`${origin}/next/?project=${projectId}`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(projectId);
+    } finally { await page.close(); }
+  }, 90_000);
+
+  it("#700 names the app Authoring on home and saved-script entry points", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      await page.goto(origin + "/classic");
       const eyebrow = page.locator("#home-view .eyebrow");
       await eyebrow.waitFor({ state: "visible" });
       expect(await eyebrow.innerText()).toBe("VERA · AUTHORING");
@@ -982,11 +1043,21 @@ describe("browser authoring over the local project service", () => {
       const scriptUrl = page.url();
       expect(new URL(scriptUrl).searchParams.get("project")).toBe(projectId);
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
+      // Hold app.js so the home page is on screen before its form handlers exist: neither button may
+      // accept a click then, because the browser would block the native submission and do nothing.
+      let releaseApp = () => {};
+      const appHeld = new Promise<void>((resolve) => { releaseApp = resolve; });
+      await page.route("**/app.js", async (route) => { await appHeld; await route.continue(); });
       await page.locator("#project-home").click();
       await eyebrow.waitFor({ state: "visible" });
       expect(await page.title()).toBe("VERA Authoring");
+      const startScript = page.locator("#new-project-form button[type=submit]");
+      const openScript = page.locator("#open-project-form button[type=submit]");
       await page.locator("#open-script-link").fill(scriptUrl);
-      await page.locator("#open-project-form button[type=submit]").click();
+      expect(await startScript.isDisabled()).toBe(true);
+      expect(await openScript.isDisabled()).toBe(true);
+      releaseApp();
+      await openScript.click();
       await page.locator("#script-rows").waitFor({ state: "visible" });
       expect(page.url()).toBe(scriptUrl);
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
@@ -1080,18 +1151,27 @@ describe("browser authoring over the local project service", () => {
     } finally { await page.close(); }
   });
 
-  it("downloads the exact saved #37 text and sidecar bytes with matching hashes, without Stash or directions", async () => {
+  it("downloads the exact saved #37 text and sidecar bytes with matching hashes: directions in the text, Stash and notes in neither", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Saved prompter pair");
     const initial = await appRequest(page, `/authoring/projects/${projectId}/document`);
     const document = prompterBrowserFixture((initial.body as SavedDocument).document);
+    // Everything else a script can hold in private, beside the fixture's parked note.
+    const parkedDirectionId = randomUUID();
+    document.stash![0]!.rows.push({ type: "direction", id: parkedDirectionId, orderKey: "parked-2",
+      text: "STASH DIRECTION PRIVATE", buildBehavior: "none", version: 1 });
+    document.stashOutline!.push({ rowId: parkedDirectionId, kind: "row", parentRowId: null, sectionId: null });
+    document.activeDraft.blocks.push({ type: "note_draft", id: randomUUID(), orderKey: "3",
+      text: "DRAFT NOTE PRIVATE", state: "excluded", version: 1 });
+    document.activeDraft.supportingItems = [{ id: randomUUID(), version: 1, orderKey: "note", role: "editor_note",
+      content: "PRODUCTION NOTE PRIVATE", placement: { kind: "unplaced", reason: "Synthetic" } }];
     await saveDocumentFixture(page, projectId, document);
     let prepareRequests = 0;
     page.on("request", (request) => {
       if (request.url().endsWith(`/${projectId}/prompter-export`) && request.method() === "POST") prepareRequests += 1;
     });
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
     await page.locator("#open-prompter").click();
     await page.locator("#prepare-prompter").click();
@@ -1124,9 +1204,13 @@ describe("browser authoring over the local project service", () => {
     };
     expect(sidecar.sourceDocument.liveHeadSequence)
       .toBe(saved.document.liveHeadSequence);
-    expect(textBytes.toString("utf8")).toContain("Spoken words.");
-    expect(textBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|NEVER SPEAK THIS DIRECTION|\[SECTION:|\[BEAT /u);
-    expect(sidecarBytes.toString("utf8")).not.toMatch(/STASH PRIVATE|NEVER SPEAK THIS DIRECTION/u);
+    // Every active direction is in the text, in square brackets, where it sits (TL#2009). Nothing else is added.
+    expect(textBytes.toString("utf8")).toBe("[OC] Spoken words. Another sentence!\n\n[NEVER SPEAK THIS DIRECTION]\n");
+    // Saved with the script, so its absence below means something.
+    expect(JSON.stringify(saved.document).match(/STASH PRIVATE|(?:STASH DIRECTION|DRAFT NOTE|PRODUCTION NOTE) PRIVATE/gu)).toHaveLength(4);
+    expect(textBytes.toString("utf8")).not.toMatch(/PRIVATE|\[SECTION:|\[BEAT /u);
+    // The companion data is spoken words only: takes are matched against it.
+    expect(sidecarBytes.toString("utf8")).not.toMatch(/PRIVATE|NEVER SPEAK THIS DIRECTION/u);
 
     await page.locator("#prompter-sections").check();
     await page.locator("#prompter-beats").check();
@@ -1144,6 +1228,9 @@ describe("browser authoring over the local project service", () => {
     expect(await readFile(await optionalText.path())).toEqual(Buffer.from(withOptions.text, "utf8"));
     expect(withOptions.text).toContain("[SECTION: Act One]");
     expect(withOptions.text).toContain("[BEAT ");
+    expect(withOptions.text).toContain("[NEVER SPEAK THIS DIRECTION]");
+    expect(withOptions.text).not.toContain("PRIVATE");
+    expect(withOptions.sidecarJson).not.toMatch(/PRIVATE|NEVER SPEAK THIS DIRECTION/u);
     const optionalSidecarDownload = page.waitForEvent("download");
     await page.locator("#download-prompter-sidecar").click();
     const optionalSidecar = await optionalSidecarDownload;
@@ -1160,7 +1247,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Prompter modal undo isolation");
     const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     await saveDocumentFixture(page, projectId, prompterBrowserFixture(initial.document));
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator('[data-row-kind="narration"] [data-narration-editor]').first();
     await editor.focus();
     await editor.press("End");
@@ -1191,7 +1278,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Prompter unsafe states");
     const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     await saveDocumentFixture(page, projectId, prompterBrowserFixture(initial.document));
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#open-prompter").click();
     await page.locator("#prepare-prompter").click();
     await expect.poll(() => page.locator("#download-prompter-text").isEnabled()).toBe(true);
@@ -1249,13 +1336,13 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   });
 
-  it("reports 409 stale head and 422 validation without allowing either download", async () => {
+  it("reports a 409 stale head without allowing either download", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Prompter stale and invalid");
     const original = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     await saveDocumentFixture(page, projectId, prompterBrowserFixture(original.document));
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const current = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     const changed = structuredClone(current.document);
     changed.title = "An updated title elsewhere";
@@ -1267,22 +1354,46 @@ describe("browser authoring over the local project service", () => {
     await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("Reload the script");
     await expect.poll(() => page.locator("#download-prompter-text").isDisabled()).toBe(true);
     await expect.poll(() => page.locator("#download-prompter-sidecar").isDisabled()).toBe(true);
-    await page.locator("#close-prompter").click();
+    await page.close();
+  });
 
-    const newest = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
-    const invalid = structuredClone(newest.document);
-    const narration = invalid.activeDraft.blocks.find((block) => block.type === "narration");
+  it("prepares and downloads a script with no camera choice, labeled OC", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Prompter without a camera choice");
+    const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    const open = prompterBrowserFixture(initial.document);
+    const narration = open.activeDraft.blocks.find((block) => block.type === "narration");
     if (narration?.type !== "narration" || !narration.primaryVisualSequence) throw new Error("Missing narration");
     narration.primaryVisualSequence.slots = [];
-    expect((await appRequest(page, `/authoring/projects/${projectId}/document`, "PUT", {
-      expectedRevision: newest.revision, clientMutationId: randomUUID(), document: invalid,
-    })).status).toBe(200);
-    await page.reload();
+    await saveDocumentFixture(page, projectId, open);
+    // No camera choice is unfinished writing, not a damaged script: it no longer blocks (TL#2009).
+    await page.goto(`${origin}/classic?project=${projectId}`);
+    await page.locator("#open-prompter").click();
+    await page.locator("#prepare-prompter").click();
+    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("ready to download");
+    const openDownload = page.waitForEvent("download");
+    await page.locator("#download-prompter-text").click();
+    expect((await readFile(await (await openDownload).path())).toString("utf8"))
+      .toBe("[OC] Spoken words. Another sentence!\n\n[NEVER SPEAK THIS DIRECTION]\n");
+    await expect.poll(() => page.locator("#download-prompter-sidecar").isEnabled()).toBe(true);
+    await page.close();
+  });
+
+  it("reports 422 validation for clashing recording IDs without allowing either download", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Prompter clashing recording IDs");
+    const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+    // Two recording passages with one ID could send a take to the wrong line, so that is still refused.
+    await saveDocumentFixture(page, projectId, withClashingPassage(prompterBrowserFixture(initial.document)));
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#open-prompter").click();
     await page.locator("#prepare-prompter").click();
     await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("Prompter validation failed");
-    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("primary visual");
+    await expect.poll(() => page.locator("#prompter-status").textContent()).toContain("distinct UUID identities");
     await expect.poll(() => page.locator("#download-prompter-text").isDisabled()).toBe(true);
+    await expect.poll(() => page.locator("#download-prompter-sidecar").isDisabled()).toBe(true);
     await page.close();
   });
 
@@ -1292,7 +1403,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Delayed prompter response");
     const initial = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     await saveDocumentFixture(page, projectId, prompterBrowserFixture(initial.document));
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => { release = resolve; });
     let intercepted = false;
@@ -1315,7 +1426,7 @@ describe("browser authoring over the local project service", () => {
     const emptyProjectId = await createProject(page, origin, "Empty narration export");
 
     // A response belonging to a different project must not surface after navigation.
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     let releaseNavigation: () => void = () => undefined;
     const heldNavigation = new Promise<void>((resolve) => { releaseNavigation = resolve; });
     let navigationIntercepted = false;
@@ -1328,7 +1439,7 @@ describe("browser authoring over the local project service", () => {
     await page.locator("#open-prompter").click();
     await page.locator("#prepare-prompter").click();
     await expect.poll(() => navigationIntercepted).toBe(true);
-    await page.goto(`${origin}/?project=${emptyProjectId}`);
+    await page.goto(`${origin}/classic?project=${emptyProjectId}`);
     releaseNavigation();
     await expect.poll(() => page.locator("#script-title").textContent()).toContain("Empty narration export");
     expect(await page.locator("#prompter-dialog").evaluate((el) => (el as HTMLDialogElement).open)).toBe(false);
@@ -1361,7 +1472,7 @@ describe("browser authoring over the local project service", () => {
     const path = `/authoring/projects/${projectId}/document`;
     const read = async () => (await appRequest(page, path)).body as SavedDocument;
     const before = await read();
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${source.id}"]`);
     const park = async () => {
       await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
@@ -1394,6 +1505,78 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#1965 says that a duplicated saved row has no take choices", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Duplicate a chosen take");
+    const model = prompterBrowserFixture(documentFixture(projectId).document);
+    const source = researchNestedNote(840000);
+    source.orderKey = "1";
+    model.activeDraft.blocks[1] = source;
+    const spoken = source.tokens.filter((token) => token.spoken !== false);
+    const chosen = applyRowEditV2(model, model.rowEditRevision ?? 0, { kind: "edit_presenter_choices", changes: [
+      { kind: "use_reading", rowId: source.id, id: randomUUID(), words: { startTokenId: spoken[0]!.id, endTokenId: spoken.at(-1)!.id },
+        readingId: randomUUID(), from: 0, to: spoken.length - 1, chosenBy: "editor" },
+    ] });
+    expect(chosen.ok, JSON.stringify(chosen.diagnostics)).toBe(true);
+    const parked = applyRowEditV2(chosen.document, chosen.document.rowEditRevision ?? 0, {
+      kind: "stash_rows", rowIds: [source.id], bundleId: randomUUID(),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    await saveDocumentFixture(page, projectId, parked.document);
+    await page.goto(`${origin}/classic?project=${projectId}`);
+    await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+    await page.locator("#open-stash").click();
+    await page.locator(`[data-stash-row-id="${source.id}"]`).getByRole("button", { name: /^Duplicate as new/ }).click();
+    await page.getByRole("button", { name: "Duplicate as new", exact: true }).click();
+    await expect.poll(() => page.locator("[data-stash-status]").innerText()).toBe(
+      "New copy placed; original kept in Stash. The copy has no take choices. The saved original keeps them.");
+    await page.close();
+  }, 90_000);
+
+  it("#1965 Retry says that a duplicated saved row has no take choices after a lost first answer", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Duplicate a chosen take");
+    const model = prompterBrowserFixture(documentFixture(projectId).document);
+    const source = researchNestedNote(840000);
+    source.orderKey = "1";
+    model.activeDraft.blocks[1] = source;
+    const spoken = source.tokens.filter((token) => token.spoken !== false);
+    const chosen = applyRowEditV2(model, model.rowEditRevision ?? 0, { kind: "edit_presenter_choices", changes: [
+      { kind: "use_reading", rowId: source.id, id: randomUUID(), words: { startTokenId: spoken[0]!.id, endTokenId: spoken.at(-1)!.id },
+        readingId: randomUUID(), from: 0, to: spoken.length - 1, chosenBy: "editor" },
+    ] });
+    expect(chosen.ok, JSON.stringify(chosen.diagnostics)).toBe(true);
+    const parked = applyRowEditV2(chosen.document, chosen.document.rowEditRevision ?? 0, {
+      kind: "stash_rows", rowIds: [source.id], bundleId: randomUUID(),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    await saveDocumentFixture(page, projectId, parked.document);
+    await page.goto(`${origin}/classic?project=${projectId}`);
+    await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
+    await page.locator("#open-stash").click();
+    const relay = await context.newPage();
+    await relay.goto(origin);
+    let deliveries = 0;
+    await page.route(`**/projects/${projectId}/document/extras-operations`, async (route) => {
+      const result = await appRequest(relay, `/authoring/projects/${projectId}/document/extras-operations`, "POST",
+        route.request().postDataJSON());
+      deliveries += 1;
+      if (deliveries === 1) await route.abort();
+      else await route.fulfill({ status: result.status, json: result.body });
+    });
+    await page.locator(`[data-stash-row-id="${source.id}"]`).getByRole("button", { name: /^Duplicate as new/ }).click();
+    await page.getByRole("button", { name: "Duplicate as new", exact: true }).click();
+    await expect.poll(() => page.locator("#save-status").innerText()).toContain("delivery is unconfirmed");
+    await page.locator("#retry-save").click();
+    await expect.poll(() => page.locator("[data-stash-status]").innerText()).toBe(
+      "New copy placed; original kept in Stash. The copy has no take choices. The saved original keeps them.");
+    expect(deliveries).toBe(2);
+    await relay.close();
+    await page.close();
+  }, 90_000);
+
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])("#78 restores and duplicates a cited Research row at an exact gap in another section ($width x $height)", async (viewport) => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -1422,7 +1605,7 @@ describe("browser authoring over the local project service", () => {
     const read = async () => (await appRequest(page, path)).body as SavedDocument;
     const before = await read();
     const open = async () => {
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
       await page.locator("#open-stash").click();
     };
@@ -1515,7 +1698,7 @@ describe("browser authoring over the local project service", () => {
       await saveDocumentFixture(page, projectId, parked.document);
       const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
       const before = await read();
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
       await page.locator("#open-stash").click();
       const entry = page.locator(`[data-stash-row-id="${source.id}"]`);
@@ -1551,7 +1734,7 @@ describe("browser authoring over the local project service", () => {
     await saveDocumentFixture(page, projectId, model);
     const path = `/authoring/projects/${projectId}/document`;
     const read = async () => (await appRequest(page, path)).body as SavedDocument;
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
     await page.locator("#open-stash").click();
     const entry = page.locator(`[data-stash-row-id="${saved.id}"]`);
@@ -1612,7 +1795,7 @@ describe("browser authoring over the local project service", () => {
     const path = `/authoring/projects/${projectId}/document`;
     const read = async () => (await appRequest(page, path)).body as SavedDocument;
     const before = await read();
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
     await page.locator("#open-stash").click();
     const entry = (id: string) => page.locator(`[data-stash-row-id="${id}"]`);
@@ -1648,7 +1831,7 @@ describe("browser authoring over the local project service", () => {
     await saveDocumentFixture(page, projectId, model);
     const path = `/authoring/projects/${projectId}/document`;
     const read = async () => (await appRequest(page, path)).body as SavedDocument;
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${source.id}"]`);
     let releasePut: () => void = () => undefined;
     const heldPut = new Promise<void>((resolve) => { releasePut = resolve; });
@@ -1736,7 +1919,7 @@ describe("browser authoring over the local project service", () => {
     const source = model.activeDraft.blocks.find((block) => block.type === "narration")!;
     await saveDocumentFixture(page, projectId, model);
     const path = `/authoring/projects/${projectId}/document`;
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
     const before = (await appRequest(page, path)).body as SavedDocument;
     const changed = structuredClone(before.document);
@@ -1765,7 +1948,7 @@ describe("browser authoring over the local project service", () => {
     const source = model.activeDraft.blocks.find((block) => block.type === "narration")!;
     await saveDocumentFixture(page, projectId, model);
     const path = `/authoring/projects/${projectId}/document`;
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
     let puts = 0;
     await page.route(`**${path}`, async (route) => {
@@ -1817,7 +2000,7 @@ describe("browser authoring over the local project service", () => {
       const projectId = await createProject(page, origin, "Delayed Stash note");
       const seeded = editableDocumentFixture(projectId, "alpha beta gamma");
       await saveDocumentFixture(page, projectId, seeded.document);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor();
       const toggle = page.getByRole("button", { name: "Stash", exact: true });
       const close = page.getByRole("button", { name: "Close Stash", exact: true });
@@ -2005,7 +2188,7 @@ describe("browser authoring over the local project service", () => {
       expect(response.status).toBe(200);
       return (response.body as SavedDocument).document;
     };
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${row.id}"] [data-narration-editor]`);
     await editor.waitFor();
     await page.getByRole("button", { name: "Stash", exact: true }).click();
@@ -2110,7 +2293,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "EV24 Lower Third browser proof");
     const seeded = editableDocumentFixture(projectId, "Nemo sang The Code");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await selectText(editor, 0, 18);
     await page.getByRole("button", { name: "Add visual" }).click();
@@ -2157,6 +2340,91 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 30_000);
 
+  it("#1888 checks narration and typed Lower Third lines in the classic editor, each with its own Undo", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    page.setDefaultTimeout(5_000);
+    const projectId = await createProject(page, origin, "Spell check browser proof");
+    const seeded = editableDocumentFixture(projectId, "The harbr sang The Code");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/classic?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    const flags = (words: string[]) => expect.poll(() => page.evaluate(() =>
+      [...CSS.highlights.get("vera-spelling") ?? []].map(range => (range as Range).toString())), { timeout: 10_000 }).toEqual(words);
+    // The check follows typing or Undo once it has been idle.
+    const flagged = (word: string) => expect.poll(() => page.evaluate(() =>
+      [...CSS.highlights.get("vera-spelling") ?? []].map(String)), { timeout: 10_000 }).toContain(word);
+    const choose = async (from: string, to: string) => {
+      await flagged(from);
+      const at = await page.evaluate(from => {
+        const range = [...CSS.highlights.get("vera-spelling")!].find(range => (range as Range).toString() === from) as Range;
+        const box = range.getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      }, from);
+      await page.mouse.click(at.x, at.y, { button: "right" });
+      const choice = page.getByRole("menu", { name: "Spelling suggestions" }).getByRole("menuitem", { name: to, exact: true });
+      await choice.waitFor();
+      // Nobody picks at once: no redraw or later check may take the menu away meanwhile.
+      await page.waitForTimeout(800);
+      await choice.click({ timeout: 1_000 });
+    };
+    const savedText = async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.text;
+    // Typed just now, so the row still has a redraw waiting.
+    await placeCaret(editor, 23);
+    await page.keyboard.type(" todayy ok");
+    await choose("todayy", "today");
+    await expect.poll(savedText).toBe("The harbr sang The Code today ok");
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(savedText).toBe("The harbr sang The Code");
+    await flags(["harbr"]);
+    expect(await editor.getAttribute("spellcheck")).toBe("false");
+    await choose("harbr", "harbor");
+    await expect.poll(savedText).toBe("The harbor sang The Code");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(savedText).toBe("The harbr sang The Code");
+    await flags(["harbr"]);
+
+    await selectText(editor, 0, 23);
+    await page.getByRole("button", { name: "Add visual" }).click();
+    await page.getByRole("menuitem", { name: "Graphic…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Place graphic" });
+    await dialog.getByLabel("Graphic template").selectOption("ev24-lower-third");
+    await dialog.getByLabel("Country", { exact: true }).selectOption("otis");
+    const line = dialog.getByLabel("Bottom Line", { exact: true });
+    await line.click();
+    await page.keyboard.type("A quiett night");
+    await flagged("quiett");
+    if (process.env.VERA_SPELLCHECK_SHOTS) await page.screenshot({ path: join(process.env.VERA_SPELLCHECK_SHOTS, "4-classic-lower-third.png") });
+    await choose("quiett", "quiet");
+    expect(await line.inputValue()).toBe("A quiet night");
+    await page.keyboard.press("ControlOrMeta+z");
+    expect(await line.inputValue()).toBe("A quiett night");
+    await choose("quiett", "quiet");
+    await dialog.getByRole("button", { name: "Place" }).click();
+    await expect.poll(async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.overlayEvents[0]?.lowerThird?.values.bottomLineOverride).toBe("A quiet night");
+
+    // On a card in the script, at a larger writing size, the underline still sits under its letters.
+    await page.evaluate(() => { document.documentElement.style.setProperty("--authoring-zoom", "1.5"); });
+    const card = page.locator(".visual-card").filter({ hasText: "EV24 Lower Third" });
+    await card.getByText("Edit graphic fields").click();
+    const cardLine = card.getByLabel("Bottom Line", { exact: true });
+    await cardLine.fill("A quiett night");
+    await flagged("quiett");
+    const [drawn, letters] = await cardLine.evaluate(input => {
+      const style = getComputedStyle(input), probe = document.createElement("span");
+      probe.textContent = "quiett";
+      Object.assign(probe.style, { font: style.font, letterSpacing: style.letterSpacing, position: "absolute", whiteSpace: "pre" });
+      input.parentElement!.append(probe);
+      const width = probe.getBoundingClientRect().width;
+      probe.remove();
+      const range = [...CSS.highlights.get("vera-spelling")!].find(range => (range as Range).toString() === "quiett") as Range;
+      return [range.getBoundingClientRect().width, width];
+    });
+    expect(Math.abs(drawn - letters)).toBeLessThan(1);
+    await page.close();
+  }, 45_000);
+
   it("inserts selected-word and exact-gap Research footage through one Undo/save queue and survives reload", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -2164,7 +2432,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta echo foxtrot");
     await saveDocumentFixture(page, projectId, seeded.document);
     await exposeVisualTestApi(page);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor({ state: "visible" });
     const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
     if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing narration row");
@@ -2222,7 +2490,7 @@ describe("browser authoring over the local project service", () => {
       const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta echo foxtrot");
       await saveDocumentFixture(page, projectId, seeded.document);
       await exposeVisualTestApi(page);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor();
       const path = `/authoring/projects/${projectId}/document`;
       const read = async () => (await appRequest(page, path)).body as SavedDocument;
@@ -2874,6 +3142,52 @@ describe("browser authoring over the local project service", () => {
         await notice.getByRole("button", { name: "Dismiss" }).click();
         expect(await notice.isHidden()).toBe(true);
       }
+      // #1839: the first save fails. Try again saves that same change, and only then
+      // does the panel say what the trim did, with an Undo trim that works.
+      const beforeRetry = await assertSaved(0, 8);
+      const documentPuts: { clientMutationId: string; expectedRevision: number }[] = [];
+      let refuseSaves = true;
+      let releaseSave: () => void = () => undefined;
+      const heldSave = new Promise<void>(resolve => { releaseSave = resolve; });
+      await page.route(`**${path}`, async route => {
+        if (route.request().method() !== "PUT") { await route.continue(); return; }
+        documentPuts.push(route.request().postDataJSON() as typeof documentPuts[number]);
+        if (refuseSaves) { await route.fulfill({ status: 503, json: { error: "service_unavailable" } }); return; }
+        await heldSave;
+        await route.continue();
+      });
+      try {
+        await commit(await propose("out", 4));
+        const tryAgain = page.getByRole("button", { name: "Try again", exact: true });
+        await tryAgain.waitFor({ state: "visible" });
+        const feedback = panel.locator("[data-occurrence-feedback]");
+        await expect.poll(() => feedback.textContent()).toContain("Trim not applied");
+        // Let the one automatic replay fail too, so only the click can save this.
+        await expect.poll(() => documentPuts.length, { timeout: 10_000 }).toBe(2);
+        await tryAgain.waitFor({ state: "visible" });
+        expect(await notice.isHidden()).toBe(true);
+        expect(await read()).toEqual(beforeRetry);
+        refuseSaves = false;
+        await tryAgain.click();
+        await expect.poll(() => documentPuts.length).toBe(3);
+        expect(await notice.isHidden()).toBe(true);
+        expect(await read()).toEqual(beforeRetry);
+        releaseSave();
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        const retried = await assertSaved(0, 4);
+        expect(retried.revision).toBe(beforeRetry.revision + 1);
+        expect(new Set(documentPuts.map(put => put.clientMutationId)).size).toBe(1);
+        expect(new Set(documentPuts.map(put => put.expectedRevision))).toEqual(new Set([beforeRetry.revision]));
+        expect(await notice.getByRole("status").textContent()).toMatch(/inactive.* s selected$/u);
+        expect(await notice.locator("li").count()).toBeGreaterThan(0);
+        expect(await feedback.textContent()).toBe("");
+        await notice.getByRole("button", { name: "Undo trim" }).click();
+        await assertSaved(0, 8);
+        await expect.poll(() => notice.isHidden()).toBe(true);
+      } finally {
+        releaseSave();
+        await page.unrouteAll({ behavior: "wait" });
+      }
       // Off/on keeps authored IDs; disabled trims carry no consequences.
       await expect.poll(() => toggle.isEnabled()).toBe(true);
       const beforeDisable = await assertSaved(0, 8);
@@ -3334,6 +3648,7 @@ describe("browser authoring over the local project service", () => {
         const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
         const lane = editor.getByLabel("Camera lane", { exact: true });
         const details = editor.getByLabel("Presentation inspector");
+        const transition = editor.getByLabel("Camera transition", { exact: true });
         const saved = async () => (await projection()).saved!;
         const change = async (action: () => Promise<void>) => {
           const revision = (await read()).revision;
@@ -3341,20 +3656,20 @@ describe("browser authoring over the local project service", () => {
           await expect.poll(async () => (await read()).revision).toBe(revision + 1);
           await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
         };
-        const add = async (index: number) => {
+        const add = async (index: number, name: string) => {
           const wordId = tokens[index]!.id;
-          const basis = await projection();
-          expect(basis.cameraSamples[wordId]).toBeDefined();
+          const framing = (await projection()).framings.find(preset => preset.name === name)!;
           await change(async () => {
-            await editor.getByRole("button", { name: "Add camera frame", exact: true }).click();
+            await editor.getByRole("button", { name: "Add camera frame", exact: true }).first().click();
+            await editor.getByRole("group", { name: "Choose a framing" }).getByRole("button", { name }).click();
             await editor.locator(`[data-word-id="${wordId}"]`).click();
           });
           const added = (await saved()).frames.find(frame => frame.first.ref.tokenId === wordId)!;
-          expect(added.crop).toEqual(basis.cameraSamples[wordId]);
+          expect(added).toMatchObject({ crop: framing.crop, preset: framing.key });
           return added;
         };
-        const a = await add(0);
-        await editor.getByRole("button", { name: "Fit all frames" }).click();
+        const a = await add(0, "Video");
+        await editor.getByRole("button", { name: "Show all frames", exact: true }).click();
         const corner = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="se"]`);
         const outline = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="body"]`);
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -3384,25 +3699,56 @@ describe("browser authoring over the local project service", () => {
         expect((await saved()).frames[0]!.crop).toEqual(a.crop);
         await change(() => page.keyboard.press("Control+Shift+z"));
         expect((await saved()).frames[0]!.crop).toEqual(cropped.crop);
-        const b = await add(2);
+        // #2004: a framing past the page edge is saved as chosen.
+        const b = await add(2, "Whole player");
+        expect(b.crop.x).toBeLessThan(0);
         const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
         await pair.click();
-        await change(() => details.getByRole("button", { name: "Linear", exact: true }).click());
+        await change(() => transition.getByRole("button", { name: "Linear", exact: true }).click());
         expect(await pair.getAttribute("data-type")).toBe("linear");
-        await change(() => details.getByRole("button", { name: "Frame A end later" }).click());
+        await lane.locator(`[data-item-id="${a.id}"]`).click();
+        const endEdge = lane.getByRole("button", { name: "Frame A end edge", exact: true });
+        await change(() => endEdge.press("ArrowRight"));
         expect(await pair.getAttribute("data-type")).toBe("touching");
-        expect(await details.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
-        await change(() => details.getByRole("button", { name: "Frame A end earlier" }).click());
+        expect(await transition.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
+        await change(() => endEdge.press("ArrowLeft"));
+        await pair.click();
         expect(await pair.getAttribute("data-type")).toBe("linear");
         const linear = await saved();
-        await change(() => details.getByRole("button", { name: "Cut", exact: true }).click());
+        await change(() => transition.getByRole("button", { name: "Cut", exact: true }).click());
         expect(await pair.getAttribute("data-type")).toBe("cut");
         expect(await saved()).toEqual({ ...linear, frames: linear.frames.map(frame =>
           frame.id === a.id ? { ...frame, outgoing: "cut" } : frame) });
+        // #2004: the key straight after the header's own Undo or Redo stays in the editor. If it reached the
+        // script's Undo it would take back more than this step and close the editor.
+        const onButton = (name: string) => editor.getByRole("button", { name, exact: true }).evaluate(node => node === document.activeElement);
+        const cut = await saved();
         await change(() => editor.getByRole("button", { name: "Undo", exact: true }).click());
         expect(await saved()).toEqual(linear);
+        expect(await onButton("Undo")).toBe(true);
+        await change(() => page.keyboard.press("Control+Shift+z"));
+        expect(await saved()).toEqual(cut);
+        await change(async () => {
+          await editor.getByRole("button", { name: "Undo", exact: true }).click();
+          await page.keyboard.press("Control+z"); // while that one is still saving
+        });
+        expect(await saved()).toEqual(linear);
+        await change(() => editor.getByRole("button", { name: "Redo", exact: true }).click());
+        expect(await onButton("Redo")).toBe(true);
+        await change(() => page.keyboard.press("Control+z"));
+        expect(await saved()).toEqual(linear);
+        expect(await editor.count()).toBe(1);
         expect(await pair.getAttribute("data-type")).toBe("linear");
         expect(await pair.getAttribute("aria-pressed")).toBe("true");
+        // Reopened, the framing past the page is still there and still the one that was chosen.
+        await editor.getByRole("button", { name: "Done", exact: true }).click();
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await page.locator(`[data-z31-row="${rowId}"]`).click();
+        await page.getByRole("button", { name: "Edit presentation" }).click();
+        await lane.locator(`[data-item-id="${b.id}"]`).click();
+        expect(await details.getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        expect(await saved()).toEqual(linear);
+        if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({ path: `${process.env.VERA_2004_SCREENSHOTS}/app-${viewport.width}.png` });
         for (const id of [a.id, b.id]) {
           await lane.locator(`[data-item-id="${id}"]`).click();
           await change(() => details.getByRole("button", { name: "Delete camera frame" }).click());
@@ -3433,7 +3779,7 @@ describe("browser authoring over the local project service", () => {
       const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
       await saveDocumentFixture(page, projectId, seeded.document);
       await exposeVisualTestApi(page);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor();
       const path = `/authoring/projects/${projectId}/document`;
       const read = async () => (await appRequest(page, path)).body as SavedDocument;
@@ -3508,7 +3854,7 @@ describe("browser authoring over the local project service", () => {
     const panel = page.locator("#occurrence-footage");
     const card = (id: string) => page.locator(`[data-row-id="${id}"] [data-inspect-footage]`);
     try {
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await card(first.id).click();
       expect(await panel.locator("[data-occurrence-range]").textContent()).toContain("24–60");
       await expect.poll(() => panel.locator("[data-occurrence-player-status]").textContent()).toContain("unavailable");
@@ -3543,7 +3889,7 @@ describe("browser authoring over the local project service", () => {
       const read = async () => (await appRequest(page, path)).body as SavedDocument;
       const before = await read();
       await exposeVisualTestApi(page);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
       const apply = async (command: unknown) => page.evaluate(async (intent) => {
         const app = window.__veraVisualTest!;
@@ -3591,7 +3937,7 @@ describe("browser authoring over the local project service", () => {
     const read = async () => (await appRequest(page, path)).body as SavedDocument;
     const before = await read();
     await exposeVisualTestApi(page);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await expect.poll(() => page.locator("#open-prompter").isEnabled()).toBe(true);
     const command = { kind: "trim_research_clip", clipRowId: first.id, edge: "range", startFrame: 30, endFrame: 50 };
     const trim = async () => page.evaluate(async (command) => {
@@ -3648,7 +3994,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = editableDocumentFixture(projectId, "one two three");
     await saveDocumentFixture(page, projectId, seeded.document);
     await exposeVisualTestApi(page);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor({ state: "visible" });
     const first = seeded.document.activeDraft.blocks[0]!;
     const second = seeded.document.activeDraft.blocks[1];
@@ -3681,7 +4027,7 @@ describe("browser authoring over the local project service", () => {
     await page.route("**/projects/*/clips", async route => {
       await route.fulfill({ json: { clips: [{ ...loggedClip, version: ++version }] } });
     });
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const saved = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body;
     const before = await saved();
     let requests = 0;
@@ -3736,7 +4082,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Research Footage sidebar");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.getByRole("button", { name: "Library", exact: true }).click();
     await expect.poll(() => page.getByRole("combobox", { name: "Research project" }).inputValue())
       .toBe(loggedClip.projectId);
@@ -3809,7 +4155,7 @@ describe("browser authoring over the local project service", () => {
         await page.locator("[data-fp-q]").fill("");
         await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
 
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         await page.getByRole("button", { name: "Library", exact: true }).click();
         const search = page.getByRole("searchbox", { name: "Search Library" });
         const visibleClips = page.locator(".footage-item--clip:visible");
@@ -3888,7 +4234,7 @@ describe("browser authoring over the local project service", () => {
       const projectId = await createProject(page, origin, "Saved range playback browser proof");
       const preview = page.locator("[data-footage-preview]");
       const iframe = preview.locator("[data-footage-player-mount] iframe");
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       await expect.poll(() => page.locator(".footage-item--clip").count()).toBe(3);
       await page.getByRole("button", { name: "Choose footage: Public playback test" }).click();
@@ -4091,7 +4437,7 @@ describe("browser authoring over the local project service", () => {
       };
       try {
         const projectId = await createProject(page, origin, "External public playback acceptance");
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         await page.getByRole("button", { name: "Library", exact: true }).click();
         await catalog.selectOption(loggedClip.projectId);
         await page.getByRole("button", { name: "Preview footage: YouTube IFrame API public sample" }).click();
@@ -4174,7 +4520,7 @@ describe("browser authoring over the local project service", () => {
     try {
       const projectId = await createProject(page, origin, "Restricted footage browser proof");
       const preview = page.locator("[data-footage-preview]");
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       await page.getByRole("button", { name: "Choose footage: Frozen research source" }).click();
       await preview.getByRole("button", { name: "Play saved range" }).click();
@@ -4193,7 +4539,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Research quick footage picker");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await selectText(editor, 0, 5);
     await page.getByRole("button", { name: "Add visual" }).click();
@@ -4238,7 +4584,7 @@ describe("browser authoring over the local project service", () => {
         thumbnailSession = request.headers()["x-vera-session"] ?? "";
       }
     });
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await selectText(editor, 0, 5);
     await page.getByRole("button", { name: "Add visual" }).click();
@@ -4334,7 +4680,7 @@ describe("browser authoring over the local project service", () => {
         const projectId = await createProject(page, origin, "Audio Library proof");
         const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
         await saveDocumentFixture(page, projectId, seeded.document);
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         const library = page.getByRole("button", { name: "Library", exact: true });
         const search = page.getByRole("searchbox", { name: "Search Library" });
         const kind = page.getByRole("button", { name: "Audio", exact: true });
@@ -4398,6 +4744,26 @@ describe("browser authoring over the local project service", () => {
       }
     }, 90_000);
 
+  async function prepareLibraryAudioFixture(projectId: string): Promise<string> {
+    const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
+    const preparedInputs = join(mediaRoot, "prepared");
+    await mkdir(preparedInputs);
+    await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
+      document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
+    }));
+    const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+    wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+    wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+    wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+    audioPlacementWav = wav;
+    researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+      python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+    await restartHostAndDatabase();
+    return mediaRoot;
+  }
+
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#804 places named and per-use audio with keyboard and selection, and undoes one use at $width x $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
@@ -4408,23 +4774,9 @@ describe("browser authoring over the local project service", () => {
         const projectId = await createProject(page, origin, "Mixed Audio placement");
         const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
         await saveDocumentFixture(page, projectId, seeded.document);
-        const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
-        const preparedInputs = join(mediaRoot, "prepared");
-        await mkdir(preparedInputs);
-        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify({
-          document: { projectId }, timeline: { frameRate: { numerator: 24, denominator: 1 } },
-        }));
-        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
-        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
-        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
-        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
-        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
-        audioPlacementWav = wav;
-        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
-          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
-        await restartHostAndDatabase();
-        await page.goto(`${origin}/?project=${projectId}`);
+        const mediaRoot = await prepareLibraryAudioFixture(projectId);
+        if (!researchMedia) throw new Error("missing prepared Library audio fixture");
+        await page.goto(`${origin}/classic?project=${projectId}`);
         const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
         const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const before = await read();
@@ -4583,6 +4935,138 @@ describe("browser authoring over the local project service", () => {
       }
     }, 120_000);
 
+  it.each([
+    { width: 1280, height: 800, endpoint: "word" },
+    { width: 1024, height: 768, endpoint: "word" },
+    { width: 1280, height: 800, endpoint: "visual edge" },
+    { width: 1024, height: 768, endpoint: "visual edge" },
+  ])("#1188 places role-less audio inside a moved Music bed ($endpoint, $width x $height)", async ({ width, height, endpoint }) => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      audioEnabled = true;
+      await page.setViewportSize({ width, height });
+      const projectId = await createProject(page, origin, "Extended Music placement");
+      const seeded = multiNarrationDocumentFixture(projectId,
+        ["alpha beta gamma delta", "middle words are spoken", "word endpoint is here", "outside bed stays free"]);
+      const rows = seeded.rowIds.map(id => {
+        const row = seeded.document.activeDraft.blocks.find(block => block.id === id);
+        if (row?.type !== "narration") throw new Error("missing narration fixture");
+        return row;
+      });
+      const [first, middle, wordEnd, free] = rows;
+      if (!first || !middle || !wordEnd || !free) throw new Error("missing extended bed rows");
+      const hold = seeded.document.activeDraft.blocks.find(row => row.type === "visual_only");
+      if (!hold) throw new Error("missing visual-only endpoint");
+      delete hold.additionalVisuals;
+      hold.visualOnlyTiming = { kind: "visual_only", durationOverrideMs: 4000 };
+      seeded.document.activeDraft.blocks = [first, middle, wordEnd, hold, free];
+      await saveDocumentFixture(page, projectId, seeded.document);
+      await prepareLibraryAudioFixture(projectId);
+      const read = async () => {
+        const response = await appRequest(page, `/authoring/projects/${projectId}/document`);
+        expect(response.status).toBe(200);
+        return response.body as SavedDocument;
+      };
+      const editor = (row: typeof first) => page.locator(`[data-row-id="${row.id}"] [data-narration-editor]`);
+      const pin = (row: typeof first, index: number, affinity: "before" | "after") => ({
+        kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[index]!.id,
+          quotedWord: row.tokens[index]!.value, affinity, anchorVersion: row.version },
+      });
+      // Count even a chooser that opens and closes before saving, including after reload.
+      await page.addInitScript(() => {
+        const counter = window as unknown as { roleChooserCalls: number };
+        counter.roleChooserCalls = 0;
+        const showModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, "showModal")!.value as (this: HTMLDialogElement) => void;
+        HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+          if (/audio role/i.test(this.getAttribute("aria-label") ?? "")) counter.roleChooserCalls++;
+          return showModal.call(this);
+        };
+      });
+      await page.goto(`${origin}/classic?project=${projectId}`);
+      const place = async (row: typeof first) => {
+        const before = await read();
+        await selectText(editor(row), 0, row.tokens[1]!.endOffset);
+        await page.getByRole("button", { name: "Library", exact: true }).click();
+        await page.getByRole("button", { name: "Audio", exact: true }).click();
+        await page.getByRole("button", { name: /(?:Load|Search) more audio/ }).click();
+        await page.getByRole("button", { name: "Inspect audio Unsorted audio", exact: true }).click();
+        const response = page.waitForResponse(reply =>
+          reply.url().includes("research-audio-insert") && reply.request().method() === "POST");
+        await page.getByRole("button", { name: "Place audio", exact: true }).click();
+        const reply = await response;
+        expect(reply.status()).toBe(200);
+        const result = await reply.json() as { ok: boolean; document: ScriptDocumentV2 };
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+        const cueId = (reply.request().postDataJSON() as { cueId: string }).cueId;
+        expect(result.document.rowAudioSpans).toHaveLength((before.document.rowAudioSpans?.length ?? 0) + 1);
+        const cue = result.document.rowAudioSpans!.at(-1)!;
+        expect(cue.id).toBe(cueId);
+        expect(result.document.rowAudioSpans!.slice(0, -1)).toEqual(before.document.rowAudioSpans ?? []);
+        expect(result.document.activeDraft).toEqual(before.document.activeDraft);
+        await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(result.document.rowAudioSpans);
+        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        expect(await page.evaluate(() => (window as unknown as { roleChooserCalls: number }).roleChooserCalls)).toBe(0);
+        expect(await page.getByRole("dialog", { name: "Choose audio role for this use" }).count()).toBe(0);
+        return cue;
+      };
+      const original = await place(first);
+      expect(Object.hasOwn(original, "role")).toBe(false);
+      expect(original).toMatchObject({ startRowId: first.id, endRowId: first.id,
+        source: { researchSelection: { title: "Unsorted audio", startMs: 100, endMs: 2450 } } });
+      const point = endpoint === "word" ? pin(wordEnd, 0, "after")
+        : { kind: "row_edge" as const, blockId: hold.id, edge: "start" as const };
+      const beforeMove = await read();
+      const response = await appRequest(page, "/authoring/command", "POST", {
+        document: beforeMove.document, expectedRowEditRevision: beforeMove.document.rowEditRevision ?? 0,
+        command: { kind: "move_music_cue_endpoint", cueId: original.id,
+          endpoint: "timelineOut", expectedRevision: beforeMove.document.rowEditRevision ?? 0, point },
+      });
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
+      const moved = response.body as { ok: boolean; document: ScriptDocumentV2 };
+      expect(moved.ok, JSON.stringify(moved)).toBe(true);
+      const extended = { ...original, timing: { sourceInFrame: 0,
+        timelineIn: { kind: "row_edge", blockId: first.id, edge: "start" }, timelineOut: point } };
+      expect(moved.document.rowAudioSpans).toEqual([extended]);
+      await saveDocumentFixture(page, projectId, moved.document);
+      await page.reload();
+      await editor(first).waitFor();
+      expect((await read()).document.rowAudioSpans).toEqual([extended]);
+
+      const effect = await place(middle);
+      // Same immutable source, per-use Effects at the selected first word:
+      // 2.35 seconds of generated audio is 56 whole frames at 24fps.
+      expect(effect).toEqual({ id: effect.id, role: "effects", startRowId: middle.id, endRowId: middle.id,
+        source: original.source, settings: { gainDb: -12 },
+        timing: { sourceInFrame: 0, sourceOutFrame: 56, timelineIn: pin(middle, 0, "before") } });
+      expect((await read()).document.rowAudioSpans).toEqual([extended, effect]);
+      await page.getByRole("button", { name: "Undo Place Research audio" }).click();
+      await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual([extended]);
+      await page.reload();
+      await editor(middle).waitFor();
+      expect((await read()).document.rowAudioSpans).toEqual([extended]);
+      const again = await place(middle);
+      expect(again).toEqual({ ...effect, id: again.id });
+      await page.reload();
+      await editor(middle).waitFor();
+      expect((await read()).document.rowAudioSpans).toEqual([extended, again]);
+
+      const freeCue = await place(free);
+      expect(freeCue).toEqual({ id: freeCue.id, startRowId: free.id, endRowId: free.id,
+        source: original.source, settings: { gainDb: -12 } });
+      expect((await read()).document.rowAudioSpans).toEqual([extended, again, freeCue]);
+      await page.getByRole("button", { name: "Undo Place Research audio" }).click();
+      await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual([extended, again]);
+      await page.reload();
+      await editor(free).waitFor();
+      expect((await read()).document.rowAudioSpans).toEqual([extended, again]);
+    } finally {
+      audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+      await restartHostAndDatabase();
+      await page.close();
+    }
+  }, 120_000);
+
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#760 Stash audio capture, owner, placement, refusal and Undo at $width x $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
@@ -4614,7 +5098,7 @@ describe("browser authoring over the local project service", () => {
         researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
           python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
         await restartHostAndDatabase();
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
         const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const savedItems = async () => (await read()).document.stashResearchItems ?? [];
@@ -4789,7 +5273,7 @@ describe("browser authoring over the local project service", () => {
     const text = "alpha beta gamma delta";
     const seeded = editableDocumentFixture(projectId, text);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const editor = row.locator("[data-narration-editor]");
     const library = page.getByRole("button", { name: "Library", exact: true });
@@ -4846,7 +5330,7 @@ describe("browser authoring over the local project service", () => {
     await saveDocumentFixture(page, projectId, seeded.document);
     const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     try {
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.getByRole("button", { name: "Stash", exact: true }).click();
       await page.locator("#stash-note").fill("Quote note");
       await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
@@ -4901,7 +5385,7 @@ describe("browser authoring over the local project service", () => {
     await saveDocumentFixture(page, projectId, seeded.document);
     const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     try {
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.getByRole("button", { name: "Stash", exact: true }).click();
       await page.locator("#stash-note").fill("Still note");
       await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();
@@ -4964,7 +5448,7 @@ describe("browser authoring over the local project service", () => {
     await saveDocumentFixture(page, projectId, seeded.document);
     const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     try {
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       const quote = page.locator(`[data-quote-place-id="${typedQuoteWithoutPicture.itemId}"]`);
       const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
@@ -5020,7 +5504,7 @@ describe("browser authoring over the local project service", () => {
       const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
       await saveDocumentFixture(page, projectId, seeded.document);
       await exposeVisualTestApi(page);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       const clip = page.getByRole("button", { name: "Choose footage: Frozen research source" });
       await clip.waitFor({ state: "visible" });
@@ -5090,7 +5574,7 @@ describe("browser authoring over the local project service", () => {
         const initial = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
         if (initial?.type !== "narration") throw new Error("missing fixture row");
         await saveDocumentFixture(page, projectId, seeded.document);
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         await page.getByRole("button", { name: "Library", exact: true }).click();
         const clip = page.getByRole("button", { name: "Choose footage: Frozen research source" });
         const quote = page.locator(`[data-quote-place-id="${typedQuoteWithPicture.itemId}"]`);
@@ -5255,7 +5739,7 @@ describe("browser authoring over the local project service", () => {
       seeded.document.activeDraft.blocks.push(hold, longHold);
       await saveDocumentFixture(page, projectId, seeded.document);
       await exposeVisualTestApi(page);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const rowLocator = page.locator(`[data-row-id="${seeded.rowId}"]`);
       await rowLocator.waitFor();
       const path = `/authoring/projects/${projectId}/document`;
@@ -5441,7 +5925,7 @@ describe("browser authoring over the local project service", () => {
       status: 200,
       json: { clips: [{ ...loggedClip, projectId: loggedClip.projectId.toUpperCase() }] },
     }));
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.getByRole("button", { name: "Library", exact: true }).click();
     const clip = page.getByRole("button", { name: "Choose footage: Frozen research source" });
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
@@ -5471,7 +5955,7 @@ describe("browser authoring over the local project service", () => {
       const seeded = editableDocumentFixture(projectId, "alpha beta beacon before dawn");
       const initialBlocks = structuredClone(seeded.document.activeDraft.blocks);
       await saveDocumentFixture(page, projectId, seeded.document);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       const webQuoteButton = page.locator(`[data-quote-place-id="${loggedQuote.itemId}"]`);
       const typedPictureButton = page.locator(`[data-quote-place-id="${typedQuoteWithPicture.itemId}"]`);
@@ -5621,7 +6105,7 @@ describe("browser authoring over the local project service", () => {
       await saveDocumentFixture(page, projectId, fixture.document);
       const path = `/authoring/projects/${projectId}/document`;
       const saved = async () => (await appRequest(page, path)).body as SavedDocument;
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.getByRole("button", { name: "Library", exact: true }).click();
       await page.locator(`[data-quote-place-id="${loggedQuote.itemId}"]`)
         .dragTo(page.locator("#script-rows [data-row-gap]").first());
@@ -5755,7 +6239,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Keyboard accessible Research Footage");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor({ state: "visible" });
     await page.locator("#script-title").focus();
     await page.keyboard.press("Control+Shift+F");
@@ -5789,7 +6273,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Visual command authorization");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta echo foxtrot");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = seeded.document.activeDraft.blocks.find((block) => block.id === seeded.rowId);
     if (!row || row.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing visual sequence");
     const slot = row.primaryVisualSequence.slots[0]!;
@@ -5857,7 +6341,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta echo foxtrot");
     await saveDocumentFixture(page, projectId, seeded.document);
     await exposeVisualTestApi(page);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const oldRow = seeded.document.activeDraft.blocks.find((block) => block.id === seeded.rowId);
     if (oldRow?.type !== "narration" || !oldRow.primaryVisualSequence) throw new Error("missing visual row");
     const originalVersion = oldRow.primaryVisualSequence.version;
@@ -5919,7 +6403,7 @@ describe("browser authoring over the local project service", () => {
         cards: Array<{ kind: string; compact: boolean; slotId: string; startTokenIndex: number }> }> } };
       const modelCards = projected.projection.rows.find((row) => row.blockId === seeded.rowId);
       expect(modelCards?.renderable).toBe(true);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const stack = page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list`);
       await expect.poll(async () => await stack.locator("[data-slot-id]").count()).toBe(modelCards?.cards.length);
       const visible = await stack.locator("[data-slot-id]").evaluateAll((items) => items.map((item) => ({
@@ -5953,7 +6437,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = onCameraDocumentFixture(projectId, "after-still");
     await saveDocumentFixture(page, projectId, seeded.document);
     await exposeVisualTestApi(page);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const stack = page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list`);
     const oc = stack.locator(`.visual-card[data-slot-id="${seeded.firstCameraSlotId}"]`);
     const wide = oc.getByRole("button", { name: "Wide" });
@@ -5981,6 +6465,60 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#1963 frames a run of words as Wide, Tight, Wide with one Undo, reload and the same cards on both pages", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Wide and Tight in one passage");
+    const seeded = onCameraDocumentFixture(projectId, "after-still");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await exposeVisualTestApi(page);
+    await page.goto(`${origin}/classic?project=${projectId}`);
+    const cards = page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card__framing-choice[aria-pressed="true"]`);
+    const stored = async () => (await narrationRowFromApi(page, projectId, seeded.rowId))?.primaryVisualSequence?.slots
+      .flatMap((slot) => slot.kind === "content" && slot.payload.kind === "on_camera"
+        ? [`${slot.payload.framing ?? "unset"}${slot.payload.framingBy ? " by VERA" : ""}`] : []);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    // The passage is words three to eight; the run is words five and six.
+    const setTight = () => page.evaluate(async (rowId) => await window.__veraVisualTest!.queueVisualCommand((document: ScriptDocumentV2) => {
+      const row = document.activeDraft.blocks.find((block) => block.id === rowId);
+      if (row?.type !== "narration") throw new Error("missing row");
+      return { kind: "set_on_camera_framing_range", blockId: rowId,
+        startTokenId: row.tokens[5]!.id, endTokenId: row.tokens[6]!.id, framing: "tight" };
+    }, "Set words Tight"), seeded.rowId);
+    expect(await setTight()).toBe(true);
+    const split = ["wide by VERA", "tight", "wide by VERA"];
+    await expect.poll(stored).toEqual(split);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+    expect(await page.locator("#undo-history li").allTextContents()).toEqual(["Set words Tight"]);
+    await page.getByRole("button", { name: "Undo Set words Tight" }).click();
+    await expect.poll(stored).toEqual(["unset"]);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    // This page has no Redo (/next/ does); the same choice again writes the same pieces.
+    expect(await setTight()).toBe(true);
+    await expect.poll(stored).toEqual(split);
+    await page.reload();
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+
+    await page.goto(`${origin}/next/?project=${projectId}`);
+    await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
+    const drawn = page.locator(`[data-z20-block="${seeded.rowId}"] [data-z30-card]`);
+    expect(await drawn.evaluateAll((nodes) => nodes.map((node) =>
+      [node.getAttribute("data-z30-framing"), node.getAttribute("data-next-card-start"), node.getAttribute("data-z30-end")])))
+      .toEqual([["wide", "3", "5"], ["tight", "5", "7"], ["wide", "7", "9"]]);
+    if (process.env.VERA_DESIGN_EVIDENCE_DIR) {
+      await page.locator(`[data-z20-block="${seeded.rowId}"]`).screenshot({ path: join(process.env.VERA_DESIGN_EVIDENCE_DIR, "1963-wide-tight-wide.png") });
+    }
+
+    // The card's own control changes the same saved framing: Wide on the Tight piece makes one Wide passage again.
+    await page.goto(`${origin}/classic?project=${projectId}`);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
+    await page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card`, { has: page.locator('[data-visual-framing="tight"][aria-pressed="true"]') })
+      .getByRole("button", { name: "Wide" }).click();
+    await expect.poll(stored).toEqual(["wide"]);
+    await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
+    await page.close();
+  }, 90_000);
+
   it("updates projected OC coverage after a range change without manufacturing a compact return", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
@@ -5988,7 +6526,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = onCameraDocumentFixture(projectId, "after-still");
     await saveDocumentFixture(page, projectId, seeded.document);
     await exposeVisualTestApi(page);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator(`[data-row-id="${seeded.rowId}"]`).waitFor({ state: "visible" });
     const row = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
     if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing narration row");
@@ -6028,7 +6566,7 @@ describe("browser authoring over the local project service", () => {
       if (first) { first = false; oldStarted(); await gate; }
       await route.continue();
     });
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await started;
     const slotId = (seeded.document.activeDraft.blocks.find((block) => block.id === seeded.rowId) as
       Extract<ScriptDocumentV2["activeDraft"]["blocks"][number], { type: "narration" }>).primaryVisualSequence!.slots[0]!.id;
@@ -6065,14 +6603,17 @@ describe("browser authoring over the local project service", () => {
     const firstBuild = randomUUID();
     expect((await publish(firstBuild, [
       { code: "MUSIC_SOURCE_SHORTER", message: "ambient.wav ends before the selected rows; no loop was used." },
+      { code: "SPEECH_OVER_NARRATION", message: "Speech clip.wav plays over narration." },
     ], "2025-01-01T00:00:00.000Z")).status).toBe(201);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await expect.poll(async () => await page.locator("#music-warning-status").textContent())
       .toContain(firstBuild.slice(0, 8));
     await expect.poll(async () => await page.locator("#music-warning-list").textContent())
       .toContain("Music ends early");
     await expect.poll(async () => await page.locator("#music-warning-list").textContent())
       .toContain("ambient.wav ends before the selected rows");
+    await expect.poll(async () => await page.locator("#music-warning-list").textContent())
+      .toContain("Speech over narration: Speech clip.wav plays over narration.");
 
     const latestBuild = randomUUID();
     expect((await publish(latestBuild, [], "2025-01-01T00:00:01.000Z")).status).toBe(201);
@@ -6098,7 +6639,7 @@ describe("browser authoring over the local project service", () => {
     first.primaryVisualSequence.slots[0].payload.pictureKind = "image";
     first.primaryVisualSequence.slots[0].payload.sourceUsage = null;
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator('[data-row-kind="narration"]').first();
     await expect.poll(() => row.locator(".visual-card__type").allTextContents())
       .toEqual(["Still image", "On Camera", "Footage"]);
@@ -6129,7 +6670,7 @@ describe("browser authoring over the local project service", () => {
         visualOnlyTiming: { kind: "visual_only" } });
     }
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const cards = page.locator('[data-row-kind="visual_only"] .visual-card');
     await expect.poll(() => cards.locator(".visual-card__type").allTextContents())
       .toEqual(["Still image", "Footage", "Web capture", "Graphic"]);
@@ -6162,7 +6703,7 @@ describe("browser authoring over the local project service", () => {
     const savedBefore = await appRequest(page, `/authoring/projects/${projectId}/document`);
     expect(savedBefore.status).toBe(200);
     await exposeVisualTestApi(page);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
 
     const cards = page.locator("#script-rows [data-row-kind='visual_only'] .visual-card[data-footage-placement]");
     await expect.poll(() => cards.count()).toBe(4);
@@ -6234,7 +6775,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Visual card changes");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const menu = async () => {
       await row.getByRole("button", { name: /^Visual actions for /u }).first().click();
@@ -6281,7 +6822,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Zero thumbnail previews");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const card = page.locator(`[data-row-id="${seeded.rowId}"] .visual-card`).first();
     const thumb = card.locator(".visual-card__image");
     const width = async () => await thumb.evaluate((node) => node.getBoundingClientRect().width);
@@ -6320,7 +6861,7 @@ describe("browser authoring over the local project service", () => {
     }
     const originalSlotId = source.primaryVisualSequence.slots[0].id;
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     await selectText(row.locator("[data-narration-editor]"), 0, 5);
     await page.getByRole("button", { name: "Add visual" }).click();
@@ -6354,7 +6895,7 @@ describe("browser authoring over the local project service", () => {
         document.activeDraft.blocks.push(multi, outside);
         await saveDocumentFixture(page, projectId, document);
         await exposeVisualTestApi(page);
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         const saved = async () => {
           const result = await appRequest(page, `/authoring/projects/${projectId}/document`);
           expect(result.status).toBe(200);
@@ -6453,7 +6994,7 @@ describe("browser authoring over the local project service", () => {
     if (rowModel?.type !== "visual_only") throw new Error("legacy still fixture is incomplete");
     // A nonstandard project setting proves that rendering and commands consult the saved value.
     dependencies.authoringDefaults.visualOnlyStillDurationMs = 3200;
-    await page.goto(origin);
+    await page.goto(origin + "/classic");
     const created = await appRequest(page, "/authoring/projects", "POST", {
       projectId: document.projectId, title: document.title, clientRequestId: randomUUID(), document,
       settings: {
@@ -6462,7 +7003,7 @@ describe("browser authoring over the local project service", () => {
       },
     });
     expect(created.status).toBe(201);
-    await page.goto(`${origin}/?project=${document.projectId}`);
+    await page.goto(`${origin}/classic?project=${document.projectId}`);
     const row = page.locator(`[data-row-id="${rowModel.id}"]`);
     const holds = row.locator(".visual-card__hold-input");
     const holdValues = () => holds.evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value));
@@ -6524,7 +7065,7 @@ describe("browser authoring over the local project service", () => {
         kind: "stash_rows", rowIds: [implicit.id, explicit.id], bundleId: randomUUID(),
       });
       expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
-      await page.goto(origin);
+      await page.goto(origin + "/classic");
       const created = await appRequest(page, "/authoring/projects", "POST", {
         projectId: document.projectId, title: document.title, clientRequestId: randomUUID(), document: parked.document,
         settings: {
@@ -6546,7 +7087,7 @@ describe("browser authoring over the local project service", () => {
       expect(implicitRow.visualOnlyTiming.durationOverrideMs).toBeUndefined();
       expect(savedRow(explicit.id)).toMatchObject({ visualOnlyTiming: { durationOverrideMs: 5600 } });
 
-      await page.goto(`${origin}/?project=${document.projectId}`);
+      await page.goto(`${origin}/classic?project=${document.projectId}`);
       const draftHold = page.locator(`#script-rows [data-row-id="${draft.id}"] .visual-card__hold-input`);
       await expect.poll(() => draftHold.inputValue()).toBe("3.2");
       await page.getByRole("button", { name: "Stash", exact: true }).click();
@@ -6581,7 +7122,7 @@ describe("browser authoring over the local project service", () => {
     const legacyIndex = seeded.document.activeDraft.blocks.findIndex(block => block.type === "visual_only");
     if (legacyIndex < 0) throw new Error("missing wordless fixture row");
     seeded.document.activeDraft.blocks[legacyIndex] = still;
-    await page.goto(origin);
+    await page.goto(origin + "/classic");
     const created = await appRequest(page, "/authoring/projects", "POST", {
       projectId, title: seeded.document.title, clientRequestId: randomUUID(), document: seeded.document,
       settings: {
@@ -6590,7 +7131,7 @@ describe("browser authoring over the local project service", () => {
       },
     });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const source = page.locator(`[data-row-id="${still.id}"]`);
     const target = page.locator(`[data-row-id="${seeded.targetId}"]`);
     const card = source.locator(`.visual-card[data-payload-id="${still.payload.payloadId}"]`);
@@ -6685,7 +7226,7 @@ describe("browser authoring over the local project service", () => {
         effect: "Cross Dissolve", settings: { durationFrames: 12, alignment: "right" }, state: "needs_review",
       }];
       await saveDocumentFixture(page, projectId, document);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const row = (id: string) => page.locator(`[data-row-id="${id}"]`);
       await row(narrated.id).waitFor();
       expect(await row(narrated.id).locator("[data-wordless-add], [data-wordless-type=wall_of_text]").count()).toBe(0);
@@ -6760,7 +7301,7 @@ describe("browser authoring over the local project service", () => {
         visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
       });
       await saveDocumentFixture(page, projectId, document);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const row = page.locator(`[data-row-id="${rowId}"]`);
       const card = row.locator(`.visual-card[data-payload-id="${payloadId}"]`);
       await card.waitFor();
@@ -6825,7 +7366,7 @@ describe("browser authoring over the local project service", () => {
           source: { kind: "wall_of_text", text } }, visualOnlyTiming: { durationOverrideMs: 5500 },
       });
       const savedRow = async () => (await read()).document.activeDraft.blocks.find((item) => item.id === rowId);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const row = page.locator(`[data-row-id="${rowId}"]`);
       const details = row.locator("[data-wall-copy]");
       const input = details.locator("[data-wall-copy-input]");
@@ -6961,7 +7502,7 @@ describe("browser authoring over the local project service", () => {
         visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
       });
       await saveDocumentFixture(page, projectId, document);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
       const before = await read();
       const details = page.locator(`[data-row-id="${rowId}"] [data-wall-copy]`);
@@ -7019,7 +7560,7 @@ describe("browser authoring over the local project service", () => {
     const narrated = seeded.document.activeDraft.blocks.find((item) => item.type === "narration");
     if (!existingWordless || !narrated) throw new Error("missing source rows");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const narratedRow = page.locator(`[data-row-id="${narrated.id}"]`);
     expect(await narratedRow.locator("[data-wordless-add]").count()).toBe(0);
     await page.getByRole("button", { name: "Add row" }).last().click();
@@ -7123,7 +7664,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Move trimmed visual and Attach");
     const seeded = draggableVisualFixture(projectId);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const source = page.locator(`[data-row-id="${seeded.sourceId}"]`);
     const target = page.locator(`[data-row-id="${seeded.targetId}"]`);
     const originalOrder = seeded.rowIds;
@@ -7181,7 +7722,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Cancel Attach visual");
     const seeded = draggableVisualFixture(projectId);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const target = page.locator(`[data-row-id="${seeded.targetId}"]`);
     const source = page.locator(`[data-row-id="${seeded.sourceId}"]`);
     await source.locator(`.visual-card[data-slot-id="${seeded.movedSlotId}"]`).dragTo(target.locator(".visuals-cell"), {
@@ -7227,7 +7768,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Section command controls");
     const seeded = multiNarrationDocumentFixture(projectId, ["Opening\nparagraph", "Middle scene", "Closing scene"]);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const divider = page.locator(`[data-after-row-id="${seeded.rowIds[0]}"][data-before-row-id="${seeded.rowIds[1]}"]`);
     const addSection = async () => {
@@ -7315,7 +7856,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = multiNarrationDocumentFixture(projectId, ["First", "Second"]);
     seeded.document.activeDraft.blocks.unshift({ type: "section", id: randomUUID(), title: "Opening", orderKey: "opening", version: 1 });
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator(".script-section-heading").waitFor();
     await page.getByRole("button", { name: /Section actions for/u }).click();
     expect(await page.locator("[data-section-delete]").count()).toBe(0);
@@ -7328,7 +7869,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Useful typing history");
     const seeded = editableDocumentFixture(projectId, "sun");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, 3);
     await page.keyboard.type(" moon", { delay: 0 });
@@ -7369,7 +7910,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Typing projection must preserve Undo grouping");
     const seeded = editableDocumentFixture(projectId, "sun");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, 3);
     await editor.evaluate((node) => { node.setAttribute("data-typing-mount", "original"); });
@@ -7392,7 +7933,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, `Stationary slider ${width}`);
     const seeded = editableDocumentFixture(projectId, "Long narration ".repeat(380));
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const slider = page.locator("#authoring-size");
     await setSlider(page, "#authoring-size", 100);
@@ -7437,7 +7978,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Plain clipboard rows");
     const seeded = editableDocumentFixture(projectId, "front back");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, "front ".length);
@@ -7455,7 +7996,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Clipboard paragraph");
     const seeded = editableDocumentFixture(projectId, "hello world");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, "hello world".length);
@@ -7472,7 +8013,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Paste visual anchor");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta echo foxtrot", true);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, "alpha beta gamma delta ".length);
@@ -7497,7 +8038,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Prior edit and paste");
     const seeded = editableDocumentFixture(projectId, "one two three");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await editor.fill("one two three edited");
@@ -7521,7 +8062,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "UTF-16 clipboard boundary");
     const seeded = editableDocumentFixture(projectId, "hello 😀 world");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, "hello 😀".length);
     await dispatchPlainPaste(editor, " waves\n\nthen");
@@ -7540,7 +8081,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Paste blank blocks");
     const seeded = editableDocumentFixture(projectId, "start end");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, 0);
@@ -7558,7 +8099,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Trailing blank clipboard block");
     const seeded = editableDocumentFixture(projectId, "first row");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, "first row".length);
@@ -7581,7 +8122,7 @@ describe("browser authoring over the local project service", () => {
       type: "section", id: sectionId, orderKey: `section-${sectionId}`, title: "Section two", version: 1,
     });
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowIds[0]}"] [data-narration-editor]`);
     await placeCaret(editor, "before section".length);
@@ -7608,7 +8149,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Queued typing before paste");
     const seeded = editableDocumentFixture(projectId, "first second");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     let requests = 0;
@@ -7644,7 +8185,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Refused paste rollback");
     const seeded = editableDocumentFixture(projectId, "start finish");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     let requests = 0;
@@ -7673,13 +8214,51 @@ describe("browser authoring over the local project service", () => {
     await page.close();
   }, 90_000);
 
+  it("#786 keeps words typed after a refused edit or paste in the unsaved text until it is discarded", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Typing after a refusal");
+    const seeded = editableDocumentFixture(projectId, "start finish");
+    await saveDocumentFixture(page, projectId, seeded.document);
+    await page.goto(`${origin}/classic?project=${projectId}`);
+    const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
+    await editor.waitFor({ state: "visible" });
+    let requests = 0;
+    await page.route("**/authoring/command", async (route) => {
+      if (route.request().method() !== "POST") return await route.continue();
+      requests += 1;
+      await route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ ok: false, diagnostics: [{ message: "Deliberate refusal" }] }) });
+    });
+    const refusals = [
+      { edit: () => page.keyboard.type("x"), kept: "start xfinish" },
+      { edit: () => dispatchPlainPaste(editor, "a\n\nb"), kept: "start a\n\nbfinish" },
+    ];
+    for (const [index, { edit, kept }] of refusals.entries()) {
+      await placeCaret(editor, "start ".length);
+      await edit();
+      // The refusal arrives before the next key, as it does on a busy machine.
+      await page.locator("#discard-edit").waitFor({ state: "visible" });
+      await expect.poll(() => page.locator("#discard-edit").isEnabled()).toBe(true);
+      expect(await editorText(editor)).toBe(kept);
+      await page.keyboard.type(" and more ");
+      expect(await editorText(editor)).toBe(kept.replace("finish", " and more finish"));
+      expect(requests).toBe(index + 1);
+      page.once("dialog", async (dialog) => await dialog.accept());
+      await page.locator("#discard-edit").click();
+      expect(await editorText(editor)).toBe("start finish");
+    }
+    expect((await narrationRowsFromApi(page, projectId)).map((row) => row.text)).toEqual(["start finish"]);
+    await page.close();
+  }, 90_000);
+
   it("uses Return for saved paragraph breaks and paragraph Backspace without creating rows", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Paragraph keyboard project");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, 6);
     await editor.press("Enter");
@@ -7705,7 +8284,7 @@ describe("browser authoring over the local project service", () => {
     const broken = "alpha \nbeta gamma";
     const seeded = editableDocumentFixture(projectId, text);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     const initial = seeded.document.activeDraft.blocks.find((row) => row.id === seeded.rowId);
     if (initial?.type !== "narration") throw new Error("missing narration fixture");
@@ -7752,7 +8331,7 @@ describe("browser authoring over the local project service", () => {
     const text = "the harbor sleeps the harbor wakes";
     const seeded = editableDocumentFixture(projectId, text, true);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await placeCaret(editor, 18);
     await editor.press("Tab");
@@ -7790,7 +8369,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, `Pending split ${keys.join(" ")}`);
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     let started!: () => void;
     let release!: () => void;
@@ -7843,7 +8422,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Refused pending split");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     let started!: () => void;
     let release!: () => void;
@@ -7889,7 +8468,7 @@ describe("browser authoring over the local project service", () => {
       type: "section", id: sectionId, orderKey: `section-${sectionId}`, title: "Second act", version: 1,
     });
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const first = page.locator(`[data-row-id="${seeded.rowIds[0]}"] [data-narration-editor]`);
     await placeCaret(first, "first line".length);
     await first.press("Tab");
@@ -7917,7 +8496,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "D124 server proof project");
     const seeded = editableDocumentFixture(projectId, "the harbor sleeps the harbor wakes", true);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const document = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     const row = document.document.activeDraft.blocks.find((block) => block.id === seeded.rowId);
     if (!row || row.type !== "narration") throw new Error("missing D124 source row");
@@ -7994,7 +8573,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Visual command projection protection");
     const seeded = editableDocumentFixture(projectId, "the harbor sleeps the harbor wakes", true);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const saved = (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
     const row = saved.document.activeDraft.blocks.find((block) => block.id === seeded.rowId);
     if (!row || row.type !== "narration" || !row.primaryVisualSequence) throw new Error("missing visual test sequence");
@@ -8147,7 +8726,7 @@ describe("browser authoring over the local project service", () => {
 
     const openPage = await context.newPage();
     const oldLaunchResponse = openPage.waitForResponse(response => response.url() === `${origin}/authoring/session`);
-    await openPage.goto(`${origin}/#launch=${oldLaunchCode}`);
+    await openPage.goto(`${origin}/classic#launch=${oldLaunchCode}`);
     expect((await oldLaunchResponse).status()).toBe(401);
     await openPage.locator("#open-script-link").fill(page.url());
     await openPage.locator("#open-project-form button[type=submit]").click();
@@ -8189,7 +8768,7 @@ describe("browser authoring over the local project service", () => {
     const firstPage = await context.newPage();
     const conflictPage = await context.newPage();
     const projectId = await createProject(firstPage, origin, "Conflict test project");
-    const projectUrl = `${origin}/?project=${projectId}`;
+    const projectUrl = `${origin}/classic?project=${projectId}`;
     await conflictPage.goto(projectUrl);
     await conflictPage.locator("#script-rows").waitFor({ state: "visible" });
 
@@ -8243,7 +8822,7 @@ describe("browser authoring over the local project service", () => {
     const editedText = "narration retained after failed save";
     const seeded = editableDocumentFixture(projectId, initialText);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     const mutationIds: string[] = [];
     await page.route(`**/authoring/projects/${projectId}/document`, async (route) => {
@@ -8322,7 +8901,7 @@ describe("browser authoring over the local project service", () => {
     const musicWarningResponse = () => page.waitForResponse((response) =>
       response.url() === `${origin}/authoring/projects/${projectId}/music-warnings`);
     const initialWarnings = musicWarningResponse();
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await initialWarnings;
     let releasePut: () => void = () => undefined;
     const heldPut = new Promise<void>((resolve) => { releasePut = resolve; });
@@ -8371,7 +8950,7 @@ describe("browser authoring over the local project service", () => {
     const initialText = "the harbor sleeps the harbor wakes";
     const seeded = editableDocumentFixture(projectId, initialText, true);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
@@ -8445,7 +9024,7 @@ describe("browser authoring over the local project service", () => {
         const duplicate = { ...original, id: randomUUID() };
         seeded.document.rowAudioSpans = [neighbour, original, duplicate];
         await saveDocumentFixture(page, projectId, seeded.document);
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const spans = async () => (await load()).document.rowAudioSpans;
         const marker = page.locator(`[data-audio-cue="${cueId}"][data-audio-endpoint="timelineIn"]`);
@@ -8549,7 +9128,7 @@ describe("browser authoring over the local project service", () => {
           timing: { sourceInFrame: 2, sourceOutFrame: 8, timelineIn: pin(first, 0, "before") },
         }];
         await saveDocumentFixture(page, projectId, seeded.document);
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         const start = page.locator(`[data-music-cue="${cueId}"][data-music-endpoint="timelineIn"]`);
         const end = page.locator(`[data-music-cue="${cueId}"][data-music-endpoint="timelineOut"]`);
         const editor = page.locator(`[data-row-id="${first.id}"] [data-narration-editor]`);
@@ -8690,7 +9269,7 @@ describe("browser authoring over the local project service", () => {
             commands.push((request.postDataJSON() as { command: unknown }).command);
           }
         });
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         const load = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
         const leftEnd = page.locator(`[data-music-cue="${left.id}"][data-music-endpoint="timelineOut"]`);
         const rightStart = page.locator(`[data-music-cue="${right.id}"][data-music-endpoint="timelineIn"]`);
@@ -8779,7 +9358,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Folded Letter bracket controls");
     const seeded = foldedLetterRangeFixture(projectId);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const editor = row.locator("[data-narration-editor]");
     const end = row.locator(`[data-range-slot="${seeded.firstSlotId}"][data-range-edge="end"]`);
@@ -8868,7 +9447,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "D192 generated bracket neighbours");
     const seeded = foldedLetterRangeFixture(projectId);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const editor = row.locator("[data-narration-editor]");
     const handle = (slotId: string, edge: string) =>
@@ -8949,7 +9528,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = foldedLetterRangeFixture(projectId,
       "The amber lantern was never far from the crowded garden. When I returned it became a signal for friends by the quiet gate. Someone found a small handwritten story beside it.");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const card = row.locator(`.visual-card[data-slot-id="${seeded.firstSlotId}"]`);
     const button = card.locator("[data-reselect-open='button']");
@@ -9017,7 +9596,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Earlier keyboard Reselect");
     const seeded = foldedLetterRangeFixture(projectId);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const card = row.locator(`.visual-card[data-slot-id="${seeded.secondSlotId}"]`);
     const button = card.locator("[data-reselect-open='button']");
@@ -9088,7 +9667,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = foldedLetterRangeFixture(projectId,
       "Paper lanterns were folded in the workshop one by one. Each one offered a tiny window of color to shine through. I pinned the last lantern to the board above the workbench.");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const card = row.locator(`.visual-card[data-slot-id="${seeded.firstSlotId}"]`);
     const menu = card.locator("[data-reselect-open='menu']");
@@ -9151,7 +9730,7 @@ describe("browser authoring over the local project service", () => {
     const seeded = foldedLetterRangeFixture(projectId);
     await saveDocumentFixture(page, projectId, seeded.document);
     await exposeVisualTestApi(page);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const card = row.locator(`.visual-card[data-slot-id="${seeded.firstSlotId}"]`);
     await card.focus();
@@ -9223,7 +9802,7 @@ describe("browser authoring over the local project service", () => {
       }
     }
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const card = row.locator(`.visual-card[data-slot-id="${seeded.firstSlotId}"]`);
     await card.focus();
@@ -9265,7 +9844,7 @@ describe("browser authoring over the local project service", () => {
     const text = "Raincoat 🧥 glows. The child found a chalk-crescent beside the workbench!";
     const seeded = editableDocumentFixture(projectId, text);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
     const editor = row.locator("[data-narration-editor]");
     const lastHandle = row.locator('[data-range-edge="end"]');
@@ -9293,7 +9872,7 @@ describe("browser authoring over the local project service", () => {
     const initialText = "clear this narration";
     const seeded = editableDocumentFixture(projectId, initialText);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
@@ -9353,7 +9932,7 @@ describe("browser authoring over the local project service", () => {
       }
     });
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
@@ -9438,7 +10017,7 @@ describe("browser authoring over the local project service", () => {
     const initialText = "keep the original narration";
     const seeded = editableDocumentFixture(projectId, initialText);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     let commandRequests = 0;
@@ -9489,7 +10068,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Narration Escape focus project");
     const seeded = editableDocumentFixture(projectId, "focus starts here");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
@@ -9521,7 +10100,7 @@ describe("browser authoring over the local project service", () => {
       await route.continue();
     });
     try {
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await reachedProjection;
       expect(await page.locator("#script-rows").isVisible()).toBe(false);
     } finally {
@@ -9539,7 +10118,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Collapsed narration selection project");
     const seeded = editableDocumentFixture(projectId, "select this passage");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
@@ -9571,7 +10150,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(firstPage, origin, "Narration conflict project");
     const seeded = editableDocumentFixture(projectId, "shared starting narration");
     await saveDocumentFixture(firstPage, projectId, seeded.document);
-    const projectUrl = `${origin}/?project=${projectId}`;
+    const projectUrl = `${origin}/classic?project=${projectId}`;
     await firstPage.goto(projectUrl);
     await firstPage.locator("#script-rows").waitFor({ state: "visible" });
     await stalePage.goto(projectUrl);
@@ -9603,7 +10182,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(firstPage, origin, "Cross-row conflict project");
     const seeded = multiNarrationDocumentFixture(projectId, ["first row starts here", "second row starts here"]);
     await saveDocumentFixture(firstPage, projectId, seeded.document);
-    const projectUrl = `${origin}/?project=${projectId}`;
+    const projectUrl = `${origin}/classic?project=${projectId}`;
     await firstPage.goto(projectUrl);
     await firstPage.locator("#script-rows").waitFor({ state: "visible" });
     await stalePage.goto(projectUrl);
@@ -9635,7 +10214,7 @@ describe("browser authoring over the local project service", () => {
     const initialTexts = ["row A starts here", "row B starts here"] as const;
     const seeded = multiNarrationDocumentFixture(projectId, initialTexts);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const firstEditor = page.locator(`[data-row-id="${seeded.rowIds[0]}"] [data-narration-editor]`);
@@ -9692,7 +10271,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Rapid narration project");
     const seeded = editableDocumentFixture(projectId, "rapid");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const row = page.locator(`[data-row-id="${seeded.rowId}"]`);
@@ -9730,7 +10309,7 @@ describe("browser authoring over the local project service", () => {
     const initialText = "say 😀 now";
     const seeded = editableDocumentFixture(projectId, initialText);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await editor.waitFor({ state: "visible" });
@@ -9800,7 +10379,7 @@ describe("browser authoring over the local project service", () => {
           return response.body as SavedDocument;
         };
         const before = await read();
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         let puts = 0;
         page.on("request", (request) => {
           if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
@@ -9933,7 +10512,7 @@ describe("browser authoring over the local project service", () => {
         researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
           python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
         await restartHostAndDatabase();
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         let puts = 0;
         page.on("request", (request) => {
           if (request.method() === "PUT" && request.url().endsWith(path)) puts++;
@@ -10188,7 +10767,9 @@ describe("browser authoring over the local project service", () => {
         expect(transitionBasis.document.activeDraft).toEqual(before.document.activeDraft);
         await refresh(transitionBasis);
         await focused(addRow);
-        // Actual keyboard traversal within the same shared hover surface.
+        // Actual keyboard traversal within the same shared hover surface: Add row, its ▾ (#1854), Add transition.
+        await page.keyboard.press("Tab");
+        await focused(chosen.getByRole("button", { name: "More ways to add here: Add section", exact: true }));
         await page.keyboard.press("Tab");
         await focused(addTransition);
         expect(await opacity(addTransition)).toBe("1");
@@ -10276,7 +10857,7 @@ describe("browser authoring over the local project service", () => {
     try {
       await installTransitionEvidence(before);
       await exposeVisualTestApi(page);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await page.locator("#script-rows").waitFor({ state: "visible" });
       const divider = (index: number) => page.locator(
         `[data-after-row-id="${seeded.rowIds[index]}"][data-before-row-id="${seeded.rowIds[index + 1]}"]`);
@@ -10391,7 +10972,7 @@ describe("browser authoring over the local project service", () => {
       const before = await read();
       try {
         await installTransitionEvidence(before);
-        await page.goto(`${origin}/?project=${projectId}`);
+        await page.goto(`${origin}/classic?project=${projectId}`);
         const opening = page.locator(`[data-row-gap][data-before-row-id="${a}"]`);
         const cross = page.locator(`[data-row-gap][data-before-row-id="${c}"]`);
         const outgoing = page.locator(`[data-row-gap][data-after-row-id="${b}"]:not([data-before-row-id])`);
@@ -10509,7 +11090,7 @@ describe("browser authoring over the local project service", () => {
     const editor = row.locator("[data-narration-editor]");
     try {
       const refreshEvidence = await installTransitionEvidence(await read());
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       await add.waitFor({ state: "visible" });
       await editor.click();
       await editor.press("End");
@@ -10570,7 +11151,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Row operation project");
     const seeded = editableDocumentFixture(projectId, "keep this row");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     await waitForNarrationCount(page, projectId, 1);
 
@@ -10624,7 +11205,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Range selection project");
     const seeded = multiNarrationDocumentFixture(projectId, ["first row", "second row", "third row"]);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     await waitForNarrationCount(page, projectId, seeded.rowIds.length);
 
@@ -10750,7 +11331,7 @@ describe("browser authoring over the local project service", () => {
     const path = `/authoring/projects/${projectId}/document`;
     const baseline = (await appRequest(page, path)).body as SavedDocument;
     const other = await context.newPage();
-    await other.goto(`${origin}/?project=${projectId}`);
+    await other.goto(`${origin}/classic?project=${projectId}`);
     await other.locator("#script-rows").waitFor({ state: "visible" });
     const changed = await appRequest(other, path, "PUT", {
       expectedRevision: baseline.revision, clientMutationId: randomUUID(),
@@ -11336,7 +11917,7 @@ describe("browser authoring over the local project service", () => {
       await page.getByRole("button", { name: "Move Second words up" }).click();
       await expect.poll(() => page.locator("#sorting-accept").isEnabled()).toBe(true);
       const path = `/authoring/projects/${projectId}/document`;
-      await other.goto(`${origin}/?project=${projectId}`);
+      await other.goto(`${origin}/classic?project=${projectId}`);
       const baseline = (await appRequest(other, path)).body as SavedDocument;
       let competingStatus = 0;
       await page.route(`**${path}`, async (route) => {
@@ -11482,7 +12063,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Row reorder project");
     const seeded = multiNarrationDocumentFixture(projectId, ["first row", "second row", "third row"]);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
     await waitForNarrationCount(page, projectId, seeded.rowIds.length);
 
@@ -11515,7 +12096,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, `Add visual ${_edge}`);
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     const source = seeded.document.activeDraft.blocks.find((item) => item.id === seeded.rowId);
     if (source?.type !== "narration") throw new Error("missing source narration row");
@@ -11558,7 +12139,7 @@ describe("browser authoring over the local project service", () => {
     if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
     row.tokens.find((token) => token.value === "quiet")!.spoken = false;
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await selectText(editor, 7, 12);
     await expect.poll(() => page.getByRole("button", { name: "Add visual" }).isVisible()).toBe(false);
@@ -11585,7 +12166,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Queued typing before Add visual");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     let slowed = false;
     await page.route("**/authoring/command", async (route) => {
@@ -11620,7 +12201,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Selection menu availability");
     const seeded = multiNarrationDocumentFixture(projectId, ["previous words", "alpha beta gamma delta", "following words"]);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowIds[1]}"] [data-narration-editor]`);
     const visible = () => page.locator(`[data-row-id="${seeded.rowIds[1]}"] .narration-editor__actions button:visible`).allTextContents();
 
@@ -11644,7 +12225,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Selection split and focus");
     const seeded = multiNarrationDocumentFixture(projectId, ["previous words", "alpha beta gamma delta", "following words"]);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowIds[1]}"] [data-narration-editor]`);
     await selectText(editor, start, end);
     await page.getByRole("button", { name: "Split into new row" }).click();
@@ -11670,7 +12251,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Selection partial join");
     const seeded = multiNarrationDocumentFixture(projectId, ["previous words", "alpha beta gamma delta", "following words"]);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowIds[1]}"] [data-narration-editor]`);
     await selectText(editor, start, end);
     await page.getByRole("button", { name: `Join to ${direction === "next" ? "next" : "previous"} row` }).click();
@@ -11694,7 +12275,7 @@ describe("browser authoring over the local project service", () => {
       type: "section", id: sectionId, orderKey: `section-${sectionId}`, title: "Another section", version: 1,
     });
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowIds[1]}"] [data-narration-editor]`);
     await selectText(editor, 0, "alpha beta".length);
     const join = page.getByRole("button", { name: /Join to previous row/u });
@@ -11717,7 +12298,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Visual selection carry");
     const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta echo foxtrot", true);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
     await selectText(editor, 0, "alpha beta gamma delta echo".length);
     await page.getByRole("button", { name: "Split into new row" }).click();
@@ -11742,7 +12323,7 @@ describe("browser authoring over the local project service", () => {
     if (!stageRow || stageRow.type !== "narration") throw new Error("missing stage row");
     stageRow.tokens = stageRow.tokens.map((token) => ({ ...token, ...(token.value === "quiet" || token.value === "wind" ? { spoken: false } : {}) }));
     await saveDocumentFixture(stagePage, stageId, stage.document);
-    await stagePage.goto(`${origin}/?project=${stageId}`);
+    await stagePage.goto(`${origin}/classic?project=${stageId}`);
     const stageEditor = stagePage.locator(`[data-row-id="${stage.rowIds[1]}"] [data-narration-editor]`);
     await selectText(stageEditor, 0, "alpha [quiet".length);
     await stagePage.getByRole("button", { name: "Split into new row" }).click();
@@ -11771,7 +12352,7 @@ describe("browser authoring over the local project service", () => {
     const initialText = "spoken aside";
     const seeded = editableDocumentFixture(projectId, initialText);
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
@@ -11816,7 +12397,7 @@ describe("browser authoring over the local project service", () => {
       const soft = row.tokens.find((token) => token.value === "soft")!;
       soft.spoken = false;
       await saveDocumentFixture(page, projectId, seeded.document);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
 
       await placeCaret(editor, offset);
@@ -11860,7 +12441,7 @@ describe("browser authoring over the local project service", () => {
       if (row?.type !== "narration") throw new Error("missing stage direction fixture row");
       row.tokens.find((token) => token.value === "soft")!.spoken = false;
       await saveDocumentFixture(page, projectId, seeded.document);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
       await placeCaret(editor, 9);
       await page.keyboard.press("Space");
@@ -11894,7 +12475,7 @@ describe("browser authoring over the local project service", () => {
       const soft = row.tokens.find((token) => token.value === "soft")!;
       soft.spoken = false;
       await saveDocumentFixture(page, projectId, seeded.document);
-      await page.goto(`${origin}/?project=${projectId}`);
+      await page.goto(`${origin}/classic?project=${projectId}`);
       const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);
       await placeCaret(editor, 5);
       await page.keyboard.press("Space");
@@ -11926,7 +12507,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Empty bracketed cue project");
     const seeded = editableDocumentFixture(projectId, "existing row");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const addRow = page.getByRole("button", { name: "Add row" }).last();
@@ -11989,7 +12570,7 @@ describe("browser authoring over the local project service", () => {
     const projectId = await createProject(page, origin, "Native replacement project");
     const seeded = editableDocumentFixture(projectId, "replace this passage");
     await saveDocumentFixture(page, projectId, seeded.document);
-    await page.goto(`${origin}/?project=${projectId}`);
+    await page.goto(`${origin}/classic?project=${projectId}`);
     await page.locator("#script-rows").waitFor({ state: "visible" });
 
     const editor = page.locator(`[data-row-id="${seeded.rowId}"] [data-narration-editor]`);

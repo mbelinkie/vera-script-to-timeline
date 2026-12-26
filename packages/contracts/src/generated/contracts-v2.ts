@@ -41,6 +41,36 @@ export type NarrationBlockV2 = {
    * Deliberately placed visuals that lost every anchor word in a range edit. They are kept for Attach to words recovery and are never built. On Camera is never stored here. Omission is equivalent to an empty array.
    */
   unattachedVisuals?: UnattachedVisualV2[];
+  /**
+   * The take chosen for each run of words, in the order chosen. Omitted when empty. Where a live merge leaves two items on one word, the later item applies.
+   *
+   * @minItems 1
+   */
+  presenterReadings?: [PresenterReadingChoiceV2, ...PresenterReadingChoiceV2[]];
+  /**
+   * Words marked to be recorded again. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterPickups?: [PresenterPickupV2, ...PresenterPickupV2[]];
+  /**
+   * What was decided about individual cuts. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterCuts?: [PresenterCutV2, ...PresenterCutV2[]];
+  /**
+   * Takes shortlisted for this row. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterShortlist?: [PresenterShortlistedTakeV2, ...PresenterShortlistedTakeV2[]];
+  /**
+   * Deleted sentences that had take choices, kept so the choices are not lost. Omitted when empty.
+   *
+   * @minItems 1
+   */
+  presenterRemoved?: [PresenterRemovedSentenceV2, ...PresenterRemovedSentenceV2[]];
 };
 export type NarratedVisualPayloadV2 = {
   [k: string]: unknown;
@@ -63,6 +93,7 @@ export type NarratedVisualPayloadV2 = {
     | MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -237,6 +268,7 @@ export type StandaloneVisualPayloadV2 = {
         | MediaReferenceSource
         | CaptureRevisionSource
         | ResearchPageRevisionSourceV2
+        | ResearchSavedPageSourceV2
         | GraphicRevisionSource
         | UnresolvedVisualSource
         | IntentionalPlaceholderSource
@@ -322,6 +354,7 @@ export type SupportingItemV2 = {
     | MediaReferenceSource
     | CaptureRevisionSource
     | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -418,7 +451,10 @@ export type OccurrenceMediaResolutionV2 = {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -443,7 +479,10 @@ export type PreparedMediaBindingV1 = {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   originalSource: {
     mediaReferenceId: string;
     contentHash: string;
@@ -457,7 +496,8 @@ export type PreparedMediaBindingV1 = {
   authorizationReference: string;
   artifactLocator: string;
   derivation?: PreparationDerivationV1;
-  stillBackground?: PreparedStillBackgroundV1;
+  stillBackground?:
+    PreparedSolidStillBackgroundV1 | PreparedBlurredCopyStillBackgroundV1;
 };
 export type BoundaryTokenEvidenceV1 = (
   | {
@@ -572,6 +612,8 @@ export type TimelineEventV2 = {
           | "motion_route_unproven"
           | "unsupported_picture_kind";
       };
+  ordinaryPdfComposite?: OrdinaryPdfCompositeV1;
+  youtubePageComposite?: YouTubePageCompositeV1;
   music?: MusicEventV2;
   pictureTreatment?:
     | (StillPictureTreatmentV2 | SlatePictureTreatmentV2 | StillFramePictureTreatmentV2)
@@ -823,6 +865,13 @@ export interface VeraContractsV2 {
   boundaryVerification: ReviewedBoundaryVerificationV1 | MeasuredBoundaryVerificationV1;
   wordAudibleEndAnchor: WordAudibleEndAnchor;
   authoringProjectSettingsV2: AuthoringProjectSettingsV2;
+  presenterRecordings: PresenterRecordingsV1;
+  presenterAnalysis: PresenterAnalysisV1;
+  presenterAnalysisSubmission: PresenterAnalysisSubmissionV1;
+  presenterReadingRecord: PresenterReadingRecordV1;
+  authoringProjectDictionary: AuthoringProjectDictionaryV1;
+  addProjectDictionaryWord: AddProjectDictionaryWordV1;
+  projectDictionaryMutation: ProjectDictionaryMutationV1;
 }
 /**
  * Editor-independent ScriptDocument with structural primary visuals and independent overlay timing.
@@ -937,6 +986,10 @@ export interface SectionBlock {
 export interface ResolveCutV2 {
   narrationFrames?: number;
   narrationSourceStartFrame?: number;
+  /**
+   * The recording narrationFrames and narrationSourceStartFrame were measured on. They apply to no other recording.
+   */
+  narrationAudioHash?: string;
   clips: ResolveClipV2[];
   fulfilsRequest?: boolean;
 }
@@ -1047,6 +1100,10 @@ export interface ContentSlot {
          * Wide or Tight presenter framing for this On Camera passage. Omission means wide. On Camera fills the narration no visual covers; only this choice is authored.
          */
         framing?: "wide" | "tight";
+        /**
+         * Who chose an explicit framing. Omission with framing means set by hand, including every value saved before this field; vera marks a piece nobody set by hand, which VERA may change.
+         */
+        framingBy?: "vera";
       }
     | NarratedVisualPayloadV2
     | {
@@ -1078,6 +1135,8 @@ export interface YouTubePresentationV2 {
   enabled: boolean;
   capture: YouTubePresentationCapturePinV2;
   template: YouTubePresentationTemplatePinV2;
+  player?: YouTubePresentationPlayerV2;
+  topComment?: YouTubePresentationCommentRectV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1098,12 +1157,44 @@ export interface YouTubePresentationTemplatePinV2 {
   projectRevisionId: string;
   packageDigest: string;
 }
+/**
+ * Where the clip plays on the page. Absent uses the template rectangle. A measurement never replaces a writer's correction for the same revision.
+ */
+export interface YouTubePresentationPlayerV2 {
+  measured?: YouTubePresentationPlayerRectV2;
+  correction?: YouTubePresentationPlayerRectV2;
+}
+/**
+ * Page units (1280 by 2880), checked against one immutable capture revision.
+ */
+export interface YouTubePresentationPlayerRectV2 {
+  revisionId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+/**
+ * The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.
+ */
+export interface YouTubePresentationCommentRectV2 {
+  revisionId: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  textRight?: number;
+}
 export interface YouTubePresentationFrameV2 {
   id: string;
   first: YouTubePresentationWordV2;
   last: YouTubePresentationWordV2;
   crop: YouTubePresentationCropV2;
   outgoing: "ease" | "linear" | "cut";
+  /**
+   * The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.
+   */
+  preset?: "whole_player" | "video" | "details" | "top_comment";
 }
 export interface YouTubePresentationWordV2 {
   ref: YouTubePresentationWordRefV2;
@@ -1119,6 +1210,9 @@ export interface YouTubePresentationWordRefV2 {
   trackVersion: number;
   tokenId: string;
 }
+/**
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
+ */
 export interface YouTubePresentationCropV2 {
   x: number;
   y: number;
@@ -1202,6 +1296,24 @@ export interface ResearchPageRevisionSourceV2 {
   revision: number;
   revisionHash: string;
   captureId: string;
+  rasterDigest: string;
+  width: number;
+  height: number;
+}
+/**
+ * One exact long page saved in Research. savedPageDigest covers its sizes, strips and words. The raster is a small registered overview for provenance; a Build draws from the strips.
+ */
+export interface ResearchSavedPageSourceV2 {
+  kind: "research_saved_page";
+  researchProjectId: string;
+  sourceId: string;
+  savedPageId: string;
+  savedPageDigest: string;
+  /**
+   * The joined strips, in whole picture pixels. Camera and framing coordinates are on this grid.
+   */
+  pictureWidth: number;
+  pictureHeight: number;
   rasterDigest: string;
   width: number;
   height: number;
@@ -1600,6 +1712,109 @@ export interface UnattachedVisualV2 {
   slotId: string;
   payload: NarratedVisualPayloadV2;
   version: number;
+}
+export interface PresenterReadingChoiceV2 {
+  id: string;
+  /**
+   * A reading in the project's presenter recordings catalogue.
+   */
+  readingId: string;
+  words: PresenterReadingWordsV2;
+  chosenBy: "editor" | "suggestion";
+  /**
+   * The editor listened to uncertain timing and accepted it.
+   */
+  timingAccepted?: true;
+}
+/**
+ * A run of script words and the words of the reading they use. One value, so a live merge never mixes two people's edges. A word ID missing from the script means the words changed since; it is never invalid.
+ */
+export interface PresenterReadingWordsV2 {
+  startTokenId: string;
+  endTokenId: string;
+  /**
+   * First position used in the reading's words.
+   */
+  from: number;
+  /**
+   * Last position used, included.
+   */
+  to: number;
+  /**
+   * One mark for each position from from to to.
+   */
+  wordMarks: string;
+}
+export interface PresenterPickupV2 {
+  id: string;
+  words: {
+    startTokenId: string;
+    endTokenId: string;
+    /**
+     * Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.
+     */
+    wordMarks: string;
+  };
+  note: string;
+}
+export interface PresenterCutV2 {
+  id: string;
+  /**
+   * The word the cut leads into and the reading on each side; null is no reading. When the script no longer has this cut, the record waits and does not apply.
+   */
+  at: {
+    tokenId: string;
+    fromReadingId: string | null;
+    toReadingId: string | null;
+  };
+  flag?: {
+    note: string;
+    /**
+     * Flagging this cut also cleared an uncertain timing warning, which returns with the flag's removal.
+     */
+    clearedTiming: boolean;
+  };
+  /**
+   * The editor chose to keep this jump cut.
+   */
+  keptJumpCut?: true;
+  /**
+   * The visual added to cover this jump cut.
+   */
+  coverPayloadId?: string;
+}
+export interface PresenterShortlistedTakeV2 {
+  /**
+   * The take's ID in the presenter recordings catalogue.
+   */
+  id: string;
+}
+export interface PresenterRemovedSentenceV2 {
+  id: string;
+  /**
+   * The sentence as it stood. Null when it had already lost words before the last of it was deleted, such as by backspacing; the readings then say what it was.
+   */
+  text: string | null;
+  /**
+   * Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.
+   */
+  wordMarks: string;
+  /**
+   * The nearest surviving words of this row on each side when the sentence was deleted.
+   */
+  place: {
+    afterTokenId: string | null;
+    beforeTokenId: string | null;
+  };
+  readings: PresenterReadingChoiceV2[];
+  /**
+   * @minItems 1
+   */
+  pickups?: [PresenterPickupV2, ...PresenterPickupV2[]];
+  /**
+   * @minItems 1
+   */
+  cuts?: [PresenterCutV2, ...PresenterCutV2[]];
 }
 export interface DirectionBlock {
   type: "direction";
@@ -2005,12 +2220,21 @@ export interface CompilerDependenciesV2 {
    * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
    */
   rowAudioLowAttenuationDb?: number;
+  rowAudioTreatment?: RowAudioTreatmentV2;
   /**
    * Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.
    */
   musicBindings?: (ReadyMusicBindingV2 | MissingMusicBindingV2)[];
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
+  /**
+   * Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.
+   */
+  ordinaryPdfDeliveries?: OrdinaryPdfDeliveryV1[];
+  /**
+   * Verified page pictures for enabled YouTube presentations. Absent when none is enabled.
+   */
+  youtubePages?: YouTubePageInputV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
   /**
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
@@ -2024,6 +2248,10 @@ export interface CompilerDependenciesV2 {
    * Verified registered quote templates frozen by the trusted build host. Missing bindings never fall back to the scalar legacy EV24 pin.
    */
   quoteBoxTemplateBindings?: QuoteBoxTemplateBindingV2[];
+  /**
+   * Production-note comments frozen with the build, oldest first. Absent means the build was not told about notes; an empty array means there are none.
+   */
+  productionNotes?: FrozenProductionNoteV2[];
   narrationBoundaryEvidence?: NarrationBoundaryEvidenceV1[];
   /**
    * Quiet intervals observed on the delivered narration PCM and bound to its frozen timing map.
@@ -2170,6 +2398,24 @@ export interface RationalTime {
   numerator: number;
   denominator: number;
 }
+/**
+ * Frozen Producer sound defaults (#646). Omitted keeps the earlier short fades and the refusal of unacknowledged speech over narration.
+ */
+export interface RowAudioTreatmentV2 {
+  /**
+   * Fade in and out for each saved role when the cue saves no fade. A default shortens to fit a short cue.
+   */
+  defaultFadeMs: {
+    music: number;
+    ambience: number;
+    effects: number;
+    dialogue: number;
+  };
+  /**
+   * Speech over narration builds with a warning. Neither sound is muted.
+   */
+  speechOverNarration: "warn";
+}
 export interface ReadyMusicBindingV2 {
   spanId: string;
   source: RowAudioSourceV2;
@@ -2214,10 +2460,7 @@ export interface SourceAudioStreamMappingV1 {
     numerator?: number;
     [k: string]: unknown;
   };
-  loggedTimeAtPackageOrigin: RationalTime & {
-    numerator?: number;
-    [k: string]: unknown;
-  };
+  loggedTimeAtPackageOrigin: RationalTime;
   audioHash: string;
   probeHash: string;
 }
@@ -2291,11 +2534,129 @@ export interface PreparationDerivationV1 {
   profileHash: string;
   commandHash: string;
 }
-export interface PreparedStillBackgroundV1 {
+export interface PreparedSolidStillBackgroundV1 {
   mode: "solid";
   color: string;
   width: number;
   height: number;
+}
+export interface PreparedBlurredCopyStillBackgroundV1 {
+  mode: "blurred_copy";
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfDeliveryV1 {
+  payloadId: string;
+  pin: OrdinaryPdfPinV1 | OrdinarySavedPagePinV1;
+  clock: {
+    in: RationalTime;
+    out: RationalTime;
+    fps: RationalRate;
+  };
+  output: PixelSizeV1;
+  boundaryFill: "black" | "transparent";
+  segments: (
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "still";
+        picture: OrdinaryPdfArtifactV1;
+        cameraBaked: true;
+        frames: OrdinaryPdfCameraFrameV1[];
+        mattes: OrdinaryPdfMatteV1[];
+      }
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "sequence";
+        cameraBaked: true;
+        manifestDigest: string;
+        frames: OrdinaryPdfSequenceFrameV1[];
+        mattes: OrdinaryPdfMatteV1[];
+      }
+    | {
+        firstFrame: number;
+        endFrame: number;
+        kind: "fill";
+        frames: OrdinaryPdfCameraFrameV1[];
+      }
+  )[];
+}
+export interface OrdinaryPdfPinV1 {
+  projectId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
+  rasterArtifactId: string;
+  pdfArtifactId: string;
+  pdfDigest: string;
+  manifestDigest: string;
+  pageIndex: number;
+}
+/**
+ * A delivery drawn from a saved page's strips instead of a PDF. The selected page names the exact version.
+ */
+export interface OrdinarySavedPagePinV1 {
+  projectId: string;
+  selectedPage: ResearchSavedPageSourceV2;
+}
+export interface PixelSizeV1 {
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfArtifactV1 {
+  digest: string;
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfCameraFrameV1 {
+  frame: number;
+  geometry: OrdinaryPdfGeometryV1;
+}
+export interface OrdinaryPdfGeometryV1 {
+  source: OrdinaryPdfRectV1;
+  compositor: OrdinaryPdfRectV1;
+  footprint: OrdinaryPdfRectV1;
+}
+export interface OrdinaryPdfRectV1 {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export interface OrdinaryPdfMatteV1 {
+  firstFrame: number;
+  endFrame: number;
+  pictureDigest: string;
+  receiptDigest: string;
+  artifact: OrdinaryPdfArtifactV1;
+}
+export interface OrdinaryPdfSequenceFrameV1 {
+  frame: number;
+  geometry: OrdinaryPdfGeometryV1;
+  picture: OrdinaryPdfArtifactV1;
+}
+/**
+ * raster is the decoded size of the pinned page picture; clip is the clip's display size after any pixel aspect ratio.
+ */
+export interface YouTubePageInputV1 {
+  payloadId: string;
+  capture: YouTubePresentationCapturePinV2;
+  raster: PixelSizeV1;
+  clip: PixelSizeV1;
+  framing?: YouTubePresentationCropV21;
+}
+/**
+ * Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.
+ */
+export interface YouTubePresentationCropV21 {
+  x: number;
+  y: number;
+  width: number;
 }
 export interface PresenterAlignmentResolutionV1 {
   schemaVersion: "presenter-alignment/v1";
@@ -2325,6 +2686,35 @@ export interface QuoteBoxTemplateBindingV2 {
   packageDigest: string;
   profileDigest: string;
   receiptDigest: string;
+}
+export interface FrozenProductionNoteV2 {
+  threadId: string;
+  /**
+   * The whole comment. Comments are limited to 20,000 bytes when they are saved.
+   */
+  note: string;
+  status: "attached" | "stale";
+  anchor:
+    | {
+        kind: "text";
+        blockId: string;
+        startTokenId: string;
+        endTokenId: string;
+      }
+    | {
+        kind: "card";
+        blockId: string;
+        cardId: string;
+      }
+    | {
+        kind: "block";
+        blockId: string;
+      }
+    | {
+        kind: "between_blocks";
+        afterBlockId: string;
+        beforeBlockId: string;
+      };
 }
 export interface NarrationBoundaryEvidenceV1 {
   blockId: string;
@@ -2563,7 +2953,10 @@ export interface VisualManifestSourceV2 {
   /**
    * Exact independently verified saved Page identity, not merely equal raster bytes.
    */
-  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+  selectedPage?:
+    | LocalPageCaptureIdentityV2
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2;
   originalHash: string;
   originalProbeHash: string;
   deliveredHash: string;
@@ -2602,6 +2995,50 @@ export interface EventProvenanceV2 {
    */
   boundaryEvidenceMethod?:
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
+}
+/**
+ * Original camera stays available to overlays; background samples are rebased into delivered PNG space.
+ */
+export interface OrdinaryPdfCompositeV1 {
+  delivery: OrdinaryPdfDeliveryV1;
+  backgroundFrames: {
+    frame: number;
+    geometry: OrdinaryPdfGeometryV1 | null;
+  }[];
+}
+/**
+ * Present when this clip plays inside its frozen YouTube page. The clip, trim and sound stay on the event.
+ */
+export interface YouTubePageCompositeV1 {
+  version: 1;
+  page: {
+    capture: YouTubePresentationCapturePinV2;
+    raster: PixelSizeV1;
+  };
+  template: YouTubePresentationTemplatePinV2;
+  player: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    origin: "correction" | "measured" | "template";
+    reviewRequired: boolean;
+  };
+  /**
+   * The whole clip centered in the player; the rest of the player is fill.
+   */
+  clip: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
+  fill: "#000000";
+  /**
+   * Present when the framing reaches past the page: what shows there.
+   */
+  beyondPage?: "#FFFFFF";
+  framing: YouTubePresentationCropV2;
 }
 /**
  * Verified music bed treatment in timeline-rate frames. The fade-out may be authored and cannot exceed the cue duration.
@@ -2655,11 +3092,14 @@ export interface StillFramePictureTreatmentV2 {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
-  background?: SolidStillBackgroundV1;
+  background?: SolidStillBackgroundV1 | BlurredCopyStillBackgroundV1;
 }
 export interface SolidStillBackgroundV1 {
   mode: "solid";
   color: string;
+}
+export interface BlurredCopyStillBackgroundV1 {
+  mode: "blurred_copy";
 }
 export interface ScriptMarkerTreatmentV2 {
   supportingItemId: string;
@@ -2879,13 +3319,18 @@ export interface BuildDiagnosticV2 {
     | "MUSIC_SOURCE_SHORTER"
     | "MUSIC_SPAN_INVALID"
     | "MUSIC_SETTINGS_UNSUPPORTED"
+    | "SPEECH_OVER_NARRATION"
     | "QUOTE_BOX_TEMPLATE_MISSING"
     | "QUOTE_BOX_TEMPLATE_MISMATCH"
     | "LOWER_THIRD_TEMPLATE_MISSING"
     | "LOWER_THIRD_TEMPLATE_MISMATCH"
     | "LOWER_THIRD_TOO_SHORT"
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
-    | "TABLE_BUILD_UNAVAILABLE";
+    | "TABLE_BUILD_UNAVAILABLE"
+    | "YOUTUBE_PAGE_UNAVAILABLE"
+    | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
+    | "SAVED_PAGE_SHOT_SOFT"
+    | "PRODUCTION_NOTE_OMITTED";
   message: string;
   entity: EntityReferenceV2;
   evidence:
@@ -3024,6 +3469,10 @@ export interface AuthoringProjectSettingsV2 {
    * Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off.
    */
   hideEncodedBars?: boolean;
+  /**
+   * Do not flag or suggest against jump cuts between on-camera takes; absent means jump cuts are not allowed. Every join is still reported.
+   */
+  allowJumpCuts?: boolean;
   narrationPace?: SettingsNarrationPaceV2;
   narratorVoice?: SettingsNarratorVoiceV2;
   videoFormat?: SettingsVideoFormatV2;
@@ -3129,4 +3578,502 @@ export interface WallOfTextCountdownV2 {
    * One-based ordinal, absent means automatic frame 1.
    */
   thumbnailFrame?: number;
+}
+/**
+ * A project's catalogue of presenter recordings and the analyses published for them. It holds what was found, never choices or suggestions, and never a local path.
+ */
+export interface PresenterRecordingsV1 {
+  schemaVersion: "presenter-recordings/v1";
+  projectId: string;
+  /**
+   * In import order.
+   */
+  recordings: CatalogueRecording[];
+  /**
+   * In publishing order.
+   */
+  analyses: AnalysisSummary[];
+}
+export interface CatalogueRecording {
+  recordingId: string;
+  /**
+   * The order recordings joined the project; breaks ties when shoot times are missing.
+   */
+  importOrder: number;
+  /**
+   * The newest analysis covering this recording. The facts below come from it.
+   */
+  latestAnalysisId: string;
+  file: MediaFile;
+  /**
+   * Sound recorded on another device. One sound file may serve several recordings.
+   */
+  separateSound: MediaFile1 | null;
+  /**
+   * False for a sound-only recording.
+   */
+  hasPicture: boolean;
+  /**
+   * Null exactly when there is no picture.
+   */
+  pictureSize: PictureSize | null;
+  /**
+   * For a sound-only recording, the frame grid its cuts are counted on.
+   */
+  frameRate: string;
+  /**
+   * Length of the main file.
+   */
+  durationMs: number;
+  /**
+   * Shoot date on the camera's own clock, or null when unknown.
+   */
+  shotOn: string | null;
+  /**
+   * Shoot time of day on the camera's own clock, or null when unknown. Never present without shotOn.
+   */
+  shotAt: string | null;
+  sync: SoundSync;
+}
+/**
+ * The main file. Its bytes identify the recording, and every frame number and time below is counted on its clock, from 0 at its first frame.
+ */
+export interface MediaFile {
+  /**
+   * A bare file name. Local folders never leave the Mac.
+   */
+  name: string;
+  sha256: string;
+  byteSize: number;
+}
+export interface MediaFile1 {
+  /**
+   * A bare file name. Local folders never leave the Mac.
+   */
+  name: string;
+  sha256: string;
+  byteSize: number;
+}
+export interface PictureSize {
+  width: number;
+  height: number;
+}
+export interface SoundSync {
+  /**
+   * not_needed: no separate sound. paired: lined up. unsure: needs a person to check. own_sound: the main file's own sound is used instead.
+   */
+  state: "not_needed" | "paired" | "unsure" | "own_sound";
+  /**
+   * The time in the separate sound at which the main file starts: time t in the main file is t + offsetMs in the separate sound. Required when paired.
+   */
+  offsetMs: number | null;
+}
+export interface AnalysisSummary {
+  analysisId: string;
+  /**
+   * Publishing order in the project.
+   */
+  sequence: number;
+  publishedAt: string;
+  publishedBy: string;
+  script: ScriptReference;
+  /**
+   * @minItems 1
+   */
+  recordingIds: [string, ...string[]];
+}
+/**
+ * The exact saved script revision that was matched.
+ */
+export interface ScriptReference {
+  documentId: string;
+  revision: number;
+  digest: string;
+}
+/**
+ * One published analysis. It is never edited.
+ */
+export interface PresenterAnalysisV1 {
+  schemaVersion: "presenter-analysis/v1";
+  projectId: string;
+  analysisId: string;
+  sequence: number;
+  publishedAt: string;
+  publishedBy: string;
+  script: ScriptReference;
+  /**
+   * Every recording this analysis covers, as it was when analysed.
+   *
+   * @minItems 1
+   */
+  recordings: [Recording, ...Recording[]];
+  /**
+   * The sentences looked for, in script order.
+   */
+  sentences: ScriptSentence[];
+  takes: PublishedTake[];
+}
+export interface Recording {
+  recordingId: string;
+  file: MediaFile2;
+  /**
+   * Sound recorded on another device. One sound file may serve several recordings.
+   */
+  separateSound: MediaFile1 | null;
+  /**
+   * False for a sound-only recording.
+   */
+  hasPicture: boolean;
+  /**
+   * Null exactly when there is no picture.
+   */
+  pictureSize: PictureSize | null;
+  /**
+   * For a sound-only recording, the frame grid its cuts are counted on.
+   */
+  frameRate: string;
+  /**
+   * Length of the main file.
+   */
+  durationMs: number;
+  /**
+   * Shoot date on the camera's own clock, or null when unknown.
+   */
+  shotOn: string | null;
+  /**
+   * Shoot time of day on the camera's own clock, or null when unknown. Never present without shotOn.
+   */
+  shotAt: string | null;
+  sync: SoundSync;
+}
+/**
+ * The main file. Its bytes identify the recording, and every frame number and time below is counted on its clock, from 0 at its first frame.
+ */
+export interface MediaFile2 {
+  /**
+   * A bare file name. Local folders never leave the Mac.
+   */
+  name: string;
+  sha256: string;
+  byteSize: number;
+}
+export interface ScriptSentence {
+  rowId: string;
+  /**
+   * The sentence's spoken words.
+   *
+   * @minItems 1
+   */
+  words: [ScriptWord, ...ScriptWord[]];
+}
+export interface ScriptWord {
+  id: string;
+  text: string;
+}
+export interface PublishedTake {
+  takeId: string;
+  rowId: string;
+  /**
+   * The take's number in its row. Never reused in that row.
+   */
+  number: number;
+  recordingId: string;
+  /**
+   * Place in the recording, from 1. Later is higher.
+   */
+  order: number;
+  span: FrameRange;
+  readings: PublishedReading[];
+}
+/**
+ * Start is included, end is not.
+ */
+export interface FrameRange {
+  startFrame: number;
+  endFrame: number;
+}
+export interface PublishedReading {
+  /**
+   * Permanent. The same performance of the same words keeps it in every later analysis.
+   */
+  readingId: string;
+  /**
+   * Position in the analysis's sentences.
+   */
+  sentenceIndex: number;
+  /**
+   * Where the reading can be cut out cleanly, or null.
+   */
+  cut: FrameRange1 | null;
+  /**
+   * Why there is no clean cut. Null exactly when cut is present.
+   */
+  noCutReason:
+    | null
+    | "word_not_placed"
+    | "recording_edge"
+    | "runs_on_before"
+    | "runs_on_after"
+    | "runs_on_both"
+    | "no_quiet_gap"
+    | "not_worked_out";
+  said: SaidWords;
+  /**
+   * One entry for every word of the sentence, in order. Saved choices use positions in this list; a reading ID always has the same words at the same positions.
+   *
+   * @minItems 1
+   */
+  words: [TimedWord | UntimedWord, ...(TimedWord | UntimedWord)[]];
+  /**
+   * Every place where the words said differ from the script, in order. Empty for a word-perfect reading.
+   */
+  differences: ReadingDifference[];
+  /**
+   * The sentence's first word was said as written.
+   */
+  reachesStart: boolean;
+  /**
+   * The sentence's last word was said as written.
+   */
+  reachesEnd: boolean;
+  /**
+   * Quiet stretches between words inside the reading where a clean cut is possible. Each holds at least one frame edge and lies outside every measured word.
+   */
+  quietGaps: QuietGap[];
+}
+/**
+ * Start is included, end is not.
+ */
+export interface FrameRange1 {
+  startFrame: number;
+  endFrame: number;
+}
+export interface SaidWords {
+  /**
+   * Position of the first of these words among all the words heard in the recording.
+   */
+  firstHeard: number;
+  /**
+   * The words actually said, one entry for each heard word.
+   *
+   * @minItems 1
+   */
+  words: [string, ...string[]];
+}
+export interface TimedWord {
+  scriptWordId: string;
+  /**
+   * What the script asked for at this word when it was analysed: presenter on camera, voice only, or unclear.
+   */
+  camera: "on" | "off" | "unknown";
+  heard: HeardRange;
+  /**
+   * measured: placed on the sound. estimated: only roughly placed.
+   */
+  timing: "measured" | "estimated";
+  /**
+   * Milliseconds, with fractions where they were measured.
+   */
+  startMs: number;
+  /**
+   * Milliseconds, with fractions where they were measured.
+   */
+  endMs: number;
+}
+/**
+ * Positions among all the words heard in the recording. One script word can be several heard words (3.5, three point five).
+ */
+export interface HeardRange {
+  first: number;
+  last: number;
+}
+export interface UntimedWord {
+  scriptWordId: string;
+  /**
+   * What the script asked for at this word when it was analysed: presenter on camera, voice only, or unclear.
+   */
+  camera: "on" | "off" | "unknown";
+  /**
+   * Null when the word was not said.
+   */
+  heard: HeardRange | null;
+  timing: "missing";
+  startMs: null;
+  endMs: null;
+}
+/**
+ * Positions in words and in said.words. From is included, to is not. added has no script words; omitted has no said words.
+ */
+export interface ReadingDifference {
+  kind: "changed" | "added" | "omitted";
+  scriptFrom: number;
+  scriptTo: number;
+  saidFrom: number;
+  saidTo: number;
+}
+export interface QuietGap {
+  /**
+   * Milliseconds, with fractions where they were measured.
+   */
+  startMs: number;
+  /**
+   * Milliseconds, with fractions where they were measured.
+   */
+  endMs: number;
+}
+/**
+ * What the take finder hands over. VERA gives out every permanent ID and take number.
+ */
+export interface PresenterAnalysisSubmissionV1 {
+  schemaVersion: "presenter-analysis-submission/v1";
+  projectId: string;
+  script: ScriptReference;
+  /**
+   * Every recording this analysis covers, as it was when analysed.
+   *
+   * @minItems 1
+   */
+  recordings: [RecordingFacts, ...RecordingFacts[]];
+  /**
+   * The sentences looked for, in script order.
+   */
+  sentences: ScriptSentence[];
+  takes: SubmittedTake[];
+}
+export interface RecordingFacts {
+  file: MediaFile3;
+  /**
+   * Sound recorded on another device. One sound file may serve several recordings.
+   */
+  separateSound: MediaFile1 | null;
+  /**
+   * False for a sound-only recording.
+   */
+  hasPicture: boolean;
+  /**
+   * Null exactly when there is no picture.
+   */
+  pictureSize: PictureSize | null;
+  /**
+   * For a sound-only recording, the frame grid its cuts are counted on.
+   */
+  frameRate: string;
+  /**
+   * Length of the main file.
+   */
+  durationMs: number;
+  /**
+   * Shoot date on the camera's own clock, or null when unknown.
+   */
+  shotOn: string | null;
+  /**
+   * Shoot time of day on the camera's own clock, or null when unknown. Never present without shotOn.
+   */
+  shotAt: string | null;
+  sync: SoundSync;
+}
+/**
+ * The main file. Its bytes identify the recording, and every frame number and time below is counted on its clock, from 0 at its first frame.
+ */
+export interface MediaFile3 {
+  /**
+   * A bare file name. Local folders never leave the Mac.
+   */
+  name: string;
+  sha256: string;
+  byteSize: number;
+}
+export interface SubmittedTake {
+  rowId: string;
+  /**
+   * The main file's hash.
+   */
+  recordingSha256: string;
+  /**
+   * Place in the recording, from 1. Later is higher.
+   */
+  order: number;
+  span: FrameRange2;
+  /**
+   * At most one per sentence.
+   */
+  readings: ReadingEvidence[];
+}
+/**
+ * Start is included, end is not.
+ */
+export interface FrameRange2 {
+  startFrame: number;
+  endFrame: number;
+}
+export interface ReadingEvidence {
+  /**
+   * Position in the analysis's sentences.
+   */
+  sentenceIndex: number;
+  /**
+   * Where the reading can be cut out cleanly, or null.
+   */
+  cut: FrameRange1 | null;
+  /**
+   * Why there is no clean cut. Null exactly when cut is present.
+   */
+  noCutReason:
+    | null
+    | "word_not_placed"
+    | "recording_edge"
+    | "runs_on_before"
+    | "runs_on_after"
+    | "runs_on_both"
+    | "no_quiet_gap"
+    | "not_worked_out";
+  said: SaidWords;
+  /**
+   * One entry for every word of the sentence, in order. Saved choices use positions in this list; a reading ID always has the same words at the same positions.
+   *
+   * @minItems 1
+   */
+  words: [TimedWord | UntimedWord, ...(TimedWord | UntimedWord)[]];
+  /**
+   * Every place where the words said differ from the script, in order. Empty for a word-perfect reading.
+   */
+  differences: ReadingDifference[];
+  /**
+   * The sentence's first word was said as written.
+   */
+  reachesStart: boolean;
+  /**
+   * The sentence's last word was said as written.
+   */
+  reachesEnd: boolean;
+  /**
+   * Quiet stretches between words inside the reading where a clean cut is possible. Each holds at least one frame edge and lies outside every measured word.
+   */
+  quietGaps: QuietGap[];
+}
+/**
+ * One reading exactly as first published, with the script words it was matched to. For a saved choice whose reading is no longer in a recording's latest analysis.
+ */
+export interface PresenterReadingRecordV1 {
+  analysisId: string;
+  recordingId: string;
+  takeId: string;
+  sentence: ScriptSentence;
+  reading: PublishedReading;
+}
+export interface AuthoringProjectDictionaryV1 {
+  schemaVersion: "authoring-project-dictionary/v1";
+  projectId: string;
+  /**
+   * @maxItems 5000
+   */
+  words: string[];
+}
+export interface AddProjectDictionaryWordV1 {
+  word: string;
+}
+export interface ProjectDictionaryMutationV1 {
+  projectId: string;
+  word: string;
+  changed: boolean;
 }

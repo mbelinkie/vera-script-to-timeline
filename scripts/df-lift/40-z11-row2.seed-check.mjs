@@ -4,9 +4,10 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
-import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { assertReceipt, holdCommentRefresh, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { stateHook } from "./z11-row2.measure-state.mjs";
+import { assertFocusRoute } from "./z81-focus-order.mjs";
 
 const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
 const row2Selector = "#next-z11-row2 > [data-topline2]";
@@ -138,6 +139,49 @@ async function assertTabs(page, url, frame) {
     assert.equal(new URL(page.url()).searchParams.get("project"), new URL(url).searchParams.get("project"));
     assert.equal(await page.locator(row2Selector + " [" + marker + "]").getAttribute("aria-pressed"), "true");
   }
+  // From the keyboard, focus stays on the tab that was opened, as on r36's single page.
+  for (const [marker, tab] of [["data-stash-btn", "stash"], ["data-foot-btn", "library"]]) {
+    const button = page.locator(row2Selector + " [" + marker + "]");
+    await button.focus();
+    await Promise.all([page.waitForURL((next) => tab === "library" ? !next.searchParams.has("panel") :
+      next.searchParams.get("panel") === tab), page.keyboard.press("Enter")]);
+    await page.locator(frame + '[data-state="ready"]').waitFor();
+    assert.equal(await button.evaluate((element) => element === document.activeElement &&
+      getComputedStyle(element).outlineStyle), "solid", tab + " keeps keyboard focus and its ring");
+  }
+}
+
+// #1982: opening another view never loads the page, and the script stays where the writer left it.
+async function assertInPlace(page, url, frame) {
+  await page.goto(url);
+  await page.locator(frame + '[data-state="ready"]').waitFor();
+  const navigations = [];
+  const onRequest = request => { if (request.isNavigationRequest()) navigations.push(request.url()); };
+  const scroller = page.locator("#next-page-scroller");
+  const top = () => scroller.evaluate(node => node.scrollTop);
+  await scroller.evaluate(node => { node.scrollTop = 3000; });
+  const at = await top();
+  assert.equal(at, 3000, "the seeded script is long enough to scroll");
+  page.on("request", onRequest);
+  try {
+    for (const key of [null, "Enter"]) {
+      const press = async (marker, arrived) => {
+        const button = page.locator(row2Selector + " [" + marker + "]");
+        await (key === null ? button.click() : button.press(key));
+        await page.locator(row2Selector + " " + arrived).waitFor();
+        await page.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+        assert.deepEqual(navigations, [], marker + " made no navigation request");
+      };
+      for (const marker of ["data-stash-btn", "data-cmt-view-btn", "data-foot-btn"]) {
+        await press(marker, "[" + marker + '][aria-pressed="true"]');
+        assert.equal(await top(), at, marker + " keeps the place in the script");
+      }
+      await press("data-otosort", "[data-oback]");
+      await press("data-oback", "[data-otosort]");
+      assert.equal(await top(), at, "Back to script returns to the same place");
+      assert.equal(page.url(), url);
+    }
+  } finally { page.off("request", onRequest); }
 }
 
 async function assertViewerReceipt(page, { projectId, saved }) {
@@ -165,6 +209,7 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
   assert.ok(region && ["pending", "locked"].includes(region.status));
   await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
     const page = await session.context.newPage();
+    await holdCommentRefresh(page);
     const traffic = recordNextRequests(page, session.origin);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -221,6 +266,29 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
         assert.deepEqual(await readSaved(), saved);
         await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
         console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
+        // Active account Viewers may navigate Comments, then return to Library.
+        const row = page.locator(row2Selector);
+        const comments = row.locator("[data-cmt-view-btn]");
+        const library = row.locator("[data-foot-btn]");
+        const commentsUrl = new URL(address);
+        commentsUrl.searchParams.set("panel", "comments");
+        for (const key of [null, "Enter", "Space"]) {
+          await Promise.all([page.waitForURL(commentsUrl.href), key === null ? comments.click() : comments.press(key)]);
+          const receipt = await assertReceipt(page, projectId, saved);
+          assert.equal(receipt.headerContext?.mode, "account");
+          assert.equal(receipt.headerContext?.role, "viewer");
+          assert.equal(await row.getAttribute("data-df-variant"), viewport);
+          assert.equal(await row.getAttribute("data-z11-viewer-comments"), "");
+          assert.equal(await comments.getAttribute("aria-pressed"), "true");
+          assert.equal(await library.getAttribute("aria-pressed"), "false");
+          assert.equal(await library.getAttribute("data-z11-tab"), "library");
+          assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), null);
+          assert.equal(await row.locator("[data-undo], [data-undomenu], [data-otosort], [data-z56-sort]").count(), 0);
+          assert.ok(await page.locator("#next-side-panel[data-z45-comments-panel]").isVisible());
+          await Promise.all([page.waitForURL(address.href), key === null ? library.click() : library.press(key)]);
+          await verify(viewport, counts);
+          assert.deepEqual(await readSaved(), saved);
+        }
         // Forged editing-role/panel addresses cannot mount a different Viewer sidebar.
         // (panel=comments is the Viewer's real Comments address on main, so it is not forged.)
         for (const query of ["panel=stash", "role=producer&panel=stash"]) {
@@ -238,8 +306,25 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
 
 export default {
   id: "z11-row2",
-  async afterLoad({ next, viewport, url }) {
+  async afterLoad({ next, viewport, url, reload }) {
     await assertRow2(next, "default", viewport);
+    await next.mouse.move(1, 1);
+    const stop = (marker, name, disabled) => ({
+      locator: next.locator(row2Selector + " [" + marker + "]"), role: "button", name, disabled, outline: true,
+    });
+    // The seeded Producer's counts are independently checked in assertRow2.
+    // Build's hover/focus-only unavailable hint is exercised there as well.
+    await assertFocusRoute(next, [
+      stop("data-undo", "Nothing to undo in this session", true),
+      stop("data-undomenu", "Show recent actions", false),
+      stop("data-otosort", "Sort rows", false),
+      stop("data-r32hist-btn", "History", false),
+      stop("data-cxbtn", "Show contributions, count unavailable. Shows the contributions bar."),
+      stop("data-foot-btn", "Library, 4 quotes and 10 clips. Closes the library panel."),
+      stop("data-stash-btn", "Stash, 8 items. Opens Stash in the sidebar."),
+      stop("data-cmt-view-btn", "Comments, count unavailable. Opens the sidebar."),
+    ], "Z11 Producer Library toolbar " + viewport + (reload ? " reload" : " initial"));
+    await next.locator(row2Selector + " [data-undo]").evaluate(element => element.blur());
     await assertKeyboardNote(next);
     assert.equal(next.url(), url);
   },
@@ -307,6 +392,7 @@ export default {
     }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await assertTabs(next, url, frame);
+    await assertInPlace(next, url, frame);
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await checkViewer({ browser, viewer, origin, projectId, saved, readSaved, inputs, server, staged, evidence });
   },

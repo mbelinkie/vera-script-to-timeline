@@ -1,10 +1,12 @@
 /* global document, getComputedStyle, DataTransfer, InputEvent, StaticRange, CompositionEvent */
 import assert from "node:assert/strict";
+import { assertStatusKeepsPlace, writingPlace } from "./status-line.mjs";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { setTimeout, clearTimeout } from "node:timers";
 import path from "node:path";
 import { waitForAsync } from "./wait-async.mjs";
+import { assertFocusRoute, assertNamedFocus } from "./z81-focus-order.mjs";
 
 const frame = "#next-frame";
 const hint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -257,7 +259,8 @@ async function replacementRanges(next, page, copyId, row, original) {
     original.document.activeDraft.blocks.filter(block => block.id !== row.id));
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
-  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text]);
+  // The next gesture is a Tab: wait until the redraw after this Undo has put the caret back too.
+  await waitForRestoredProse(next, row.id, row.text);
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
 }
@@ -631,6 +634,9 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     await next.keyboard.insertText(" syncprobe");
     await enteredPut(0);
     records.held = await snapshot("saving", "Saving…", 0);
+    // #1768: the real failed save below shows its message without moving the writer.
+    await assertStatusKeepsPlace(next, "Script typing at " + viewport);
+    const place = await writingPlace(next);
     assert.equal(records.held.revision, original.revision);
     assert.equal(attempts[0].expectedRevision, original.revision);
     assert.ok(attempts[0].clientMutationId);
@@ -641,6 +647,8 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     await snapshot("saving", "Saving…", 0);
     gates[0].resolve();
     records.failed = await snapshot("failed", "Sync failed", 1);
+    assert.equal(await next.locator("#next-status").innerText(), records.failed.message);
+    assert.deepEqual(await writingPlace(next), place, "a failed save keeps the caret and scroll position");
     assert.match(records.failed.message, /unsaved changes are still here/i);
     assert.equal(records.failed.revision, original.revision);
     assert.deepEqual(await headOf(page, copyId), original, "failed PUT has not committed");
@@ -760,14 +768,104 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
   }
 }
 
+// #2033: every save used to add the whole script to its comments' saved history, which has a
+// size limit. The sample reached it on the 21st save and then no save was ever accepted again.
+const longScriptSaves = 26;
+async function verifyLongScriptKeepsSaving({ next, page, origin, saved: seed, people }) {
+  const copyId = randomUUID();
+  const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+  copy.id = randomUUID();
+  await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+    clientRequestId: randomUUID(), document: copy });
+  const { bearer, actorId } = Object.values(people)[0];
+  await fixture(page, `/authoring/projects/${copyId}/members/${actorId}`, "PATCH", { role: "editor" });
+  const comments = async (pathname, body) => {
+    const response = await fetch(`${origin}/v1/projects/${copyId}/comments${pathname}`, { method: body ? "POST" : "GET",
+      headers: { Authorization: bearer, ...(body && { "Content-Type": "application/json" }) }, body: body && JSON.stringify(body) });
+    assert.ok(response.ok, "comments " + response.status);
+    return await response.json();
+  };
+  const plain = copy.activeDraft.blocks.filter(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
+  const anchor = { kind: "block", blockId: plain[0].id };
+  await comments("/operations", { expectedCommentRevision: 0, clientMutationId: randomUUID(), operation: { kind: "create",
+    threadId: randomUUID(), messageId: randomUUID(), body: "Still here", mentionActorIds: [], anchor,
+    anchorCapture: { projectId: copyId, documentRevision: 0, anchor } } });
+  const { postedAt } = (await comments("")).threads[0].messages[0];
+  assert.ok(postedAt);
+
+  await next.setViewportSize({ width: 1280, height: 800 });
+  await next.goto(origin + "/next/?project=" + copyId);
+  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  await next.evaluate(async () => { globalThis.z50Edits = (await import("/next/app.js")).currentEdits; });
+  const typed = [];
+  for (let save = 0; save < longScriptSaves; save++) {
+    const row = plain[save % plain.length].id;
+    if (save % 6 === 4) {
+      await caretAt(next, row, 6);
+      await act(next, () => next.keyboard.press("Tab"));
+    } else if (save % 6 === 5) {
+      await act(next, () => next.locator("#next-z11-row2 [data-undo]").click());
+    } else {
+      const word = " saved" + save;
+      const end = await next.evaluate(id => globalThis.z50Edits().document.activeDraft.blocks.find(block => block.id === id).text.length, row);
+      await caretAt(next, row, end);
+      await act(next, () => next.keyboard.insertText(word));
+      typed.push(word);
+    }
+    await next.waitForFunction(() => globalThis.z50Edits().save === "saved" && !document.querySelector("[data-sync-retry]"));
+  }
+  const words = () => next.locator("#z20-script [data-prose]").evaluateAll(rows => rows.map(row => row.textContent));
+  const written = await words();
+  for (const word of typed) assert.ok(written.some(text => text.includes(word)), "typed" + word);
+  await next.reload();
+  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  assert.deepEqual(await words(), written, "every word is there after a reload");
+  assert.ok((await headOf(page, copyId)).revision >= longScriptSaves);
+  const kept = (await comments("")).threads[0].messages[0];
+  assert.deepEqual([kept.body, kept.postedAt], ["Still here", postedAt]);
+}
+
 export default {
   id: "z50-typing",
-  async afterLoad({ next }) {
+  async afterLoad({ next, saved, viewport, readSaved, reload }) {
     // The seeded session is an enrolled local Producer: Undo is wired and starts empty.
     assert.deepEqual(await undoState(next), { title: "Nothing to undo in this session",
       label: "Nothing to undo in this session", disabled: "true", unwired: false });
     assert.ok(await next.locator("#z20-script [data-prose][contenteditable=true]").count() > 0);
     assert.equal(await footNote(next), 0);
+    const keyboardReceipt = () => next.evaluate(async () => {
+      const { document, undo, revision, save } = (await import("/next/app.js")).currentEdits();
+      return { document, undo, revision, save };
+    });
+    const beforeKeyboard = await keyboardReceipt();
+    assert.equal(beforeKeyboard.save, "saved");
+    const blocks = saved.document.activeDraft.blocks;
+    const row = blocks[blocks.findIndex(block => block.type === "section") + 1];
+    assert.equal(row.type, "narration");
+    const words = row.text.replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u);
+    const opening = words.slice(0, 5).join(" ").replace(/[.,;:]+$/u, "") + (words.length > 5 ? "…" : "");
+    const band = next.locator('[data-z20-block="' + row.id + '"]');
+    const prose = { locator: band.locator("[data-prose]"), role: "textbox",
+      name: "Narration, editable: " + opening, outline: true };
+    await next.mouse.move(1, 1);
+    await assertFocusRoute(next, [
+      { locator: band.locator("[data-cmt-addrow]"), role: "button",
+        name: "Start a discussion on the whole row “" + opening + "”", outline: true },
+      prose,
+    ], "Z50 narration entry " + viewport + (reload ? " reload" : " initial"));
+    // Return to prose by Tab from the comment button. Never Tab from prose:
+    // that is D114's split-row command, already covered on a separate copy.
+    await next.keyboard.press("Tab");
+    await assertNamedFocus(next, prose, "Z50 editable narration");
+    assert.equal(await next.locator("#next-footer .z50-foot-note").textContent(), hint);
+    await next.keyboard.press("Escape");
+    await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
+    // r36 decision 140: Escape moves to the row's first visual, so Tab continues there.
+    const firstVisual = `[data-z20-block="${row.id}"] [data-slot]`;
+    assert.equal(await next.locator(firstVisual).first().evaluate(element =>
+      element === document.activeElement && getComputedStyle(element).outlineStyle), "solid");
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard, "reverse Tab and Escape leave writer state and undo unchanged");
+    assert.deepEqual(await readSaved(), saved, "navigating into and out of narration changes no saved receipt");
   },
   // Typing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
   async afterStates(context) {
@@ -775,6 +873,7 @@ export default {
     for (const [viewport, size] of Object.entries({
       "1280x800": { width: 1280, height: 800 }, "1024x768": { width: 1024, height: 768 },
     })) await verifySaveRecovery(context, viewport, size);
+    await verifyLongScriptKeepsSaving(context);
     const unchanged = await headOf(page, seed.document.projectId);
     assert.equal(unchanged.revision, seed.revision, "DF-61 copies leave the enrolled seed revision unchanged");
     assert.equal(unchanged.digest, seed.digest);
@@ -846,6 +945,14 @@ export default {
     await next.keyboard.press("Escape");
     await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
     await next.waitForFunction(id => !document.activeElement?.closest?.(`[data-prose="${id}"]`), row.id);
+    // The redraw hands focus to the same row's first visual, never to the top of the page.
+    await waitForAsync(next, async id => {
+      const { currentEdits } = await import("/next/app.js");
+      // The ⋯ comes first in the page, but only stands in for a row with no visual.
+      const row = `[data-z20-block="${id}"] `;
+      return currentEdits().save === "saved" && document.activeElement ===
+        (document.querySelector(row + "[data-slot]") ?? document.querySelector(row + "[data-rowmenu]"));
+    }, row.id, { timeout: 15_000 });
     // Redrawn from the saved document: the typed word has its own token.
     const last = head.document.activeDraft.blocks.find(block => block.id === row.id).tokens.at(-1);
     assert.equal(last.value,"x");

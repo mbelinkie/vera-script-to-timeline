@@ -100,10 +100,17 @@ it("pictures the closed description and first comment at 300% zoom, without sugg
   const { bounds, raster, receipt, sent, cookies } = await captureFixture();
   // Output pixels: three times the fixture's CSS pixels. The description box is
   // its closed height, and the comment has moved up past the hidden suggestions.
+  const textRight = bounds!.topCommentTextRight!;
+  expect(textRight).toBeGreaterThan(48 + 200);
+  expect(textRight).toBeLessThan(48 + 600);
   expect(bounds).toEqual({
     viewCount: { x: 48, y: 1080, width: 360, height: 48 },
     description: { x: 48, y: 1128, width: 1800, height: 180 },
     topComment: { x: 48, y: 3600, width: 1800, height: 144 },
+    // "Top public comment." is one short line; its block is as wide as the column.
+    topCommentTextRight: textRight,
+    // The controlled page has no player, which never costs the page picture.
+    playerRect: null,
   });
   expect(receipt.viewport).toEqual({ width: 640, height: 1440, deviceScaleFactor: 3 });
   expect(receipt.output).toMatchObject({ width: 1920, height: 4320, digest: sha256(raster) });
@@ -185,6 +192,15 @@ it("blocks every other mutation, host and path from the same watch page", async 
   expect(receipt.warnings).toContain("blocked_mutation_method");
 }, 60_000);
 
+it("measures the widest comment line that is in the picture, not one cut off below it", async () => {
+  const { bounds } = await captureFixture(html => html
+    .replace("</style>", "#content-text { height: 16px; overflow: hidden; font: 12px/16px Arial; } </style>")
+    .replace("textContent = comment", 'innerText = comment + "\\n" + "a much wider line nobody sees ".repeat(3)'));
+  // The hidden second line alone would reach past 1,000.
+  expect(bounds!.topCommentTextRight).toBeGreaterThan(48 + 200);
+  expect(bounds!.topCommentTextRight).toBeLessThan(48 + 600);
+});
+
 it("does not follow a redirect from the data endpoint", async () => {
   const { sent, transport } = await fixtureSite(undefined, 307);
   await expect(captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, transport,
@@ -238,6 +254,37 @@ async function withOutputDirectory(run: (directory: string) => Promise<void>) {
     await rm(root, { recursive: true, force: true });
   }
 }
+
+it("measures the drawn player in logical pixels without hiding it", async () => {
+  const { bounds } = await captureFixture((html) => `${html}<div id="movie_player"
+    style="position:absolute;left:0;top:56px;width:640px;height:300px"></div>`);
+  expect(bounds?.playerRect).toEqual({ x: 0, y: 56, width: 640, height: 300 });
+  const hidden = await captureFixture((html) => `${html}<div id="movie_player"
+    style="visibility:hidden;position:absolute;left:0;top:56px;width:640px;height:300px"></div>`);
+  expect(hidden.bounds?.playerRect).toBeNull();
+}, 60_000);
+
+it("gives a page clip and the printed PDF the same player", async () => {
+  // YouTube nests the player in a wrapper of the same name, so the two readings
+  // must also agree on which of the two elements they mean.
+  const { transport } = await fixtureSite((html) => `${html}<div id="player"
+    style="position:absolute;left:8px;top:56.5px;width:624px;height:360px"><div id="movie_player"
+    style="position:absolute;left:32px;top:0;width:560px;height:315px"></div></div>`);
+  const pageBox = { x: 0, y: 0, width: 480, height: 1080 };
+  let bounds: YouTubeWatchBounds | undefined;
+  let printed: YouTubeWatchBounds["playerRect"] | undefined;
+  await captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, transport,
+    youTubeWatchAdapter(videoId, (found) => { bounds = found; }, {
+      authorizeScope: () => Promise.resolve(true),
+      inspect: ({ playerRect }) => {
+        printed = playerRect;
+        return Promise.resolve({ pageCount: 1, encrypted: false, rotation: 0, userUnit: 1, mediaBox: pageBox,
+          cropBox: pageBox, scopeVerified: true, registrationVerified: true, textLayerVerified: true });
+      },
+    }));
+  expect(printed).toBeDefined();
+  expect(bounds?.playerRect).toEqual(printed);
+}, 60_000);
 
 it("the check records the capture and every request, once, without query strings", async () => {
   await withOutputDirectory(async (outputDirectory) => {

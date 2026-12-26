@@ -17,6 +17,7 @@ import * as tileMore from "./z56-sort-tile-more.generated.js";
 import { instantiate as tabpanelShell } from "./z56-sort-tabpanel.generated.js";
 import { instantiate as pageShell } from "./z56-sort-page.generated.js";
 import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
+import { pressedWithoutPointer } from "./sidebar-navigation.js";
 import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
 import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
 import { laterReserve, rowCount, rowExcerpt, rowName, sortTiles, sortingView } from "./z56-sort-model.js";
@@ -31,6 +32,8 @@ export const z56Templates = [headOpen, headCollapsed, rowSplit, rowLater, rowFoo
 export const sortingRequested = params => params.get("z56-state") === "sorting";
 export function sortingAddress(href) {
   const url = new URL(href);
+  // Entering Sorting opens Stash if the author explicitly closed the sidebar.
+  if (url.searchParams.get("panel") === "closed") url.searchParams.set("panel", "stash");
   url.searchParams.set("z56-state", "sorting");
   return url.href;
 }
@@ -74,7 +77,7 @@ export function createSortNavigation(view, savedProject, sorting) {
   const reset = attempt => {
     if (!attempt || pending !== attempt) return;
     pending = undefined;
-    if (sorting) try {
+    try {
       if (view.sessionStorage.getItem(focusKey) === attempt.destination) view.sessionStorage.removeItem(focusKey);
     } catch { /* Storage is optional. */ }
   };
@@ -89,8 +92,18 @@ export function createSortNavigation(view, savedProject, sorting) {
     const destination = sorting ? scriptAddress(href) : sortingAddress(href);
     const go = () => {
       const attempt = pending = { destination };
-      if (sorting) {
+      // Back to script always returns to Sort rows. Opening from the keyboard
+      // lands on Back to script, which takes the place of Sort rows.
+      if (sorting || pressedWithoutPointer(event)) {
         try { view.sessionStorage.setItem(focusKey, destination); } catch { /* Navigation still works. */ }
+      }
+      if (savedProject.openView) {
+        // In place. If the page has to load after all, a cancelled load must not leave this latched.
+        void savedProject.openView(destination, { replace: sorting }).then(shown => {
+          if (shown) reset(attempt);
+          else view.setTimeout?.(() => reset(attempt), 1500);
+        });
+        return;
       }
       try {
         // Chromium's Navigation API reports a cancelled beforeunload instead of
@@ -277,7 +290,7 @@ function wordElements(document, viewport, words) {
     (marker, key) => key === "data-b" ? (word.b ? "1" : "0") : key === "text" ? word.t : undefined));
 }
 
-function rowElement(document, viewport, row, excerpt, pictures, selected = false) {
+function rowElement(document, viewport, row, excerpt, pictures, selected = false, waiting = []) {
   const template = rowTemplate(row, excerpt);
   const name = rowName(row);
   const tiles = sortTiles(row.beats).map(tile => ({ ...tile, picture: tile.beat ? pictures(tile.beat) : null }));
@@ -324,6 +337,7 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
     const holder = cell.cloneNode(false);
     holder.style.gridColumn = String(tile.column);
     holder.append(tileElement(document, viewport, tile));
+    if (tile.beat && !tile.picture) waiting.push({ holder, tile });
     vis.append(holder);
   }
   return element;
@@ -358,9 +372,12 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   panel.append(page);
   change.append(panel);
   const measure = canvasMeasure(document);
-  let width = null;
+  let width = null, fittedAt = null;
+  // Tiles drawn before their picture arrived, for this drawing of the list only.
+  let waiting = [];
   const render = () => {
     body.replaceChildren();
+    waiting = [];
     const canAct = interaction?.enabled();
     const selected = new Set(interaction?.selected());
     view.sections.forEach((section, index) => {
@@ -374,7 +391,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
       for (const row of section.rows) {
         const excerpt = width === null ? (row.words.length ? { open: [], close: [] } : { vo: true }) :
           rowExcerpt(row, { width, measure, reserve: laterReserve(row.later, measure) });
-        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id));
+        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id), waiting);
         element.dataset.z56RowIndex = String(section.rows.indexOf(row));
         element.dataset.z56SectionIndex = String(index);
         body.append(element);
@@ -394,12 +411,16 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
     }
   };
   // r36 measures its text column, then fits every row's words into it.
+  // The page stretches between the approved sizes, so a new list width needs a new measurement.
+  const stale = () => width !== null && body.clientWidth !== fittedAt;
   const fit = () => {
+    if (stale()) width = null;
     render();
     if (width !== null) return;
     const measured = body.querySelector("[data-otext]")?.clientWidth;
     if (measured > 0) {
       width = measured;
+      fittedAt = body.clientWidth;
       render();
     }
   };
@@ -422,13 +443,23 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   };
   body.addEventListener("click", toggle);
   const disposeActions = interaction ? bindSortList(body, view.sections, interaction) : () => {};
-  return { panel, collapsed, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
+  // A late picture fills its own tile, so it never rebuilds the list under a drag or a focus.
+  const fillPictures = () => {
+    waiting = waiting.filter(({ holder, tile }) => {
+      const picture = pictures(tile.beat);
+      if (picture) holder.replaceChildren(tileElement(document, viewport, { ...tile, picture }));
+      return !picture;
+    });
+  };
+  return { panel, collapsed, stale, fillPictures, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
 }
 
 // A native modal keeps keyboard focus within a choice until dismissed. The
 // preview list remains visible underneath; no saved state lives in the dialog.
 function sortDialog(document, title) {
-  if (document.querySelector("[data-z56-dialog]")) return null;
+  if (document.querySelector("[data-z56-dialog][open]")) return null;
+  // One that has closed leaves the page a moment later: it must not swallow the next question, nor stand in for it.
+  document.querySelector("[data-z56-dialog]")?.remove();
   const origin = document.activeElement;
   const marker = ["data-omoveto", "data-ohandle", "data-osechandle", "data-orow", "data-oback",
     "data-stash-btn", "data-cmt-view-btn", "data-lib-btn"].find(key => origin?.hasAttribute(key));

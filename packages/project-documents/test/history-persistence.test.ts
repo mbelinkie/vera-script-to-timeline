@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
 import {
-  applyProjectAuthorizationMigration, MIGRATION_DIGEST, ProjectAuthorizationService, type SqlPool, type SuiteIdentityPort,
+  applyProjectAuthorizationMigration, MIGRATION_DIGEST, RESEARCHER_ROLE_MIGRATION_DIGEST, SCRIPT_LOCK_MIGRATION_DIGEST, ProjectAuthorizationService, type SqlPool, type SuiteIdentityPort,
 } from "@vera/project-authorization";
 import { expect, it, vi } from "vitest";
 
@@ -13,10 +13,11 @@ import { createProjectApiHandler } from "../src/api.js";
 import { ProjectCommentService } from "../src/comments.js";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration,
-  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
+  applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
+  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_COMMENT_DELETION_MIGRATION_DIGEST, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION, PROJECT_HISTORY_MIGRATION_DIGEST,
-  PROJECT_IDEAS_MIGRATION_DIGEST, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
+  PROJECT_IDEAS_MIGRATION_DIGEST, PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST, PROJECT_VERSION_STORAGE_MIGRATION_DIGEST,
+  PROJECT_DICTIONARY_MIGRATION_DIGEST,
 } from "../src/migration.js";
 import {
   ProjectDocumentService, type CheckpointApprovalReceipt, type CheckpointCreateReceipt,
@@ -37,15 +38,20 @@ async function migrate(db: PGlite) {
   await applyProjectHistoryMigration(db);
   await applyProjectIdeasMigration(db);
   await applyProjectSubtitleCopiesMigration(db);
+  await applyProjectDictionaryMigration(db);
 }
 
 const migrationScriptDigests = [
   MIGRATION_DIGEST,
+  RESEARCHER_ROLE_MIGRATION_DIGEST,
+  SCRIPT_LOCK_MIGRATION_DIGEST,
   PROJECT_DOCUMENTS_MIGRATION_DIGEST,
-  PROJECT_COMMENTS_MIGRATION_DIGEST,
+  PROJECT_COMMENTS_MIGRATION_DIGEST, PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
   PROJECT_HISTORY_MIGRATION_DIGEST,
   PROJECT_IDEAS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
+  PROJECT_VERSION_STORAGE_MIGRATION_DIGEST,
+  PROJECT_DICTIONARY_MIGRATION_DIGEST,
 ];
 
 function scriptDigest(sql: string): string {
@@ -263,7 +269,7 @@ it("retains attributed history, approved pinned checkpoint and restored head acr
       expect(saved.head).toEqual({ projectId: project.projectId, revision: 3, digest: first.digest, document: pinned });
       expect(await counts(db, project.projectId)).toEqual(expectedCounts);
       const migrations = await receipts(db);
-      expect(migrations).toHaveLength(6);
+      expect(migrations).toHaveLength(migrationScriptDigests.length);
       expect(migrations.filter((row) => row.name === PROJECT_HISTORY_MIGRATION)).toEqual([
         expect.objectContaining({ version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST }),
       ]);

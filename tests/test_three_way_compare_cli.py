@@ -14,6 +14,9 @@ import pytest
 from issue177_package_fixture import make_package_case
 from vera_timeline_agent import three_way_compare_cli as cli
 from vera_timeline_agent.build_compiler_bridge import BridgeOutput
+from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
+from vera_timeline_agent.readback_timeline_cli import _load_readback_package
+from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
 from vera_timeline_agent.v2_package import _compiler_hash
 from vera_timeline_agent.workflow_v2 import load_verified_package_v2
@@ -87,6 +90,7 @@ def verified(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             }
             for row in saved["rows"]
         ],
+        "transitions": [],
     }
     build = package.root / "Builds" / saved["buildId"]
     return {
@@ -166,7 +170,12 @@ def test_attested_synthetic_build_compares_without_resolve(
     case: dict[str, Any],
 ) -> None:
     first = _run(case)
-    assert first["inboundReview"] == {"cards": [], "offline": [], "canReconcile": False}
+    assert first["inboundReview"] == {
+        "cards": [],
+        "offline": [],
+        "cannotTell": [],
+        "canReconcile": False,
+    }
     outbound = first["outboundReviewInput"]
     assert outbound["resolveChangedRows"] == []
     assert outbound["offlineSourceIds"] == ["missing-source"]
@@ -176,6 +185,50 @@ def test_attested_synthetic_build_compares_without_resolve(
     assert first["rows"]
     assert {row["state"] for row in first["rows"]} == {"unchanged"}
     assert first["observationCoverage"]["cannotRead"][:2] == ["grades", "effects"]
+
+
+def test_build_into_an_existing_project_can_be_compared(case: dict[str, Any]) -> None:
+    # --existing-project keeps the attested timeline name in the user's project.
+    path = case["output"] / "row-timeline-map.json"
+    saved = json.loads(path.read_bytes())
+    saved["projectName"] = "My documentary"
+    path.write_text(json.dumps(saved))
+
+    result = _run(case)
+
+    assert {row["state"] for row in result["rows"]} == {"unchanged"}
+
+
+def test_missing_package_media_can_be_compared(
+    case: dict[str, Any], tmp_path: Path
+) -> None:
+    package = _load_readback_package(case["output"])
+    source = package.root / package.view["sources"][0]["path"]
+    otio = next(package.root.glob("Builds/*/timeline.otio"))
+    extra = source.parent / "extra.mov"
+    away = source.rename(tmp_path / "media")
+    try:
+        assert {row["state"] for row in _run(case)["rows"]} == {"unchanged"}
+        with pytest.raises(ValueError, match="inventory changed"):
+            _load_readback_package(case["output"])  # every other caller
+
+        source.write_bytes(away.read_bytes() + b"changed")
+        with pytest.raises(ValueError, match="inventory changed"):
+            _run(case)
+        source.unlink()
+        extra.write_bytes(b"extra")
+        with pytest.raises(ValueError, match="inventory changed"):
+            _run(case)
+        extra.unlink()
+        otio.rename(tmp_path / "otio")
+        with pytest.raises(ValueError, match="inventory changed"):
+            _run(case)
+    finally:
+        # The verified package is shared by this module.
+        extra.unlink(missing_ok=True)
+        away.replace(source)
+        if (tmp_path / "otio").exists():
+            (tmp_path / "otio").rename(otio)
 
 
 @pytest.mark.slow
@@ -377,6 +430,125 @@ def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         cli.compare_offline(**kwargs)
 
+    # The next outbound review puts the row back, until Resolve changes it again.
+    given = _run(case)["outboundReviewInput"]
+    (queued,) = given["resolveCorrections"]
+    assert queued["rows"] == [row["rowId"]] and given["resolveChangedRows"] == []
+    item["changes"]["durationFrames"]["after"] = 80
+    case["observation_path"].write_text(json.dumps(observation))
+    given = _run(case)["outboundReviewInput"]
+    assert given["resolveCorrections"] == []
+    assert given["staleCorrections"] == given["resolveChangedRows"] == [row["rowId"]]
+
+
+def test_an_older_read_loads_with_trimmed_clips_marked_unreadable(
+    case: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reads saved before #2067 don't say whether a clip is turned on."""
+    observation = copy.deepcopy(case["observation"])
+    item = observation["rows"][0]["items"][0]
+    item.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    reviewed = []
+
+    def review(given: Any, *rest: Any) -> Any:
+        reviewed.append(given["observation"]["rows"][0]["items"][0]["enabled"])
+        return inbound_review(given, *rest)
+
+    monkeypatch.setattr(cli, "inbound_review", review)
+    for read in ({}, {"enabled": True}):
+        item.update(read)
+        case["observation_path"].write_text(json.dumps(observation))
+        cli.compare_offline(
+            baseline_output=case["output"],
+            observation=case["observation_path"],
+            script=case["script"],
+            dependencies=case["dependencies"],
+            bridge=_bridge(case),
+            inbound=True,
+        )
+    assert reviewed == [None, True]
+
+
+def test_reconcile_stops_when_resolve_changed_again(
+    case: dict[str, Any], tmp_path: Path
+) -> None:
+    observation = copy.deepcopy(case["observation"])
+    row = observation["rows"][0]
+    row["items"][0].update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    case["observation_path"].write_text(json.dumps(observation))
+    latest = tmp_path / "latest.json"
+    target = tmp_path / "next.json"
+    kwargs = dict(
+        baseline_output=case["output"],
+        observation=case["observation_path"],
+        script=case["script"],
+        dependencies=case["dependencies"],
+        bridge=_bridge(case),
+        inbound=True,
+        answers={row["rowId"]: "Keep current script"},
+    )
+    # Without a later read of its own, the review says it did not check.
+    assert cli.compare_offline(**kwargs)["resolveRecheck"] == {"status": "not checked"}
+    same = cli.compare_offline(**kwargs, latest_observation=case["observation_path"])
+    assert same["resolveRecheck"] == {"status": "not checked"}
+
+    latest.write_text(json.dumps(observation))
+    same = cli.compare_offline(**kwargs, latest_observation=latest)
+    assert same["resolveRecheck"] == {"status": "unchanged"}
+    assert same["inboundReview"]["canReconcile"]
+
+    row["items"][0]["changes"]["durationFrames"]["after"] = 80
+    latest.write_text(json.dumps(observation))
+    changed = cli.compare_offline(**kwargs, latest_observation=latest)
+    assert changed["resolveRecheck"]["rows"] == [row["rowId"]]
+    assert not changed["inboundReview"]["canReconcile"]
+    with pytest.raises(ValueError, match="Resolve changed again"):
+        cli.compare_offline(
+            **kwargs, latest_observation=latest, reconciled_script=target
+        )
+    assert not target.exists()
+
+
+def test_unplaced_clip_blocks_writes_but_keeps_the_inbound_cards(
+    case: dict[str, Any], tmp_path: Path
+) -> None:
+    observation = copy.deepcopy(case["observation"])
+    row = observation["rows"][0]
+    row["items"][0].update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    clip = dict(row["items"][0], resolveItemId="unreadable")
+    del clip["eventId"]
+    clip.update(status=["added"], startFrame=None, durationFrames=None, changes={})
+    observation["rows"].append({"rowId": None, "items": [clip]})
+    for item in (i for r in observation["rows"] for i in r["items"]):
+        item["enabled"] = True  # A current read, which can be accepted (#2100).
+    observation["differenceCount"] = 2
+    case["observation_path"].write_text(json.dumps(observation))
+    target = tmp_path / "next.json"
+    kwargs = dict(
+        baseline_output=case["output"],
+        observation=case["observation_path"],
+        script=case["script"],
+        dependencies=case["dependencies"],
+        bridge=_bridge(case),
+        inbound=True,
+        outbound=True,
+        answers={row["rowId"]: "Accept Resolve"},
+    )
+    result = cli.compare_offline(**kwargs)
+    assert result["inboundReview"]["cannotTell"] == ["unreadable"]
+    assert [c["rows"] for c in result["inboundReview"]["cards"]] == [[row["rowId"]]]
+    assert "outboundReviewInput" not in result
+    assert "timing" in result["outboundReviewBlocked"]
+    with pytest.raises(ValueError, match="timing Resolve could not read"):
+        cli.compare_offline(**kwargs, reconciled_script=target)
+    assert not target.exists()
+
 
 def test_only_a_saved_reconciliation_replaces_previous_defers(
     case: dict[str, Any], tmp_path: Path
@@ -422,3 +594,42 @@ def test_only_a_saved_reconciliation_replaces_previous_defers(
         **kwargs, answers=keep, reconciled_script=tmp_path / "next.json"
     )
     assert not _run(case)["inboundReview"]["cards"][0]["carriedOver"]
+
+
+@pytest.mark.parametrize("frozen", [None, {"speechOverNarration": "warn"}])
+def test_compare_compiles_with_the_finished_builds_sound_defaults(
+    case: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    frozen: dict[str, Any] | None,
+) -> None:
+    """Otherwise an unedited cue's default fade would read as a script change."""
+    document = json.loads(case["script"].read_bytes())
+    document["rowAudioSpans"] = [{"id": "cue"}]
+    script = tmp_path / "script-with-sound.json"
+    script.write_text(json.dumps(document))
+    prepared = json.loads(case["dependencies"].read_bytes())
+    prepared["timeline"]["frameRate"] = {"numerator": 24, "denominator": 1}
+    # Prep Media freezes today's defaults, whatever the finished build used.
+    prepared["rowAudioTreatment"] = DEFAULT_ROW_AUDIO_TREATMENT
+    dependencies = tmp_path / "prepared.json"
+    dependencies.write_text(json.dumps(prepared))
+    original = dependencies.read_bytes()
+    monkeypatch.setattr(cli, "finished_row_audio_treatment", lambda _root: frozen)
+
+    class Compiled(Exception):
+        pass
+
+    def bridge(_kind: str, _script: Path, used: Path) -> BridgeOutput:
+        raise Compiled(json.loads(used.read_bytes()).get("rowAudioTreatment"))
+
+    with pytest.raises(Compiled) as seen:
+        cli.compare_offline(
+            case["output"],
+            case["observation_path"],
+            script,
+            dependencies,
+            bridge=bridge,
+        )
+    assert seen.value.args == (frozen,)
+    assert dependencies.read_bytes() == original

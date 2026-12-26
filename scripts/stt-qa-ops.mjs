@@ -9,6 +9,8 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 
+import { HISTORY_TABLES, historyWarnings, plainSize } from "../packages/project-service-host/src/history-size-limits.ts";
+
 const root = fileURLToPath(new URL("../", import.meta.url));
 const commonGit = spawnSync("git", ["rev-parse", "--git-common-dir"], {
   cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -26,15 +28,26 @@ const userName = /^[a-z_][a-z0-9_]{0,62}$/u;
 // backup-guards.test.ts compares this list with the service's EXPECTED_MIGRATIONS.
 const migrationFiles = [
   ["vera_project_identity_membership_001", 1, "packages/project-authorization/migrations/001_identity_membership.sql"],
+  ["vera_project_identity_membership_002", 2, "packages/project-authorization/migrations/002_researcher_role.sql"],
+  ["vera_script_lock_005", 5, "packages/project-authorization/migrations/005_script_lock.sql"],
   ["stt_project_documents_001", 1, "packages/project-documents/migrations/001_stt_projects_documents.sql"],
+  ["stt_version_storage_009", 9, "packages/project-documents/migrations/009_stt_version_storage.sql"],
   ["stt_project_comments_002", 2, "packages/project-documents/migrations/002_stt_project_comments.sql"],
+  ["stt_comment_deletion_010", 10, "packages/project-documents/migrations/010_stt_comment_deletion.sql"],
   ["stt_project_history_003", 3, "packages/project-documents/migrations/003_stt_project_history.sql"],
   ["stt_project_ideas_004", 4, "packages/project-documents/migrations/002_stt_ideas.sql"],
   ["stt_subtitle_copies_005", 5, "packages/project-documents/migrations/005_stt_subtitle_copies.sql"],
+  ["stt_contribution_review_006", 6, "packages/project-documents/migrations/006_stt_contribution_review.sql"],
+  ["stt_presenter_recordings_007", 7, "packages/project-documents/migrations/007_stt_presenter_recordings.sql"],
+  ["stt_project_dictionary_008", 8, "packages/project-documents/migrations/008_stt_project_dictionary.sql"],
   ["stt_project_builds_001", 1, "packages/project-builds/migrations/001_project_builds.sql"],
   ["stt_project_builds_002_preflight_refusals", 1, "packages/project-builds/migrations/002_preflight_refusals.sql"],
   ["stt_project_builds_003_latest_music_warnings", 1, "packages/project-builds/migrations/003_latest_music_warnings.sql"],
   ["stt_project_builds_004_build_bar_results", 1, "packages/project-builds/migrations/004_build_bar_results.sql"],
+  ["stt_project_builds_005_catalog_credential_stamps", 1, "packages/project-builds/migrations/005_catalog_credential_stamps.sql"],
+  ["stt_project_builds_006_frozen_build_source", 1, "packages/project-builds/migrations/006_frozen_build_source.sql"],
+  ["stt_project_builds_008_resolve_inventory", 1, "packages/project-builds/migrations/008_resolve_inventory.sql"],
+  ["stt_project_builds_009_production_notes", 1, "packages/project-builds/migrations/009_production_notes.sql"],
   ["stt_project_collaboration_001", 1, "packages/project-collaboration/migrations/001_stt_live_collaboration.sql"],
   ["stt_project_collaboration_002", 1, "packages/project-collaboration/migrations/002_document_basis.sql"],
 ].map(([name, version, file]) => ({ name, version, sql: readFileSync(join(root, file)) }));
@@ -128,11 +141,15 @@ function connectionArgs(db) {
   return ["--host", "127.0.0.1", "--port", db.port, "--username", db.user, "--dbname", db.name];
 }
 
-function run(tool, args, db, outputFd) {
+const TOOL_TIMEOUT_MS = 120_000;
+/** Kept history only grows, so a dump or restore gets extra time for its size (at 2 MB a second, #540). */
+const timeoutFor = (bytes) => TOOL_TIMEOUT_MS + Math.ceil(bytes / 2_000);
+
+function run(tool, args, db, outputFd, timeout = TOOL_TIMEOUT_MS) {
   const result = spawnSync(tool, args, {
     env: pgEnv(db), encoding: outputFd === undefined ? "utf8" : undefined,
     stdio: ["ignore", outputFd ?? "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024,
-    timeout: 120_000,
+    timeout,
   });
   // Never echo child stderr: libpq may include host, usernames or SQL.
   refuse(result.status !== 0 || result.error);
@@ -245,11 +262,26 @@ function checkManifest(manifest) {
   }
 }
 
+/** The backup itself is already done; a failed size check must not make it look refused. */
+function reportHistorySize(db) {
+  try {
+    const historyBytes = Number(query(db, `SELECT sum(pg_total_relation_size('public.'||name)) FROM ` +
+      `unnest(ARRAY[${HISTORY_TABLES.map((name) => `'${name}'`).join(",")}]) AS name`));
+    refuse(!Number.isSafeInteger(historyBytes) || historyBytes <= 0);
+    process.stdout.write(`Saved history: ${plainSize(historyBytes)}\n`);
+    for (const warning of historyWarnings({ historyBytes })) {
+      process.stdout.write(`WARNING: ${warning} For the details, run: npm run history:size\n`);
+    }
+  } catch { process.stdout.write("The size of saved history could not be checked\n"); }
+}
+
 async function backup(env) {
   const sourceSha = checkoutPin(env);
   const db = parseDb(env.VERA_STT_QA_DATABASE_URL, false);
   // All non-archive checks before creating a private directory.
   const before = await inventory(db);
+  const databaseBytes = Number(query(db, "SELECT pg_database_size(current_database())"));
+  refuse(!Number.isSafeInteger(databaseBytes));
   const dir = privateDirectory(env, true);
   const file = join(dir, "qa.dump");
   const fd = openSync(file, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
@@ -257,7 +289,7 @@ async function backup(env) {
     refuse((fstatSync(fd).mode & 0o777) !== 0o600);
     // Omitting --file sends bytes to our already-open exclusive 0600 fd.
     // --file=- means a *literal file named -* to pg_dump; never use it.
-    run("pg_dump", [...connectionArgs(db), "--format=custom", "--no-owner", "--no-acl"], db, fd);
+    run("pg_dump", [...connectionArgs(db), "--format=custom", "--no-owner", "--no-acl"], db, fd, timeoutFor(databaseBytes));
   } finally { closeSync(fd); }
   refuse(statSync(file).size === 0);
   run("pg_restore", ["--list", file], db);
@@ -271,6 +303,7 @@ async function backup(env) {
   checkManifest(manifest);
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
   process.stdout.write("STT development-QA private backup complete\n");
+  reportHistorySize(db);
 }
 
 async function restore(env) {
@@ -289,7 +322,7 @@ async function restore(env) {
   targetGuard(db, true);
   // No --create, --clean or role/ACL restores. Any failure rolls back ALL changes.
   run("pg_restore", ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
-    ...connectionArgs(db), file], db);
+    ...connectionArgs(db), file], db, undefined, timeoutFor(manifest.archiveBytes));
   const actual = await inventory(db);
   refuse(JSON.stringify(actual) !== JSON.stringify(manifest.inventory));
   process.stdout.write("STT development-QA fresh-database restore verified\n");

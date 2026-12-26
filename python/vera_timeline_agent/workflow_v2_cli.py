@@ -29,6 +29,7 @@ RUNTIME_FILES = (
     "transition_delivery_v2.py",
     "workflow_v2_launcher.py",
     "native_image_motion.py",
+    "ordinary_pdf_package.py",
     "presenter_still_crop.py",
     "resolve_native_owner.py",
     "workflow_v2_parent.py",
@@ -37,6 +38,8 @@ RUNTIME_FILES = (
     "lower_third_native.py",
     "ev24_fusion_spike.py",
     "studio_graphics_runtime.py",
+    "presenter_warning_validation.py",
+    "production_notes.py",
 )
 BUILD_FILES = (
     "timeline-manifest.json",
@@ -74,7 +77,10 @@ def attest_package_v2(package_root: Path, output: Path) -> Path:
     verifier_sources = [
         Path("python/vera_timeline_agent/v2_package.py"),
         Path("python/vera_timeline_agent/presenter_warning_validation.py"),
+        Path("python/vera_timeline_agent/production_notes.py"),
         Path("python/vera_timeline_agent/native_image_motion.py"),
+        Path("python/vera_timeline_agent/ordinary_pdf_package.py"),
+        Path("python/vera_timeline_agent/ordinary_pdf_delivery.py"),
         Path("python/vera_timeline_agent/presenter_still_crop.py"),
         Path("python/vera_timeline_agent/cropdetect.py"),
         Path("python/vera_timeline_agent/source_audio_endpoint.py"),

@@ -4,13 +4,14 @@ import { readFileSync } from "node:fs";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { PGlite } from "@electric-sql/pglite";
 import { compileTimelineV2, resolveMediaRequirementsV2 } from "@vera/contracts/compiler-core-v2";
-import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { CompilerDependenciesV2, ScriptDocumentV2, SectionBlock } from "@vera/contracts/v2";
 import {
   applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlPool,
 } from "@vera/project-authorization";
 import {
   applyProjectCommentsMigration, applyProjectDocumentsMigration, ProjectCommentService,
-  applyProjectHistoryMigration, applyProjectIdeasMigration, ProjectDocumentService, sha256,
+  applyProjectHistoryMigration, applyProjectIdeasMigration, fingerprint, ProjectDocumentError, ProjectDocumentService, readProductionNotes, sha256,
+  type CommentAnchorResolver,
 } from "@vera/project-documents";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -19,7 +20,7 @@ import { ProjectAgentAuthenticationService } from "../src/agent-auth.js";
 import { applyProjectBuildsMigration } from "../src/migration.js";
 import { AGENT_PROTOCOL_VERSION, ProjectAgentPairingService } from "../src/pairing.js";
 import {
-  loadFrozen, ProjectBuildSubmissionService, type AcceptedSourceAuthority,
+  loadFrozen, ProjectBuildSubmissionService, type AcceptedSourceAuthority, type SavedHeadBuildGuard,
 } from "../src/submission.js";
 import {
   ProjectBuildStatusService, type IndependentEvidenceInspector,
@@ -42,6 +43,7 @@ async function buildHarness(options?: { settings?: boolean; anchoredDocument?: b
   // Document PUT now atomically checks the separate comment-head store, even
   // for build-only projects that have never created a comment.
   await applyProjectCommentsMigration(db);
+  await applyProjectHistoryMigration(db);
   await applyProjectIdeasMigration(db);
   await applyProjectBuildsMigration(db);
   const pool: SqlPool = { connect: async () => db };
@@ -111,7 +113,9 @@ async function buildHarness(options?: { settings?: boolean; anchoredDocument?: b
   }
   const clock = { ms: Date.parse("2026-11-08T16:00:00Z") };
   const now = () => new Date(clock.ms);
-  const submissions = new ProjectBuildSubmissionService(pool, auth, sources, now);
+  // The real live-collaboration guard is exercised in project-service-host.
+  const savedHead = vi.fn<SavedHeadBuildGuard>(async () => undefined);
+  const submissions = new ProjectBuildSubmissionService(pool, auth, savedHead, sources, now);
   const pairing = new ProjectAgentPairingService(pool, auth, now);
   const agents = new ProjectAgentAuthenticationService(pool, auth, now);
   function status(inspector?: IndependentEvidenceInspector) {
@@ -130,7 +134,7 @@ async function buildHarness(options?: { settings?: boolean; anchoredDocument?: b
   function intent(selectedSources: ReturnType<typeof source>[] = [],
     extras: Partial<{
       buildClass: "preview" | "release"; mode: "free" | "studio";
-      expectedRevision: number; expectedDigest: string; idempotencyKey: string;
+      expectedRevision: number; expectedDigest: string; idempotencyKey: string; checkpointId: string;
     }> = {}) {
     return {
       buildClass: "preview" as const, mode: "free" as const,
@@ -139,8 +143,22 @@ async function buildHarness(options?: { settings?: boolean; anchoredDocument?: b
       delivery: false as const, ...extras,
     };
   }
+  async function checkpoint(options: { approve?: boolean; sourceRevision?: number } = {}) {
+    const checkpointId = randomUUID();
+    const made = await documents.createCheckpoint(projectId, producer, { checkpointId,
+      clientMutationId: randomUUID(), sourceRevision: options.sourceRevision ?? 0, name: checkpointId });
+    if (options.approve !== false) {
+      await documents.approveCheckpoint(projectId, producer, checkpointId, { clientMutationId: randomUUID() });
+    }
+    return made;
+  }
+  function release(made: { checkpointId: string; sourceRevision: number; sourceDigest: string },
+    selectedSources: ReturnType<typeof source>[] = [], extras: Parameters<typeof intent>[1] = {}) {
+    return intent(selectedSources, { buildClass: "release", checkpointId: made.checkpointId,
+      expectedRevision: made.sourceRevision, expectedDigest: made.sourceDigest, ...extras });
+  }
   return { db, pool, auth, documents, document, settings, producer, editor, viewer,
-    outsider, projectId, clock, now, sources, accept, submissions,
+    outsider, projectId, clock, now, sources, accept, submissions, savedHead, checkpoint, release,
     agents, pairing, pair, status, intent };
 }
 
@@ -459,7 +477,6 @@ describe("transactionally frozen submission from #380 and #379", () => {
 
   it("#792 keeps an earlier build's frozen bytes and source pins unchanged through Restore", async () => {
     const h = await buildHarness();
-    await applyProjectHistoryMigration(h.db);
     const pin = source();
     await h.accept(pin);
     const checkpointId = randomUUID();
@@ -584,10 +601,12 @@ describe("transactionally frozen submission from #380 and #379", () => {
       .rejects.toMatchObject({ status: 403 });
     await expect(h.submissions.submit(h.projectId, h.outsider, h.intent()))
       .rejects.toMatchObject({ status: 403 });
-    await expect(h.submissions.submit(h.projectId, h.editor,
-      h.intent([], { buildClass: "release" }))).rejects.toMatchObject({ status: 403 });
-    expect((await h.submissions.submit(h.projectId, h.producer,
-      h.intent([], { buildClass: "release" }))).status).toBe("queued");
+    const approved = await h.checkpoint();
+    for (const person of [h.editor, h.viewer, h.outsider]) {
+      await expect(h.submissions.submit(h.projectId, person, h.release(approved)))
+        .rejects.toMatchObject({ status: 403 });
+    }
+    expect((await h.submissions.submit(h.projectId, h.producer, h.release(approved))).status).toBe("queued");
     await h.db.query("UPDATE vera_project_members SET active=false WHERE project_id=$1 AND actor_id=$2",
       [h.projectId, h.editor.principalId]);
     await expect(h.submissions.submit(h.projectId, h.editor, preview))
@@ -612,7 +631,7 @@ describe("transactionally frozen submission from #380 and #379", () => {
     expect(await h.submissions.resume(h.projectId, h.editor, blocked.jobId)).toBe("queued");
     const history = await h.status().get(h.projectId, h.viewer, blocked.jobId);
     expect(history.events.map((event) => event.status)).toEqual(["blocked", "blocked", "blocked", "queued"]);
-    const noAdapter = new ProjectBuildSubmissionService(h.pool, h.auth);
+    const noAdapter = new ProjectBuildSubmissionService(h.pool, h.auth, h.savedHead);
     expect((await noAdapter.submit(h.projectId, h.editor,
       h.intent([pin]))).status).toBe("blocked");
   });
@@ -657,6 +676,384 @@ describe("transactionally frozen submission from #380 and #379", () => {
   });
 });
 
+describe("#1280 production notes frozen with the build", () => {
+  async function noteHarness(resolveAnchors?: CommentAnchorResolver) {
+    const h = await buildHarness({ anchoredDocument: true });
+    const row = h.document.activeDraft.blocks[0]!;
+    if (row.type !== "narration") throw new Error("Expected a narration row");
+    const word = { kind: "text" as const, blockId: row.id, startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[0]!.id };
+    const comments = new ProjectCommentService(h.pool, h.auth);
+    let revision = 0;
+    const apply = async (operation: Record<string, unknown>) => {
+      await comments.applyOperation(h.projectId, h.editor,
+        { expectedCommentRevision: revision++, clientMutationId: randomUUID(), operation });
+    };
+    const add = async (body: string, type?: string, anchor: object = word) => {
+      const threadId = randomUUID();
+      await apply({ kind: "create", threadId, messageId: randomUUID(), body, mentionActorIds: [], anchor, ...(type && { type }) });
+      return threadId;
+    };
+    const submissions = new ProjectBuildSubmissionService(h.pool, h.auth, h.savedHead, h.sources, h.now, undefined, resolveAnchors);
+    const submit = async (intent = h.intent()) => {
+      const receipt = await submissions.submit(h.projectId, h.producer, intent);
+      return { receipt, intent, ...await loadFrozen(h.db, h.projectId, receipt.jobId) };
+    };
+    const agentSees = async (jobId: string) => {
+      const agent = await h.pair();
+      const claim = await h.status().claim(agent, jobId);
+      return await h.status().frozenForAgent(agent, jobId, claim.leaseEpoch);
+    };
+    const save = async (document: ScriptDocumentV2) => {
+      const head = await h.documents.getDocument(h.projectId, h.producer);
+      const saved = await h.documents.putDocument(h.projectId, h.editor,
+        { expectedRevision: head.revision, clientMutationId: randomUUID(), document });
+      return h.intent([], { expectedRevision: saved.revision, expectedDigest: saved.digest });
+    };
+    return { ...h, row, word, comments, apply, add, submit, agentSees, save };
+  }
+  const notes = (json: string | null) => JSON.parse(json ?? "[]") as unknown[];
+
+  it("freezes only open production notes, oldest first, and hands them to the agent under the snapshot digest", async () => {
+    const h = await noteHarness();
+    await h.add("Just talking");
+    await h.add("A source", "citation");
+    const first = await h.add("Fix the grade\nWarmer here", "productionNote");
+    const second = await h.add("\n  Add the logo", "productionNote", { kind: "block", blockId: h.row.id });
+    const done = await h.add("Already handled", "productionNote");
+    await h.apply({ kind: "reply", threadId: first, messageId: randomUUID(), body: "On it", mentionActorIds: [] });
+    await h.apply({ kind: "resolve", threadId: done });
+    const { row, receipt } = await h.submit();
+    expect(notes(row.production_notes_json)).toEqual([
+      { threadId: first, note: "Fix the grade\nWarmer here", anchor: h.word, status: "attached" },
+      { threadId: second, note: "\n  Add the logo", anchor: { kind: "block", blockId: h.row.id }, status: "attached" },
+    ]);
+    const manifest = await h.agentSees(receipt.jobId);
+    expect(manifest.productionNotesJson).toBe(row.production_notes_json);
+    expect(manifest.productionNotesDigest).toBe(sha256(row.production_notes_json!));
+    // The people's status view does not repeat the notes.
+    expect(JSON.stringify(await h.status().get(h.projectId, h.viewer, receipt.jobId))).not.toContain("Fix the grade");
+    await h.db.exec("ALTER TABLE stt_build_submissions DISABLE TRIGGER USER");
+    await h.db.query("UPDATE stt_build_submissions SET production_notes_json=NULL WHERE id=$1", [receipt.jobId]);
+    await expect(loadFrozen(h.db, h.projectId, receipt.jobId)).rejects.toMatchObject({ code: "tampered_snapshot" });
+  });
+
+  it("keeps a build without production notes exactly as it was: no field, and the saved-head digest", async () => {
+    const h = await noteHarness();
+    const untouched = await h.submit();
+    await h.add("Just talking about \"type\":\"productionNote\"");
+    await h.add("A source", "citation");
+    const commented = await h.submit();
+    for (const { row, receipt } of [untouched, commented]) {
+      expect(row.production_notes_json).toBeNull();
+      expect(receipt.snapshotDigest).toBe(fingerprint({
+        projectId: row.project_id, targetId: row.target_id, submittedBy: row.submitted_by, buildClass: row.build_class,
+        mode: row.mode, revision: Number(row.expected_revision), documentId: row.document_id, documentJson: row.document_json,
+        documentDigest: row.document_digest, settingsRevision: Number(row.settings_revision),
+        settingsJson: row.settings_json, settingsDigest: row.settings_digest, selectedSources: [],
+        sourceKind: "saved_head", checkpointId: null,
+      }));
+    }
+    expect(Object.keys(await h.agentSees(commented.receipt.jobId)).sort()).toEqual(["buildClass", "documentDigest", "documentJson",
+      "documentRevision", "jobId", "mode", "projectId", "selectedSources", "settingsDigest", "settingsJson",
+      "settingsRevision", "snapshotDigest", "source", "targetId"]);
+  });
+
+  it("says that no note is left once the last one is resolved, so an update can take its marker off", async () => {
+    const h = await noteHarness();
+    await h.apply({ kind: "resolve", threadId: await h.add("Handled", "productionNote") });
+    const { row, receipt } = await h.submit();
+    expect(row.production_notes_json).toBe("[]");
+    expect((await h.agentSees(receipt.jobId)).productionNotesJson).toBe("[]");
+  });
+
+  it("withdraws a deleted note even when the thread still has replies", async () => {
+    const h = await noteHarness();
+    const threadId = await h.add("Fix the grade", "productionNote");
+    const { threads } = await h.comments.getComments(h.projectId, h.editor);
+    const messageId = threads[0]!.messages[0]!.id;
+    await h.apply({ kind: "reply", threadId, messageId: randomUUID(), body: "On it", mentionActorIds: [] });
+    await h.apply({ kind: "delete", threadId, messageId });
+    const { row } = await h.submit();
+    expect(row.production_notes_json).toBe("[]");
+  });
+
+  it("never changes a sent build when notes are added, moved to stale or resolved later", async () => {
+    const h = await noteHarness();
+    const threadId = await h.add("Fix the grade", "productionNote");
+    const sent = await h.submit();
+    await h.add("A later thought", "productionNote");
+    await h.apply({ kind: "resolve", threadId });
+    expect((await loadFrozen(h.db, h.projectId, sent.receipt.jobId)).row).toEqual(sent.row);
+    expect((await h.submit(sent.intent)).receipt).toEqual({ ...sent.receipt, duplicateDelivery: true });
+    // Notes do not make the job stale either: the agent still gets what was sent.
+    expect((await h.agentSees(sent.receipt.jobId)).productionNotesJson).toBe(sent.row.production_notes_json);
+  });
+
+  it("freezes a note as stale once its word is gone", async () => {
+    const h = await noteHarness();
+    const threadId = await h.add("Fix the grade", "productionNote");
+    const document = structuredClone(h.document);
+    const row = document.activeDraft.blocks[0]!;
+    if (row.type !== "narration") throw new Error("Expected a narration row");
+    row.tokens[0]!.id = randomUUID();
+    const { row: frozen } = await h.submit(await h.save(document));
+    expect(notes(frozen.production_notes_json)).toMatchObject([{ threadId, status: "stale" }]);
+  });
+
+  it("uses the live check for a note with selection evidence, inside the submitting transaction", async () => {
+    let seen: unknown;
+    let present = true;
+    const h = await noteHarness(async (db) => {
+      seen = (await db.query<{ level: string }>("SELECT current_setting('transaction_isolation') AS level")).rows[0]?.level;
+      return { documentRevision: 0, liveSequence: 4, materialized: true, matches: async () => present };
+    });
+    await h.add("Fix the grade", "productionNote");
+    await h.submit();
+    expect(seen).toBeUndefined(); // No evidence, so nothing asks the live script.
+    const live = new ProjectCommentService(h.pool, h.auth, async () =>
+      ({ documentRevision: 0, liveSequence: 4, materialized: true, matches: async () => true }));
+    const threadId = randomUUID();
+    await live.applyOperation(h.projectId, h.editor, { expectedCommentRevision: 1, clientMutationId: randomUUID(), operation: {
+      kind: "create", threadId, messageId: randomUUID(), body: "On the live word", mentionActorIds: [], type: "productionNote",
+      anchor: h.word, anchorCapture: { projectId: h.projectId, documentRevision: 0, liveSequence: 4, anchor: h.word,
+        liveText: { startRelative: "AAAA", endRelative: "AAAA", quote: "hello", characterDigest: "a".repeat(64) } } } });
+    const status = async () => (notes((await h.submit()).row.production_notes_json)
+      .find((note) => (note as { threadId: string }).threadId === threadId) as { status: string }).status;
+    expect(await status()).toBe("attached");
+    expect(seen).toBe("serializable");
+    present = false;
+    expect(await status()).toBe("stale");
+  });
+
+  it("places notes in an older frozen script only on their own target, for a Release of a checkpoint (#785)", async () => {
+    const h = await noteHarness();
+    const old = { revision: 0, documentJson: (await h.submit()).row.document_json };
+    const document = structuredClone(h.document);
+    const added: SectionBlock = { type: "section", id: randomUUID(), orderKey: "z0", title: "New part", version: 1 };
+    document.activeDraft.blocks.push(added);
+    await h.save(document);
+    const kept = await h.add("On the old word", "productionNote");
+    const row = await h.add("On the old row", "productionNote", { kind: "block", blockId: h.row.id });
+    const newer = await h.add("On the new section", "productionNote", { kind: "block", blockId: added.id });
+    const placed = await readProductionNotes(h.db, h.projectId, old);
+    expect(placed!.map(({ threadId, status }) => [threadId, status]))
+      .toEqual([[kept, "attached"], [row, "attached"], [newer, "stale"]]);
+  });
+
+  it("refuses a submission whose notes are too large, and a damaged comment store, without storing a job", async () => {
+    const h = await noteHarness();
+    for (let n = 0; n < 27; n++) await h.add("x".repeat(20_000), "productionNote");
+    await expect(h.submit()).rejects.toMatchObject({ code: "production_notes_too_large", status: 409 });
+    await h.db.query("UPDATE stt_comment_heads SET state_digest=$1", ["sha256:" + "0".repeat(64)]);
+    await expect(h.submit()).rejects.toMatchObject({ code: "service_unavailable", status: 503 });
+    expect((await h.db.query("SELECT id FROM stt_build_submissions")).rows).toEqual([]);
+  });
+});
+
+describe("#785 frozen Preview and Release source", () => {
+  const submissionCount = async (h: Awaited<ReturnType<typeof buildHarness>>) =>
+    (await h.db.query("SELECT id FROM stt_build_submissions")).rows.length;
+
+  it("refuses a Preview the host guard refuses, inside the transaction and without a record", async () => {
+    const h = await buildHarness();
+    const refusals = [
+      [new ProjectDocumentError("version_conflict", 409, { liveHead: "pending" }), "saved_head_pending", 409],
+      [new ProjectDocumentError("version_conflict", 409, { liveHead: "unstorable" }), "saved_head_unstorable", 409],
+      [new ProjectDocumentError("version_conflict", 409, { liveHead: "conflict" }), "stale_snapshot", 409],
+      [new ProjectDocumentError("service_unavailable", 503), "service_unavailable", 503],
+    ] as const;
+    const input = { ...h.intent(), expectedLiveSequence: 7 };
+    for (const [error, code, status] of refusals) {
+      h.savedHead.mockRejectedValueOnce(error);
+      await expect(h.submissions.submit(h.projectId, h.editor, input)).rejects.toMatchObject({ code, status });
+    }
+    expect(await submissionCount(h)).toBe(0);
+    let transaction: string | undefined;
+    h.savedHead.mockImplementationOnce(async (db) => {
+      transaction = (await db.query<{ transaction_isolation: string }>("SHOW transaction_isolation"))
+        .rows[0]?.transaction_isolation;
+    });
+    // The same request succeeds once the live edit is saved.
+    const built = await h.submissions.submit(h.projectId, h.editor, input);
+    expect(transaction).toBe("serializable");
+    expect(h.savedHead).toHaveBeenLastCalledWith(expect.anything(), h.projectId, 7);
+    // A request that names no live edit says so to the guard, rather than naming a wrong one.
+    await h.submissions.submit(h.projectId, h.editor, h.intent());
+    expect(h.savedHead).toHaveBeenLastCalledWith(expect.anything(), h.projectId, undefined);
+    expect((await h.status().get(h.projectId, h.viewer, built.jobId)).source).toEqual({
+      kind: "saved_head", documentId: h.document.id, revision: 0,
+      digest: input.expectedDigest, checkpointId: null,
+    });
+    // A replay returns the frozen build and never consults today's live text.
+    h.savedHead.mockClear();
+    h.savedHead.mockRejectedValue(refusals[0][0]);
+    expect(await h.submissions.submit(h.projectId, h.editor, input)).toEqual({ ...built, duplicateDelivery: true });
+    expect(h.savedHead).not.toHaveBeenCalled();
+  });
+
+  it("freezes, claims and delivers an older approved checkpoint after the script moves on", async () => {
+    const h = await buildHarness();
+    const pin = source();
+    await h.accept(pin);
+    const approved = await h.checkpoint();
+    const original = (await h.db.query<{ document_json: string }>(
+      "SELECT document_json FROM stt_document_heads WHERE project_id=$1", [h.projectId])).rows[0]!.document_json;
+    const edit = async (expectedRevision: number) => await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision, clientMutationId: randomUUID(),
+      document: { ...h.document, title: `Later version ${expectedRevision}` },
+    });
+    await edit(0);
+    // A Release does not depend on the live script, so unsaved typing cannot hold it up.
+    h.savedHead.mockRejectedValue(new ProjectDocumentError("version_conflict", 409, { liveHead: "pending" }));
+    const input = h.release(approved, [pin]);
+    const built = await h.submissions.submit(h.projectId, h.producer, input);
+    expect(built.status).toBe("queued");
+    await edit(1);
+    expect(await h.submissions.submit(h.projectId, h.producer, input)).toEqual({ ...built, duplicateDelivery: true });
+    const agent = await h.pair();
+    expect(await h.status().pollQueued(agent)).toEqual([built.jobId]);
+    const lease = await h.status().claim(agent, built.jobId);
+    await edit(2);
+    const frozen = await h.status().frozenForAgent(agent, built.jobId, lease.leaseEpoch);
+    const tuple = { kind: "approved_checkpoint", documentId: h.document.id, revision: 0,
+      digest: approved.sourceDigest, checkpointId: approved.checkpointId };
+    expect(frozen).toMatchObject({ documentJson: original, documentRevision: 0, buildClass: "release",
+      documentDigest: approved.sourceDigest, selectedSources: [pin], snapshotDigest: built.snapshotDigest, source: tuple });
+    await h.status().appendProgress(agent, built.jobId, { leaseEpoch: 1, status: "running",
+      stageKey: "compiling", receiptDigest: null, reasonCode: null });
+    expect(await h.status().get(h.projectId, h.viewer, built.jobId)).toMatchObject({
+      status: "running", source: tuple, settingsRevision: 1, snapshotDigest: built.snapshotDigest });
+    // The same script under another checkpoint is another request, not a replay.
+    const second = await h.checkpoint();
+    await expect(h.submissions.submit(h.projectId, h.producer, { ...input, checkpointId: second.checkpointId }))
+      .rejects.toMatchObject({ code: "idempotency_conflict", status: 409 });
+    expect(await submissionCount(h)).toBe(1);
+  });
+
+  it("refuses missing, unapproved, other-project, mismatched and corrupted checkpoints", async () => {
+    const h = await buildHarness();
+    const approved = await h.checkpoint();
+    const unapproved = await h.checkpoint({ approve: false });
+    const foreignProject = randomUUID();
+    await h.documents.createProject(h.producer, { clientRequestId: randomUUID(), projectId: foreignProject,
+      title: "Other", document: { ...h.document, projectId: foreignProject, id: randomUUID() } });
+    const foreign = await h.documents.createCheckpoint(foreignProject, h.producer, { checkpointId: randomUUID(),
+      clientMutationId: randomUUID(), sourceRevision: 0, name: "Other project" });
+    await h.documents.approveCheckpoint(foreignProject, h.producer, foreign.checkpointId, { clientMutationId: randomUUID() });
+    const cases = [
+      [h.release({ ...approved, checkpointId: randomUUID() }), "checkpoint_not_found", 404],
+      [h.release(foreign), "checkpoint_not_found", 404],
+      [h.release({ ...approved, checkpointId: foreign.checkpointId }), "checkpoint_not_found", 404],
+      [h.release(unapproved), "checkpoint_unapproved", 409],
+      [h.release(approved, [], { expectedDigest: d("forged") }), "checkpoint_mismatch", 409],
+      [h.release(approved, [], { expectedRevision: 1 }), "checkpoint_mismatch", 409],
+    ] as const;
+    for (const [input, code, status] of cases) {
+      await expect(h.submissions.submit(h.projectId, h.producer, input), code).rejects.toMatchObject({ code, status });
+    }
+    expect(await submissionCount(h)).toBe(0);
+    // Approving later is a new fact; the same request may then succeed.
+    await h.documents.approveCheckpoint(h.projectId, h.producer, unapproved.checkpointId, { clientMutationId: randomUUID() });
+    expect((await h.submissions.submit(h.projectId, h.producer, h.release(unapproved))).status).toBe("queued");
+
+    const queued = await h.submissions.submit(h.projectId, h.producer, h.release(approved));
+    const agent = await h.pair();
+    await h.db.exec("ALTER TABLE stt_document_checkpoints DISABLE TRIGGER USER");
+    await h.db.query("UPDATE stt_document_checkpoints SET document_json=document_json||' ' WHERE checkpoint_id=$1",
+      [approved.checkpointId]);
+    await expect(h.submissions.submit(h.projectId, h.producer, h.release(approved)))
+      .rejects.toMatchObject({ code: "tampered_snapshot", status: 409 });
+    await expect(h.status().claim(agent, queued.jobId)).rejects.toMatchObject({ code: "tampered_snapshot", status: 409 });
+    expect((await h.status().get(h.projectId, h.viewer, queued.jobId)).status).toBe("queued");
+  });
+
+  it("stops a Release when its Producer loses the role, or the project settings change", async () => {
+    const h = await buildHarness();
+    const approved = await h.checkpoint();
+    const agent = await h.pair();
+    const second = await h.auth.resolveActor({ issuer: "fixture", subject: randomUUID() });
+    await h.auth.changeMembership(h.projectId, h.producer, second.principalId, "producer");
+    const demoted = await h.submissions.submit(h.projectId, second, h.release(approved));
+    await h.auth.changeMembership(h.projectId, h.producer, second.principalId, "editor");
+    await expect(h.status().claim(agent, demoted.jobId)).rejects.toMatchObject({ status: 403 });
+    const older = await h.submissions.submit(h.projectId, h.producer, h.release(approved));
+    await h.documents.patchSetting(h.projectId, h.producer, { baseSettingsRevision: 1, clientMutationId: randomUUID(),
+      setting: "highlightAppearance", value: { dimPercent: 70, featherPageUnits: 12 } });
+    await expect(h.status().claim(agent, older.jobId)).rejects.toMatchObject({ code: "stale_snapshot", status: 409 });
+  });
+
+  it("resumes a blocked Release from its checkpoint after the script moves on", async () => {
+    const h = await buildHarness();
+    const pin = source();
+    const blocked = await h.submissions.submit(h.projectId, h.producer, h.release(await h.checkpoint(), [pin]));
+    expect(blocked.status).toBe("blocked");
+    await h.documents.putDocument(h.projectId, h.editor, { expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...h.document, title: "Moved on" } });
+    await h.accept(pin);
+    await expect(h.submissions.resume(h.projectId, h.editor, blocked.jobId)).rejects.toMatchObject({ status: 403 });
+    expect(await h.submissions.resume(h.projectId, h.producer, blocked.jobId)).toBe("queued");
+  });
+
+  it("keeps builds from before the record readable, runs old Previews and refuses old Releases", async () => {
+    const h = await buildHarness();
+    const head = (await h.db.query<{ document_json: string; content_digest: string }>(
+      "SELECT document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
+    const settings = (await h.db.query<{ settings_json: string; content_digest: string }>(
+      "SELECT settings_json,content_digest FROM stt_project_settings WHERE project_id=$1", [h.projectId])).rows[0]!;
+    // The exact columns and digest formula used before migration 006.
+    const old = async (buildClass: "preview" | "release", status: string) => {
+      const jobId = randomUUID(), targetId = randomUUID();
+      const snapshotDigest = fingerprint({ projectId: h.projectId, targetId, submittedBy: h.producer.principalId,
+        buildClass, mode: "free", revision: 0, documentId: h.document.id, documentJson: head.document_json,
+        documentDigest: head.content_digest, settingsRevision: 1, settingsJson: settings.settings_json,
+        settingsDigest: settings.content_digest, selectedSources: [] });
+      await h.db.query(
+        "INSERT INTO stt_build_submissions(id,project_id,target_id,submitted_by,idempotency_key,request_digest," +
+          "build_class,mode,expected_revision,document_id,document_json,document_digest,settings_revision," +
+          "settings_json,settings_digest,snapshot_digest) VALUES($1,$2,$3,$4,$5,$6,$7,'free',0,$8,$9,$10,1,$11,$12,$13)",
+        [jobId, h.projectId, targetId, h.producer.principalId, randomUUID(), d(jobId), buildClass, h.document.id,
+          head.document_json, head.content_digest, settings.settings_json, settings.content_digest, snapshotDigest]);
+      await h.db.query("INSERT INTO stt_build_dispatches(project_id,job_id,status) VALUES($1,$2,$3)",
+        [h.projectId, jobId, status]);
+      return { jobId, snapshotDigest };
+    };
+    const agent = await h.pair();
+    const preview = await old("preview", "queued");
+    const release = await old("release", "queued");
+    const blocked = await old("release", "blocked");
+    const leased = await old("release", "running");
+    await h.db.query("UPDATE stt_build_dispatches SET assigned_agent_id=$2,lease_epoch=1,lease_expires_at=$3 WHERE job_id=$1",
+      [leased.jobId, agent.agentId, new Date(h.clock.ms + 60_000).toISOString()]);
+    // An approved checkpoint of the very same script does not vouch for an old row.
+    await h.checkpoint();
+
+    const refusal = { code: "release_unapproved", status: 409 };
+    expect(await h.status().pollQueued(agent)).toEqual([preview.jobId]);
+    await expect(h.status().claim(agent, release.jobId)).rejects.toMatchObject(refusal);
+    await expect(h.submissions.resume(h.projectId, h.producer, blocked.jobId)).rejects.toMatchObject(refusal);
+    await expect(h.status().frozenForAgent(agent, leased.jobId, 1)).rejects.toMatchObject(refusal);
+    const report = { leaseEpoch: 1, stageKey: "verifying_import_package", receiptDigest: d("package"), reasonCode: null };
+    await expect(h.status().appendProgress(agent, leased.jobId, { ...report, status: "running" }))
+      .rejects.toMatchObject(refusal);
+    await expect(h.status().reportBarResults(agent, leased.jobId, 1, { changed: [], skipped: [] }))
+      .rejects.toMatchObject(refusal);
+    await expect(h.status({ inspect: async () => null }).inspectEvidence(agent, leased.jobId, 1,
+      "verifying_import_package", d("package"))).rejects.toMatchObject(refusal);
+    for (const [row, status] of [[release, "queued"], [blocked, "blocked"], [leased, "running"]] as const) {
+      expect(await h.status().get(h.projectId, h.viewer, row.jobId)).toMatchObject({ status, buildClass: "release",
+        snapshotDigest: row.snapshotDigest, events: [],
+        source: { kind: null, documentId: h.document.id, revision: 0, digest: head.content_digest, checkpointId: null } });
+    }
+    // Work already under way may still say that it stopped, and old rows can be cancelled.
+    await h.status().appendProgress(agent, leased.jobId, { ...report, status: "waiting_reconcile" });
+    expect(await h.status().cancel(h.projectId, h.producer, release.jobId)).toBe("cancelled");
+
+    const lease = await h.status().claim(agent, preview.jobId);
+    expect(await h.status().frozenForAgent(agent, preview.jobId, lease.leaseEpoch))
+      .toMatchObject({ documentJson: head.document_json, snapshotDigest: preview.snapshotDigest });
+  });
+});
+
 describe("latest local music-warning projection", () => {
   it("keeps only the newest authorized report and lets project viewers read it", async () => {
     const h = await buildHarness();
@@ -680,6 +1077,15 @@ describe("latest local music-warning projection", () => {
       buildId: latest.buildId, documentRevision: 0, musicWarnings: [],
     });
     await expect(service.latestMusicWarnings(h.projectId, h.outsider)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("keeps the speech-over-narration warning", async () => {
+    const h = await buildHarness();
+    const service = h.status();
+    const musicWarnings = [{ code: "SPEECH_OVER_NARRATION", message: "Speech clip.wav plays over narration." }];
+    await service.publishMusicWarnings(h.projectId, h.editor, { projectId: h.projectId, documentId: h.document.id,
+      documentDigest: sha256CanonicalJson(h.document), builtAt: "2025-01-01T00:00:00.000Z", buildId: randomUUID(), musicWarnings });
+    expect(await service.latestMusicWarnings(h.projectId, h.viewer)).toMatchObject({ musicWarnings });
   });
 
   it("rejects warnings for another project, unsupported codes, and mismatched script contents", async () => {

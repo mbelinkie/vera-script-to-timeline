@@ -4,9 +4,12 @@ import type { PrincipalRef } from "@vera/contracts";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import {
+  canPerformProjectAction,
   ProjectAuthError,
   ProjectSerializationConflictError,
   type ProjectAuthorizationService,
+  type ProjectDecision,
+  type ScriptLock,
   type SqlClient,
   type SqlPool,
 } from "@vera/project-authorization";
@@ -50,6 +53,8 @@ export interface LiveStatus {
   /** True only when the saved revision holds the live text and passes script validation. */
   buildable: boolean;
   diagnostics: LiveDiagnostic[];
+  /** Present while only a Producer may change the script (#2046). */
+  scriptLock?: ScriptLock;
 }
 
 export interface LiveEvent {
@@ -64,9 +69,16 @@ export interface LiveEvent {
 
 export interface AcceptedEdit { actorId: string; rowId: string }
 
+export type LiveAuthority = Readonly<Pick<ProjectDecision,
+  "membershipVersion" | "admissionGeneration" | "role" | "archived">>;
+
 export interface LiveSession {
+  authority?: LiveAuthority;
   actorId: string;
+  /** The person has an editing role. A lock is separate: see `status.scriptLock` and `mayLock`. */
   canEdit: boolean;
+  /** A Producer: may turn the lock on or off, and may edit while it is on. */
+  mayLock: boolean;
   writeSessionId?: string;
   status: LiveStatus;
 }
@@ -76,6 +88,11 @@ export interface LiveHistoryEntry {
   actorId: string;
   origin: "seed" | "client" | "document_save";
   createdAt: string;
+}
+
+/** Rolls back a save its caller turned out not to want. */
+class UnwantedSave extends Error {
+  constructor(readonly status: LiveStatus) { super("unwanted_save"); }
 }
 
 export class CollaborationError extends Error {
@@ -95,6 +112,9 @@ export interface CollaborationOptions {
    */
   materializeDelayMs?: number;
   maxUpdateBytes?: number;
+  /** Required for shared background work; the startup lease covers final drain. */
+  materializerAdmission?: () => Promise<{ release(): Promise<void> }>;
+  onMaterializerUncertain?: () => void;
 }
 
 interface Room {
@@ -108,6 +128,9 @@ interface Room {
   materialization: Materialization;
   diagnostics: LiveDiagnostic[];
   lastActor: string;
+  /** The version of the lock row that `scriptLock` was read from. */
+  lockVersion?: number;
+  scriptLock?: ScriptLock;
 }
 
 interface HeadRow {
@@ -120,6 +143,7 @@ interface HeadRow {
   materialization: Materialization;
   diagnostics_json: string;
   last_actor_id: string;
+  lock_version: number;
 }
 
 const LIVE_FIELDS = ["liveHeadSequence", "liveStateVector", "liveContentHash"] as const;
@@ -170,16 +194,21 @@ export class ProjectCollaborationService {
   private readonly delay: number;
   private readonly maxUpdateBytes: number;
   private closing = false;
+  private readonly background = new Set<Promise<void>>();
+  private readonly materializing = new Set<string>();
+  private uncertainMaterialization = false;
 
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly documents: ProjectDocumentService,
-    options: CollaborationOptions = {},
+    private readonly options: CollaborationOptions = {},
   ) {
     this.delay = options.materializeDelayMs ?? 0;
     this.maxUpdateBytes = options.maxUpdateBytes ?? 1024 * 1024;
   }
+
+  get sharedCatalog(): boolean { return this.auth.sharedCatalog; }
 
   // ---- plumbing ------------------------------------------------------------
 
@@ -202,13 +231,15 @@ export class ProjectCollaborationService {
   }
 
   /** Retry a whole transaction on a serialization conflict, always from the stored state. */
-  private async retry<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+  private async retry<T>(projectId: string, work: () => Promise<T>, attempts = 3, pauseMs = 0): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
       try {
         return await work();
       } catch (error) {
         this.rooms.delete(projectId);
-        if (attempt >= 3 || !isSerializationConflict(error)) throw error;
+        if (attempt >= attempts || !isSerializationConflict(error)) throw error;
+        // Growing and uneven, so a stream of other writes leaves a gap to fit into.
+        if (pauseMs) await new Promise((resolve) => setTimeout(resolve, Math.random() * pauseMs * Math.min(attempt, 8)));
       }
     }
   }
@@ -242,6 +273,7 @@ export class ProjectCollaborationService {
       materialization: room.materialization,
       buildable: room.materialization === "current" && room.diagnostics.length === 0,
       diagnostics: room.diagnostics,
+      ...(room.scriptLock && { scriptLock: room.scriptLock }),
     };
   }
 
@@ -252,14 +284,109 @@ export class ProjectCollaborationService {
   }
 
   private schedule(projectId: string): void {
-    if (this.closing || this.timers.has(projectId)) return;
+    if (this.closing || this.timers.has(projectId) || this.materializing.has(projectId)) return;
     const timer = setTimeout(() => {
       this.timers.delete(projectId);
-      // A failed write-back is tried again; the project stays marked as waiting.
-      void this.flush(projectId).catch(() => { this.schedule(projectId); });
+      if (!this.sharedCatalog) {
+        // QA retains its restart-recovery path.
+        void this.flush(projectId).catch(() => { this.schedule(projectId); });
+        return;
+      }
+      this.materializing.add(projectId);
+      const work = this.runSharedMaterializer(projectId).finally(() => {
+        this.background.delete(work);
+        this.materializing.delete(projectId);
+        if (this.waiting.has(projectId)) this.schedule(projectId);
+      });
+      this.background.add(work);
+      void work.catch(() => undefined);
     }, Math.max(this.delay, 50));
     if (typeof timer === "object") timer.unref();
     this.timers.set(projectId, timer);
+  }
+
+  private async runSharedMaterializer(projectId: string): Promise<void> {
+    if (this.closing) return;
+    if (!this.options.materializerAdmission) {
+      this.markMaterializerUncertain();
+      return;
+    }
+    // A refused acquisition starts no DB work. An ambiguous gate write leaves
+    // its own durable marker/mutex and cannot be mistaken for a drained gate.
+    const lease = await this.options.materializerAdmission().catch(() => undefined);
+    if (!lease) return;
+    try {
+      // A lease acquired before CLOSED is allowed to finish accepted work.
+      await this.settleLive(projectId);
+    } catch {
+      // The edits are in the durable log. Try again later, or at the final
+      // drain; one busy database must not stop everyone's editing.
+      this.waiting.add(projectId);
+    }
+    try { await lease.release(); }
+    catch (error) {
+      this.markMaterializerUncertain();
+      throw error;
+    }
+  }
+
+  /** Save the live text, then read back that the stored rows account for every
+   * accepted edit: either in a saved revision, or kept as typed because the
+   * merged script cannot be saved yet. Nothing is lost in either case. */
+  async settleLive(projectId: string): Promise<void> {
+    const status = await this.flush(projectId);
+    if (status) await this.verifyMaterialized(status);
+    // Nobody has edited this project live, so there is nothing to retry.
+    else this.waiting.delete(projectId);
+  }
+
+  /** Try a failed save again in the background. */
+  retryLive(projectId: string): void {
+    this.waiting.add(projectId);
+    this.schedule(projectId);
+  }
+
+  /** Shared startup: save what an earlier process accepted but did not write. */
+  async resumePending(): Promise<void> {
+    for (const projectId of await this.unsettled()) this.retryLive(projectId);
+  }
+
+  private async unsettled(): Promise<string[]> {
+    const db = await this.pool.connect();
+    try {
+      return (await db.query<{ project_id: string }>(
+        "SELECT h.project_id FROM stt_live_heads h WHERE (h.materialization='pending' OR" +
+        " (h.materialization='current' AND h.materialized_sequence <> h.live_sequence))" +
+        (this.auth.sharedCatalog ? " AND NOT EXISTS (SELECT 1 FROM vera_archived_projects a WHERE a.project_id=h.project_id)" : ""),
+      )).rows.map(row => row.project_id);
+    } finally { db.release?.(); }
+  }
+
+  private markMaterializerUncertain(): void {
+    this.uncertainMaterialization = true;
+    this.beginDrain();
+    this.options.onMaterializerUncertain?.();
+  }
+
+  private async verifyMaterialized(status: LiveStatus): Promise<void> {
+    const db = await this.pool.connect();
+    try {
+      if (status.materialization !== "current") {
+        const kept = await db.query<{ proven: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM stt_live_heads WHERE project_id=$1 AND live_sequence >= $2" +
+          " AND materialization='unstorable') AS proven", [status.projectId, status.liveSequence]);
+        if (kept.rows[0]?.proven !== true) throw new Error("Shared materialization readback incomplete");
+        return;
+      }
+      const result = await db.query<{ proven: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM stt_live_heads h JOIN stt_document_heads d USING(project_id)" +
+        " LEFT JOIN stt_idea_heads i USING(project_id) WHERE h.project_id=$1" +
+        " AND h.materialized_sequence >= $2 AND d.revision >= $3 AND COALESCE(i.revision,0) >= $4" +
+        " AND EXISTS (SELECT 1 FROM stt_document_revisions r WHERE r.project_id=h.project_id AND r.revision=$3)" +
+        " AND ($4=0 OR EXISTS (SELECT 1 FROM stt_idea_revisions r WHERE r.project_id=h.project_id AND r.revision=$4))) AS proven",
+        [status.projectId, status.liveSequence, status.documentRevision, status.ideasRevision]);
+      if (result.rows[0]?.proven !== true) throw new Error("Shared materialization readback incomplete");
+    } finally { db.release?.(); }
   }
 
   // ---- storage steps (all inside one caller transaction) ---------------------
@@ -291,13 +418,21 @@ export class ProjectCollaborationService {
     return latest == null ? undefined : Number(latest);
   }
 
+  private async readScriptLock(db: SqlClient, projectId: string, room: Room): Promise<void> {
+    const { version, lock } = await this.auth.scriptLockInTransaction(db, projectId);
+    room.lockVersion = version;
+    if (lock) room.scriptLock = lock;
+    else delete room.scriptLock;
+  }
+
   /** The room as stored, creating it from the saved script the first time. */
   private async load(db: SqlClient, projectId: string, create: boolean): Promise<{ room: Room; created: boolean } | null> {
     const stored = await db.query<HeadRow>(
       "SELECT live_sequence::text,state_base64,document_revision::text,ideas_revision::text," +
         "materialized_sequence::text,materialization,diagnostics_json,last_actor_id," +
         " (SELECT max(new_revision)::text FROM stt_document_restores" +
-        " WHERE project_id=h.project_id AND new_revision<=h.document_revision) AS restore_revision" +
+        " WHERE project_id=h.project_id AND new_revision<=h.document_revision) AS restore_revision," +
+        " COALESCE((SELECT version FROM vera_script_locks WHERE project_id=h.project_id),0) AS lock_version" +
         " FROM stt_live_heads h WHERE project_id=$1 FOR UPDATE",
       [projectId],
     );
@@ -307,10 +442,13 @@ export class ProjectCollaborationService {
       if (cached && cached.liveSequence === Number(row.live_sequence) &&
           cached.documentRevision === Number(row.document_revision) &&
           cached.ideasRevision === Number(row.ideas_revision) &&
-          cached.materialization === row.materialization) return { room: cached, created: false };
+          cached.materialization === row.materialization) {
+        if (cached.lockVersion !== Number(row.lock_version)) await this.readScriptLock(db, projectId, cached);
+        return { room: cached, created: false };
+      }
       const doc = new Y.Doc();
       Y.applyUpdate(doc, fromBase64(row.state_base64));
-      return { created: false, room: {
+      const room: Room = {
         doc,
         liveSequence: Number(row.live_sequence),
         documentRevision: Number(row.document_revision),
@@ -320,7 +458,9 @@ export class ProjectCollaborationService {
         materialization: row.materialization,
         diagnostics: JSON.parse(row.diagnostics_json) as LiveDiagnostic[],
         lastActor: row.last_actor_id,
-      } };
+      };
+      await this.readScriptLock(db, projectId, room);
+      return { room, created: false };
     }
     if (!create) return null;
     const basis = await this.documents.readLiveBasis(db, projectId);
@@ -345,6 +485,7 @@ export class ProjectCollaborationService {
         room.ideasRevision, room.materializedSequence, room.materialization,
         JSON.stringify(room.diagnostics), room.lastActor],
     );
+    await this.readScriptLock(db, projectId, room);
     return { room, created: true };
   }
 
@@ -573,9 +714,17 @@ export class ProjectCollaborationService {
   async open(projectIdInput: string, principal: PrincipalRef): Promise<LiveSession> {
     const projectId = requireUuid(projectIdInput);
     const actorId = userId(principal);
+    const decision = this.auth.sharedCatalog
+      ? await this.auth.authorizeRequest(projectId, principal, "view_document") : undefined;
+    const authority = decision && Object.freeze({ role: decision.role,
+      ...(decision.membershipVersion !== undefined && { membershipVersion: decision.membershipVersion }),
+      ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }),
+      ...(decision.archived && { archived: decision.archived }) });
+    let mayLock = false;
     const status = await this.serial(projectId, () => this.retry(projectId, async () => {
       const updates: Uint8Array[] = [];
-      const result = await this.auth.withAuthorizedMutation(projectId, principal, "view_document", async (db) => {
+      const result = await this.auth.withAuthorizedMutation(projectId, principal, "view_document", async (db, _actor, { role }) => {
+        mayLock = canPerformProjectAction(role, "lock_script");
         const loaded = await this.load(db, projectId, true);
         const room = loaded!.room;
         const before = this.stamp(room);
@@ -590,10 +739,26 @@ export class ProjectCollaborationService {
     try {
       writeSessionId = await this.auth.openWriteSession(projectId, principal);
     } catch (error) {
-      if (!(error instanceof ProjectAuthError) || error.code !== "action_not_allowed") throw error;
+      // A Viewer, or anyone in an archived project, may still look.
+      if (!(error instanceof ProjectAuthError) ||
+          (error.code !== "action_not_allowed" && error.code !== "project_archived")) throw error;
     }
-    return { actorId, canEdit: writeSessionId !== undefined, status,
+    if (authority) {
+      try {
+        await this.deliver(projectId, principal, authority, () => undefined, writeSessionId);
+      } catch (error) {
+        if (writeSessionId !== undefined) await this.closeWriteSession(projectId, writeSessionId);
+        throw error;
+      }
+    }
+    return { actorId, canEdit: writeSessionId !== undefined, mayLock, status,
+      ...(authority && { authority }),
       ...(writeSessionId === undefined ? {} : { writeSessionId }) };
+  }
+
+  async deliver(projectId: string, principal: PrincipalRef, authority: LiveAuthority,
+    enqueue: () => void, writeSessionId?: string): Promise<void> {
+    await this.auth.withAuthorizedDelivery(projectId, principal, authority, enqueue, writeSessionId);
   }
 
   /** Throws unless this person may still see the project. */
@@ -601,9 +766,52 @@ export class ProjectCollaborationService {
     await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "view_document");
   }
 
-  /** Throws unless this person's write session is still good. */
+  /** Throws unless this person's write session is still good. A lock does not end one. */
   async assertMayEdit(projectIdInput: string, principal: PrincipalRef, writeSessionId: string): Promise<void> {
-    await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "edit_document", writeSessionId);
+    await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "work_beside_script", writeSessionId);
+  }
+
+  /** Throws unless this person may lock and unlock the script. */
+  async assertMayLock(projectIdInput: string, principal: PrincipalRef): Promise<void> {
+    await this.auth.authorizeRequest(requireUuid(projectIdInput), principal, "lock_script");
+  }
+
+  /**
+   * Lock or unlock the script (#2046) and tell everyone who has it open. Every
+   * change accepted before the lock is written to the saved script in the same
+   * transaction, and every later one is refused by its own permission check.
+   */
+  async setScriptLock(projectIdInput: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.serial(projectId, () => this.retry(projectId, async () => {
+      const updates: Uint8Array[] = [];
+      const result = await this.auth.withAuthorizedMutation(projectId, principal, "lock_script", async (db, actor) => {
+        // Edits take the lock row before the live head too, so the two never wait on each other.
+        const changed = await this.auth.holdScriptLock(db, projectId) !== locked;
+        const room = (await this.load(db, projectId, false))?.room;
+        if (changed && locked) {
+          // Also a script nobody has opened live: an edit still in flight now collides with this read.
+          if (!room) await this.documents.readLiveBasis(db, projectId);
+          else {
+            const before = this.stamp(room);
+            await this.reconcile(db, projectId, room, updates);
+            if (room.materialization !== "current") await this.materialize(db, projectId, room);
+            if (this.stamp(room) !== before) await this.save(db, projectId, room);
+          }
+        }
+        if (changed) {
+          await this.auth.changeScriptLock(db, projectId, actor, locked);
+          if (room) await this.readScriptLock(db, projectId, room);
+        }
+        return { room, changed, lock: (await this.auth.scriptLockInTransaction(db, projectId)).lock };
+      });
+      if (result.room) {
+        this.finish(projectId, result.room, updates, result.changed);
+        if (!this.listeners.has(projectId)) this.rooms.delete(projectId);
+      }
+      return result.lock;
+      // An Editor's saves queue behind it. Anything else that writes beside it can still collide.
+    }, 20, 25));
   }
 
   async closeWriteSession(projectId: string, writeSessionId: string): Promise<void> {
@@ -671,12 +879,17 @@ export class ProjectCollaborationService {
     if (stored.rows.length) throw new ProjectDocumentError("version_conflict", 409, { liveHead: "room_exists" });
   }
 
-  async assertNoPendingPageWrite(db: SqlClient, projectId: string): Promise<void> {
+  /** With `liveSequence`, also refuse unless that is the live script's own. */
+  async assertNoPendingPageWrite(db: SqlClient, projectId: string, liveSequence?: number): Promise<void> {
     // Same live-row-before-saved-head lock order as materialization.
-    const result = await db.query<{ materialization: string }>(
-      "SELECT materialization FROM stt_live_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
-    if (result.rows[0] && result.rows[0].materialization !== "current") {
-      throw new ProjectDocumentError("version_conflict", 409, { liveHead: result.rows[0].materialization });
+    const result = await db.query<{ materialization: string; live_sequence: string | number }>(
+      "SELECT materialization,live_sequence FROM stt_live_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
+    const live = result.rows[0];
+    if (live && live.materialization !== "current") {
+      throw new ProjectDocumentError("version_conflict", 409, { liveHead: live.materialization });
+    }
+    if (live && liveSequence !== undefined && Number(live.live_sequence) !== liveSequence) {
+      throw new ProjectDocumentError("version_conflict", 409, { liveHead: "conflict" });
     }
   }
 
@@ -706,6 +919,26 @@ export class ProjectCollaborationService {
     const projectId = requireUuid(projectIdInput);
     const timer = this.timers.get(projectId);
     if (timer) { clearTimeout(timer); this.timers.delete(projectId); }
+    return await this.saveLive(projectId);
+  }
+
+  /**
+   * Save as `flush` does, but only if the script would then stand where
+   * `wanted` needs it. Otherwise nothing is stored, the text stays waiting for
+   * its scheduled save, and `status` says where that save would have left it.
+   */
+  async flushIf(projectIdInput: string, wanted: (status: LiveStatus) => boolean):
+    Promise<{ saved: boolean; status: LiveStatus } | null> {
+    try {
+      const status = await this.saveLive(requireUuid(projectIdInput), wanted);
+      return status && { saved: true, status };
+    } catch (error) {
+      if (error instanceof UnwantedSave) return { saved: false, status: error.status };
+      throw error;
+    }
+  }
+
+  private async saveLive(projectId: string, wanted?: (status: LiveStatus) => boolean): Promise<LiveStatus | null> {
     return await this.serial(projectId, () => this.retry(projectId, async () => {
       const updates: Uint8Array[] = [];
       const result = await this.transaction(async (db) => {
@@ -715,6 +948,10 @@ export class ProjectCollaborationService {
         const before = this.stamp(room);
         await this.reconcile(db, projectId, room, updates);
         if (room.materialization !== "current") await this.materialize(db, projectId, room);
+        if (wanted) {
+          const status = this.statusOf(projectId, room);
+          if (!wanted(status)) throw new UnwantedSave(status);
+        }
         const changed = this.stamp(room) !== before;
         if (changed) await this.save(db, projectId, room);
         return { room, changed };
@@ -791,9 +1028,10 @@ export class ProjectCollaborationService {
   async history(projectIdInput: string, principal: PrincipalRef): Promise<LiveHistoryEntry[]> {
     const projectId = requireUuid(projectIdInput);
     return await this.auth.withAuthorizedMutation(projectId, principal, "view_history", async (db) => {
+      // Order by the column: the bare name would mean the text selected beside it.
       const rows = await db.query<{ live_sequence: string; actor_id: string; origin: LiveHistoryEntry["origin"]; created_at: Date | string }>(
         "SELECT live_sequence::text,actor_id,origin,created_at FROM stt_live_updates" +
-          " WHERE project_id=$1 ORDER BY live_sequence",
+          " WHERE project_id=$1 ORDER BY stt_live_updates.live_sequence",
         [projectId],
       );
       return rows.rows.map((row) => ({
@@ -831,15 +1069,36 @@ export class ProjectCollaborationService {
     });
   }
 
-  /** Stop timers. Pending write-backs are flushed first. */
-  async close(): Promise<void> {
+  /** Stop timers. QA keeps its restart-recovery path; shared maintenance must
+   * positively prove every non-archived durable head accounts for its edits. */
+  beginDrain(): void {
     this.closing = true;
+    // Shared final drain reads durable pending heads under the startup lease.
+    if (this.sharedCatalog) {
+      for (const timer of this.timers.values()) clearTimeout(timer);
+      this.timers.clear();
+    }
+  }
+
+  async close(strict = false): Promise<void> {
+    this.beginDrain();
     const pending = [...this.timers.keys()];
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
-    await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
-    await Promise.allSettled([...this.chains.values()]);
-    for (const room of this.rooms.values()) room.doc.destroy();
-    this.rooms.clear();
+    try {
+      if (strict) {
+        while (this.background.size) await Promise.allSettled([...this.background]);
+        await Promise.allSettled([...this.chains.values()]);
+        if (this.uncertainMaterialization) throw new Error("Shared background materialization incomplete");
+        for (const projectId of await this.unsettled()) await this.settleLive(projectId);
+        if ((await this.unsettled()).length) throw new Error("Shared maintenance materialization incomplete");
+      } else {
+        await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
+      }
+      await Promise.allSettled([...this.chains.values()]);
+    } finally {
+      for (const room of this.rooms.values()) room.doc.destroy();
+      this.rooms.clear();
+    }
   }
 }
