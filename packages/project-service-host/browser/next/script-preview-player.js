@@ -134,7 +134,7 @@ export function readWavSamples(bytes, { code, channels, bits, frameBytes }) {
   });
 }
 
-export function createPreviewPlayer({ host, media, onChange = () => {}, quietGainDb = -18, fetchSound = (url, init) => fetch(url, init),
+export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame = () => {}, quietGainDb = -18, fetchSound = (url, init) => fetch(url, init),
   createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination }) {
   const doc = host.ownerDocument, win = doc.defaultView;
   let plan = null, segments = [], sounds = [];
@@ -542,6 +542,8 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     // The picture it replaced is no longer needed on screen, and while paused there may be no later pass to let it go.
     if (shown !== before) preparePictures(now);
     parkCovered(now);
+    // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
+    onFrame(Math.max(0, Math.min(plan.durationFrames - 1, frameAt(now, plan) - (heldRowId === null ? 0 : 1))));
     report(now);
     schedule();
   }

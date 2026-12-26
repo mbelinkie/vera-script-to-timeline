@@ -204,3 +204,125 @@
   background-color: #fffaf0;
   box-shadow: inset 4px 0 0 #c49b50;
 }
+
+/* #1923: titles and graphics, in one plain style. Every size is a share of the picture, so they look the same in the
+   panel and enlarged. --fit is how far a long text had to shrink. */
+#next-preview .preview-graphics {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  overflow: hidden;
+  container-type: size;
+  color: #fff;
+  pointer-events: none;
+}
+#next-preview .preview-graphics > * {
+  --fit: 1;
+  position: absolute;
+  box-sizing: border-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+#next-preview .preview-graphics p {
+  margin: 0;
+  font: 500 calc(6cqh * var(--fit)) / 1.3 Inter, sans-serif;
+  white-space: pre-line;
+}
+#next-preview .preview-graphics .preview-strong {
+  font-weight: 700;
+  font-size: calc(6.6cqh * var(--fit));
+}
+#next-preview .preview-graphics .preview-missing {
+  font-style: italic;
+}
+#next-preview .preview-lower-third {
+  left: 4cqw;
+  bottom: 7cqh;
+  max-width: 58cqw;
+  max-height: 42cqh;
+  padding: 2.4cqh 2.4cqw;
+  background: rgb(18 21 26 / 86%);
+}
+#next-preview .preview-panel {
+  top: 50%;
+  left: 50%;
+  width: max-content;
+  max-width: 88cqw;
+  max-height: 88cqh;
+  padding: 4cqh 3.4cqw;
+  background: rgb(18 21 26 / 86%);
+  transform: translate(-50%, -50%);
+}
+#next-preview .preview-quote {
+  max-width: 78cqw;
+}
+#next-preview .preview-graphics .preview-speaker {
+  margin-top: 2.4cqh;
+  text-align: right;
+}
+#next-preview .preview-graphics .preview-citation {
+  margin-top: 1cqh;
+  font-size: calc(5.6cqh * var(--fit));
+}
+#next-preview .preview-tables {
+  display: flex;
+  align-items: flex-start;
+  gap: 4cqw;
+}
+#next-preview .preview-table > .preview-strong {
+  margin-bottom: 1.4cqh;
+}
+#next-preview .preview-graphics table {
+  border-collapse: collapse;
+  font: 500 calc(6cqh * var(--fit)) / 1.25 Inter, sans-serif;
+}
+#next-preview .preview-graphics :is(th, td) {
+  padding: calc(0.7cqh * var(--fit)) calc(1.6cqw * var(--fit));
+  border-bottom: 1px solid rgb(255 255 255 / 22%);
+  text-align: left;
+}
+#next-preview .preview-graphics th {
+  font-weight: 700;
+}
+#next-preview .preview-table[data-highlighted] .preview-highlight {
+  background: #c49b50;
+  color: #17120a;
+}
+#next-preview .preview-credit {
+  right: 2.4cqw;
+  bottom: 3cqh;
+  max-width: 34cqw;
+  max-height: 24cqh;
+  padding: 0.8cqh 1.2cqw;
+  background: rgb(18 21 26 / 86%);
+}
+#next-preview .preview-graphics .preview-credit p {
+  font-size: calc(5cqh * var(--fit));
+}
+#next-preview .preview-wall {
+  inset: 0;
+  display: grid;
+  align-content: safe center;
+  padding: 7cqh 7cqw;
+  background: #000;
+}
+#next-preview .preview-graphics .preview-wall p {
+  font-size: calc(9cqh * var(--fit));
+  white-space: pre-wrap;
+}
+#next-preview .preview-countdown {
+  inset: 0;
+}
+#next-preview .preview-countdown canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+#next-preview .preview-graphics .preview-countdown .preview-missing {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  padding: 2.4cqh 2.4cqw;
+  background: rgb(18 21 26 / 86%);
+  transform: translate(-50%, -50%);
+}

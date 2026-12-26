@@ -71,6 +71,8 @@ export interface PreviewPlayerOptions {
   media: PreviewMediaSource;
   /** Called when the status, row, card, sound problem or length changes. Read `state()` for the running time. */
   onChange?: (state: PreviewPlayerState) => void;
+  /** Called on every pass with the project frame whose picture is on screen, for what is drawn over it. */
+  onFrame?: (frame: number) => void;
   /** Level of clip sound the script marks quiet. The plan does not carry the project's level. */
   quietGainDb?: number;
   fetchSound?: (url: string, init: RequestInit) => Promise<Response>;

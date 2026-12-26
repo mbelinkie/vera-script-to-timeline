@@ -134,6 +134,7 @@
   "test/script-lock-routes.test.ts": 14.2,
   "test/script-lock.browser.test.ts": 74.6,
   "test/script-preview-media.test.ts": 0.1,
+  "test/script-preview-graphics.browser.test.ts": 25.0,
   "test/script-preview-panel-media.test.ts": 0.1,
   "test/script-preview-panel.browser.test.ts": 85.0,
   "test/script-preview-player.browser.test.ts": 59.1,

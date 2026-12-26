@@ -1,5 +1,6 @@
 // The script preview's panel (#1921): a picture, a scrub bar and a few buttons around the player of #1920.
 // It holds no timing logic. The region says which row the writer is in; this says which row is playing.
+import { createPreviewGraphics } from "./script-preview-graphics.js";
 import { createPreviewMedia } from "./script-preview-media.js";
 import { createPreviewPlayer } from "./script-preview-player.js";
 
@@ -61,6 +62,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   box.append(picture, note, lower);
   root.append(box);
 
+  let countdownAsset = null;
   let plan = null, planned = null, basis = null, chosen = null, waiting = null, problem = null, mediaProblem = null;
   // `resume`: the next Play carries on from here. Otherwise the last one ran to its end, and Play starts from the writer's row.
   let closed = false, large = false, starting = 0, presses = 0, resume = false, scrubbed = false, wasPlaying = false;
@@ -69,7 +71,14 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   const media = createPreviewMedia({ projectId, headers, head: () => basis,
     distance: item => (item.startFrame ?? 0) - player.state().frame,
     onProblem: code => { if (code === "preview_unconfigured") { mediaProblem = messages.noMedia; draw(); } } });
-  const player = createPreviewPlayer({ host: picture, media, fetchSound: media.fetchSound, onChange: changed,
+  const graphics = createPreviewGraphics({ picture, countdown: async (ordinal, signal) => {
+    if (!countdownAsset) throw new Error("No countdown artwork");
+    const response = await view.fetch(`/authoring/projects/${projectId}/countdown/assets/${countdownAsset}/frames/${ordinal}`, { headers: { ...headers() },
+      credentials: "same-origin", redirect: "error", signal });
+    if (!response.ok) throw new Error("Countdown artwork unavailable");
+    return response.blob();
+  } });
+  const player = createPreviewPlayer({ host: picture, media, fetchSound: media.fetchSound, onChange: changed, onFrame: frame => graphics.show(frame),
     createContext: () => audio ??= new view.AudioContext({ sampleRate: 48000, latencyHint: "interactive" }) });
 
   // ---- what is on screen
@@ -151,7 +160,9 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
       basis = { ...planned, rowEditRevision: (same(at, answer) ? at : script()).document.rowEditRevision ?? 0 };
       plan = answer.plan;
       if (problem !== messages.blocked) problem = null;
+      if (countdownAsset !== (answer.countdownAssetId ?? null)) { countdownAsset = answer.countdownAssetId ?? null; graphics.forgetCountdown(); }
       player.load(plan);
+      graphics.load(plan);
       if (waiting && plan.rows.some(item => item.rowId === waiting)) { void player.seek({ rowId: waiting }); waiting = null; }
       draw();
       if ((first || fresh) && !busy()) warm();
@@ -268,6 +279,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
       if (clockTimer !== null) view.clearInterval(clockTimer);
       asking?.abort();
       player.destroy();
+      graphics.close();
       if (audio && audio.state !== "closed") void audio.close().catch(() => {});
       media.close();
       root.remove();
