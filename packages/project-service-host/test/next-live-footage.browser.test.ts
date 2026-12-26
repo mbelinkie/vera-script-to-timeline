@@ -53,7 +53,7 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null),
       ...(metadata ? {
-        clips: async (projectId: string) => structuredClone(metadataClips.filter(clip => clip.projectId === projectId)),
+        clips: (projectId: string) => Promise.resolve(structuredClone(metadataClips.filter(clip => clip.projectId === projectId))),
         setClipLabel: async (projectId: string, clipId: string, version: number, action: ResearchLabelAction,
           label: string, beforeWrite?: () => Promise<void>) => {
           await beforeWrite?.();
@@ -63,8 +63,8 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
           clip.tags = action === "add" ? [...clip.tags, label] : clip.tags.filter(tag => tag !== label);
           return { version: ++clip.version, label };
         },
-        members: async () => [{ userId: researchCandidate().createdBy!, displayName: "Clip Logger" },
-          { userId: quote.logger, displayName: "Quote Logger" }],
+        members: () => Promise.resolve([{ userId: researchCandidate().createdBy!, displayName: "Clip Logger" },
+          { userId: quote.logger, displayName: "Quote Logger" }]),
       } : {}) };
     if (!bound) {
       const { id: rowId, orderKey, payload: { payloadId } } = clipOf(seed.document);
@@ -391,7 +391,7 @@ it("places Library footage at exact destinations and jumps to each saved use (#2
         await expect.poll(() => menu.getByRole("menuitem").count()).toBe(2);
         await page.evaluate(() => {
           document.addEventListener("vera:footage-jump", event => {
-            document.documentElement.setAttribute("data-test-library-jump", (event as CustomEvent).detail.use.placementId);
+            document.documentElement.setAttribute("data-test-library-jump", (event as CustomEvent<{ use: { placementId: string } }>).detail.use.placementId);
           }, { once: true });
         });
         await menu.locator(`[data-fuseitem="${use.placementId}"]`).click();

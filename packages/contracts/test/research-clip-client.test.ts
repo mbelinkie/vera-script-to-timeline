@@ -1158,15 +1158,17 @@ describe("versioned Research clip labels (#2227)", () => {
     const tags = Array.from({ length: 45 }, (_, i) => "Tag " + i);
     let saved = { ...researchCandidate(), notes, tags };
     const calls: { method: string | undefined; body: unknown }[] = [];
-    const research = client(async (_input, init) => {
-      calls.push({ method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    const research = client((_input, init) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) as unknown : undefined;
+      calls.push({ method: init?.method, body });
       if (init?.method === "PATCH") {
-        const edit = JSON.parse(String(init.body)) as { expectedVersion: number; notes: string; tags: string[] };
-        if (edit.expectedVersion !== saved.version) return serviceError(409);
+        if (typeof init.body !== "string") throw new Error("Expected a JSON request body");
+        const edit = body as { expectedVersion: number; notes: string; tags: string[] };
+        if (edit.expectedVersion !== saved.version) return Promise.resolve(serviceError(409));
         saved = { ...saved, version: saved.version + 1, notes: edit.notes,
           tags: edit.tags.map(tag => tag === "harbor" ? "Harbor" : tag).sort() };
       }
-      return Response.json(saved);
+      return Promise.resolve(Response.json(saved));
     });
     const before = saved.version;
     expect(await research.setClipLabel(PROJECT, CLIP, before, "add", "harbor")).toEqual({ version: before + 1, label: "Harbor" });
@@ -1190,12 +1192,12 @@ describe("versioned Research clip labels (#2227)", () => {
     await expect(client(missing.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 409 });
     expect(missing.calls).toHaveLength(1);
     let reads = 0, writes = 0;
-    const raced = client(async (_input, init) => {
+    const raced = client((_input, init) => {
       if (init?.method === "PATCH") {
         writes++;
-        return Response.json({ ...candidate, version: candidate.version + 1, tags: [...candidate.tags, "New"] });
+        return Promise.resolve(Response.json({ ...candidate, version: candidate.version + 1, tags: [...candidate.tags, "New"] }));
       }
-      return Response.json(reads++ ? { ...candidate, version: candidate.version + 2, tags: ["Other"] } : candidate);
+      return Promise.resolve(Response.json(reads++ ? { ...candidate, version: candidate.version + 2, tags: ["Other"] } : candidate));
     });
     await expect(raced.setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 409 });
     expect(writes).toBe(1);

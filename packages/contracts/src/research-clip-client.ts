@@ -220,7 +220,7 @@ function canonicalClipMetadata(candidate: ResearchLoggedCandidateInputV2) {
   if (typeof notes !== "string" || notes !== notes.trim() || notes.length > 20_000 ||
       !Array.isArray(tags) || tags.length > 50 || !tags.every(tag =>
         typeof tag === "string" && tag === tag.trim() && tag.length > 0 && tag.length <= 80 &&
-        !/[\u0000-\u001f\u007f]/u.test(tag)) ||
+        !Array.from(tag).some(char => char.charCodeAt(0) <= 31 || char.charCodeAt(0) === 127)) ||
       new Set(tags.map(labelKey)).size !== tags.length) {
     throw new ResearchReadError(409, "Research clip metadata cannot be safely edited.");
   }

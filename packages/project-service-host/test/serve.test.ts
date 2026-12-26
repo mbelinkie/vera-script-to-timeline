@@ -1561,7 +1561,8 @@ function fakeResearchCatalog() {
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) {
       if (init?.method === "PATCH") {
         if (state.labelStatus) return Promise.resolve(new Response(null, { status: state.labelStatus }));
-        const edit = JSON.parse(String(init.body)) as { expectedVersion: number; notes: string; tags: string[] };
+        if (typeof init.body !== "string") throw new Error("Expected a JSON request body");
+        const edit = JSON.parse(init.body) as { expectedVersion: number; notes: string; tags: string[] };
         if (edit.expectedVersion !== clip.version) return Promise.resolve(new Response(null, { status: 409 }));
         state.clipExtras = { ...state.clipExtras, notes: edit.notes, tags: edit.tags, version: clip.version + 1 };
         return Promise.resolve(Response.json({ ...clip, ...state.clipExtras }));
