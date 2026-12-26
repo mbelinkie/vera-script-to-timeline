@@ -4,7 +4,7 @@
     {
       "id": "tl1107.dfz-z68-extras.empty",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "tl1107-extras-r4",
       "reference": {
         "design": "tl1107-extras-r4",
@@ -23,7 +23,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-family=\"z68-extras\"][data-cmt-stash]"
       },
-      "note": "The Extras view (Stash, From the script) with nothing from the script in Stash: its isolated empty fixture stashes no script rows. Pending after the #1746 label fix: 34 px (1280x800) and 40 px (1024x768) of corner and slider antialiasing, no structure differences."
+      "note": "The Extras view (Stash, From the script) with nothing from the script in Stash. Locked with the #1746 corner and slider antialiasing exceptions, with no structure exceptions."
     },
     {
       "id": "tl1107.dfz-z68-extras.few",
