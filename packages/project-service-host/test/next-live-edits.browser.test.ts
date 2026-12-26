@@ -246,6 +246,155 @@ it("keeps typing made while disconnected and ends with the same script on both p
   });
 }, 90_000);
 
+/** Cut a page off: its sockets close and it cannot get a new ticket until `reconnect`. */
+async function cutOff(page: Page) {
+  await page.route("**/collaboration-ticket", route => route.abort());
+  await page.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+}
+const reconnect = (page: Page) => page.unroute("**/collaboration-ticket");
+const unsaved = "Couldn’t save the script. Your unsaved changes are still here.";
+const offered = (words: string) => "Input not applied; copy your pending text here: " + words;
+async function rowMenu(page: Page, rowId: string, item: "delete" | "stash") {
+  await prose(page, rowId).hover();
+  await page.locator(`[data-rowmenu="${rowId}"]`).click();
+  await page.locator(`[data-cmt-rm-item="${item}"]`).click();
+}
+async function joinUp(page: Page, rowId: string) {
+  await caret(page, rowId, 0);
+  await page.keyboard.press("Backspace");
+}
+
+// #2273: the person has moved on to another row, so nothing on screen still holds the words.
+it.each([
+  { how: "joins", left: ["zero\none two", "three four", "five six"], act: joinUp },
+  { how: "deletes", left: ["zero", "three four", "five six"], act: (a: Page, rowId: string) => rowMenu(a, rowId, "delete") },
+])("offers words typed while disconnected in a row the other person $how", async ({ left, act }) => {
+  await studio(["zero", "one two", "three four", "five six"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    a.on("dialog", dialog => { void dialog.accept(); });
+    await cutOff(b);
+    await caret(b, rows[1]!, 7);
+    await b.keyboard.type(" offline");
+    await caret(b, rows[2]!, 10);
+    await expect.poll(() => status(b)).toBe(unsaved);
+    await act(a, rows[1]!);
+    await shows(a, left);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(left);
+    expect(await texts(b)).toEqual(["zero", "one two offline", "three four", "five six"]);
+    await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(left);
+    await expect.poll(() => status(b)).toBe(offered("one two offline"));
+    expect(await savedTexts(h)).toEqual(left);
+    expect(await status(a)).toBe("");
+  });
+}, 90_000);
+
+it("offers every lost row on its own line, and none that was saved", async () => {
+  await studio(["zero yesterday", "one", "y", "three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    a.on("dialog", dialog => { void dialog.accept(); });
+    await cutOff(b);
+    // Not in script order. "yes" also stands inside another row, which must not pass for it.
+    await caret(b, rows[2]!, 1);
+    await b.keyboard.type("es");
+    await caret(b, rows[1]!, 3);
+    await b.keyboard.type(" offline");
+    await caret(b, rows[3]!, 5);
+    await b.keyboard.type(" kept");
+    await expect.poll(() => status(b)).toBe(unsaved);
+    expect(await warnsOnLeaving(b)).toBe(true);
+    await joinUp(a, rows[1]!);
+    await shows(a, ["zero yesterday\none", "y", "three"]);
+    await rowMenu(a, rows[2]!, "delete");
+    await shows(a, ["zero yesterday\none", "three"]);
+    await reconnect(b);
+    const left = ["zero yesterday\none", "three kept"];
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(left);
+    await shows(a, left);
+    await expect.poll(() => status(b)).toBe(offered("one offline\nyes"));
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(left);
+    expect(await warnsOnLeaving(b)).toBe(true);
+  });
+}, 90_000);
+
+it("offers words typed while disconnected when the other person joins the row and undoes the join", async () => {
+  await studio(["zero", "one two", "three four"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await cutOff(b);
+    await caret(b, rows[1]!, 7);
+    await b.keyboard.type(" offline");
+    await caret(b, rows[2]!, 10);
+    await joinUp(a, rows[1]!);
+    await shows(a, ["zero\none two", "three four"]);
+    await a.keyboard.press("ControlOrMeta+z");
+    const left = ["zero", "one two", "three four"];
+    await shows(a, left);
+    // The row is back under its own ID, but with new text that the typing here was never part of.
+    await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(left);
+    await expect.poll(() => status(b)).toBe(offered("one two offline"));
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(left);
+  });
+}, 90_000);
+
+it("offers words this person joined into another row while disconnected, when the other person deletes that row", async () => {
+  await studio(["zero", "one", "two", "three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    a.on("dialog", dialog => { void dialog.accept(); });
+    await cutOff(b);
+    await caret(b, rows[2]!, 3);
+    await b.keyboard.type(" offline");
+    await joinUp(b, rows[2]!);
+    await expect.poll(() => texts(b)).toEqual(["zero", "one\ntwo offline", "three"]);
+    await caret(b, rows[3]!, 5);
+    await rowMenu(a, rows[1]!, "delete");
+    await shows(a, ["zero", "two", "three"]);
+    await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(["zero", "three"]);
+    await expect.poll(() => status(b)).toBe(offered("one\ntwo offline"));
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["zero", "three"]);
+  });
+}, 90_000);
+
+it("says nothing when words typed while disconnected reached the script or Stash, or were undone", async () => {
+  await studio(["zero", "one two", "three four", "five six"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    a.on("dialog", dialog => { void dialog.accept(); });
+    await cutOff(b);
+    await caret(b, rows[3]!, 8);
+    await b.keyboard.type(" undone");
+    await b.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => texts(b)).toEqual(["zero", "one two", "three four", "five six"]);
+    await caret(b, rows[1]!, 7);
+    await b.keyboard.type(" offline");
+    await caret(b, rows[2]!, 10);
+    await b.keyboard.type(" stashed");
+    await caret(b, rows[0]!, 4);
+    await expect.poll(() => status(b)).toBe(unsaved);
+    await rowMenu(a, rows[3]!, "delete");
+    await shows(a, ["zero", "one two", "three four"]);
+    await undoFocused(a);
+    // Changed in the middle too, so the row in Stash never reads exactly as it did here.
+    await caret(a, rows[2]!, 5);
+    await a.keyboard.type(" and");
+    await rowMenu(a, rows[2]!, "stash");
+    await shows(a, ["zero", "one two"]);
+    await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(["zero", "one two offline"]);
+    await expect.poll(() => status(b)).toBe("");
+    // Saved now, so joining or deleting the row is an ordinary change.
+    await shows(a, ["zero", "one two offline"]);
+    await joinUp(a, rows[1]!);
+    await shows(b, ["zero\none two offline"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["zero\none two offline"]);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect((document.stash ?? []).flatMap(bundle => bundle.rows).map(row => row.type === "narration" ? row.text : row.type))
+      .toEqual(["three and four stashed"]);
+    await b.waitForTimeout(500);
+    expect(await status(b)).toBe("");
+  });
+}, 90_000);
+
 it("ends with one script after the host itself restarts while both people type", async () => {
   await studio(["one two", "three four"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
