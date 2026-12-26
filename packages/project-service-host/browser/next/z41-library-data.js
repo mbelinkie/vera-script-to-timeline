@@ -14,7 +14,7 @@ export function libraryLogger(id, name) {
   return { loggerId, loggerName: loggerId && clean.length <= 80 && clean && !validId(clean) &&
     !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(name) ? clean : null };
 }
-export function libraryLabels(values, maxCount = 40, maxLength = 80) {
+export function libraryLabels(values, maxCount = 50, maxLength = 80) {
   if (!Array.isArray(values) || values.length > maxCount || !values.every(value =>
     text(value) && text(value).length <= maxLength && !/[\p{Cc}\p{Surrogate}]/u.test(value))) return [];
   return [...new Set(values.map(text))];
@@ -104,8 +104,8 @@ export async function readFootageCatalog(get, timelineId, document, current = ()
     if (!projectId) return unavailable();
     const clipsResponse = await catalogResponse(get, base + "/" + projectId + "/clips", current);
     if (!clipsResponse.ok) return unavailable();
-    const { clips } = await catalogJson(clipsResponse, current);
+    const { clips, labelWrites } = await catalogJson(clipsResponse, current);
     const cards = footageCatalogCards(projectId, clips, uses);
-    return cards === null || !current() ? unavailable() : { status: "available", projectId, cards };
+    return cards === null || !current() ? unavailable() : { status: "available", projectId, cards, ...(labelWrites === true ? { labelWrites: true } : {}) };
   }, unavailable, current);
 }

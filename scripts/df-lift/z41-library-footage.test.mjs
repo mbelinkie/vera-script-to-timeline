@@ -352,7 +352,7 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
       if(n.tag==="button"){
         assert.equal(n.attrs.disabled,undefined);
         // Place and every used pill are live; other nested controls remain unwired.
-        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(Object.hasOwn(n.attrs,"data-fpill") || Object.hasOwn(n.attrs,"data-fplace") || Object.hasOwn(n.attrs,"data-flabfilter")));
+        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(Object.hasOwn(n.attrs,"data-fpill") || Object.hasOwn(n.attrs,"data-fplace") || Object.hasOwn(n.attrs,"data-flabfilter") || Object.hasOwn(n.attrs,"data-flabadd") || Object.hasOwn(n.attrs,"data-flabrm")));
       }
       assert.ok(!["img","video","audio","a"].includes(n.tag));
       assert.ok(Object.keys(n.attrs??{}).every(k=>!/^on|src|href|draggable/u.test(k)));
@@ -490,7 +490,7 @@ test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-
   assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
   assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
   assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
-    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after", "[data-fuselist] button:focus", prefix + "[data-fexp]:focus-visible"].sort(),
+    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after", "[data-fuselist] button:focus", prefix + "[data-fexp]:focus-visible", "#next-side-panel [data-flabpop] :is(button,input):focus-visible"].sort(),
   "no unconditional keyboard ring or unavailable tooltip");
 });
 
@@ -546,7 +546,7 @@ test("preview wiring binds only actual card and leaves nested actions unwired", 
   assert.equal(ownedLibraryCard(new Node("div")), undefined);
   assert.equal(root.attrs.tabindex, "0");
   for (const node of walk(root).filter(n => n.tag === "button")) {
-    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle") || Object.hasOwn(node.attrs, "data-fplace");
+    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle") || Object.hasOwn(node.attrs, "data-fplace") || Object.hasOwn(node.attrs, "data-flabadd") || Object.hasOwn(node.attrs, "data-flabrm");
     assert.equal(Object.hasOwn(node.attrs, "data-z41-unwired"), !enabled);
   }
 });

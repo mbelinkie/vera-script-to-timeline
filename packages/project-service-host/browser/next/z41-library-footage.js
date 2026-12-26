@@ -3,6 +3,7 @@ import * as single from "./z41-footage-used-single-default.generated.js";
 import * as multiple from "./z41-footage-used-multiple-default.generated.js";
 import { labelColors, loggedDate } from "./z41-library-data.js";
 import { canEditAuthoring } from "./authoring-role.js";
+import { mountLibraryLabels } from "./z41-library-labels.js";
 import { mountFootagePlacement } from "./z41-footage-placement.js";
 
 // r36 has one card; the lifted samples differ only in the usage footer. Labels
@@ -50,7 +51,7 @@ const footer = node => Object.keys(node.attrs ?? {}).find(name => name === "data
 const cardOwners = new WeakMap();
 export const ownedLibraryCard = node => cardOwners.get(node);
 
-export function renderFootageCard(document, viewport, card, colors = labelColors([card]), preview = false, writable = true) {
+export function renderFootageCard(document, viewport, card, colors = labelColors([card]), preview = false, writable = true, labelWritable = writable) {
   const template = footageTemplate(card);
   const { tree } = template.variants[viewport];
   const words = cardText(card), count = card.scriptCount;
@@ -89,7 +90,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
     if (node.tag === "button") {
       if (own === "data-fpill") {
         if (count > 1) part.setAttribute("aria-expanded", "false");
-      } else if (own !== "data-fplace" && !Object.hasOwn(node.attrs ?? {}, "data-flabfilter") && !(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
+      } else if (own !== "data-fplace" && !Object.hasOwn(node.attrs ?? {}, "data-flabfilter") && !Object.hasOwn(node.attrs ?? {}, "data-flabadd") && !Object.hasOwn(node.attrs ?? {}, "data-flabrm") && !(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) part.setAttribute("data-z41-unwired", "");
     }
     if (node.path === LABEL + ".0") part.style?.setProperty("background-color", colors.get(label) ?? "");
     for (const child of node.children ?? []) {
@@ -111,7 +112,9 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
   const root = build(tree);
   if (!writable) {
     root.querySelector("[data-fplace]")?.remove();
-    // Label writes are also unavailable to a read-only role.
+  }
+  if (!labelWritable || !writable) {
+    // The actor must have a configured, authorized catalog writer.
     root.querySelector("[data-flabadd]")?.remove();
     for (const button of root.querySelectorAll?.("[data-flabrm]") ?? []) button.remove();
   }
@@ -141,13 +144,16 @@ export function mountLibraryFootage(ctx) {
   }
   ctx.defer(dispose);
   const controller = mountFootagePlacement(ctx, list, ownedLibraryCard);
+  const labels = mountLibraryLabels(ctx, list, ownedLibraryCard, colors);
+  ctx.defer(labels.dispose);
   ctx.defer(controller.dispose);
   function render() {
     const target = ctx.slots.get("libraryFootage");
     if (!target) { dispose(); return; }
     controller.close(false);
+    labels.close(false);
     const writable = Boolean(ctx.edits?.writable && canEditAuthoring(ctx.savedProject?.headerContext?.role));
-    const next = (ctx.savedProject.libraryFootage?.cards ?? []).map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors, Boolean(ctx.savedProject?.actorId && ctx.savedProject?.requestHeaders && card.startMs !== null), writable));
+    const next = (ctx.savedProject.libraryFootage?.cards ?? []).map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors, Boolean(ctx.savedProject?.actorId && ctx.savedProject?.requestHeaders && card.startMs !== null), writable, writable && ctx.savedProject.libraryFootage?.labelWrites === true));
     dispose();
     if (writable) for (const node of next) {
       node.setAttribute("data-z53-library", "");

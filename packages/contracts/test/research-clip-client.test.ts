@@ -1151,3 +1151,53 @@ describe("verified Research #83 Audio selections", () => {
     await expect(client(fixture({ entries: [entry], denied: "/playback" }).request).audioSelections(PROJECT, 0)).rejects.toMatchObject({ status: 403 });
   });
 });
+
+describe("versioned Research clip labels (#2227)", () => {
+  it("round trips full canonical notes and tags and verifies one exact inverse", async () => {
+    const notes = "Long canonical note ".repeat(80).trim();
+    const tags = Array.from({ length: 45 }, (_, i) => "Tag " + i);
+    let saved = { ...researchCandidate(), notes, tags };
+    const calls: { method: string | undefined; body: unknown }[] = [];
+    const research = client(async (_input, init) => {
+      calls.push({ method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (init?.method === "PATCH") {
+        const edit = JSON.parse(String(init.body)) as { expectedVersion: number; notes: string; tags: string[] };
+        if (edit.expectedVersion !== saved.version) return serviceError(409);
+        saved = { ...saved, version: saved.version + 1, notes: edit.notes,
+          tags: edit.tags.map(tag => tag === "harbor" ? "Harbor" : tag).sort() };
+      }
+      return Response.json(saved);
+    });
+    const before = saved.version;
+    expect(await research.setClipLabel(PROJECT, CLIP, before, "add", "harbor")).toEqual({ version: before + 1, label: "Harbor" });
+    expect(calls.map(call => call.method)).toEqual(["GET", "PATCH", "GET"]);
+    expect(calls[1]?.body).toEqual({ expectedVersion: before, notes, tags: [...tags, "harbor"] });
+    await expect(research.setClipLabel(PROJECT, CLIP, before, "remove", "Harbor")).rejects.toMatchObject({ status: 409 });
+    await expect(research.setClipLabel(PROJECT, CLIP, before + 1, "remove", "harbor")).rejects.toMatchObject({ status: 409 });
+    expect(await research.setClipLabel(PROJECT, CLIP, before + 1, "remove", "Harbor")).toEqual({ version: before + 2, label: "Harbor" });
+    expect(saved.notes).toBe(notes);
+    expect([...saved.tags].sort()).toEqual([...tags].sort());
+    expect(calls.filter(call => call.method === "PATCH")).toHaveLength(2);
+  });
+
+  it("refuses malformed or missing metadata, duplicate normalized labels and changed readback without retry", async () => {
+    const candidate = { ...researchCandidate(), notes: "Keep this", tags: ["Ｈarbor"] };
+    const fake = fakeService(() => Response.json(candidate));
+    await expect(client(fake.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "Harbor")).rejects.toMatchObject({ status: 409 });
+    await expect(client(fake.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "\u0000")).rejects.toMatchObject({ status: 400 });
+    expect(fake.calls).toHaveLength(1);
+    const missing = fakeService(() => Response.json(researchCandidate()));
+    await expect(client(missing.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 409 });
+    expect(missing.calls).toHaveLength(1);
+    let reads = 0, writes = 0;
+    const raced = client(async (_input, init) => {
+      if (init?.method === "PATCH") {
+        writes++;
+        return Response.json({ ...candidate, version: candidate.version + 1, tags: [...candidate.tags, "New"] });
+      }
+      return Response.json(reads++ ? { ...candidate, version: candidate.version + 2, tags: ["Other"] } : candidate);
+    });
+    await expect(raced.setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 409 });
+    expect(writes).toBe(1);
+  });
+});

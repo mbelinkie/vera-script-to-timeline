@@ -1387,7 +1387,7 @@ function fakeResearchCatalog() {
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
-    clipStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
+    clipStatus: 0, labelStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1546,7 +1546,16 @@ function fakeResearchCatalog() {
       return Promise.resolve(Response.json({ projectId: RESEARCH_PROJECT, clips: rows.slice(offset, offset + 50),
         nextCursor: offset + 50 < rows.length ? "pageoffset" + (offset + 50) : null, syncCursor: "123" }));
     }
-    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
+    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) {
+      if (init?.method === "PATCH") {
+        if (state.labelStatus) return Promise.resolve(new Response(null, { status: state.labelStatus }));
+        const edit = JSON.parse(String(init.body)) as { expectedVersion: number; notes: string; tags: string[] };
+        if (edit.expectedVersion !== clip.version) return Promise.resolve(new Response(null, { status: 409 }));
+        state.clipExtras = { ...state.clipExtras, notes: edit.notes, tags: edit.tags, version: clip.version + 1 };
+        return Promise.resolve(Response.json({ ...clip, ...state.clipExtras }));
+      }
+      return Promise.resolve(Response.json(clip));
+    }
     if (state.playerDetail && pathname === `${project}/clips/${state.playerDetail.id}`) {
       return Promise.resolve(Response.json(state.playerDetail));
     }
@@ -1591,6 +1600,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
     headers: {
       "X-VERA-Authoring": opts.marker ?? "1", "Sec-Fetch-Site": opts.site ?? "same-origin",
       Origin: opts.origin ?? origin,
+      ...(path === "research-clip-label" ? { "Content-Type": "application/json" } : {}),
       ...(opts.session ? { "X-VERA-Session": opts.session } : {}),
       ...(opts.launch ? { "X-VERA-Launch": opts.launch } : {}),
     },
@@ -1656,7 +1666,7 @@ describe("Library badge counts", () => {
       h.fake.state.extraClipsFirst = playerFirst;
       const list = await h.read(`${catalog}/clips`);
       expect(list.status).toBe(200);
-      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [] });
+      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [], labelWrites: true });
       const badge = await h.read(path);
       expect(badge.status).toBe(200);
       expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 1 : 0 });
@@ -1969,7 +1979,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const list = await h.read(clipList);
     expect(list.status).toBe(200);
     expect(list.headers.get("cache-control")).toBe("no-store");
-    expect(await list.json()).toEqual({ clips: [
+    expect(await list.json()).toEqual({ labelWrites: true, clips: [
       { ...candidate, createdByName: "Dana Pell" }, { ...matched, createdByName: "Dana Pell" },
       former, invalid, missing,
     ] });
@@ -2019,7 +2029,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const check = async () => {
       const list = await h.read(clipList);
       expect(list.status).toBe(200);
-      expect(await list.json()).toEqual({ clips: [candidate, extra] });
+      expect(await list.json()).toEqual({ labelWrites: true, clips: [candidate, extra] });
       const one = await h.read(detail);
       expect(one.status).toBe(200);
       expect(await one.json()).toEqual({ clip: candidate });
@@ -2050,7 +2060,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const candidate = researchCandidate();
     const list = await absent.read(clipList);
     expect(list.status).toBe(200);
-    expect(await list.json()).toEqual({ clips: [candidate] });
+    expect(await list.json()).toEqual({ labelWrites: true, clips: [candidate] });
     const detailWithoutAdapter = await absent.read(detail);
     expect(detailWithoutAdapter.status).toBe(200);
     expect(await detailWithoutAdapter.json()).toEqual({ clip: candidate });
@@ -2102,7 +2112,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect(listed).toEqual({ ...researchCandidate(), notes: "Harbor mouth, tide running out", tags: ["Tide change", "Wide"] });
     expect((await (await h.read(detail)).json() as { clip: unknown }).clip).toEqual(listed);
     for (const clipExtras of [{ notes: 7, tags: "Tide change" }, { notes: "", tags: [] },
-      { notes: "x".repeat(501), tags: ["ok", 3] }, { notes: "\u0000", tags: Array.from({ length: 41 }, (_, i) => `t${i}`) },
+      { notes: "x".repeat(501), tags: ["ok", 3] }, { notes: "\u0000", tags: Array.from({ length: 51 }, (_, i) => `t${i}`) },
       { tags: ["x".repeat(81)] }]) {
       h.fake.state.clipExtras = clipExtras;
       const [clip] = (await (await h.read(clipList)).json() as { clips: unknown[] }).clips;
@@ -5054,4 +5064,47 @@ it("fences saved YouTube gestures by role, exact request and current saved head"
   const saved = await reply!.json() as { document: ScriptDocumentV2 };
   expect(saved.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
     ...row.payload.youtubePresentation, enabled: false } } });
+});
+
+describe("versioned Library Research label edits (#2227)", () => {
+  it("requires exact input, Timeline edit permission and current Research scope; preserves canonical metadata and reverses only its label", async () => {
+    const h = await researchBrowserRequests();
+    const body = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT, clipId: RESEARCH_CLIP,
+      expectedVersion: researchCandidate().version, action: "add", label: "Harbor" };
+    const post = (edit: unknown) => h.read("research-clip-label", { method: "POST", body: edit });
+    const notes = "Full canonical note ".repeat(100).trim();
+    const tags = Array.from({ length: 45 }, (_, i) => "Tag " + i);
+    h.fake.state.clipExtras = { notes, tags };
+    for (const bad of [{ ...body, notes: "forged" }, { ...body, tags: [] }, { ...body, label: " " },
+      { ...body, expectedVersion: 0 }, { ...body, action: "replace" }, { ...body, clipId: "bad" }]) {
+      expect((await post(bad)).status).toBe(400);
+    }
+    expect(h.fake.calls).toHaveLength(0);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await post(body)).status).toBe(403);
+    expect(h.fake.calls).toHaveLength(0);
+    h.fake.state.visible = false;
+    expect((await post(body)).status).toBe(403);
+    expect(h.fake.calls.filter(call => call.method === "PATCH")).toHaveLength(0);
+    h.fake.state.visible = true;
+    h.authorizeTimelineProject.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await post(body)).status).toBe(403);
+    expect(h.fake.calls.filter(call => call.method === "PATCH")).toHaveLength(0);
+    h.fake.state.labelStatus = 403;
+    expect((await post(body)).status).toBe(403);
+    h.fake.state.labelStatus = 0;
+    const accepted = await post(body);
+    expect(accepted.status).toBe(200);
+    expect(accepted.headers.get("cache-control")).toBe("no-store");
+    expect(await accepted.json()).toEqual({ researchProjectId: RESEARCH_PROJECT, clipId: RESEARCH_CLIP,
+      version: body.expectedVersion + 1, label: "Harbor" });
+    expect(h.fake.state.clipExtras).toMatchObject({ notes, tags: [...tags, "Harbor"] });
+    const writes = h.fake.calls.filter(call => call.method === "PATCH").length;
+    expect((await post(body)).status).toBe(409);
+    expect(h.fake.calls.filter(call => call.method === "PATCH")).toHaveLength(writes);
+    expect((await post({ ...body, expectedVersion: body.expectedVersion + 1, action: "remove" })).status).toBe(200);
+    expect(h.fake.state.clipExtras).toMatchObject({ notes, tags, version: body.expectedVersion + 2 });
+    expect(h.fake.calls.filter(call => call.method === "PATCH").every(call => call.bearer === "Bearer " + RESEARCH_SECRET)).toBe(true);
+  });
 });

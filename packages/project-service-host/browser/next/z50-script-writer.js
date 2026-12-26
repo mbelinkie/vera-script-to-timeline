@@ -211,7 +211,7 @@ function answerDeadline(timeout) {
 }
 
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
-  now = () => Date.now(), newId = () => crypto.randomUUID(), libraryCatalog = () => null,
+  now = () => Date.now(), newId = () => crypto.randomUUID(), libraryCatalog = () => null, refreshLibraryCatalog = async () => {},
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id),
   // #1979: a signed-in session's shared script (live-script.js). Commands, typing
   // groups and labels stay here; it owns the document, the saves and the history.
@@ -225,6 +225,18 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
+  let labelRefresh = 0;
+  // A confirmed inverse restores the metadata at an earlier version. Only
+  // versions linked by our own exact inverse may be used in older history.
+  const labelVersions = new Map();
+  const labelVersionKey = (edit, version) => JSON.stringify([edit.researchProjectId, edit.clipId, version]);
+  function currentLabelVersion(edit) {
+    let version = edit.expectedVersion;
+    while (labelVersions.has(labelVersionKey(edit, version))) {
+      version = labelVersions.get(labelVersionKey(edit, version));
+    }
+    return version;
+  }
   // A reviewed choice belongs to this exact writer and opening.
   let reselectOpening = null;
   const reselectReviews = new WeakMap();
@@ -750,9 +762,60 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return { ok: true, document, focus: entry.focus };
     } finally { trustedPending = false; changed(); }
   }
+  async function writeLabel(edit, current = () => true) {
+    if (blocked() || !current() || !read().writable || !await acknowledged() || !current() || !read().writable)
+      return refuse("Finish saving before editing Research labels.");
+    refusal = "";
+    let result;
+    const { researchProjectId, clipId, expectedVersion, action, label } = edit;
+    try {
+      const response = await send("/authoring/research-clip-label", "POST", {
+        timelineProjectId: projectId, researchProjectId, clipId, expectedVersion, action, label,
+      });
+      const receipt = await response.json();
+      const key = value => value.normalize("NFKC").toLocaleLowerCase("en-US");
+      if (response.ok && receipt.researchProjectId === researchProjectId && receipt.clipId === clipId &&
+          receipt.version === expectedVersion + 1 && typeof receipt.label === "string" &&
+          (action === "remove" ? receipt.label === label : key(receipt.label) === key(label))) {
+        result = { ok: true, document: latest(), inverse: { researchProjectId, clipId,
+          expectedVersion: receipt.version, action: action === "add" ? "remove" : "add", label: receipt.label } };
+      } else {
+        result = refuse(response.status === 409 ? "The Research clip changed. Choose the label again." :
+          response.status === 403 ? "Research label editing is not permitted." :
+          "Research could not confirm the label edit. Check the refreshed Library.");
+      }
+    } catch {
+      result = refuse("Research could not confirm the label edit. Check the refreshed Library.");
+    }
+    // Invalidate stale cards even after a lost answer or a conflict. Never
+    // replay a request with a newer version or infer a successful edit.
+    labelRefresh++;
+    try { await refreshLibraryCatalog(latest()); } catch { /* page invalidates before reading */ }
+    return { ...result, refreshCatalog: true };
+  }
+  async function replayLabel(entry) {
+    const edit = { ...entry.labelEdit, expectedVersion: currentLabelVersion(entry.labelEdit) };
+    const result = await writeLabel(edit);
+    if (result.ok) {
+      if (result.inverse.label !== edit.label)
+        return { ...refuse("Research did not confirm the exact inverse label."), refreshCatalog: true };
+      labelVersions.set(labelVersionKey(edit, entry.returnVersion), result.inverse.expectedVersion);
+      entry.returnVersion = edit.expectedVersion;
+      entry.labelEdit = result.inverse;
+    }
+    return result;
+  }
+
   async function historyStep(from, to) {
     const entry = from.at(-1);
     if (entry.range) return rangeHistory(from, to, entry);
+    if (entry.labelEdit) {
+      const result = await replayLabel(entry);
+      if (result.ok) {
+        from.pop(); to.push(entry); historyChanged(); changed();
+      }
+      return { ...result, focus: entry.focus };
+    }
     if (!entry.presentation) return swap(from, to, from.length - 1);
     if (!await acknowledged()) return refuse("Finish saving before changing presentation history.");
     const result = await replayPresentation(entry);
@@ -843,12 +906,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   async function liveHistory(direction, steps) {
     group = null;
     refusal = "";
+    const priorRefresh = labelRefresh;
     const result = await live.step(direction, steps);
     if (result.ok || result.partial) historyChanged();
     if (result.message) refusal = result.message;
     document = latest();
     changed();
-    return result;
+    return { ...result, ...(labelRefresh !== priorRefresh ? { refreshCatalog: true } : {}) };
   }
 
   // #1979: the same Stash endpoint in a signed-in session. The result comes back
@@ -1649,6 +1713,27 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, focus, ...(library ? { use, undoToken: undoEpoch } : {}) };
       });
     },
+    /** A label is shared Research state, not a change to the ScriptDocument. */
+    editLibraryLabel(card, action, label, focus = null, current = () => true) {
+      return run(async () => {
+        group = null;
+        const catalog = libraryCatalog();
+        const matches = catalog?.status === "available" && catalog.labelWrites === true &&
+          catalog.cards.filter(item => item.projectId === card.projectId && item.clipId === card.clipId &&
+            item.clipVersion === card.clipVersion);
+        if (!current() || !matches || matches.length !== 1 || !await acknowledged() || !current() || !read().writable)
+          return refuse("The Library clip changed. Choose the label again.");
+        const result = await writeLabel({ researchProjectId: card.projectId, clipId: card.clipId,
+          expectedVersion: card.clipVersion, action, label }, current);
+        if (!result.ok) return result;
+        const name = action === "add" ? "Add label" : "Remove label";
+        const entry = { label: name, labelEdit: result.inverse, returnVersion: card.clipVersion, focus };
+        if (live) live.recordSaved(name, { ...entry, replay: () => replayLabel(entry) });
+        else { undo.push(entry); redo.length = 0; }
+        historyChanged(); changed();
+        return { ...result, focus, undoToken: undoEpoch };
+      });
+    },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */
     undo(steps = 1) {
       return run(async () => {
@@ -1656,20 +1741,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const index = undo.length - steps;
         if (index < 0 || steps < 1 || blocked()) return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
-        if (!undo.slice(index).some(entry => entry.presentation || entry.range)) return swap(undo, redo, index);
+        if (!undo.slice(index).some(entry => entry.presentation || entry.range || entry.labelEdit)) return swap(undo, redo, index);
         let result;
-        const redoStart = redo.length;
+        const redoStart = redo.length, priorRefresh = labelRefresh;
         for (let i = 0; i < steps; i++) {
           if (!await acknowledged()) return { ok: false, partial: i > 0 };
           result = await historyStep(undo, redo);
-          if (!result.ok) return { ...result, partial: i > 0 };
+          if (!result.ok) return { ...result, partial: i > 0, refreshCatalog: labelRefresh !== priorRefresh };
         }
         if (redo.length - redoStart > 1) {
           const entries = redo.splice(redoStart);
           redo.push({ label: entries.at(-1).label, batch: entries });
           changed();
         }
-        return result;
+        return { ...result, refreshCatalog: labelRefresh !== priorRefresh };
       });
     },
     // A receipt targets only the action that was newest when it was issued.
@@ -1687,7 +1772,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const batch = redo.at(-1).batch;
         if (!batch) return historyStep(redo, undo);
         const label = redo.pop().label;
-        const start = redo.length;
+        const start = redo.length, priorRefresh = labelRefresh;
         redo.push(...batch);
         let result;
         for (let i = 0; i < batch.length; i++) {
@@ -1698,7 +1783,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const remaining = redo.length - start;
         if (remaining > 1) redo.push({ label, batch: redo.splice(start) });
         changed();
-        return { ...result, partial: !result.ok && remaining < batch.length };
+        return { ...result, partial: !result.ok && remaining < batch.length, refreshCatalog: labelRefresh !== priorRefresh };
       });
     },
     /** A typing boundary (focus left the row, or the caret moved by hand). */

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResearchClipOccurrenceV2, indexResearchClipUsageV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { ResearchReadError, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
@@ -46,11 +47,21 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
     seed.document.activeDraft.blocks.push(narration("Another row"));
     const [project] = await researchCatalog!.projects();
     const quotes = [{ ...quote, text: said, displayText: said, researchProjectId: project!.id }];
+    const metadataClips = metadata ? (await researchCatalog!.clips(project!.id))
+      .map(clip => ({ ...clip, englishText: longTranscript, notes: "Original notes", tags: ["Harbor", "Fog"] })) : [];
     const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
       quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null),
       ...(metadata ? {
-        clips: async (projectId: string, signal?: AbortSignal) => (await researchCatalog!.clips(projectId, signal))
-          .map(clip => ({ ...clip, englishText: longTranscript, tags: ["Harbor", "Fog"] })),
+        clips: async (projectId: string) => structuredClone(metadataClips.filter(clip => clip.projectId === projectId)),
+        setClipLabel: async (projectId: string, clipId: string, version: number, action: ResearchLabelAction,
+          label: string, beforeWrite?: () => Promise<void>) => {
+          await beforeWrite?.();
+          const clip = metadataClips.find(item => item.projectId === projectId && item.id === clipId);
+          if (!clip || clip.version !== version || (action === "add" ? clip.tags.includes(label) : !clip.tags.includes(label)))
+            throw new ResearchReadError(409, "Clip changed.");
+          clip.tags = action === "add" ? [...clip.tags, label] : clip.tags.filter(tag => tag !== label);
+          return { version: ++clip.version, label };
+        },
         members: async () => [{ userId: researchCandidate().createdBy!, displayName: "Clip Logger" },
           { userId: quote.logger, displayName: "Quote Logger" }],
       } : {}) };
@@ -182,6 +193,44 @@ it("filters real Library metadata and keeps display preferences private to the a
     expect(await page.locator("[data-otosort]").count()).toBe(0);
     await signIn("owner");
     expect([await short.isChecked(), await thumb.inputValue()]).toEqual([true, "100"]);
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).revision).toBe(original.revision);
+  }, quoteText, true);
+}, 120_000);
+
+
+it("writes shared Library labels with one-step history and refuses stale collaborator history (#2227)", async () => {
+  await footage(true, async ({ h, open }) => {
+    const owner = await open("owner", "&panel=library");
+    const selector = `[data-z41-card="${researchCandidate().id}"]`;
+    const card = owner.locator(selector);
+    const add = async (page: Page, label: string) => {
+      const clip = page.locator(selector);
+      await clip.locator("[data-flabadd]").press("Enter");
+      await clip.locator("[data-flabnew]").fill(label);
+      await clip.locator("[data-flabnew]").press("Enter");
+      await clip.locator(`[data-flabfilter="${label}"]`).waitFor();
+    };
+    const original = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await card.waitFor();
+    await add(owner, "Lighthouse");
+    expect(await owner.locator("[data-fp-label] option").allTextContents()).toContain("Lighthouse");
+    await owner.locator("[data-undo]").click();
+    await card.locator('[data-flabfilter="Lighthouse"]').waitFor({ state: "hidden" });
+    await owner.keyboard.press("ControlOrMeta+Shift+z");
+    await card.locator('[data-flabfilter="Lighthouse"]').waitFor();
+    const editor = await open("editor", "&panel=library");
+    await add(editor, "Other actor");
+    await owner.locator("[data-undo]").click();
+    await card.locator('[data-flabfilter="Other actor"]').waitFor();
+    expect(await card.locator('[data-flabfilter="Lighthouse"]').count()).toBe(1);
+    const viewer = await open("viewer", "&panel=library");
+    await viewer.locator(selector).waitFor();
+    expect(await viewer.locator(selector + " [data-flabadd]").count()).toBe(0);
+    expect(await viewer.locator(selector + " [data-flabrm]").count()).toBe(0);
+    await owner.reload();
+    await card.locator('[data-flabfilter="Other actor"]').waitFor();
+    await card.locator('[data-flabrm="Lighthouse"]').click();
+    await card.locator('[data-flabfilter="Lighthouse"]').waitFor({ state: "hidden" });
     expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).revision).toBe(original.revision);
   }, quoteText, true);
 }, 120_000);

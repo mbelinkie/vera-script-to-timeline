@@ -533,6 +533,7 @@
     "scripts/df-lift/z41-accepted.test.mjs",
     "scripts/df-lift/z41-footage-lift.test.mjs",
     "scripts/df-lift/z41-library-footage.test.mjs",
+    "scripts/df-lift/z41-library-labels.test.mjs",
     "scripts/df-lift/z42-quote-lift.test.mjs",
     "scripts/df-lift/z42-quotes.test.mjs",
     "scripts/df-lift/z42-variant.test.mjs",
