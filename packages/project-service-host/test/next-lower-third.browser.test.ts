@@ -53,7 +53,8 @@ it("a lower third is placed on words, then each change saves by itself, and Undo
     await page.keyboard.press("Tab");
     await expect.poll(() => saved(s)).toEqual([{ ...first, year: 2023 }]);
     expect(await focused(page)).toBe("ovr-top");
-    expect(await field(page, "ovr-top").evaluate(el => getComputedStyle(el).outline)).toBe("2px solid rgb(244, 225, 185)");
+    expect(await field(page, "ovr-top").evaluate(el => [getComputedStyle(el).outlineWidth, getComputedStyle(el).outlineColor]))
+      .toEqual(["2px", "rgb(244, 225, 185)"]);
     await page.locator("[data-undo]").click();
     await expect.poll(() => saved(s)).toEqual([first]);
     await expect.poll(() => field(page, "year").inputValue()).toBe("2024");
