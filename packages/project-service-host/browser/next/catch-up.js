@@ -6,7 +6,12 @@
 // calls browser/contributions-panel.js (#779) makes, and take exactly what it passes.
 
 export const LOOK_AGAIN_MS = 20_000;
-const requestMs = 12_000;
+const saveMs = 12_000;
+// The first look after a long time away reads all of it.
+const readMs = 60_000;
+// Looking takes no more than this share of the time, however long it has come to take.
+const restFor = 20;
+const longestRestMs = 300_000;
 const pageLimit = "500";
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -29,7 +34,9 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
   // One request ID for each acknowledged boundary: trying again after a lost answer is the same request.
   const mutations = new Map();
   let state = Object.freeze({ status: "opening", pendingCount: null, projection: null });
-  let latest = null, refused, looking, timer, epoch = 0;
+  // One opening of the page. Opening again after a lost answer or a changed role is still this visit.
+  const visit = crypto.randomUUID();
+  let latest = null, refused, looking, timer, epoch = 0, ends = 0, rest = lookAgainMs;
 
   function publish(next) {
     if (lifetime.signal.aborted) return;
@@ -41,6 +48,7 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
   function end(sent) {
     refused = sent;
     epoch++;
+    ends++;
     latest = null;
     views.clear();
     mutations.clear();
@@ -52,7 +60,7 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
     let response, data;
     try {
       response = await request(path + suffix, { method: body ? "POST" : "GET", credentials: "same-origin", cache: "no-store",
-        redirect: "error", signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(requestMs)]),
+        redirect: "error", signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(body ? saveMs : readMs)]),
         headers: { ...sent, ...(body && { "Content-Type": "application/json" }) }, ...(body && { body: JSON.stringify(body) }) });
       data = await response.json();
     } catch (error) {
@@ -68,16 +76,36 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
     return data;
   }
   async function read(query) {
-    const result = await send(query ? "?" + new URLSearchParams(query) : "");
+    const access = ends;
+    const result = await send("?" + new URLSearchParams(query));
+    // Refused meanwhile: what this answer says may no longer be shown.
+    if (access !== ends) throw failure("Contributions were refused.", 403);
     // Never show one person's catch-up to another, whatever the browser's sign-in has become.
     if (result?.selfActorId !== actorId || typeof result.boundaryToken !== "string" || typeof result.viewToken !== "string" ||
-        !count(result.pendingCount) || !Array.isArray(result.visibleReferences)) throw failure("Contributions were not readable.", 502);
+        result.unchanged !== true && (!count(result.pendingCount) || !Array.isArray(result.visibleReferences))) throw failure("Contributions were not readable.", 502);
     views.set(result.boundaryToken, result.viewToken);
     return result;
+  }
+  /** Every page of one view. Each continues the view the first returned, so an acknowledgment meanwhile can't shift it. */
+  async function readAll(query) {
+    const first = await read({ ...query, limit: pageLimit });
+    if (first.unchanged) return first;
+    const { refresh: _once, visit: _opening, ...same } = query, all = { visibleReferences: [], removedSummaries: [], overwrittenSummaries: [] };
+    for (let page = first; ;) {
+      for (const key of Object.keys(all)) all[key].push(...page[key]);
+      if (!page.nextReferenceId) return { ...first, ...all, nextReferenceId: null };
+      page = await read({ ...same, limit: pageLimit, viewToken: first.viewToken, afterReferenceId: page.nextReferenceId });
+    }
   }
   const failed = error => {
     if (state.status !== "ended") publish({ status: error?.status === 0 ? "offline" : "failed" });
   };
+
+  /** The first page alone goes with the visit: the server refuses `visit` beside a view. */
+  async function openView() {
+    const opened = await read({ visit });
+    return opened.nextReferenceId ? await readAll({ viewToken: opened.viewToken, range: "rev" }) : opened;
+  }
 
   /** Look for what has arrived. The first look of a page is this person's visit; later ones are not. */
   function look() {
@@ -87,24 +115,26 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
       if (headers() === refused) { schedule(); return Promise.resolve(false); }
       refused = undefined;
     }
-    const mine = looking = {}, started = epoch;
+    const mine = looking = {}, started = epoch, began = performance.now();
     clearTimeout(timer);
     mine.done = (async () => {
       try {
         let next;
         try {
-          next = await read(latest && { viewToken: latest.viewToken, refresh: "true", range: "rev" });
+          next = await (latest ? readAll({ viewToken: latest.viewToken, refresh: "true", range: "rev" }) : openView());
+          if (next.unchanged && !state.projection) next = await readAll({ viewToken: next.viewToken, range: "rev" });
         } catch (error) {
           // This person's role changed, or the host's key did: that view is over, so open another.
           if (error?.status !== 400 || !latest) throw error;
           if (started !== epoch) return false;
           latest = null;
           views.clear();
-          next = await read();
+          next = await openView();
         }
         // Something was marked reviewed meanwhile: this answer may be from before it.
         if (started !== epoch) return false;
         latest = next;
+        if (next.unchanged) { publish({ status: "ready", pendingCount: state.projection.pendingCount }); return true; }
         // The same boundary with the same count left is the same news: keep what is drawn.
         const same = state.projection?.boundaryToken === next.boundaryToken && state.projection.pendingCount === next.pendingCount;
         publish({ status: "ready", pendingCount: next.pendingCount, projection: same ? state.projection : next });
@@ -113,6 +143,7 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
         if (!lifetime.signal.aborted && started === epoch) failed(error);
         return false;
       } finally {
+        rest = Math.max(lookAgainMs, Math.min(longestRestMs, restFor * (performance.now() - began)));
         if (looking === mine) { looking = undefined; schedule(); }
       }
     })();
@@ -120,7 +151,7 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
   }
   function schedule() {
     clearTimeout(timer);
-    if (!lifetime.signal.aborted) timer = setTimeout(() => { if (doc.hidden) schedule(); else void look(); }, lookAgainMs);
+    if (!lifetime.signal.aborted) timer = setTimeout(() => { if (doc.hidden) schedule(); else void look(); }, rest);
   }
 
   /**
@@ -131,18 +162,10 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
     if (!valid) return undefined;
     const viewToken = boundaryToken ? views.get(boundaryToken) : latest?.viewToken;
     if (!viewToken) throw failure("That view is over.", 409);
-    const query = { viewToken, range, limit: pageLimit, ...(author && { actorId: author }),
+    const query = { viewToken, range, ...(author && { actorId: author }),
       ...(showRemoved !== undefined && { showRemoved: String(showRemoved) }), ...(from && { from }), ...(to && { to }) };
-    let page;
     try {
-      page = await read(query);
-      const first = page, all = { visibleReferences: [], removedSummaries: [], overwrittenSummaries: [] };
-      for (;;) {
-        for (const key of Object.keys(all)) all[key].push(...page[key]);
-        // Each page continues the view the first one returned, so an acknowledgment meanwhile can't shift it.
-        if (!page.nextReferenceId) return { ...first, ...all, nextReferenceId: null };
-        page = await read({ ...query, viewToken: first.viewToken, afterReferenceId: page.nextReferenceId });
-      }
+      return await readAll(query);
     } catch (error) {
       if (!lifetime.signal.aborted) failed(error);
       throw error;
@@ -167,9 +190,9 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
       }
       throw error;
     }
-    epoch++;
+    const mine = ++epoch;
     looking = undefined;
-    if (await look()) return state.projection;
+    if (await look() || epoch !== mine) return state.projection ?? undefined;
     if (state.status !== "ended") publish({ pendingCount: null, projection: null });
     return undefined;
   }

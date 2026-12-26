@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { ProjectCommentService } from "@vera/project-documents";
-import { expect, it } from "vitest";
+import { ContributionEvidenceReader } from "@vera/project-collaboration";
+import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
 // #793: the signed-in gateway to Show contributions. Whoever asks is the session's person, whatever the request says.
@@ -85,6 +86,59 @@ it("reads and acknowledges only as the signed-in member, and only with their own
     expect((await read(h, "editor", { viewToken: current.viewToken, refresh: "true" })).status).toBe(403);
     expect(await review(h, "editor", current.boundaryToken)).toBe(403);
   } finally { await h.stop(); }
+}, 90_000);
+
+it("counts one opening of the page as one visit, however often it has to ask", async () => {
+  const h = await fixture();
+  try {
+    await read(h, "editor");
+    await retitle(h, "Second title");
+    const visit = randomUUID();
+    const waiting = async (who: string, query: Record<string, string>) =>
+      (await read(h, who, { viewToken: (await read(h, who, query)).view.viewToken, range: "visit" })).view.rangeCount;
+    await read(h, "editor", { visit });
+    // The answer to that was lost. Asked again it is the same visit; a new page is another.
+    expect(await waiting("editor", { visit })).toBeGreaterThan(0);
+    expect(await waiting("editor", { visit: randomUUID() })).toBe(0);
+    // Someone else can't take it over, and it doesn't go with a view.
+    expect(await waiting("viewer", { visit })).toBe(0);
+    const { viewToken } = (await read(h, "editor")).view;
+    for (const query of [{ visit: "one" }, { visit, viewToken }, { visit, range: "all" }] as Record<string, string>[]) {
+      expect((await read(h, "editor", query)).status, JSON.stringify(query)).toBe(400);
+    }
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("does not read everything again when nothing has changed, or when only this person writes", async () => {
+  const h = await fixture();
+  const from: (number | undefined)[] = [];
+  const spy = vi.spyOn(ContributionEvidenceReader.prototype, "readPage");
+  const look = async (viewToken: string) => {
+    spy.mockClear();
+    const { view } = await read(h, "owner", { viewToken, refresh: "true", range: "rev" });
+    from.push(spy.mock.calls[0]?.[2].after?.documentRevision);
+    return view as View & { unchanged?: true };
+  };
+  try {
+    await read(h, "owner");
+    await retitle(h, "Second title");
+    let view: View & { unchanged?: true } = (await read(h, "owner")).view;
+    expect(view.pendingCount).toBe(0);
+    view = await look(view.viewToken);
+    expect(view.unchanged).toBe(true);
+    await retitle(h, "Third title");
+    view = await look(view.viewToken);
+    // Then someone else writes, and that is still found.
+    const { document, revision } = await h.documents.getDocument(h.projectId, h.actors.editor!);
+    await h.documents.putDocument(h.projectId, h.actors.editor!, { expectedRevision: revision, clientMutationId: randomUUID(), document: { ...document, title: "Fourth title" } });
+    view = await look(view.viewToken);
+    expect(view.pendingCount).toBe(1);
+    // Pending work is not skipped by the look after it.
+    await retitle(h, "Fifth title");
+    view = await look(view.viewToken);
+    expect(view.pendingCount).toBe(1);
+    expect(from).toEqual([undefined, 1, 2, 2]);
+  } finally { spy.mockRestore(); await h.stop(); }
 }, 90_000);
 
 it("looks again without another visit, so what arrived since the last visit stays listed", async () => {

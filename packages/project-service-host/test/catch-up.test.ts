@@ -44,10 +44,11 @@ it("opens once, then only looks again, and rests while the page is hidden", asyn
   expect(catchUp.state).toMatchObject({ status: "opening", pendingCount: null });
   await answer(view(1, 2));
   await vi.advanceTimersByTimeAsync(1_000);
-  await answer(view(1, 2));
+  await answer({ body: { selfActorId: actorId, boundaryToken: "b1", viewToken: "v1", unchanged: true } });
   await vi.advanceTimersByTimeAsync(1_000);
   await answer(view(2, 3));
-  expect(sent.map(item => Object.fromEntries(item.query))).toEqual([{}, { viewToken: "v1", refresh: "true", range: "rev" }, { viewToken: "v1", refresh: "true", range: "rev" }]);
+  expect(sent.map(item => Object.fromEntries(item.query))).toEqual([{ visit: expect.any(String) as string },
+    { viewToken: "v1", refresh: "true", range: "rev", limit: "500" }, { viewToken: "v1", refresh: "true", range: "rev", limit: "500" }]);
   // Nothing new is not announced, so nothing is redrawn for it.
   expect(heard).toEqual([2, 3]);
   page.hidden = true;
@@ -116,7 +117,8 @@ it("stops when refused, until this person's access is renewed", async () => {
   expect([catchUp.state.status, sent.length]).toEqual(["ended", 2]);
   headers = { "X-VERA-CSRF": "two" };
   await vi.advanceTimersByTimeAsync(1_000);
-  expect(sent.at(-1)!.query.size).toBe(0);
+  // Still the same opening of the page, so still the same visit.
+  expect(sent.at(-1)!.query.toString()).toBe(sent[0]!.query.toString());
   await answer(view(3, 4));
   expect(catchUp.state).toMatchObject({ status: "ready", pendingCount: 4 });
 });
@@ -126,7 +128,7 @@ it("opens another view when this one is no longer accepted, and never takes anot
   await answer(view(1, 2));
   void catchUp.look();
   await answer({ status: 400 });
-  expect(sent.at(-1)!.query.size).toBe(0);
+  expect(sent.at(-1)!.query.toString()).toBe(sent[0]!.query.toString());
   await answer(view(2, 5));
   expect(catchUp.state.pendingCount).toBe(5);
   void catchUp.look();
@@ -149,6 +151,50 @@ it("filters at the boundary on screen, gathers every page of that view, and leav
   expect(catchUp.state.pendingCount).toBe(3);
   // An unfinished custom range asks for nothing.
   await expect(catchUp.setFilter({ range: "custom", valid: false })).resolves.toBeUndefined();
+  expect(sent).toHaveLength(4);
+});
+
+it("draws nothing from a filter that is answered after access has ended", async () => {
+  const catchUp = open();
+  await answer(view(1, 2));
+  const filter = expect(catchUp.setFilter()).rejects.toMatchObject({ status: 403 });
+  void catchUp.look();
+  answers.pop()!({ status: 403 });
+  await flush();
+  await answer(view(1, 2));
+  await filter;
+  expect(catchUp.state).toEqual({ status: "ended", pendingCount: null, projection: null });
+  await expect(catchUp.acknowledge("b1")).rejects.toThrow("That view is over.");
+});
+
+it("keeps the newer count when two acknowledgments overlap", async () => {
+  const catchUp = open();
+  await answer(view(1, 3));
+  void catchUp.look();
+  await answer(view(2, 5));
+  const older = catchUp.acknowledge("b1");
+  await answer({ body: {} });
+  const newer = catchUp.acknowledge("b2");
+  answers.pop()!({ body: {} });
+  await flush();
+  answers.pop()!(view(3, 1));
+  await flush();
+  await answer(view(2, 2));
+  expect([(await older)?.pendingCount, (await newer)?.pendingCount, catchUp.state.pendingCount]).toEqual([1, 1, 1]);
+});
+
+it("gathers every page of a look, and rests longer after a slow one", async () => {
+  const catchUp = open();
+  await answer(view(1, 0));
+  await vi.advanceTimersByTimeAsync(1_000);
+  await answer(view(2, 2, { visibleReferences: [{ semanticId: "x" }], nextReferenceId: "r1" }));
+  expect(Object.fromEntries(sent.at(-1)!.query)).toEqual({ viewToken: "v2", range: "rev", limit: "500", afterReferenceId: "r1" });
+  await vi.advanceTimersByTimeAsync(500);
+  await answer(view(2, 2, { visibleReferences: [{ semanticId: "y" }] }));
+  expect(catchUp.state.projection!.visibleReferences.map(item => item.semanticId)).toEqual(["x", "y"]);
+  await vi.advanceTimersByTimeAsync(9_000);
+  expect(sent).toHaveLength(3);
+  await vi.advanceTimersByTimeAsync(1_100);
   expect(sent).toHaveLength(4);
 });
 

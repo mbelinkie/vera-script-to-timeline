@@ -181,7 +181,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (!deps.contributions) return response(404, { error: "not_found" });
         const projectId = requireUuid(contributionPath[1]);
         if (request.method === "GET" && !contributionPath[2]) {
-          const query = queryFields(url, ["viewToken", "refresh", "range", "actorId", "showRemoved", "from", "to", "afterReferenceId", "limit"]);
+          const query = queryFields(url, ["visit", "viewToken", "refresh", "range", "actorId", "showRemoved", "from", "to", "afterReferenceId", "limit"]);
           return response(200, await deps.contributions.read(projectId, principal, query));
         }
         if (request.method === "POST" && contributionPath[2] === "review") {
