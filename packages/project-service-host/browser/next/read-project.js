@@ -122,13 +122,8 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     throw refusal(account.status === 401 ? "signed-out" : undefined, "Project access unavailable.");
   }
   const path = `/authoring/projects/${projectId}`;
-  const refuse = status => {
-    const error = refusal(status === 401 ? (identity.mode === "local" ? "not-connected" : "signed-out") :
+  const refuse = status => refusal(status === 401 ? (identity.mode === "local" ? "not-connected" : "signed-out") :
       [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
-    if (error.reason === "no-access" && identity.mode === "account" && identity.membershipManagedByCatalog !== true &&
-        typeof identity.actorId === "string" && projectIdPattern.test(identity.actorId)) error.memberCode = identity.actorId;
-    return error;
-  };
   const read = () => Promise.all([get(path), get(path + "/document")]);
   let [metadata, saved] = await read();
   // Either one: another tab may make the script between these two reads.
@@ -141,7 +136,20 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     if (!opened.ok) throw opened.status === 409 ? refusal("archived", "Project access unavailable.") : refuse(opened.status);
     [metadata, saved] = await read();
   }
-  if (!metadata.ok || !saved.ok) throw refuse((metadata.ok ? saved : metadata).status);
+  if (!metadata.ok || !saved.ok) {
+    const error = refuse((metadata.ok ? saved : metadata).status);
+    if (error.reason === "no-access" && identity.mode === "local") {
+      try {
+        const account = await get("/authoring/account");
+        if (account.ok) {
+          const enrolled = await account.json();
+          if (enrolled?.mode === "local" && typeof enrolled.actorId === "string" &&
+              projectIdPattern.test(enrolled.actorId)) error.memberCode = enrolled.actorId;
+        }
+      } catch { /* Show the original denial if the optional code cannot be read. */ }
+    }
+    throw error;
+  }
   const [{ project }, head] = await Promise.all([metadata.json(), saved.json()]);
   const document = head?.document;
   if (project?.projectId !== projectId || typeof project.title !== "string" ||

@@ -908,6 +908,7 @@ export function createAuthoringHandler(
   scriptPreview?: ScriptPreviewPort,
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
   speech?: ScriptSpeech,
+  localActorId?: () => Promise<string>,
 ) {
   // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
   const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
@@ -1070,6 +1071,10 @@ export function createAuthoringHandler(
     }
     const path = reportsProblem ? "/problem-reports" : url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
+      if (localActorId && !url.search && sameOriginBrowser(request) &&
+          matchesProof(request.headers.get("x-vera-session"), browserProof)) {
+        return Response.json({ mode: "local", actorId: await localActorId() }, { headers: { "Cache-Control": "no-store" } });
+      }
       return Response.json({ mode: "local" }, { status: 404 });
     }
     const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|open|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);

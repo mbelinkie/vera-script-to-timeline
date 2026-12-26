@@ -519,7 +519,17 @@ it("keeps the panel open and what was typed when the Producer role is taken away
 const memberPath = (who: string) => `/authoring/projects/${h.projectId}/members/${h.actors[who]!.principalId}`;
 const accessPath = () => `/authoring/projects/${h.projectId}/access`;
 
-it("manages local members with their displayed code and rechecks refusals without presence", async () => {
+it("keeps the denied project message on an account sign-in host", async () => {
+  const context = await signedInContext("outsider", sizes[0]!);
+  try {
+    const page = await context.newPage();
+    await page.goto(h.origin + "/next/?project=" + h.projectId);
+    await page.locator('#next-frame[data-state="error"]').waitFor();
+    expect(await page.locator("#next-status").innerText()).toBe("Could not load the project. Open it in an authorized browser.");
+  } finally { await context.close(); }
+}, 30_000);
+
+it("manages local members by code and rechecks refusals without presence", async () => {
   const { context, page, errors } = await open("owner", sizes[0]!, async page => {
     await page.route("**/authoring/account", async route => {
       const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
@@ -527,7 +537,6 @@ it("manages local members with their displayed code and rechecks refusals withou
       await route.fulfill({ response, json: { ...account, scriptPresence: false } });
     });
   });
-  const outsider = await signedInContext("outsider", sizes[0]!);
   const body = page.locator("[data-set-body]");
   const input = body.getByLabel("Member code", { exact: true });
   const add = body.getByRole("button", { name: "Add member", exact: true });
@@ -540,13 +549,7 @@ it("manages local members with their displayed code and rechecks refusals withou
   const ownerActor = h.actors.owner!, editorActor = h.actors.editor!;
   let promoted = false;
   try {
-    const prospective = await outsider.newPage();
-    await prospective.goto(h.origin + "/?project=" + h.projectId);
-    await prospective.locator('#next-frame[data-state="error"]').waitFor();
-    expect(await prospective.locator("#next-status").innerText()).toContain("ask a Producer for access");
-    const displayed = await prospective.getByText(/^Member code: /u).innerText({ timeout: 5000 });
-    const memberCode = displayed.slice("Member code: ".length);
-    expect(memberCode).toBe(code("outsider"));
+    const memberCode = code("outsider");
 
     await page.locator("[data-gear]").click();
     await section(page, "members");
@@ -606,7 +609,6 @@ it("manages local members with their displayed code and rechecks refusals withou
     expect((await h.request(accessPath(), "outsider")).status).toBe(403);
     expect(errors).toEqual([]);
   } finally {
-    await outsider.close();
     await context.close();
     if (promoted) {
       await h.auth.changeMembership(h.projectId, editorActor, ownerActor.principalId, "producer");
@@ -708,17 +710,40 @@ it("keeps local member controls off when the signed-in host reports catalog memb
   } finally { await context.close(); }
 }, 60_000);
 
+async function enrollLocalBrowser(page: Page, local: typeof h) {
+  await page.goto(local.origin + "/next/");
+  await page.evaluate(async code => {
+    const enrolled = await fetch("/authoring/session", { method: "POST", headers: { "X-VERA-Authoring": "1", "x-vera-launch": code }, body: "{}" });
+    localStorage.setItem("vera.authoring.sessionProof", (await enrolled.json() as { sessionProof: string }).sessionProof);
+  }, local.host.authoringLaunchCode!);
+}
+
+it("shows the enrolled browser's member code when a local project refuses access", async () => {
+  const local = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
+  const context = await browser.newContext({ viewport: sizes[0]! });
+  try {
+    const page = await context.newPage();
+    const url = local.origin + "/?project=" + local.projectId;
+    await local.auth.changeMembership(local.projectId, local.actors.owner!, local.actors.editor!.principalId, null);
+    await page.goto(url);
+    await page.locator('#next-frame[data-state="error"]').waitFor();
+    expect(await page.getByText(/^Member code: /u).count()).toBe(0);
+
+    await enrollLocalBrowser(page, local);
+    await page.goto(url);
+    await page.locator('#next-frame[data-state="error"]').waitFor();
+    expect(await page.locator("#next-status").innerText()).toContain("ask a Producer for access");
+    expect(await page.getByText(`Member code: ${local.actors.editor!.principalId}`, { exact: true }).isVisible()).toBe(true);
+  } finally { await context.close(); await local.stop(); }
+}, 60_000);
+
 it("lists the members to a local Producer", async () => {
   const local = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, { owner: "Olive", editor: "Edda", viewer: "Vic" }, true);
   // The local browser is the Editor's identity; make that person a Producer.
   await local.auth.changeMembership(local.projectId, local.actors.owner!, local.actors.editor!.principalId, "producer");
   const context = await browser.newContext({ viewport: sizes[0]! }), page = await context.newPage();
   try {
-    await page.goto(local.origin + "/next/");
-    await page.evaluate(async code => {
-      const enrolled = await fetch("/authoring/session", { method: "POST", headers: { "X-VERA-Authoring": "1", "x-vera-launch": code }, body: "{}" });
-      localStorage.setItem("vera.authoring.sessionProof", (await enrolled.json() as { sessionProof: string }).sessionProof);
-    }, local.host.authoringLaunchCode!);
+    await enrollLocalBrowser(page, local);
     await page.goto(local.origin + "/next/?project=" + local.projectId);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     await page.locator("[data-gear]").click();

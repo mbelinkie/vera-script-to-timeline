@@ -545,7 +545,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
-          researchProjects: () => research.catalog.projects() }), speech);
+          researchProjects: () => research.catalog.projects() }), speech,
+        async () => (await auth.authenticateRequest(new Request(origin, { headers: { authorization } }), identity)).principalId);
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
