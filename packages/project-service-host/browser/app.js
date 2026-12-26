@@ -2182,21 +2182,21 @@ export async function queueResearchClipAudioInsert({ researchProjectId, clipId, 
   const refused = reason => ({ ok: false, reason });
   const staleError = () => Object.assign(new Error("The selected narration changed. Select the words again."),
     { code: "stale-selection" });
-  const reasonFor = error => [401, 403].includes(error?.status) ? "denied" :
-    error?.code === "stale-selection" || !current() ? "stale-selection" : "unavailable-audio";
+  const failureFor = error => {
+    if ([401, 403].includes(error?.status)) return refused("denied");
+    if (error?.code === "stale-selection" || !current()) return refused("stale-selection");
+    return { ...refused("unavailable-audio"), detail: error?.message };
+  };
   const target = selectedNarrationTarget() ?? lastQuoteTarget;
   if (!placement && target?.selected) placement = quotePlacementFromSelection(target);
   // Copy a direct DTO before yielding; do not reread the DOM or the panel.
   if (placement && typeof placement !== "function") placement = { ...placement };
   clearAudioTarget();
-  if (!placement) {
-    setSaveStatus("Select current spoken words before placing clip audio.");
-    return refused("stale-selection");
-  }
+  if (!placement) return refused("stale-selection");
   if (!canEditAccount()) return refused("denied");
   if (!current()) return refused("stale-selection");
   if (!window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
-    return refused("denied");
+    return refused("cancelled");
   }
   // Wait for already queued typing to receive committed token IDs, without
   // reserving a queue position or disabling Undo during media acquisition.
@@ -2218,24 +2218,21 @@ export async function queueResearchClipAudioInsert({ researchProjectId, clipId, 
       timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0, ...intent,
     });
   } catch (error) {
-    // Preparation no longer goes through queueCommand's error reporting.
-    // Preserve the provider diagnostic, but not on a different open script.
-    if (current()) setSaveStatus(error.message || "Logged clip audio is unavailable.");
-    return refused(reasonFor(error));
+    return failureFor(error);
   }
   if (!canEditAccount()) return refused("denied");
   if (!current() || !selectedDropPlacement(scriptDocument, snapshot)) return refused("stale-selection");
   if (prepared.ok !== true || typeof prepared.preparedReceipt !== "string" || !prepared.preparedReceipt) {
     return refused("unavailable-audio");
   }
-  let failure = "stale-selection";
+  let failure = refused("stale-selection");
   const ok = await queueCommand((latest) => {
     if (!current() || !selectedDropPlacement(latest, snapshot)) throw staleError();
     return { ...intent, preparedReceipt: prepared.preparedReceipt };
   }, "Add logged clip audio", { structural: true, research: true, researchClipAudio: true,
     expectedProjectId: projectId, clipAudioCurrent: current,
-    onClipAudioError: error => { failure = reasonFor(error); } });
-  return ok ? { ok: true } : refused(!canEditAccount() ? "denied" : failure);
+    onClipAudioError: error => { failure = failureFor(error); } });
+  return ok ? { ok: true } : !canEditAccount() ? refused("denied") : failure;
 }
 
 /** Choose a role for this occurrence, without changing the Research item. */
@@ -5119,8 +5116,8 @@ researchPanel = mountResearchPanel({
     const target = selectedNarrationTarget() ?? lastQuoteTarget;
     return target ? audioPlacementFromTarget(target) : null;
   },
-  insertAudio: (clip, placement) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
-    clipId: clip.id, clipVersion: clip.version, placement }),
+  insertAudio: (clip) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
+    clipId: clip.id, clipVersion: clip.version }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
   onPlaceGraphic: (from) => {

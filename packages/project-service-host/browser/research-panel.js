@@ -633,20 +633,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
       audioOnly.dataset.clipAudioPlace = clip.id;
       audioOnly.disabled = committing;
       audioOnly.setAttribute("aria-label", "Place audio only: " + titleText);
-      audioOnly.addEventListener("click", () => {
-        if (committing) return;
-        try {
-          const placement = typeof selection?.placement === "function"
-            ? selection.placement(getDocument()) : selection?.placement;
-          if (selection && placement?.kind !== "selected_words") {
-            onStatus("Select spoken words, then open Library from the selection to use clip audio.");
-            return;
-          }
-          void commitAudio(clip, selection?.placement ?? (audioTarget?.pointOnly ? null : audioTarget));
-        } catch {
-          onStatus("The selected words changed. Choose the words again.");
-        }
-      });
+      audioOnly.addEventListener("click", () => void commitAudio(clip));
       card.append(audioOnly);
       if (stashClipAudio) {
         const stash = make(doc, "button", "footage-item__preview", "Add audio only to Stash");
@@ -664,7 +651,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
     }
     results.append(card);
   };
-  const commitAudio = async (clip, placement) => {
+  const commitAudio = async (clip) => {
     if (committing) return;
     committing = true;
     const started = generation;
@@ -674,16 +661,17 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
       getDocument()?.projectId === timelineProjectId;
     render();
     try {
-      const result = await insertAudio(clip, placement);
+      const result = await insertAudio(clip);
       if (!isCurrent()) return;
       if (result.ok) {
         close();
         onStatus("Logged clip audio added without picture.");
       } else {
         onStatus({
+          cancelled: "Logged clip audio placement cancelled.",
           denied: "Permission to acquire logged clip audio was denied.",
           "stale-selection": "The selected words changed. Choose the words again.",
-          "unavailable-audio": "Logged clip audio is unavailable.",
+          "unavailable-audio": result.detail || "Logged clip audio is unavailable.",
         }[result.reason] ?? "Logged clip audio could not be added.");
       }
     } catch {

@@ -5,8 +5,8 @@ import { build } from "esbuild";
 import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-type Refusal = "denied" | "stale-selection" | "unavailable-audio";
-type Result = { ok: true } | { ok: false; reason: Refusal };
+type Refusal = "cancelled" | "denied" | "stale-selection" | "unavailable-audio";
+type Result = { ok: true } | { ok: false; reason: Refusal; detail?: string };
 
 let browser: Browser;
 let script: string;
@@ -23,19 +23,22 @@ beforeAll(async () => {
 afterAll(async () => { await browser?.close(); });
 
 it.each([
+  ["cancelled", "same context", ["Logged clip audio placement cancelled."], false],
   ["denied", "same context", ["Permission to acquire logged clip audio was denied."], false],
   ["stale-selection", "same context", ["The selected words changed. Choose the words again."], false],
   ["unavailable-audio", "same context", ["Logged clip audio is unavailable."], false],
+  ["unavailable-audio", "same context", ["The saved source window could not be verified."], false, "The saved source window could not be verified."],
   ["success", "same context", ["Logged clip audio added without picture."], true],
   ["exception", "same context", ["Logged clip audio could not be added."], false],
   ["denied", "different script", [], false],
+  ["unavailable-audio", "different script", [], false, "The saved source window could not be verified."],
   ["success", "reopened Library", [], false],
   ["exception", "reopened Library", [], false],
-] as const)("handles %s in the classic Library with %s", async (outcome, context, messages, hidden) => {
+] as const)("handles %s in the classic Library with %s", async (outcome, context, messages, hidden, detail?: string) => {
   const page = await browser.newPage();
   try {
     await page.addScriptTag({ content: script });
-    const observed = await page.evaluate(async ({ html, outcome, context }) => {
+    const observed = await page.evaluate(async ({ html, outcome, context, detail }) => {
       const markup = new DOMParser().parseFromString(html, "text/html");
       const root = markup.querySelector<HTMLElement>("#footage-panel")!;
       document.body.append(markup.querySelector("#open-footage")!, root);
@@ -69,10 +72,11 @@ it.each([
         await panel.open();
       }
       if (outcome === "exception") reject(new Error("Unexpected failure"));
-      else complete(outcome === "success" ? { ok: true } : { ok: false, reason: outcome });
+      else if (outcome === "success") complete({ ok: true });
+      else complete({ ok: false, reason: outcome, ...(detail ? { detail } : {}) });
       await Promise.resolve(); // Let the click handler process the settled injection.
       return { attempts, messages, hidden: root.hidden, canRetry: action()?.disabled === false };
-    }, { html, outcome, context });
+    }, { html, outcome, context, detail });
     expect(observed).toEqual({ attempts: ["clip-a"], messages, hidden, canRetry: !hidden });
   } finally {
     await page.close();

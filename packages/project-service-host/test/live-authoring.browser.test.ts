@@ -1673,12 +1673,11 @@ it.each([false, true])("#961 leaves live edits and Undo free during acquisition 
       app.queueResearchClipAudioInsert(${JSON.stringify({ researchProjectId, clipId, clipVersion: 1, placement })}))`);
     if (!stale) {
       editor.once("dialog", dialog => void dialog.dismiss());
-      expect(await insert()).toEqual({ ok: false, reason: "denied" });
+      expect(await insert()).toEqual({ ok: false, reason: "cancelled" });
       expect(initial).toBeUndefined();
       unavailable = true;
       editor.once("dialog", dialog => void dialog.accept());
-      expect(await insert()).toEqual({ ok: false, reason: "unavailable-audio" });
-      expect(await editor.locator("#save-status").innerText()).toContain("Synthetic audio preparation unavailable.");
+      expect(await insert()).toEqual({ ok: false, reason: "unavailable-audio", detail: "Synthetic audio preparation unavailable." });
       expect(placements).toHaveLength(0);
       expect((await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
       unavailable = false;
