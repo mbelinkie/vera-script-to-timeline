@@ -968,8 +968,16 @@ def update_once(
             archive_name = setup["archiveName"]
             bin_name = setup["binName"]
 
+        # Until this retry can edit clips, preserve the previous attempt's
+        # report location rather than pointing at an unfinished setup folder.
+        journal_output = output
+        if note is not None and setup.get("editsStarted") is True:
+            previous_output = note.get("output")
+            if isinstance(previous_output, str) and Path(previous_output).is_absolute():
+                journal_output = Path(previous_output)
+
         def checkpoint() -> None:
-            mark_started(baseline, output, native.fingerprint(before), setup)
+            mark_started(baseline, journal_output, native.fingerprint(before), setup)
 
         try:
             # SaveProject is also a Resolve write. Persist the intended names
@@ -1018,6 +1026,7 @@ def update_once(
             )
             native.select(project, timeline)
             # Distinguish a setup-only failure from any possible clip edit.
+            journal_output = output
             setup["editsStarted"] = True
             checkpoint()
         except Exception as error:

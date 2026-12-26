@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -216,6 +218,28 @@ def test_a_stopped_update_gives_the_same_way_back_everywhere(
         # Not proven with Live Save on (#2148), so no message may promise it.
         assert "may not undo that update: Live Save may already have kept" in message
         assert "way back" not in message and "o not run" not in message
+
+
+def test_publish_flushes_file_before_replace_and_directory_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "journal.json"
+    events: list[str] = []
+    fsync, replace = os.fsync, os.replace
+
+    def sync(fd: int) -> None:
+        events.append("directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+        fsync(fd)
+
+    def move(source: Any, destination: Any) -> None:
+        events.append("replace")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    monkeypatch.setattr(os, "replace", move)
+    timeline_update_baseline.publish(path, {"saved": True})
+    assert events == ["file", "replace", "directory"]
+    assert json.loads(path.read_text()) == {"saved": True}
 
 
 def test_nothing_is_edited_when_the_start_cannot_be_recorded(

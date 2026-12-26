@@ -1045,6 +1045,33 @@ def test_retry_after_later_import_reuses_archive_bin_and_first_media(
     assert case.read("timeline-update.json")["retainedMediaPaths"] == [first_media.path]
 
 
+def test_setup_retry_failure_preserves_previous_edit_failure_report_pointer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+
+    def stop_before_edit(*_: Any) -> None:
+        raise native.NativeUpdateError("cannot edit")
+
+    monkeypatch.setattr(native, "swap_picture", stop_before_edit)
+    with pytest.raises(UncertainResult, match="cannot edit"):
+        case.run("safe")
+    first = case.output
+    assert (first / "update-report.json").is_file()
+    marker = case.baseline / STARTED_NAME
+    assert json.loads(marker.read_text())["setup"]["editsStarted"] is True
+    case.project.root.children[0].clips.clear()
+    case.output = tmp_path / "retry"
+    with pytest.raises(UncertainResult, match="cannot be identified"):
+        case.run("safe")
+    assert json.loads(marker.read_text())["output"] == str(first)
+    case.clip("row-1").properties["ZoomX"] = 1.25
+    case.output = tmp_path / "third"
+    with pytest.raises(NeedsAction, match="stopped partway") as refusal:
+        case.run("safe")
+    assert str(first) in str(refusal.value)
+
+
 def test_retry_after_discarding_unsaved_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
