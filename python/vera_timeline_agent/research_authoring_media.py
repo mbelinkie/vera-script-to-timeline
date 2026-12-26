@@ -13,13 +13,17 @@ import tempfile
 import threading
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from .build_jobs import BuildJobError
 from .build_stage_receipt import hash_file
 from .media_preparation import MediaPreparationError, MediaTools
 from .music_input import resolve_music_bindings
-from .prep_media_research import ResearchCutAuthorizationError
+from .prep_media_research import (
+    DEFAULT_CATALOG_ORIGIN,
+    DEFAULT_RESEARCH_ORIGIN,
+    ResearchCutAuthorizationError,
+)
 from .research_cut_binding import (
     CutGeometry,
     Json,
@@ -441,31 +445,34 @@ def main() -> int:
         elif request["action"] == "prepare_clip_audio":
             if len(sys.argv) != 3:
                 raise ValueError("Research cut export root is unavailable")
-            if "researchCredential" in request:
-                credential = request["researchCredential"]
-                if (
-                    not isinstance(credential["bearer"], str)
-                    or not credential["bearer"]
-                ):
-                    raise ValueError("Private Research credential is missing")
-                origins = {
-                    "catalog_origin": credential["origin"],
-                    "research_origin": credential["origin"],
-                    "bearer": credential["bearer"],
-                }
-            else:
-                origins = {
-                    "catalog_origin": os.environ.get(
-                        "VERA_RESEARCH_URL", "http://127.0.0.1:43111"
+
+            def current_bearer() -> str:
+                print("request-research-credential", file=sys.stderr, flush=True)
+                credential = json.loads(stream.readline(8192))
+                if credential.get("denied") is True:
+                    raise ResearchCutAuthorizationError(
+                        "Private Research access was refused."
                     )
-                }
+                if not isinstance(credential.get("bearer"), str):
+                    raise ValueError("Private Research credential is unavailable")
+                return cast(str, credential["bearer"])
+
+            private_origin = request.get("privateResearchOrigin")
             print(
                 json.dumps(
                     prepare_clip_audio(
                         root,
                         Path(sys.argv[2]),
                         request,
-                        **origins,
+                        catalog_origin=private_origin
+                        if private_origin is not None
+                        else os.environ.get(
+                            "VERA_RESEARCH_URL", DEFAULT_CATALOG_ORIGIN
+                        ),
+                        research_origin=private_origin
+                        if private_origin is not None
+                        else DEFAULT_RESEARCH_ORIGIN,
+                        bearer=current_bearer if private_origin is not None else None,
                     )
                 )
             )

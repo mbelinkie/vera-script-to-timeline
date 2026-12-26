@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import type { PrincipalRef } from "@vera/contracts";
 import { createResearchClient, ResearchReadError } from "@vera/contracts/research-clip-client";
 import type { SqlPool } from "@vera/project-authorization";
-import type { ResearchAuthorizedReadPort } from "@vera/project-documents";
+import { ResearchReadDeniedError, type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import type { AuthoringResearchCatalog } from "./authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
@@ -60,7 +60,7 @@ export function createSharedResearchAccess(pool: SqlPool, url: string, secret: s
       quoteThumbnail: (projectId: string, quote: Parameters<typeof client.readQuotePicture>[1], signal?: AbortSignal) =>
         client.readQuotePicture(projectId, quote, true, signal),
       retainedQuotePicture: readRetainedResearchQuotePicture,
-      async clipAudioCredential() { return { origin, bearer: await currentBearer() }; },
+      clipAudioCredentials: { origin, currentBearer },
     };
   };
   const people = new Map<string, { generation: string; catalog: ReturnType<typeof createCatalog> }>();
@@ -82,7 +82,14 @@ export function createSharedResearchAccess(pool: SqlPool, url: string, secret: s
   };
   const researchChoiceReadPort: ResearchAuthorizedReadPort = {
     async readCurrentClip(principal, projectId, clipId) {
-      return (await researchFor(principal)).clip(projectId, clipId);
+      try {
+        return await (await researchFor(principal)).clip(projectId, clipId);
+      } catch (error) {
+        if (error instanceof ResearchReadError && (error.status === 401 || error.status === 403)) {
+          throw new ResearchReadDeniedError();
+        }
+        throw error;
+      }
     },
   };
   return { accountResearchCatalog, researchChoiceReadPort, researchFor };

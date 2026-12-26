@@ -522,8 +522,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       return saved;
     };
-    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => saveFootageReplacementAs(
-      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
+    const enrolledPrincipal = () => auth.authenticateRequest(
+      new Request(origin, { headers: { authorization: authorization! } }), identity);
+    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) =>
+      saveFootageReplacementAs(await enrolledPrincipal(), projectId, input);
     const savePresentationAs = async (principal: PrincipalRef, projectId: string, input: YouTubePresentationSave) => {
       const status = await collaboration.flush(projectId);
       const saved = await documents.saveYouTubePresentation(projectId, principal, input,
@@ -536,8 +538,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       return saved;
     };
-    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => savePresentationAs(
-      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
+    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) =>
+      savePresentationAs(await enrolledPrincipal(), projectId, input);
     const presentationPorts = {
       ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
@@ -548,6 +550,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       };
       const catalog = await accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        readReplacementReceipt: request => documents.readFootageReplacementReceipt(principal, request),
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
@@ -561,7 +564,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
-          researchProjects: () => research.catalog.projects() }), speech);
+          researchProjects: () => research.catalog.projects() }), speech, undefined,
+        async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,

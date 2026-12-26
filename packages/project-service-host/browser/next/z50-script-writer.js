@@ -10,7 +10,7 @@
 
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
-import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
+import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop, captureReplacement } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
@@ -749,6 +749,54 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       to.push({ ...entry, range: { view: range.view } });
       return { ok: true, document, focus: entry.focus };
     } finally { trustedPending = false; changed(); }
+  }
+  // This write and its Undo are saved by the host. Retry an unconfirmed answer
+  // with the original head and mutation ID, even if the live page already moved on.
+  async function replacementWrite(intent, history) {
+    const undoing = !!history;
+    if (!await takeSettledHead()) return refuse("Finish saving before changing this footage.");
+    if (undoing && digest !== history.digest) return { ok: false, incompatible: true };
+    const identity = resolveLibraryCard(document, libraryCatalog(), intent.source);
+    const { rowId, placementId, payloadId } = intent.target;
+    if (!undoing && (!identity || !same(captureReplacement(document, rowId, placementId, payloadId), intent.target))) {
+      return { ...refuse("The footage or drop target changed. Choose it again."), incompatible: true };
+    }
+    const originalRevision = revision;
+    const clientMutationId = newId();
+    const body = { timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest, clientMutationId,
+      ...(undoing ? { originalRevision: history.originalRevision, undoProof: history.undoProof }
+        : { expectedRowEditRevision: document.rowEditRevision ?? 0, ...identity, target: intent.target }) };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let response, receipt;
+      try {
+        response = await send("/authoring/research-replace" + (undoing ? "/undo" : ""), "POST", body, undefined, 250_000);
+        receipt = await response.json();
+      } catch { continue; }
+      if (!response.ok) {
+        if (response.status >= 500) continue;
+        const message = receipt.diagnostics?.[0]?.message ??
+          (response.status === 403 ? "You can’t change this Library footage." : "The Footage change was refused.");
+        return { ...refuse(message), incompatible: response.status === 409 };
+      }
+      if (receipt.clientMutationId !== clientMutationId || receipt.revision !== originalRevision + 1 ||
+          !savedDigest.test(receipt.digest) || !undoing && !/^[0-9a-f]{64}$/u.test(receipt.undoProof)) continue;
+      await live.arrived(receipt.revision);
+      document = latest();
+      return { ok: true, originalRevision, digest: receipt.digest, undoProof: receipt.undoProof };
+    }
+    return refuse("The Footage save could not be confirmed. Check the saved script before trying again.");
+  }
+  async function replaceFootage(intent, focus) {
+    let saved = await replacementWrite(intent);
+    if (!saved.ok) return saved;
+    live.recordSaved("Replace footage", { focus, async replay(direction) {
+      const result = await replacementWrite(intent, direction === "undo" ? saved : null);
+      if (result.ok && direction === "redo") saved = result;
+      return result;
+    } });
+    historyChanged();
+    changed();
+    return { ok: true, focus };
   }
   // Page changes are host transactions, never ordinary document PUTs.
   const pagePath = "/authoring/projects/" + projectId + "/document/page-authoring/";
@@ -1702,6 +1750,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message };
         };
         if (failure === "conflict") return refuse(conflictSave);
+        if (live && intent?.kind === "library-replace") return replaceFootage(intent, focus);
         const before = document;
         let next, label;
         try {

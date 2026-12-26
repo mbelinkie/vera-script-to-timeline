@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import threading
 import wave
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -85,6 +85,7 @@ class _ServerState:
     requests: list[dict[str, Any]] = field(default_factory=list)
     catalog_reads: int = 0
     catalog_status: int = 200
+    authorize: Callable[[str | None], bool] | None = None
 
 
 @contextmanager
@@ -109,6 +110,11 @@ def _serve(state: _ServerState) -> Iterator[str]:
                     "authorization": self.headers.get("Authorization"),
                 }
             )
+            if state.authorize and not state.authorize(
+                self.headers.get("Authorization")
+            ):
+                self._send(403, {})
+                return
             expected = f"/api/projects/{PROJECT_ID}/clips/{CLIP_ID}"
             if self.path != expected:
                 self._send(404, {"error": {"message": "missing"}})
@@ -127,6 +133,11 @@ def _serve(state: _ServerState) -> Iterator[str]:
                     "body": json.loads(body),
                 }
             )
+            if state.authorize and not state.authorize(
+                self.headers.get("Authorization")
+            ):
+                self._send(403, {})
+                return
             if state.package_path is not None and state.cut_status == 200:
                 if state.package_source is not None:
                     shutil.copytree(state.package_source, state.package_path)

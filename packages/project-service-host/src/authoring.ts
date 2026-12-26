@@ -31,14 +31,14 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
+import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type FootageReplacementRequest, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
 import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
-import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
+import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { isProjectEntry, serveNextAsset } from "./next-assets.js";
@@ -738,7 +738,7 @@ export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips"
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
-    clipAudioCredential?(): Promise<{ origin: string; bearer: string }>;
+    clipAudioCredentials?: { origin: string; currentBearer: () => Promise<string> };
     quoteThumbnail(projectId: string, quote: ResearchQuoteRecord, signal?: AbortSignal): Promise<{
       bytes: Uint8Array; mimeType: ResearchQuotePictureV2["original"]["mimeType"];
     } | null>;
@@ -907,6 +907,8 @@ export function createAuthoringHandler(
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
   speech?: ScriptSpeech,
   playsMedia = Boolean(defaultResearchMedia),
+  readReplacementReceipt?: (request: FootageReplacementRequest) =>
+    ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
 ) {
   const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
@@ -1263,16 +1265,24 @@ export function createAuthoringHandler(
         }
         if (!research) return researchResponse(503, { error: "Research is unavailable." });
         await research.authorizeTimelineProject(projectId, "edit_document");
-        const verified = await prepareResearchReplacement(body as unknown as ResearchReplacementRequest, researchMedia, research,
-          () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } })),
-          () => projectVisualHoldMs(projectId));
-        if (verified instanceof Response) return verified;
         if (!replaceFootage) return researchResponse(503, { error: "Footage save is unavailable." });
-        const saved = await replaceFootage(projectId, { ...basis, edit: { kind: "replace", verified } });
-        lastSplit = null;
-        return researchResponse(200, { ...saved,
+        const replacement = body as unknown as FootageReplacementRequest;
+        const confirm = (saved: Awaited<ReturnType<typeof replaceFootage>>) => researchResponse(200, { ...saved,
           undoProof: footageUndoProof(projectId, basis.expectedRevision, saved.digest).toString("hex"),
         });
+        const prior = await readReplacementReceipt?.(replacement);
+        if (prior) return confirm(prior);
+        const verified = await prepareResearchReplacement(replacement, researchMedia, research,
+          () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } })),
+          () => projectVisualHoldMs(projectId));
+        if (verified instanceof Response) {
+          // A concurrent delivery may have saved after the first receipt lookup.
+          const concurrent = verified.status === 409 && await readReplacementReceipt?.(replacement);
+          return concurrent ? confirm(concurrent) : verified;
+        }
+        const saved = await replaceFootage(projectId, { ...basis, edit: { kind: "replace", request: replacement, verified } });
+        lastSplit = null;
+        return confirm(saved);
       } catch (error) {
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         if (error instanceof ProjectDocumentError) return researchResponse(error.status, {

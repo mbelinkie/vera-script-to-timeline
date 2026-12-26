@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { ResearchChoiceReadService } from "@vera/project-documents";
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
@@ -153,9 +154,15 @@ describe("shared Research loopback", () => {
 
   it("shares a generation-bound catalog and uses the person's credential even in the cut worker", async () => {
     vi.stubEnv("VERA_RESEARCH_BEARER", "ambient-host-bearer");
-    const editor = { principalKind: "user" as const, principalId: randomUUID() };
-    const other = { principalKind: "user" as const, principalId: randomUUID() };
-    const outsider = { principalKind: "user" as const, principalId: randomUUID() };
+    const host = await accountFixture();
+    cleanups.push(host.stop);
+    const editor = host.actors.editor!, other = host.actors.viewer!, outsider = host.actors.owner!;
+    const occurrence = researchOccurrence(688200, true);
+    const document = structuredClone(host.document);
+    document.activeDraft.blocks.push(occurrence);
+    await host.documents.putDocument(host.projectId, outsider, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document,
+    });
     const db = new PGlite();
     cleanups.push(() => db.close());
     await db.exec("CREATE TABLE users (id uuid PRIMARY KEY, admission_disabled boolean DEFAULT false, admission_generation bigint DEFAULT 0); " +
@@ -166,6 +173,7 @@ describe("shared Research loopback", () => {
     const issued = new Map<string, { personId: string; admissionGeneration: string }>();
     const seen: Array<{ target: string; bearer: string }> = [];
     const secret = "synthetic-front-door-secret";
+    let credentialStatus = 204, readStatus = 200;
     const server = createServer((req, res) => {
       const target = req.url!;
       const bearer = req.headers.authorization?.replace(/^Bearer /u, "") ?? "";
@@ -180,6 +188,7 @@ describe("shared Research loopback", () => {
             res.writeHead(403).end();
             return;
           }
+          if (credentialStatus !== 204) { res.writeHead(credentialStatus).end(); return; }
           const token = randomUUID();
           issued.set(token, claims);
           res.writeHead(204, { "X-Vera-Research-Credential": token }).end();
@@ -191,6 +200,7 @@ describe("shared Research loopback", () => {
         res.writeHead(403).end();
         return;
       }
+      if (readStatus !== 200) { res.writeHead(readStatus).end(); return; }
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(target === "/api/projects"
         ? [{ id: latest.projectId, name: "Synthetic Research" }] : latest));
     });
@@ -200,7 +210,22 @@ describe("shared Research loopback", () => {
     const access = createSharedResearchAccess({ connect: () => Promise.resolve(db) }, url, secret);
     expect(await access.accountResearchCatalog(outsider)).toBeUndefined();
     await expect(access.researchFor(outsider)).rejects.toMatchObject({ status: 403 });
+    const choices = new ResearchChoiceReadService(host.documents, access.researchChoiceReadPort);
+    const compare = (who: typeof editor) => choices.compare(host.projectId, who, occurrence.id);
+    const refusal = { status: 403, code: "action_not_allowed" };
+    await expect(compare(outsider)).rejects.toMatchObject(refusal);
     expect(seen).toEqual([]);
+    credentialStatus = 401;
+    await expect(compare(editor)).rejects.toMatchObject(refusal);
+    expect(seen.map(({ target }) => target)).toEqual([RESEARCH_CREDENTIAL_PATH]);
+    credentialStatus = 204;
+    readStatus = 403;
+    await expect(compare(editor)).rejects.toMatchObject(refusal);
+    expect(seen.at(-1)?.target).toBe(`/api/projects/${latest.projectId}/clips/${latest.id}`);
+    readStatus = 500;
+    await expect(compare(editor)).rejects.toMatchObject({ status: 503, code: "service_unavailable" });
+    readStatus = 200;
+    seen.length = 0;
 
     const catalog = await access.researchFor(editor);
     expect(await access.accountResearchCatalog(editor)).toBe(catalog);
@@ -218,15 +243,18 @@ describe("shared Research loopback", () => {
     const worker = join(dir, "worker");
     // Verify the actual spawned process boundary without acquiring or decoding media.
     await writeFile(worker, `#!/usr/bin/env node
-let body = "";
-process.stdin.setEncoding("utf8").on("data", part => body += part).on("end", async () => {
-  const { action, researchCredential, pin } = JSON.parse(body);
-  if (action !== "prepare_clip_audio" || !researchCredential ||
-      "VERA_RESEARCH_BEARER" in process.env || process.argv.includes(researchCredential.bearer)) process.exit(2);
-  const result = await fetch(researchCredential.origin + "/api/projects/" + pin.researchProjectId + "/clips/" + pin.clipId,
-    { headers: { Authorization: "Bearer " + researchCredential.bearer } });
+const lines = require("node:readline").createInterface({ input: process.stdin });
+(async () => {
+  const input = lines[Symbol.asyncIterator]();
+  const { action, privateResearchOrigin, pin } = JSON.parse((await input.next()).value);
+  if (action !== "prepare_clip_audio" || !privateResearchOrigin || "VERA_RESEARCH_BEARER" in process.env) process.exit(2);
+  process.stderr.write("request-research-credential\\n");
+  const { bearer } = JSON.parse((await input.next()).value);
+  if (!bearer || process.argv.some(arg => arg.includes(bearer))) process.exit(2);
+  const result = await fetch(privateResearchOrigin + "/api/projects/" + pin.researchProjectId + "/clips/" + pin.clipId,
+    { headers: { Authorization: "Bearer " + bearer } });
   process.exit(result.ok ? 5 : 2);
-});
+})();
 `, { mode: 0o700 });
     const projectId = randomUUID();
     await expect(resolveResearchClipAudioSource({ catalog, authorizeTimelineProject: () => Promise.resolve() },

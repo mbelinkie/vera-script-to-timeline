@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -42,11 +43,12 @@ const response = (status: number, body: unknown) =>
 
 export function runResearchMediaWorker(
   config: ResearchMediaConfig, command: object, bytes?: Uint8Array, signal?: AbortSignal,
+  currentBearer?: () => Promise<string>,
 ) {
   return new Promise<Buffer>((resolve, reject) => {
     signal?.throwIfAborted();
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: join(config.cwd, "python") };
-    if ("researchCredential" in command) delete env.VERA_RESEARCH_BEARER;
+    if (currentBearer) delete env.VERA_RESEARCH_BEARER;
     const child = execFile(config.python,
       ["-m", "vera_timeline_agent.research_authoring_media", config.mediaRoot,
         ...(config.exportRoot ? [config.exportRoot] : [])],
@@ -58,7 +60,22 @@ export function runResearchMediaWorker(
       });
     child.stdin?.on("error", reject);
     child.stdin?.write(JSON.stringify(command) + "\n");
-    child.stdin?.end(bytes);
+    if (!currentBearer) {
+      child.stdin?.end(bytes);
+      return;
+    }
+    // The worker requests one credential immediately before each HTTP call.
+    // Only this child's pipes carry credentials; the browser and worker argv never do.
+    createInterface({ input: child.stderr! }).on("line", (line: string) => {
+      if (line !== "request-research-credential") return;
+      void currentBearer().then(
+        bearer => { child.stdin?.write(JSON.stringify({ bearer }) + "\n"); },
+        (error: unknown) => {
+          const denied = error instanceof ResearchReadError && [401, 403].includes(error.status);
+          child.stdin?.write(JSON.stringify({ denied }) + "\n");
+        },
+      );
+    });
   });
 }
 
@@ -87,12 +104,12 @@ export async function resolveResearchClipAudioSource(
   }
   const readCurrent = () => readAuthorizedClipAudioPin(research, projectId, researchProjectId, clipId, clipVersion);
   const pin = await readCurrent();
-  const researchCredential = await research.catalog.clipAudioCredential?.();
+  const credentials = research.catalog.clipAudioCredentials;
   let prepared: { source: RowAudioSourceV2; durationSamples: number };
   try {
     prepared = JSON.parse((await runResearchMediaWorker(config, {
-      action: "prepare_clip_audio", projectId, pin, ...(researchCredential && { researchCredential }),
-    })).toString()) as typeof prepared;
+      action: "prepare_clip_audio", projectId, pin, ...(credentials && { privateResearchOrigin: credentials.origin }),
+    }, undefined, undefined, credentials?.currentBearer)).toString()) as typeof prepared;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === 5) {
       throw new ResearchReadError(403, "Research cut authorization was refused.");

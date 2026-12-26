@@ -1,5 +1,5 @@
 import { captureMoveRow, captureNarratedCard, captureWordlessCard, captureLibraryCard,
-  captureWordDrop, resolveUnattachedDrop, planCardMove } from "./z53-card-drag-model.js";
+  captureWordDrop, resolveUnattachedDrop, planCardMove, captureReplacement } from "./z53-card-drag-model.js";
 
 const cardSelector = "[data-next-card-slot][data-next-card-payload]";
 const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag]";
@@ -123,6 +123,19 @@ export function mountCardDrag(frame, saved, edits) {
       if (over) return { kind: "library-selected", source: drag.source, target: drag.selection.target };
     }
     const hit = document.elementFromPoint(x, y);
+    const card = hit?.closest?.(cardSelector);
+    if (drag.library && edits.live && card && root.contains(card)) {
+      const target = captureReplacement(doc, card.closest("[data-rowid]")?.dataset.rowid,
+        card.dataset.nextCardSlot, card.dataset.nextCardPayload);
+      if (target) {
+        if (paint) {
+          const cue = decoration(document, "data-z53-replace", rect(card));
+          cue.textContent = "Replace footage";
+          drag.cues.push(cue);
+        }
+        return { kind: "library-replace", source: drag.source, target };
+      }
+    }
     const band = hit?.closest?.("[data-rowband]");
     if (!band || !root.contains(band)) return null;
     const right = band.querySelector("[data-rowid]");
