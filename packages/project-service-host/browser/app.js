@@ -7,6 +7,7 @@ import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { trackTypedDrafts } from "./typed-drafts.js";
 import { mountScriptLock } from "./next/z59-script-lock.js";
+import { readRuntimePace } from "./next/footer.js";
 import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
@@ -304,6 +305,11 @@ const clipBreaker = mountClipBreaker({
   dialog: element("clip-breaker"), status: element("clip-breaker-status"),
   heading: element("music-warning-heading"),
   readBuild: (projectId, signal) => api(`/${projectId}/builds/latest-display`, "GET", undefined, signal),
+  // The footer's own settings read, through this page's signed-in request.
+  readPace: (projectId, signal) => readRuntimePace(async () => {
+    const settings = await api(`/${projectId}/settings`, "GET", undefined, signal);
+    return { ok: true, json: async () => settings };
+  }, projectId),
   openResult(build, result) {
     // The verified target is an identity, not a native Resolve locator.
     result.textContent = `${build.mode === "studio" ? "Verified timeline. View it in Resolve." : "Verified import package. Import it in Resolve."} Build ${build.jobId} · Target ${build.targetId}`;

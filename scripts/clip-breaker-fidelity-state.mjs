@@ -38,7 +38,7 @@ export function makeSyntheticDisplay(expected, saved, ready = false) {
   return { projectId: expected.projectId, revision: saved.revision, documentDigest: saved.digest,
     jobId: "fidelity-clip-breaker-job", leaseEpoch: 1, mode: "studio",
     status: ready ? "verified_native" : "running", stageKey: "compiling",
-    targetId: ready ? "fidelity-clip-breaker-target" : null };
+    targetId: ready ? "fidelity-clip-breaker-target" : null, buildElapsedMs: ready ? 134_000 : null };
 }
 
 export function isFixtureBuildRead(request, origin, projectId) {

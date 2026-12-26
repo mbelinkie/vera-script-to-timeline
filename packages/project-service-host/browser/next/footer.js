@@ -16,7 +16,7 @@ export function spokenWordCount(document) {
 }
 
 // The rows in the cut: active narration and visual-only rows (sections are dividers).
-function cutRows(document) {
+export function cutRows(document) {
   return document.activeDraft.blocks.filter((block) =>
     block.type === "visual_only" || (block.type === "narration" && block.state === "active"));
 }
@@ -108,14 +108,21 @@ export function runtimeParts(document) {
   return { words, seconds, untimed };
 }
 
+/** The estimated runtime of runtimeParts in seconds, null without a narration pace. */
+export function runtimeSeconds({ words, seconds }, pace) {
+  const usable = validWpm(pace?.wpm) && ["manual", "measured"].includes(pace.source);
+  return usable ? words * 60 / pace.wpm + seconds : null;
+}
+
 export function runtimeText(document, pace) {
-  const { words, seconds, untimed } = runtimeParts(document);
+  const parts = runtimeParts(document), { words, seconds, untimed } = parts;
+  const total = runtimeSeconds(parts, pace);
   const fmt = n => {
     const s = Math.round(n);
     return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
   };
-  const usable = validWpm(pace?.wpm) && ["manual", "measured"].includes(pace.source);
-  const main = usable ? "Est. " + fmt(words * 60 / pace.wpm + seconds) +
+  const usable = total !== null;
+  const main = usable ? "Est. " + fmt(total) +
     (untimed ? " · excludes " + plural(untimed, "untimed row") : "") :
     "Runtime not estimated · no narration pace set";
   const sub = nf(words) + " spoken words · " + (usable ? pace.wpm + " wpm " + pace.source : "no pace set") +
