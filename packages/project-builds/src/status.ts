@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
-import { checkedStoredSettings, effectiveSettings, type ProjectSettings } from "@vera/project-documents";
+import { checkedStoredSettings, effectiveSettings, sha256, type ProjectSettings } from "@vera/project-documents";
 
 import {
   type ProjectAuthorizationService, type SqlClient, type SqlPool,
@@ -485,6 +485,10 @@ export class ProjectBuildStatusService {
         settingsRevision: safeNumber(frozen.row.settings_revision),
         selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
         buildClass: frozen.row.build_class, mode: frozen.row.mode,
+        ...(frozen.row.production_notes_json !== null && {
+          productionNotesJson: frozen.row.production_notes_json,
+          productionNotesDigest: sha256(frozen.row.production_notes_json),
+        }),
       };
     }, { jobId });
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
