@@ -9,6 +9,7 @@ import * as shell from "./z57-row-menu.generated.js";
 import { z20Blocks } from "./z20-model.js";
 import { captureRowRange, rowActionFor, rowDeleteNeedsConfirmation, sameRowIntent } from "./z57-row-range.js";
 import { mountRowRange } from "./z57-row-range-controller.js";
+import { gapBeside } from "./z50-script-writer.js";
 
 const menuWidth = 280;
 const quoted = name => "“" + name + "”";
@@ -37,6 +38,7 @@ export function rowMenuItems(row) {
       sub: spoken ? "" : "The visual keeps its own hold; the audio can continue into the next row.", wired: false },
     { key: "delete", label: "Delete row", sub: populated ? "Asks first." : "Empty row. Undo stays available.", wired: true },
     { key: "range", label: "Select range", sub: "This row starts the range; the next row you choose in this section ends it.", wired: true },
+    { key: "add-wall", label: "Add Wall of Text row below", sub: "", wired: true },
   ];
 }
 
@@ -130,14 +132,14 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
     menu.querySelector("[data-cmt-rm-item]")?.focus();
   };
   const focusRow = id => { if (live()) buttonFor(id)?.focus(); };
-  const run = (command, label, rowId, rowIntent) => {
+  const run = (command, label, rowId, rowIntent, after = { selector: "#next-z11-row2 [data-undo]" }) => {
     if (!live() || busy()) return;
     pendingOwners.add(edits);
     void (async () => {
       try {
         const result = await edits.action(command, label, {
           undoFocus: { selector: "#rm-" + safeId(rowId) },
-          after: { selector: "#next-z11-row2 [data-undo]" },
+          after,
           ...(rowIntent ? { rowIntent } : {}),
         });
         if (!result?.ok) focusRow(rowId);
@@ -163,11 +165,26 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
     if (!open || !open.menu.contains(entry) || !live() || busy() || entry.hasAttribute("data-z57-unwired")) return;
     const { rowId, name, intent, confirmDelete } = open;
     const key = entry.getAttribute("data-cmt-rm-item");
-    if (!["stash", "delete", "range"].includes(key)) return;
+    if (!["stash", "delete", "range", "add-wall"].includes(key)) return;
     close(false);
     if (key === "stash") run(stashCommand(rowId), "Stash " + quoted(name), rowId);
     else if (key === "delete") dispatch("delete", intent, rowId, confirmDelete);
-    else if (!range.start(rowId, intent)) focusRow(rowId);
+    else if (key === "add-wall") {
+      const destination = gapBeside(edits.state().document.activeDraft.blocks, rowId, true);
+      if (!destination) { focusRow(rowId); return; }
+      const id = crypto.randomUUID();
+      run({ kind: "create_row", destination, row: {
+        type: "visual_only", id, orderKey: "row-" + id, version: 1,
+        payload: { kind: "visual", payloadId: crypto.randomUUID(), pictureKind: "wall_of_text",
+          source: { kind: "wall_of_text", text: "" }, audioPolicy: "mute" },
+        visualOnlyTiming: { kind: "visual_only" },
+      } }, "Add Wall of Text row", rowId, null, { find: () => {
+        const copy = document.querySelector(`[data-rowid="${id}"] [data-wall-copy]`);
+        if (!copy) return null;
+        copy.open = true;
+        return copy.querySelector("textarea");
+      } });
+    } else if (!range.start(rowId, intent)) focusRow(rowId);
   };
   const click = (event) => {
     if (range.click(event)) { clearPress(); return; }

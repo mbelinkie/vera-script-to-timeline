@@ -72,6 +72,7 @@ export function createWallOfTextCard(document, card, edits) {
   const save = make("button", "Save");
   const cancel = make("button", "Cancel");
   const status = make("span");
+  const summaryFocus = { selector: '[data-rowid="' + CSS.escape(rowId) + '"] [data-wall-copy] summary' };
   status.setAttribute("role", "status");
   save.type = cancel.type = "button";
   const stale = () => draft && draft.base !== copy;
@@ -93,7 +94,7 @@ export function createWallOfTextCard(document, card, edits) {
     save.disabled = true;
     status.textContent = "";
     details.open = false;
-    details.querySelector("summary").focus();
+    void edits.refreshWallCopy(rowId, summaryFocus);
   });
   save.addEventListener("click", async () => {
     if (save.disabled || !root.isConnected) return;
@@ -101,7 +102,7 @@ export function createWallOfTextCard(document, card, edits) {
     status.textContent = "";
     const result = await edits.visual(rowId, { kind: "set_wall_of_text_copy", rowId, payloadId, text: input.value },
       "Edit Wall of Text copy",
-      { selector: '[data-rowid="' + CSS.escape(rowId) + '"] [data-wall-copy] summary' }, copy);
+      summaryFocus, copy);
     if (result.ok && drafts.get(key) === draft) drafts.delete(key);
     if (!result.ok && root.isConnected) {
       status.textContent = result.message || "Copy could not be saved. Your draft is still here.";

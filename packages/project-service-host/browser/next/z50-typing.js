@@ -657,6 +657,11 @@ export function createEdits({ document, status, remount }) {
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */
+    refreshWallCopy(rowId, focus) {
+      pendingBlur = null;
+      writer?.discardRefusedWallCopy(rowId);
+      return redraw({ ...focus, ifActive: document.activeElement });
+    },
     async visual(rowId, command, label, focus, expectedCopy) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.

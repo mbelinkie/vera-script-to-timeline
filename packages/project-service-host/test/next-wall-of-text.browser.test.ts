@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { chromium, type Route } from "playwright";
+import { chromium, type Page, type Route } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, savedTexts } from "./next-live-studio.js";
+import { caret, narration, savedTexts, studio, type Fixture } from "./next-live-studio.js";
 
-it("adds and edits a Wall of Text while a narration save settles, then retries Save and keeps the copy on reload", async () => {
+async function localStudio(work: (page: Page, h: Fixture, spoken: string, empty: string) => Promise<void>,
+  beforeLoad?: (page: Page) => Promise<void>) {
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
   const browser = await chromium.launch();
   try {
@@ -19,14 +20,31 @@ it("adds and edits a Wall of Text while a narration save settles, then retries S
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     page.on("dialog", dialog => { void dialog.accept(); });
+    await beforeLoad?.(page);
     await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
     await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
     await page.goto(`${h.origin}/next/?project=${h.projectId}`);
-    const add = page.locator(`[data-addvisual="${empty.id}"]`);
+    await work(page, h, spoken.id, empty.id);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}
+
+const wallCard = (page: Page) => page.locator('[data-z32-kind="wall-of-text"]');
+const copyField = (page: Page) => wallCard(page).getByRole("textbox", { name: "Wall of Text copy" });
+const routePattern = "**/authoring/projects/*/document";
+const focusedSummary = (page: Page) => expect.poll(() => wallCard(page).locator("summary").evaluate(
+  node => node === node.ownerDocument.activeElement)).toBe(true);
+
+it.each(["refused write", "lost receipt"])("adds and edits a Wall of Text while narration saves, then retries the same mutation after a %s", async failure => {
+  await localStudio(async (page, h, spoken, empty) => {
+    const add = page.locator(`[data-addvisual="${empty}"]`);
     await add.click();
     await page.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
 
-    const card = page.locator('[data-z32-kind="wall-of-text"]');
+    const card = wallCard(page);
     const summary = card.locator("summary"), details = card.locator("details");
     const copy = card.getByRole("textbox", { name: "Wall of Text copy" });
     const save = card.getByRole("button", { name: "Save", exact: true });
@@ -37,7 +55,6 @@ it("adds and edits a Wall of Text while a narration save settles, then retries S
     expect(await card.evaluate(node => getComputedStyle(node, "::after").display)).toBe("none");
     await expect.poll(() => savedTexts(h)).toEqual(["Narration", "visual_only"]);
 
-    const routePattern = "**/authoring/projects/*/document";
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
     const holdNarration = async (route: Route) => {
@@ -46,7 +63,7 @@ it("adds and edits a Wall of Text while a narration save settles, then retries S
     };
     await page.route(routePattern, holdNarration);
     try {
-      await caret(page, spoken.id, spoken.text.length);
+      await caret(page, spoken, "Narration".length);
       const request = page.waitForRequest(req => req.method() === "PUT" && req.url().endsWith("/document"));
       await page.keyboard.type("!");
       await request;
@@ -71,12 +88,21 @@ it("adds and edits a Wall of Text while a narration save settles, then retries S
     }
 
     const writes: unknown[] = [];
-    await page.route(routePattern, route => {
-      if (route.request().method() !== "PUT") return route.continue();
-      writes.push(route.request().postDataJSON());
-      return writes.length === 1 ? route.fulfill({ status: 422, json: {} }) : route.continue();
+    page.on("request", request => {
+      if (request.method() === "PUT" && request.url().endsWith("/document")) writes.push(request.postDataJSON());
     });
+    if (failure === "lost receipt") await page.evaluate(() => sessionStorage.setItem("loseWallReceipt", "yes"));
+    else {
+      let refused = false;
+      await page.route(routePattern, route => {
+        if (route.request().method() !== "PUT" || refused) return route.continue();
+        refused = true;
+        return route.fulfill({ status: 422, json: {} });
+      });
+    }
+    const response = page.waitForResponse(res => res.request().method() === "PUT" && res.url().endsWith("/document"));
     await save.click();
+    expect((await response).status()).toBe(failure === "lost receipt" ? 200 : 422);
     await expect.poll(() => card.getByRole("status").textContent()).toMatch(/save/iu);
     expect(await copy.inputValue()).toBe("Bonus copy\n\nSecond paragraph.");
     await save.click();
@@ -91,14 +117,98 @@ it("adds and edits a Wall of Text while a narration save settles, then retries S
     expect(await copy.inputValue()).toBe("Bonus copy\n\nSecond paragraph.");
     await copy.fill("Do not keep this");
     await cancel.click();
+    await focusedSummary(page);
     expect(await details.getAttribute("open")).toBeNull();
     await summary.click();
     expect(await copy.inputValue()).toBe("Bonus copy\n\nSecond paragraph.");
     expect(await save.isDisabled()).toBe(true);
     expect(writes).toHaveLength(2);
-    expect(errors).toEqual([]);
-  } finally {
-    await browser.close();
-    await h.stop();
-  }
+  }, page => page.addInitScript(() => {
+    const fetchNormally = window.fetch;
+    window.fetch = async (input, init) => {
+      const response = await fetchNormally(input, init);
+      if (init?.method === "PUT" && response.url.endsWith("/document") &&
+          sessionStorage.getItem("loseWallReceipt") === "yes") {
+        sessionStorage.removeItem("loseWallReceipt");
+        throw new TypeError("Lost the document save response");
+      }
+      return response;
+    };
+  }));
+}, 60_000);
+
+it("keeps refused Wall of Text copy out of a later narration write after Cancel", async () => {
+  await localStudio(async (page, h, spoken, empty) => {
+    await page.locator(`[data-addvisual="${empty}"]`).click();
+    await page.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    await expect.poll(() => savedTexts(h)).toEqual(["Narration", "visual_only"]);
+    const card = wallCard(page);
+    await card.locator("summary").click();
+    await copyField(page).fill("Refused copy");
+    const refuse = (route: Route) => route.request().method() === "PUT"
+      ? route.fulfill({ status: 422, json: {} }) : route.continue();
+    await page.route(routePattern, refuse);
+    await card.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => card.getByRole("status").textContent()).toMatch(/save/iu);
+    expect(await copyField(page).inputValue()).toBe("Refused copy");
+    await page.unroute(routePattern, refuse);
+    await card.getByRole("button", { name: "Cancel", exact: true }).click();
+    await focusedSummary(page);
+    await caret(page, spoken, "Narration".length);
+    await page.keyboard.type("!");
+    await expect.poll(() => savedTexts(h)).toEqual(["Narration!", "visual_only"]);
+    await page.reload();
+    await card.locator("summary").click();
+    expect(await copyField(page).inputValue()).toBe("");
+  });
+}, 60_000);
+
+it("refreshes a stale card from the collaborator's saved copy when Cancel returns focus", async () => {
+  await studio(["Narration", ""], async ({ h, rows, open }) => {
+    const first = await open("owner");
+    await first.locator(`[data-addvisual="${rows[1]}"]`).click();
+    await first.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    await expect.poll(() => savedTexts(h)).toEqual(["Narration", "visual_only"]);
+    const second = await open("editor");
+    await wallCard(first).locator("summary").click();
+    await copyField(first).fill("Stale draft");
+    await wallCard(second).locator("summary").click();
+    await copyField(second).fill("Collaborator copy");
+    await wallCard(second).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = document.activeDraft.blocks[1];
+      return row?.type === "visual_only" ? row.payload.source : null;
+    }).toEqual({ kind: "wall_of_text", text: "Collaborator copy" });
+    await first.waitForFunction(`import("/next/app.js").then(app =>
+      app.currentEdits()?.document.activeDraft.blocks[1]?.payload?.source?.text === "Collaborator copy")`);
+    await wallCard(first).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => wallCard(first).getByRole("status").textContent()).toMatch(/changed/iu);
+    expect(await copyField(first).inputValue()).toBe("Stale draft");
+    await wallCard(first).getByRole("button", { name: "Cancel", exact: true }).click();
+    await focusedSummary(first);
+    await wallCard(first).locator("summary").click();
+    expect(await copyField(first).inputValue()).toBe("Collaborator copy");
+  });
+}, 60_000);
+
+it("inserts an exclusive Wall of Text row below the selected row in one Undo step", async () => {
+  await localStudio(async (page, h, spoken, empty) => {
+    await page.locator(`[data-rowmenu="${spoken}"]`).click();
+    await page.getByRole("menuitem", { name: "Add Wall of Text row below" }).click();
+    await expect.poll(() => savedTexts(h)).toEqual(["Narration", "visual_only", ""]);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const [before, wall, after] = document.activeDraft.blocks;
+    expect(before?.id).toBe(spoken);
+    expect(after?.id).toBe(empty);
+    expect(wall).toMatchObject({
+      type: "visual_only", payload: { pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "" } },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+    });
+    expect(wall).not.toHaveProperty("additionalVisuals");
+    await expect.poll(() => copyField(page).evaluate(node => node === node.ownerDocument.activeElement)).toBe(true);
+    await page.locator("#next-z11-row2 [data-undo]").click();
+    await expect.poll(() => savedTexts(h)).toEqual(["Narration", ""]);
+    await expect.poll(() => wallCard(page).count()).toBe(0);
+  });
 }, 60_000);
