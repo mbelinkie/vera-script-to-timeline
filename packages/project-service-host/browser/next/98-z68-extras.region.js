@@ -79,8 +79,16 @@ export default {
         }
         if (!["restore-extra", "elsewhere", "add-extra"].includes(key)) return;
         // Keep the exact displayed destination before any trusted range write.
-        if (intent && !trial && JSON.stringify(captureExtraRestore(ctx.edits.state()?.document, source.id)) !== JSON.stringify(intent)) {
-          report("The saved item or destination changed. Choose it again."); return;
+        if (intent && !trial) {
+          const fresh = captureExtraRestore(ctx.edits.state()?.document, source.id);
+          // The live writer already rebases the Draft snapshot over peer prose,
+          // but still verifies the exact saved source and chosen gap. Do not
+          // reject that same choice just because the visible anchor was edited.
+          const comparable = value => value && JSON.stringify(ctx.edits.live
+            ? { ...value, draftSnapshot: null } : value);
+          if (!fresh || comparable(fresh) !== comparable(intent)) {
+            report("The saved item or destination changed. Choose it again."); return;
+          }
         }
         const research = await ctx.savedProject.resolveExtraSource(source, Boolean(trial));
         if (!research.ok) { report(research.message); return; }

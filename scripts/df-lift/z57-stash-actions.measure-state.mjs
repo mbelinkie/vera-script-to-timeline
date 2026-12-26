@@ -5,6 +5,14 @@ import { createSavedCopy, fixture, savedAfter } from "./99-z57-stash-actions.see
 const prefix = "s03.dfz-z57-stash.";
 // The same seeded occurrence as the locked nrq30 row-menu region.
 const rowId = "6935a008-6127-5892-81f6-f49e614efb86";
+// These five pending states replay their real controls here, once, for both
+// measurement and the standalone fidelity gate. Do not toggle them again in
+// the region manifest after the hook has already verified the open state.
+const note = '[data-cmt-stash] [data-more="e7b456bd-c0d9-5c72-bb0b-a31ee2a56d1d"]';
+const noteWithFootage = '[data-cmt-stash] [data-more="94b44a74-c86f-5be3-8a5a-0dcaaea581c0"]';
+const clip = '[data-cmt-stash] [data-sitem][data-kind="clip"] [data-more]';
+const triggers = { "note-menu": note, "note-with-footage-menu": noteWithFootage, "clip-menu": clip,
+  "note-with-descendants-chooser": noteWithFootage, "clip-chooser": clip };
 const savedCases = new Set(["saved-row-menu", "saved-row-chooser", "copy-chooser", "saved-row-provenance"]);
 
 export async function prepareSavedRow({ page, context, origin, saved, viewport }) {
@@ -36,6 +44,14 @@ export async function prepareSavedRow({ page, context, origin, saved, viewport }
   } finally { await next.close(); }
 }
 
+// Both runners use the enrolled, receipt-checked fixture selector. The
+// preparation is independent of the viewport subsequently being measured.
+export async function provisionSavedRow(page, { baseProjectId }) {
+  const saved = await fixture(page, "/authoring/projects/" + baseProjectId + "/document");
+  return prepareSavedRow({ page, context: page.context(), origin: new URL(page.url()).origin, saved,
+    viewport: { width: 1280, height: 800 } });
+}
+
 export const stateHook = {
   matches: region => /^s03\.dfz-z57-/u.test(region.id),
   plan(region) {
@@ -47,10 +63,10 @@ export const stateHook = {
     const chooser = name.endsWith("chooser");
     const provenance = name === "saved-row-provenance";
     const trigger = savedRow ? '[data-cmt-stash] [data-more="' + rowId + '"]'
-      : region.app.setup?.find(step => step.action === "focus")?.target.selector;
+      : triggers[name];
     assert.ok(trigger, "missing real Stash trigger: " + name);
     return {
-      ...(savedRow ? { prepare: prepareSavedRow } : {}),
+      ...(savedRow ? { provisionFixture: provisionSavedRow } : {}),
       query: { panel: "stash" },
       label: (savedRow ? "isolated saved-row fixture, " : "seeded Stash, ") + name,
       async setup({ page }) {

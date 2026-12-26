@@ -412,6 +412,13 @@ it("#2229 elsewhere placement can be held, cancelled, discarded or accepted with
     await stashRow(a, id);
     await shows(b, ["alpha one", "gamma three"]);
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    // A live repaint can precede the durable checkpoint. Establish the
+    // actual saved Stash receipt before asserting that Sorting writes nothing.
+    await expect.poll(async () => {
+      const { document } = await saved();
+      return { active: document.activeDraft.blocks.map(row => row.id),
+        stash: document.stash?.flatMap(bundle => bundle.rows.map(row => row.id)) ?? [] };
+    }, { timeout: 10_000 }).toEqual({ active: [rows[0], rows[2]], stash: [id] });
     const parked = await saved();
     const more = a.locator(`[data-more="${id}"]`);
     const elsewhere = async () => {

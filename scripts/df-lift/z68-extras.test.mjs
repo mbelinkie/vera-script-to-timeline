@@ -542,6 +542,27 @@ test("writable Restore sends the captured intent, not a recaptured source; read-
   assert.equal(viewer.querySelectorAll("[data-xrestore]").length, 0);
 });
 
+test("live Extras Restore tolerates peer prose but refuses changed source or original gap", async () => {
+  for (const scenario of ["peer", "classic", "gap", "source"]) {
+    const savedProject = sample(), slot = new Element("div"), calls = [], alerts = [];
+    const head = structuredClone(savedProject.head.document);
+    savedProject.resolveExtraSource = async source => ({ ok: true, source, document: head, updated: false });
+    const href = "https://example.test/next/?panel=stash&stash-view=script";
+    const document = { ...dom, defaultView: { location: { href }, alert: message => alerts.push(message) } };
+    const edits = { writable: true, live: scenario !== "classic", state: () => ({ document: head }),
+      placement: async intent => { calls.push(intent); return { ok: true }; } };
+    region.mount({ document, params: new URL(href).searchParams, savedProject, edits, viewport: () => sizes[0],
+      requireSlot: () => slot, defer() {}, onResize() {} });
+    head.activeDraft.blocks.find(block => block.id === "a1").text += " peer";
+    if (scenario === "gap") head.activeDraft.blocks.splice(head.activeDraft.blocks.findIndex(block => block.id === "a2"), 0, row("new", "New row"));
+    if (scenario === "source") head.stash.find(bundle => bundle.rows.some(row => row.id === "v1")).rows[0].text = "changed";
+    slot.nodes[1].querySelectorAll("[data-xrestore]")[0].fire("click");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, scenario === "peer" ? 1 : 0, scenario + ": " + alerts.join("; "));
+    if (scenario === "peer") assert.deepEqual(calls[0].destination, { sectionId: "h1", afterRowId: "a1", beforeRowId: "a2" });
+  }
+});
+
 test("Extras menu separates idle, held and placed commands; group identity is exact", async () => {
   const { captureExtraSource, sameExtraSource, extraMenuItems, extraTransferOperations } =
     await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
