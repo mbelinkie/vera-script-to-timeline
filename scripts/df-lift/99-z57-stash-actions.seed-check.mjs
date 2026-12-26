@@ -296,6 +296,15 @@ async function runDeleteRangeActions({ next, page, origin, saved: seed, evidence
     assert.deepEqual(stashed.document.stashGroups.find(group => group.id === groupCommand.groupId)?.rowIds,
       [a.id, b.id, c.id]);
     await next.locator('[data-z44-group="' + groupCommand.groupId + '"]').waitFor();
+    const fold = next.locator('[data-z44-group-fold="' + groupCommand.groupId + '"]');
+    const members = next.locator('[data-z44-group-id="' + groupCommand.groupId + '"]');
+    assert.equal(await members.count(), 3);
+    await fold.click();
+    assert.equal(await fold.getAttribute("aria-expanded"), "false");
+    assert.equal(await members.count(), 1);
+    await fold.press("Enter");
+    assert.equal(await members.count(), 3);
+    assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), stashed);
     assert.deepEqual((await history()).undo, [{ label: "Stash group" }]);
     head = await undo(stashed);
     await start(a);
@@ -684,6 +693,25 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.ok(rows(detached.document).has(parent.attachedFootage.clip.id));
   for (const id of [child.rowId, grandchild.rowId, clip.rowId]) assert.deepEqual(rows(detached.document).get(id), sourceRows.get(id));
   let commandHead = await undo(detached.revision);
+  const clipTitle = sourceRows.get(clip.rowId).researchClip?.video?.title ?? sourceRows.get(clip.rowId).payload?.displayName;
+  assert.ok(clipTitle, "independent saved clip has a title");
+  const chooseClip = async (id, action, confirm) => {
+    const modal = await menuAction(id, action);
+    await modal.getByRole("radio", { name: clipTitle, exact: true }).check();
+    await modal.getByRole("button", { name: confirm, exact: true }).click();
+    await savedAfter(next, commandHead.revision);
+    return fixture(page, path);
+  };
+  const added = await chooseClip(grandchild.rowId, "footage", "Attach");
+  assert.equal(rows(added.document).get(grandchild.rowId).attachedFootage.clip.id, clip.rowId);
+  assert.ok(!rows(added.document).has(clip.rowId));
+  assert.deepEqual(added.document.activeDraft, original.document.activeDraft);
+  commandHead = await undo(added.revision);
+  const replaced = await chooseClip(parent.id, "replace", "Replace");
+  assert.equal(rows(replaced.document).get(parent.id).attachedFootage.clip.id, clip.rowId);
+  assert.ok(rows(replaced.document).has(parent.attachedFootage.clip.id));
+  assert.deepEqual(replaced.document.activeDraft, original.document.activeDraft);
+  commandHead = await undo(replaced.revision);
   auxiliary = await menuAction(parent.id, "move");
   const radios = auxiliary.getByRole("radio");
   await radios.first().check();
@@ -702,6 +730,13 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   auxiliary = await menuAction(parent.id, "delete");
   await auxiliary.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.deepEqual(await fixture(page, path), commandHead);
+  auxiliary = await menuAction(parent.id, "delete");
+  await auxiliary.getByRole("button", { name: "Delete", exact: true }).click();
+  await savedAfter(next, commandHead.revision);
+  const deleted = await fixture(page, path);
+  for (const id of [parent.id, child.rowId, clip.rowId, grandchild.rowId]) assert.ok(!rows(deleted.document).has(id));
+  assert.deepEqual(deleted.document.activeDraft, original.document.activeDraft);
+  commandHead = await undo(deleted.revision);
   const group = original.document.stashGroups?.[0];
   if (group) {
     const fold = next.locator('[data-z44-group-fold="' + group.id + '"]');

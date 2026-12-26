@@ -355,3 +355,102 @@ it("#2229 direct original-gap Restore persists exact row identity and reverses o
     await expect.poll(() => savedTexts(h)).toEqual(restored);
   });
 }, 90_000);
+
+
+it("#2229 duplicates and deletes Extras durably, with peer-safe Undo and Viewer refusal", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner", "&panel=stash&stash-view=script"), open("editor")]);
+    const id = rows[1]!;
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const stashIds = async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows.map(row => row.id)) ?? [];
+    const menu = async (key: string) => {
+      await a.locator(`[data-more="${id}"]`).click();
+      await a.locator(`[data-sact="${key}"]`).click();
+    };
+    await stashRow(a, id);
+    await expect.poll(stashIds).toEqual([id]);
+    const original = (await saved()).document.stash![0]!;
+    await menu("duplicate-extra");
+    await expect.poll(async () => (await stashIds()).length).toBe(2);
+    const duplicateIds = await stashIds();
+    expect(duplicateIds).toContain(id);
+    expect(new Set(duplicateIds).size).toBe(2);
+    expect((await saved()).document.stash!.find(bundle => bundle.rows.some(row => row.id === id))).toEqual(original);
+    await caret(b, rows[0]!, 9);
+    await b.keyboard.type(" peer");
+    await shows(a, ["alpha one peer", "gamma three"]);
+    await a.locator("[data-undo]").click();
+    await expect.poll(stashIds).toEqual([id]);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(stashIds).toEqual(duplicateIds);
+    const beforeDelete = await saved();
+    a.once("dialog", dialog => dialog.dismiss());
+    await menu("delete");
+    expect(await saved()).toEqual(beforeDelete);
+    a.once("dialog", dialog => dialog.accept());
+    await menu("delete");
+    await expect.poll(stashIds).toEqual(duplicateIds.filter(row => row !== id));
+    await a.locator("[data-undo]").click();
+    await expect.poll(stashIds).toEqual(duplicateIds);
+    await a.reload();
+    await a.locator('#next-frame[data-state="ready"]').waitFor();
+    await a.locator(`[data-more="${id}"]`).waitFor();
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one peer", "gamma three"]);
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    await b.goto(a.url());
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    expect(await b.locator("[data-z68-menu], [data-xrestore]").count()).toBe(0);
+    expect(await stashIds()).toEqual(duplicateIds);
+  });
+}, 90_000);
+
+it("#2229 elsewhere placement can be held, cancelled, discarded or accepted without premature writes", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner", "&panel=stash&stash-view=script"), open("editor")]);
+    const id = rows[1]!;
+    await stashRow(a, id);
+    await shows(b, ["alpha one", "gamma three"]);
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const parked = await saved();
+    const more = a.locator(`[data-more="${id}"]`);
+    const elsewhere = async () => {
+      await more.click();
+      await a.locator('[data-sact="elsewhere"]').click();
+      await a.locator("[data-z56-dialog][open]").waitFor();
+    };
+    await elsewhere();
+    await a.keyboard.press("Escape");
+    await a.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
+    expect(await saved()).toEqual(parked);
+    await more.click();
+    await a.locator('[data-sact="choose"]').click();
+    await a.locator("[data-extra-gap]").filter({ hasText: /gamma three/u }).last().click();
+    await expect.poll(() => sortOrder(a)).toEqual([rows[0], rows[2], id]);
+    expect(await saved()).toEqual(parked);
+    await more.click();
+    await a.locator('[data-sact="cancel-extra"]').click();
+    await expect.poll(() => sortOrder(a)).toEqual([rows[0], rows[2]]);
+    expect(await saved()).toEqual(parked);
+    await more.click();
+    await a.locator('[data-sact="add-extra"]').click();
+    await a.locator("[data-extra-gap]").filter({ hasText: /gamma three/u }).last().click();
+    await expect.poll(() => sortOrder(a)).toEqual([rows[0], rows[2], id]);
+    await a.locator("[data-oback]").click();
+    a.once("dialog", dialog => dialog.accept());
+    await a.locator("[data-odiscardall]").click();
+    await shows(a, ["alpha one", "gamma three"]);
+    expect(await saved()).toEqual(parked);
+    await elsewhere();
+    await a.locator("[data-extra-gap]").filter({ hasText: /gamma three/u }).last().click();
+    await expect.poll(() => sortOrder(a)).toEqual([rows[0], rows[2], id]);
+    await caret(b, rows[0]!, 9);
+    await b.keyboard.type(" peer");
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one peer", "gamma three"]);
+    await acceptSorting(a);
+    await shows(b, ["alpha one peer", "gamma three", "beta two"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one peer", "gamma three", "beta two"]);
+    await a.locator("[data-undo]").click();
+    await shows(b, ["alpha one peer", "gamma three"]);
+    await expect.poll(async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows.map(row => row.id))).toEqual([id]);
+  });
+}, 90_000);

@@ -5,7 +5,7 @@ import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/author
 import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
-import { applyExtrasStorageOperation, parseExtrasStorageCommand, parseExtrasOperationCommand } from "../src/extras-operations.js";
+import { applyExtrasStorageOperation, parseExtrasStorageCommand, parseExtrasOperationCommand, parseExtrasHistoryCommand } from "../src/extras-operations.js";
 import { documentFor } from "./helpers.js";
 
 const id = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
@@ -203,4 +203,21 @@ it("allows only exact within-Stash duplication requests with distinct UUIDs", ()
     { ...command, rowIds: [] }, { ...command, rowIds: ["wrong"] }]) {
     expect(parseExtrasOperationCommand(invalid)).toBeNull();
   }
+});
+
+describe("Extras history admission", () => {
+  it("only accepts an exact own-data wrapper around an admitted operation", () => {
+    const originalOperation = { kind: "duplicate_within_stash", rowIds: [id(11)] };
+    const replay = { kind: "extras_history", direction: "undo", originalMutationId: id(12), originalOperation };
+    expect(parseExtrasHistoryCommand(replay)).toEqual({ direction: "undo", originalMutationId: id(12), originalOperation });
+    let reads = 0;
+    const getter = Object.defineProperty({ ...replay }, "originalOperation", { enumerable: true, get() { reads++; return originalOperation; } });
+    for (const bad of [getter, { ...replay, role: "producer" }, { ...replay, originalMutationId: "invalid" },
+      { ...replay, originalOperation: { ...originalOperation, actorId: id(1) } },
+      { ...replay, direction: "restore" }, { ...replay, originalOperation: { kind: "delete_rows", rowIds: [id(11)] } },
+      Object.assign(Object.create(null) as Record<string, unknown>, replay)]) {
+      expect(parseExtrasHistoryCommand(bad)).toBeNull();
+    }
+    expect(reads).toBe(0);
+  });
 });

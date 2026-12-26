@@ -58,7 +58,7 @@ import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, 
   type StructuredChange } from "./semantic-diff.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory } from "./extras-history.js";
-import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
+import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand } from "./extras-operations.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
 import {
@@ -2645,11 +2645,10 @@ export class ProjectDocumentService {
       let command: ReturnType<typeof parseExtrasOperationCommand> = null;
       let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
       try {
-        const raw = requireObject(input.operation);
-        if (raw.kind === "extras_history" && Object.keys(raw).length === 4 &&
-            (raw.direction === "undo" || raw.direction === "redo")) {
-          history = { direction: raw.direction, originalMutationId: requireUuid(raw.originalMutationId) };
-          command = parseExtrasOperationCommand(raw.originalOperation);
+        const replay = parseExtrasHistoryCommand(input.operation);
+        if (replay) {
+          history = { direction: replay.direction, originalMutationId: requireUuid(replay.originalMutationId) };
+          command = replay.originalOperation;
         } else {
           command = parseExtrasOperationCommand(input.operation);
         }

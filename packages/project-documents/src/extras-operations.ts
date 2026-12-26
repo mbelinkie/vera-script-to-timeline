@@ -100,6 +100,18 @@ export function parseExtrasOperationCommand(value: unknown): ExtrasStorageComman
   return parseExtrasStorageCommand(value);
 }
 
+/** History carries only the identity and exact operation of a saved revision. */
+export function parseExtrasHistoryCommand(value: unknown): {
+  direction: "undo" | "redo"; originalMutationId: string;
+  originalOperation: ExtrasStorageCommand | ExtrasDuplicateCommand;
+} | null {
+  if (!exactObject(value, ["kind", "direction", "originalMutationId", "originalOperation"]) ||
+      value.kind !== "extras_history" || (value.direction !== "undo" && value.direction !== "redo") ||
+      typeof value.originalMutationId !== "string" || !UUID.test(value.originalMutationId)) return null;
+  const originalOperation = parseExtrasOperationCommand(value.originalOperation);
+  return originalOperation ? { direction: value.direction, originalMutationId: value.originalMutationId, originalOperation } : null;
+}
+
 /** Pure adapter: the service layer will supply authorization and locked server-head CAS. */
 export function applyExtrasStorageOperation(
   document: ScriptDocumentV2, rawCommand: unknown, allocateId?: () => string,

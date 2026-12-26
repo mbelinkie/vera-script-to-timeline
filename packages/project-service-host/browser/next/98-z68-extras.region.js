@@ -111,6 +111,14 @@ export default {
           void dispatch(action.key, captureExtraRestore(basis, item.id), item, source, basis);
         });
       }
+      openedMenu.addEventListener("keydown", event => {
+        const buttons = [...openedMenu.querySelectorAll("[data-sact]")];
+        const index = buttons.indexOf(event.target);
+        const next = { ArrowDown: buttons[(index + 1) % buttons.length],
+          ArrowUp: buttons[(index + buttons.length - 1) % buttons.length],
+          Home: buttons[0], End: buttons.at(-1) }[event.key];
+        if (next) { event.preventDefault(); next.focus(); }
+      });
       openedMenu.querySelector("[data-sact]")?.focus();
     };
     const close = () => {

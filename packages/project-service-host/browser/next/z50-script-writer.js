@@ -1311,13 +1311,17 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             document.projectId !== basis.projectId || documentStashSnapshot(document) !== snapshot)
           return refuse("The saved Stash changed. Choose the item again.");
         try {
-          const command = resolve(document);
+          const prior = document;
+          const command = resolve(prior);
           const next = research ? await applyDocument("/authoring/research-insert", {
-            timelineProjectId: projectId, document, expectedDocumentRevision: document.rowEditRevision ?? 0,
+            timelineProjectId: projectId, document: prior, expectedDocumentRevision: prior.rowEditRevision ?? 0,
             ...command,
-          }) : await apply(document, command);
-          if (next.id !== document.id || same(next, document)) return refuse("The Stash edit did not change the saved item.");
-          commit({ document, label, focus, reverseFocus: after }, next);
+          }) : await apply(prior, command);
+          if (!read().writable) return refuse("The script is no longer editable.");
+          if (live && latest() !== prior) throw scriptMoved;
+          if (document !== prior || next.id !== prior.id || same(next, prior))
+            return refuse("The Stash edit did not change the current saved item.");
+          commit({ document: prior, label, focus, reverseFocus: after }, next);
           changed();
           if (!await acknowledged()) return { ok: false, committed: true, focus: after, message: read().message };
           return { ok: true, focus: after, undoToken: undoEpoch };

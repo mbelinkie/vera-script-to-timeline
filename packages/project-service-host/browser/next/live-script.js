@@ -47,6 +47,19 @@ const deliveries = 4;
 const redeliverMs = 700;
 const editors = new Set(["editor", "producer"]);
 
+/** The receipt names the exact mutation and its next durable revision. */
+export function matchesExtrasReceipt(receipt, projectId, mutationId, revision) {
+  return receipt?.projectId === projectId && receipt.clientMutationId === mutationId &&
+    receipt.revision === revision + 1 && typeof receipt.digest === "string" &&
+    /^sha256:[0-9a-f]{64}$/u.test(receipt.digest);
+}
+
+/** A later acknowledged head includes the change; at the exact revision verify its digest. */
+export function extrasReceiptArrived(head, receipt) {
+  return !!head && (head.revision > receipt.revision ||
+    head.revision === receipt.revision && head.digest === receipt.digest);
+}
+
 // ---- what changed between two documents ---------------------------------------
 
 const bookkeeping = new Set(["rowEditRevision", "liveHeadSequence", "liveStateVector", "liveContentHash"]);
@@ -512,9 +525,12 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (!response || response.status >= 500) return { ok: false, message: unknownOutcome };
       const reply = await response.json().catch(() => null), sent = JSON.parse(body);
       if (response.ok) {
-        if (reply?.projectId !== access.projectId || reply.clientMutationId !== sent.clientMutationId ||
-            reply.revision !== at.revision + 1) return { ok: false, message: unknownOutcome };
-        await arrived(reply.revision);
+        if (!matchesExtrasReceipt(reply, access.projectId, sent.clientMutationId, at.revision))
+          return { ok: false, message: unknownOutcome };
+        // The durable receipt alone does not prove this editor has incorporated
+        // the edit. Never enroll an Undo step against an unobserved revision.
+        if (!await until(() => extrasReceiptArrived(savedHead(), reply), savedHeadMs))
+          return { ok: false, committed: true, message: "The Stash action was saved, but this editor has not caught up. Reload before editing again." };
         return { ok: true, clientMutationId: sent.clientMutationId, operation: sent.operation, warnings: reply.warnings };
       }
       if (response.status === 409 && reply?.operationCode !== "EXTRAS_HISTORY_INCOMPATIBLE") {
