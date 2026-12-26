@@ -6,7 +6,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, opened, studio, type Fixture, type Studio } from "./next-live-studio.js";
+import { caret, narration, opened, prose, studio, type Fixture, type Studio } from "./next-live-studio.js";
 
 import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
 
@@ -233,6 +233,7 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
 
       const before = await saved(h);
       await caret(page, rowId, 0, "Choose a new".length);
+      await prose(page, rowId).dispatchEvent("mouseup");
       await page.locator('[data-cmt-selbtn="visual"]').click();
       await page.locator("[data-z51-selection-menu]").waitFor();
       await capture(page, "08-selected-words-add");
