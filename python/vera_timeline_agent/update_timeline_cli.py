@@ -48,6 +48,7 @@ from .timeline_baseline import (
     compose,
     finished_row_audio_treatment,
     load_baseline,
+    read_record,
     swapped_document,
 )
 from .timeline_mixed import (
@@ -267,7 +268,7 @@ def update_once(
             if first:
                 # Before the clips are matched to the baseline: a half-finished
                 # update can leave markers that cannot be matched at all.
-                refuse_half_updated(seen)
+                refuse_half_updated(seen, manager.GetCurrentProject())
             return (
                 manager,
                 timeline,
@@ -276,8 +277,27 @@ def update_once(
                 seen,
             )
 
-        def refuse_half_updated(seen: Mapping[str, Any]) -> None:
-            stopped = unfinished_update(baseline, native.fingerprint(seen))
+        def refuse_half_updated(seen: Mapping[str, Any], project: Any) -> None:
+            fingerprint = native.fingerprint(seen)
+            note = read_started(baseline)
+            if note is not None and note.get("timelineId") == saved["timelineId"]:
+                setup = note.get("setup")
+                # No clip write was attempted, or the original was restored.
+                # Only exact pre-attempt inventories prove the setup is gone.
+                if (
+                    isinstance(setup, dict)
+                    and (
+                        setup.get("editsStarted") is False
+                        or note.get("before") == fingerprint
+                    )
+                    and native.setup_absent(project, setup)
+                ):
+                    clear_started(baseline)
+                    if read_started(baseline) is not None:
+                        raise NeedsAction(
+                            "the discarded update note could not be cleared"
+                        )
+            stopped = unfinished_update(baseline, fingerprint)
             if stopped is not None:
                 raise NeedsAction(
                     "an earlier update from this folder stopped partway and this "
@@ -736,6 +756,9 @@ def update_once(
         moved_rows: Sequence[Mapping[str, str]] = ()
         baseline_saved = True
         applied_notes: NoteChanges | None = None
+        retained_media_paths = set(
+            (read_record(baseline.root) or {}).get("retainedMediaPaths", [])
+        )
 
         def finish(
             attempt: Mapping[str, Any] | None, archive: str | None, status: str
@@ -764,6 +787,8 @@ def update_once(
             )
             if status == "updated" and applied_notes:
                 report["noteChanges"] = applied_notes.lines
+            if retained_media_paths:
+                report["retainedMediaPaths"] = sorted(retained_media_paths)
             publish(output / "update-report.json", report)
             emit(planning.render_report(report))
             return report
@@ -857,8 +882,8 @@ def update_once(
         note = read_started(baseline)
         if note is not None and "setup" not in note:
             raise NeedsAction(
-                "an earlier update has no recorded setup IDs; check its archive "
-                "and media bin in Resolve before starting another update"
+                "an earlier update has no recorded setup IDs; build the timeline "
+                "afresh rather than guessing which archive and media bin it made"
             )
         if note is None:
             timeline_inventory = native.timeline_inventory(project)
@@ -879,6 +904,8 @@ def update_once(
                 "binId": None,
                 "priorTimelineIds": sorted(timeline_inventory),
                 "priorBinIds": sorted(bin_inventory),
+                "priorPool": native.pool_inventory(project),
+                "editsStarted": False,
                 "media": {},
             }
         else:
@@ -925,7 +952,15 @@ def update_once(
             media = native.import_sources(project, bin_name, paths, setup, checkpoint)
             # Handles do not survive closing the project; keep the IDs.
             media_ids = {key: item.GetMediaId() for key, item in media.items()}
+            retained_media_paths.update(
+                receipt["path"]
+                for key, receipt in setup["media"].items()
+                if Path(receipt["path"]) != paths[key]
+            )
             native.select(project, timeline)
+            # Distinguish a setup-only failure from any possible clip edit.
+            setup["editsStarted"] = True
+            checkpoint()
         except Exception as error:
             # VERA has not edited a clip, but Resolve is not as it was found.
             raise UncertainResult(
@@ -959,6 +994,7 @@ def update_once(
                     changed_events=changed_events,
                     items=native.live_items(timeline),
                     archive_name=archive_name,
+                    retained_media_paths=sorted(retained_media_paths),
                 )
                 clear_started(baseline)
             except Exception as error:

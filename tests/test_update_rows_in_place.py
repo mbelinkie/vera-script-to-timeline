@@ -52,7 +52,7 @@ class RowMedia(Media):
         return f"pool-import-{self.name}"
 
     def GetClipProperty(self, key: str) -> Any:
-        return "24" if key == "FPS" else None
+        return "24" if key == "FPS" else self.path if key == "File Path" else None
 
     def SetMarkInOut(self, _first: int, _last: int, kind: str) -> bool:
         return kind == "video"
@@ -116,11 +116,12 @@ class RowProject(Project):
 
     def ImportMedia(self, paths: list[str]) -> list[Media]:
         self.imported.extend(paths)
-        self.handles = [
-            *getattr(self, "handles", []),
-            *(RowMedia(Path(path).stem) for path in paths),
-        ]
-        return self.handles[-len(paths) :]
+        new = [RowMedia(Path(path).stem) for path in paths]
+        for item, path in zip(new, paths, strict=True):
+            item.path = path
+        self.handles = [*getattr(self, "handles", []), *new]
+        self.folder.clips.extend(new)
+        return new
 
 
 class RowResolve(Resolve):

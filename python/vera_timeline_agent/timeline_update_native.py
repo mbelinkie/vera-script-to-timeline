@@ -337,6 +337,30 @@ def update_bin_inventory(project: Any) -> dict[str, str]:
     }
 
 
+def pool_inventory(project: Any) -> dict[str, list[str]]:
+    """Read the whole pool so a moved setup object cannot masquerade as rollback."""
+    pool = project.GetMediaPool()
+    _require(pool is not None, "the Media Pool is unavailable")
+    pending = [pool.GetRootFolder()]
+    seen: dict[str, list[str]] = {}
+    while pending:
+        folder = pending.pop()
+        uid = identity(folder.GetUniqueId())
+        _require(uid not in seen, "Media Pool folder IDs are ambiguous")
+        seen[uid] = sorted(_inventory(folder, media=True))
+        pending.extend(_inventory(folder).values())
+    return seen
+
+
+def setup_absent(project: Any, setup: Mapping[str, Any]) -> bool:
+    """Only a complete return to the pre-attempt inventory permits a fresh setup."""
+    return (
+        isinstance(setup.get("priorPool"), dict)
+        and set(timeline_inventory(project)) == set(setup["priorTimelineIds"])
+        and pool_inventory(project) == setup["priorPool"]
+    )
+
+
 def import_sources(
     project: Any,
     bin_name: str,

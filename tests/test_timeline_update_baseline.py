@@ -162,6 +162,30 @@ def test_after_a_half_finished_update_its_moves_are_not_taken_for_his(
     assert not (case.baseline / STARTED_NAME).exists()
 
 
+@pytest.mark.parametrize("restore_original", [True, False])
+def test_discarded_setup_recovers_only_with_restored_original_after_edit(
+    restore_original: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    untouched = copy.deepcopy(case.timeline.tracks)
+    case.clip("row-2").resize_ok = False
+    with pytest.raises(UncertainResult):
+        case.run("safe")
+    case.project.timelines = [case.timeline]
+    case.project.root.children.clear()
+    case.project.SetCurrentTimeline(case.timeline)
+    if restore_original:
+        case.timeline.tracks = untouched
+        case.timeline.length = 30
+    case.output = tmp_path / "restored"
+    if restore_original:
+        assert case.run("safe")["status"] == "updated"
+    else:
+        with pytest.raises(NeedsAction, match="stopped partway"):
+            case.run("safe")
+        assert len(case.project.timelines) == 1
+
+
 @pytest.mark.parametrize("change", ["length", "swap", "late"])
 def test_a_stopped_update_gives_the_same_way_back_everywhere(
     change: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

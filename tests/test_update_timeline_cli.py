@@ -463,6 +463,13 @@ class Resolve:
 
     def LoadProject(self, _name: str) -> Project:
         self.reopens += 1
+        pending = [self.project.root]
+        while pending:
+            folder = pending.pop()
+            folder.clips = [copy.copy(item) for item in folder.clips]
+            for item in folder.clips:
+                item.stale = False
+            pending.extend(folder.children)
         return self.project
 
 
@@ -1013,10 +1020,113 @@ def test_retry_after_later_import_reuses_archive_bin_and_first_media(
     assert report["archiveTimeline"] == archive.name
     assert case.project.timelines == [case.timeline, archive]
     assert case.project.root.children == [folder]
-    assert folder.clips[0] is first_media
+    assert folder.clips[0].GetMediaId() == f"media-{first_media.name}"
+    assert folder.clips[0].path == first_media.path
     assert len(folder.clips) == 2
     assert calls == 3
+    assert report["retainedMediaPaths"] == [first_media.path]
+    assert case.read("timeline-update.json")["retainedMediaPaths"] == [first_media.path]
+    assert first_media.path in case.said[-1]
     assert not marker.exists()
+
+    case.baseline, case.output = case.output, tmp_path / "third"
+    case.document, case.manifest, case.view = _build(
+        "build-3",
+        {"row-1": ("third-picture", 10), **SWAP, "row-3": ("another-picture", 10)},
+    )
+    case.script.write_text(json.dumps(case.document))
+    # The retry-specific save and import spies belong to the first attempt.
+    monkeypatch.setattr(case.resolve, "SaveProject", save_project)
+    monkeypatch.setattr(case.project, "ImportMedia", import_media)
+    monkeypatch.setattr(case.project, "AddSubFolder", add_folder)
+    assert case.run("safe")["status"] == "updated"
+    assert case.read("timeline-update.json")["retainedMediaPaths"] == [first_media.path]
+
+
+def test_retry_after_discarding_unsaved_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    original_import = case.project.ImportMedia
+    monkeypatch.setattr(case.project, "ImportMedia", lambda _: [])
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    # Model close without saving: Resolve has the same inventory as before.
+    case.project.timelines = [case.timeline]
+    case.project.root.children.clear()
+    case.project.SetCurrentTimeline(case.timeline)
+    monkeypatch.setattr(case.project, "ImportMedia", original_import)
+    case.output = tmp_path / "retry"
+    assert case.run("safe")["status"] == "updated"
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.children) == 1
+
+
+@pytest.mark.parametrize("remaining", ["archive", "nested-bin", "moved-media"])
+def test_partial_setup_disappearance_does_not_admit_fresh_setup(
+    remaining: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    existing = case.project.AddSubFolder(case.project.root, "Existing")
+    original_import = case.project.ImportMedia
+    calls = 0
+
+    def reject_second(paths: list[str]) -> list[Media]:
+        nonlocal calls
+        calls += 1
+        return [] if calls == 2 else original_import(paths)
+
+    monkeypatch.setattr(case.project, "ImportMedia", reject_second)
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    folder = case.project.root.children.pop()
+    if remaining != "archive":
+        case.project.timelines = [case.timeline]
+    if remaining == "nested-bin":
+        existing.children.append(folder)
+    elif remaining == "moved-media":
+        existing.clips.extend(folder.clips)
+    case.project.SetCurrentTimeline(case.timeline)
+    before = native.snapshot(case.timeline)
+    case.output = tmp_path / "retry"
+    with pytest.raises(
+        UncertainResult, match=r"can no longer be found|cannot be identified"
+    ):
+        case.run("safe")
+    assert case.project.root.children == [existing]
+    assert len(case.project.timelines) == (2 if remaining == "archive" else 1)
+    assert calls == 2
+    assert native.snapshot(case.timeline) == before
+
+
+def test_failed_initial_save_does_not_fence_a_new_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    save = case.resolve.SaveProject
+    monkeypatch.setattr(case.resolve, "SaveProject", lambda: False)
+    with pytest.raises(UncertainResult, match="could not save"):
+        case.run("safe")
+    assert len(case.project.timelines) == 1
+    assert not case.project.root.children
+    monkeypatch.setattr(case.resolve, "SaveProject", save)
+    case.output = tmp_path / "retry"
+    assert case.run(["2"])["status"] == "updated"
+
+
+def test_failed_initial_save_does_not_fence_hand_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    save = case.resolve.SaveProject
+    monkeypatch.setattr(case.resolve, "SaveProject", lambda: False)
+    with pytest.raises(UncertainResult, match="could not save"):
+        case.run("safe")
+    case.clip("row-1").properties["ZoomX"] = 1.25
+    monkeypatch.setattr(case.resolve, "SaveProject", save)
+    case.output = tmp_path / "retry"
+    assert case.run("safe")["status"] == "updated"
+    assert case.clip("row-1").properties["ZoomX"] == 1.25
 
 
 @pytest.mark.parametrize(
