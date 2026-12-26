@@ -48,7 +48,11 @@ it.each([1400, 1024])("stands beside Build and fits, as pictures 1 and 1b draw i
   expect(frame.x + frame.width - build.right, "the same margin at both ends").toBe(boxes[0]!.left - frame.x);
   expect(await page.getByRole("button", { name: /^Show contributions/u }).count()).toBe(1);
   await prompter(page).hover();
-  expect(await prompter(page).evaluate(node => getComputedStyle(node).outline)).toBe("2px solid rgb(196, 155, 80)");
+  // Chrome versions write the outline shorthand in different orders, so read its parts.
+  expect(await prompter(page).evaluate(node => {
+    const { outlineWidth, outlineStyle, outlineColor } = getComputedStyle(node);
+    return [outlineWidth, outlineStyle, outlineColor];
+  })).toEqual(["2px", "solid", "rgb(196, 155, 80)"]);
   if (process.env.VERA_PICTURES) await page.screenshot({ path: `${process.env.VERA_PICTURES}/button-${width}.png` });
   await page.context().close();
 });
