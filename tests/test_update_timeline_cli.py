@@ -26,7 +26,7 @@ from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
 )
-from vera_timeline_agent.timeline_update_baseline import STARTED_NAME
+from vera_timeline_agent.timeline_update_baseline import STARTED_NAME, mark_started
 from vera_timeline_agent.transition_delivery_v2 import QUALIFIED_EDGE_WIPE
 from vera_timeline_agent.workflow_v2 import _marker_stamp, _stamp
 
@@ -1187,7 +1187,7 @@ def test_save_confirmation_must_be_durable_before_archive_creation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     case = Case(tmp_path, monkeypatch, SWAP)
-    mark = cli.mark_started
+    mark = mark_started
     marker = case.baseline / STARTED_NAME
 
     def fail_save_checkpoint(*args: Any) -> None:
