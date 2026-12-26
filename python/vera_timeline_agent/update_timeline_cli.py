@@ -711,9 +711,7 @@ def update_once(
             for line in preview_notes.lines:
                 emit(f"Production note. {line}")
             for title in preview_notes.reworded:
-                emit(
-                    f"Production note. Replaces your wording in {title}. The archive keeps it."
-                )
+                emit(f"Your wording in {title} is replaced. The archive keeps it.")
         emit(planning.render_plan(plans, gaps))
         # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
