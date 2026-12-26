@@ -28,7 +28,7 @@ const browserFiles = {
     "research-range.browser",
     "cutover-entry.browser", "history-visual-compare.browser", "next-spellcheck.browser", "presenter-recording-list.browser", "script-lock.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
-    "contributions-panel", "next-comment-delete", "next-comment-edit", "next-comment-live.browser", "next-comment-types", "next-section-breaks.browser", "next-view-switch.browser", "next-z22-account", "next-z45-account", "next-z58-account",
+    "contributions-panel", "next-comment-delete", "next-comment-edit", "next-comment-live.browser", "next-comment-reattach.browser", "next-comment-types", "next-section-breaks.browser", "next-view-switch.browser", "next-z22-account", "next-z45-account", "next-z58-account",
   ],
   [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live", "youtube-watch-pdf.browser",
     "ordinary-page-pdf.browser", "pdf-crop-qualification.browser", "whole-images.browser"],

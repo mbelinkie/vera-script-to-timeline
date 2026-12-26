@@ -228,8 +228,7 @@ function contextPart(document, template, viewport, values, view) {
   return root;
 }
 
-// These controls keep the design's affordances, but reattachment and jumping
-// to an original row/Stash are not part of the current slice.
+// Navigation uses the exact saved destination. Reattach is a separate action.
 function locationPart(document, view, actions) {
   const {location} = view;
   const root = element(document, "div", {"data-cmt-loc": location.key});
@@ -237,12 +236,13 @@ function locationPart(document, view, actions) {
     element(document, "span", {}, location.explanation),
     element(document, "span", {"data-cmt-locrow": "1"}, location.row));
   const action = (key, label, extra = {}) => element(document, "button", {
-    type: "button", "data-cmt-act": key, "data-z58-unwired": "", ...extra,
+    type: "button", "data-cmt-act": key, ...(key === "reattach" && {"data-z58-unwired": ""}), ...extra,
   }, label);
-  if (location.rowState !== "deleted") {
-    const actions = element(document, "div", {"data-z58-location-actions": ""});
-    actions.append(location.rowState === "stash" ? action("show-stash", "Show in Stash") : action("show-row", "Show original row"));
-    root.append(actions);
+  if (location.destination && actions.navigation !== false &&
+      (location.destination.kind !== "stash" || actions.stashNavigation !== false)) {
+    const links = element(document, "div", {"data-z58-location-actions": ""});
+    links.append(location.destination.kind === "stash" ? action("show-stash", "Show in Stash") : action("show-row", "Show original row"));
+    root.append(links);
   }
   if (!view.resolved && !actions.hideStatus) root.append(action("reattach", "Reattach…", {"aria-expanded": "false"}));
   return root;

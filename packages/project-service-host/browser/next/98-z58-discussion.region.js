@@ -1,10 +1,11 @@
 import { sameCommentAnchor } from "../comment-model.js";
 import { matchingCommentView } from "./z22-data.js";
+import { canEditAuthoring } from "./authoring-role.js";
 import { commentTargets } from "./z45-comments-model.js";
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { canSaveEdit, commentToast, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
 import { TYPE_ORDER, typeOf } from "./comment-types.js";
-import { discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
+import { commentDestination, discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes } from "./z58-discussion-model.js";
 import { postReply, postStatus, postCreate, readDiscussions, saveEdit, deleteOwn, discussionWork } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
@@ -126,6 +127,8 @@ function mountDiscussion(ctx) {
   const openView = () => openId === newId && createCapture
     ? newDiscussionView(createCapture, saved.head, createType, saved.commentDiscussions.view, readBasis())
     : openId && viewOf(openId);
+  const navigation = () => !!saved.commentAccount?.active && !!saved.showCommentDestination &&
+    !!commentDestination(saved.commentDiscussions.view, saved.head, openId, saved.headerContext?.role);
   const render = () => {
     clear();
     const view = openView();
@@ -147,6 +150,8 @@ function mountDiscussion(ctx) {
     const draft = drafts.get(openId);
     node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "", {
       status: statusAvailable(), statusBlocked: statusBlocked(),
+      navigation: navigation(),
+      stashNavigation: canEditAuthoring(saved.headerContext?.role),
       hideStatus: !!saved.commentAccount?.active && !saved.commentAccount.canStatus,
       postBlocked: work.sending || refreshRequired || !!statusRetry || (openId === newId ? createStale || !createRetry && taken().includes(createType) : !!createRetry),
       readOnly: saved.commentAccount?.readOnly === true,
@@ -186,7 +191,7 @@ function mountDiscussion(ctx) {
   // What a view shows, with the replies known only from their receipt and what the panel says.
   // "Just now" becoming a time is no reason to draw again under someone who is writing.
   const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
-    work.sending, saved.commentAccount?.active, saved.commentAccount?.readOnly, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
+    work.sending, saved.commentAccount?.active, saved.commentAccount?.readOnly, statusAvailable(), navigation(), [...versions], failedReplies.get(openId)?.text,
     ...[work.editing, work.deleting].map(own => own && [own.messageId, own.status, own.denied])],
     (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.
@@ -534,6 +539,17 @@ function mountDiscussion(ctx) {
     const item = event.target.closest?.("[data-cmt-item]");
     if (item && panel().contains(item) && saved.commentDiscussions.openable.has(item.getAttribute("data-cmt-item"))) {
       open(item.getAttribute("data-cmt-item"));
+      return;
+    }
+    const jump = event.target.closest?.("[data-cmt-act]");
+    const action = jump?.getAttribute("data-cmt-act");
+    if (jump && node?.contains(jump) && ["show-row", "show-stash"].includes(action)) {
+      const destination = commentDestination(saved.commentDiscussions.view, saved.head, openId, saved.headerContext?.role);
+      if (!saved.commentAccount?.active || !destination || "show-" + destination.kind !== action ||
+          !saved.showCommentDestination) toast("The original location is no longer available.");
+      else void saved.showCommentDestination(destination, saved.commentDiscussions.view).then(shown => {
+        if (!shown && alive) toast("The original location is no longer available.");
+      }).catch(() => { if (alive) toast("The original location is no longer available."); });
       return;
     }
     const own = keyed(event.target);

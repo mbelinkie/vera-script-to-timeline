@@ -2,6 +2,7 @@
 // Discussion r32, `cmPanel`), from the saved comment view only.
 import { sameCommentAnchor } from "../comment-model.js";
 import { commentTargets, firstLast } from "./z45-comments-model.js";
+import { canEditAuthoring, isAuthoringRole } from "./authoring-role.js";
 import { textAttachmentRange } from "./z22-data.js";
 import { COMMENT_TYPES, TYPE_ORDER, commentTime, typeName, typeOf } from "./comment-types.js";
 import { footageOccurrences, footageFrameRequest } from "./z31-footage-model.js";
@@ -17,6 +18,15 @@ function threadsOf(view, head) {
 
 export function openableThreads(view, head) {
   return new Set(threadsOf(view, head).keys());
+}
+
+/** Navigation reads the current saved projection, not a historical display basis.
+ * Stash is not a Viewer/Researcher panel. No command here changes the document. */
+export function commentDestination(view, head, threadId, role) {
+  if (!isAuthoringRole(role) || view?.waiting) return null;
+  const target = threadsOf(view, head).get(threadId)?.destination;
+  if (!target || target.kind === "stash" && !canEditAuthoring(role)) return null;
+  return { ...target, projectId: head.projectId, documentRevision: head.revision, threadId };
 }
 
 // Display labels, when supplied, belong to the saved message itself. The
@@ -114,7 +124,7 @@ function alsoOn(view, head, range, blockId, exceptId) {
 export function discussionView(view, head, threadId, actorId) {
   const found = threadsOf(view, head).get(threadId);
   if (!found) return null;
-  const {thread, target, attached, why, rowState, position, next, card, rowName, nextName} = found;
+  const {thread, target, attached, why, rowState, destination, position, next, card, rowName, nextName} = found;
   const {anchor, quotedText} = thread.attachment;
   const rowWords = words(position?.row.text);
   let context = "", contextLines;
@@ -147,7 +157,7 @@ export function discussionView(view, head, threadId, actorId) {
   if (contextLines) result.contextLines = contextLines;
   if (card) result.cardAnchor = {blockId: anchor.blockId, cardId: anchor.cardId};
   if (!attached) {
-    result.location = {reason: why, key: locationKeys[why] ?? "detached", rowState, rowName,
+    result.location = {reason: why, key: locationKeys[why] ?? "detached", rowState, rowName, destination,
       title: thread.resolved ? "No longer in the script" : "Not attached to the script",
       explanation: explanations[why],
       row: rowState === "active" ? "Its row now begins " + quote(rowName) + "." :

@@ -2,6 +2,7 @@ import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { sidebarPanel } from "./z11-row2-data.js";
 import { projectZ44, stashPictureRequest } from "./z44-stash-model.js";
+import { revealCommentTarget } from "./comment-navigation.js";
 import { paintZ44Picture, renderZ44Shell, z44Template } from "./z44-stash.js";
 
 // Stash's From the script view is DF-68's region (98-z68-extras.region.js).
@@ -28,7 +29,11 @@ export default {
     const saved = ctx.savedProject;
     const pictures = new Map();
     let title, root, viewport, disposed = false;
+    // This version renders every canonical outline entry expanded. The target
+    // is the item itself, not its section, note attachment or action button.
+    saved.revealCommentStash = rowId => !disposed && revealCommentTarget(root, "data-sitem", rowId);
     ctx.defer(() => {
+      delete saved.revealCommentStash;
       disposed = true;
       title?.remove();
       root?.remove();

@@ -1,5 +1,6 @@
 import { matchingCommentView, readCommentReply, textAttachmentRange } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
+import { projectZ44 } from "./z44-stash-model.js";
 import { commentTime, typeName, typeOf } from "./comment-types.js";
 
 const groupNames = Object.freeze({active: "Active", orph: "Orphaned comments", res: "Resolved"});
@@ -40,6 +41,11 @@ export function commentTargets(view, head) {
   const names = new Map(z20Blocks(head.document).map(block => [block.id, block.name ?? block.title]));
   const stashed = new Map((Array.isArray(head.document.stash) ? head.document.stash : [])
     .flatMap(bundle => Array.isArray(bundle?.rows) ? bundle.rows.map(row => [row?.id, row]) : []));
+  // The canonical Stash projection rejects duplicate and malformed item identities.
+  // An ID that exists in both places is ambiguous, even if the labels agree.
+  let stashItems;
+  const stashContains = id => (stashItems ??= new Set((projectZ44(head.document)?.sections ?? [])
+    .flatMap(section => section.entries.map(entry => entry.rowId)))).has(id);
   const rowName = id => names.get(id) ?? "Removed row";
   const rowLabel = id => firstLast(byId.get(id)?.row.text) || rowName(id);
   const messageIds = new Set();
@@ -81,7 +87,10 @@ export function commentTargets(view, head) {
         attached ? "Visual" : "Removed visual") :
       anchor.kind === "between_blocks" ? "Gap before " + quote(rowLabel(anchor.beforeBlockId)) :
       "Whole row · " + quote(rowName(rowId));
-    targets.push({thread, key, target, attached, why, rowState, position, next,
+    const destination = !attached && !view.waiting && rowId && (position && names.has(rowId) && !stashed.has(rowId)
+      ? {kind: "row", rowId}
+      : !position && stashed.has(rowId) && stashContains(rowId) ? {kind: "stash", rowId} : null);
+    targets.push({thread, key, target, attached, why, rowState, rowId, destination: destination || null, position, next,
       card: attached ? card : undefined, rowName: position ? rowName(rowId) : firstLast(stashed.get(rowId)?.text),
       nextName: next ? rowName(anchor.beforeBlockId) : ""});
   }

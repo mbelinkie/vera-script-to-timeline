@@ -1,5 +1,7 @@
-import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, stashItemAddress, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
+import { commentDestination } from "./z58-discussion-model.js";
+import { revealCommentTarget } from "./comment-navigation.js";
 import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
@@ -169,7 +171,7 @@ async function explainEnd() {
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
+    projectSettings, sortTrial, commentAccount, openComment, openView: views.open, showCommentDestination,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {
@@ -245,6 +247,36 @@ async function remount(scriptDocument, restore) {
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
   if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
+}
+
+// Read-only, page-owned jump. Recheck the current receipt immediately before
+// moving focus and after a panel switch. Never call the script/comment writer.
+async function showCommentDestination(intent, view) {
+  const receipt = mountedReceipt, cap = commentAccount;
+  const matches = (current, snapshot) => {
+    const found = commentDestination(snapshot, current?.head, intent.threadId, current?.headerContext?.role);
+    return found && found.kind === intent.kind && found.rowId === intent.rowId &&
+      found.projectId === intent.projectId && found.documentRevision === intent.documentRevision;
+  };
+  if (!cap?.active || cap.projectId !== intent.projectId || !receipt || !matches(receipt, view) || !showingComments() || views.opening()) return false;
+  if (intent.kind === "row") {
+    return revealCommentTarget(document.getElementById("z20-script"), "data-z20-block", intent.rowId);
+  }
+  const destination = stashItemAddress(location.href);
+  const membership = receipt.membershipVersion, generation = receipt.admissionGeneration;
+  try {
+    if (!await views.open(destination)) return false;
+    const current = mountedReceipt;
+    if (!cap.active || cap !== commentAccount || !current || views.opening() ||
+        current.membershipVersion !== membership || current.admissionGeneration !== generation ||
+        location.href !== destination) return false;
+    // A newer verified view, if available after the remount, must agree too.
+    if (matches(current, view) && (!current.commentDiscussions?.view ||
+        matches(current, current.commentDiscussions.view)) && current.revealCommentStash?.(intent.rowId)) return true;
+    status.textContent = "The original location is no longer available.";
+    status.setAttribute("role", "status");
+    return false;
+  } catch { return false; }
 }
 
 const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.role, sidebarPanel(params))) === "comments";

@@ -59,6 +59,13 @@ export function tabAddress(href, tab) {
   return url.href;
 }
 
+// An explicit jump to a Stash item must not reopen From the script.
+export function stashItemAddress(href) {
+  const url = new URL(tabAddress(href, "stash"));
+  url.searchParams.delete("stash-view");
+  return url.href;
+}
+
 // Only Extras wires this close action. Keep its picker selection in the address
 // so opening Stash again returns to the same view, not to Notes.
 export function closeExtrasAddress(href) {
