@@ -138,29 +138,54 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
 
   // ---- the countdown's pictures
 
-  /** By ordinal: a drawn picture, a read under way, or null for one that could not be read. */
-  const pictures = new Map(), reads = new Map();
-  let closed = false;
+  /** By ordinal: a drawn picture, a read under way, or when to try a failed one again. */
+  const pictures = new Map(), reads = new Map(), failed = new Map();
+  let closed = false, rate = 24, slowness = 0, moved = 0, timer = null;
   const ordinalAt = (item, at) => item.assetRange.startFrame + at - item.startFrame + 1;
+  function later(wait) {
+    view.clearTimeout(timer);
+    timer = view.setTimeout(() => { if (!closed) keepCountdown(); }, wait);
+  }
   function keepCountdown() {
     const item = items.find(graphic => graphic.kind === "countdown" && graphic.startFrame - COUNTDOWN_AHEAD <= frame && frame < graphic.endFrame);
     const from = item ? ordinalAt(item, Math.max(frame, item.startFrame)) : 1;
     const to = item ? Math.min(from + COUNTDOWN_AHEAD, item.assetRange.endFrame) : 0;
-    for (const [ordinal, image] of pictures) if (ordinal < from - 1 || ordinal > to) { image?.close(); pictures.delete(ordinal); }
-    for (const [ordinal, read] of reads) if (ordinal < from || ordinal > to) { read.abort(); reads.delete(ordinal); }
-    for (let ordinal = from; ordinal <= to && reads.size < COUNTDOWN_READS; ordinal += 1) if (!pictures.has(ordinal) && !reads.has(ordinal)) void read(ordinal);
+    // A late picture is still newer than the one on screen, so the newest one reached stays, and so do reads just passed.
+    const newest = Math.max(0, ...[...pictures.keys()].filter(ordinal => ordinal <= from));
+    for (const [ordinal, image] of pictures) if (ordinal > to || ordinal < newest) { image.close(); pictures.delete(ordinal); }
+    for (const [ordinal, read] of reads) if (ordinal > to || ordinal < from - COUNTDOWN_AHEAD) { read.abort(); reads.delete(ordinal); }
+    for (const ordinal of failed.keys()) if (ordinal < from || ordinal > to) failed.delete(ordinal);
+    if (!item) return;
+    const now = view.performance.now(), moving = now - moved < 200;
+    // When reading is slower than playing, read every second or third picture rather than fall behind on all of them.
+    const every = Math.max(1, Math.ceil(slowness / 1000 * rate / COUNTDOWN_READS));
+    if (moving && every > 1) later(220);
+    for (let ordinal = from; ordinal <= to && reads.size < COUNTDOWN_READS; ordinal += 1) {
+      if (pictures.has(ordinal) || reads.has(ordinal) || (failed.get(ordinal)?.at ?? 0) > now) continue;
+      if (every > 1 && moving && ordinal % every) continue;
+      void read(ordinal);
+    }
   }
   async function read(ordinal) {
-    const controller = new AbortController();
+    const controller = new AbortController(), began = view.performance.now();
     reads.set(ordinal, controller);
     let image = null;
     try {
       const blob = await countdown(ordinal, controller.signal);
       image = await view.createImageBitmap(blob, { resizeWidth: COUNTDOWN_WIDTH, resizeHeight: COUNTDOWN_WIDTH * 9 / 16 });
-    } catch { /* The last one read stays up. */ }
+    } catch { /* Tried again below. */ }
     if (closed || controller.signal.aborted) { image?.close(); return; }
     reads.delete(ordinal);
-    pictures.set(ordinal, image);
+    if (image) {
+      const took = view.performance.now() - began;
+      slowness = slowness ? slowness * 0.7 + took * 0.3 : took;
+      failed.delete(ordinal);
+      pictures.set(ordinal, image);
+    } else {
+      const wait = 1000 * 2 ** Math.min(4, failed.get(ordinal)?.tries ?? 0);
+      failed.set(ordinal, { tries: (failed.get(ordinal)?.tries ?? 0) + 1, at: view.performance.now() + wait });
+      later(wait + 10);
+    }
     draw();
   }
   function drawCountdown({ element, item }) {
@@ -175,10 +200,10 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
     }
     // Nothing of the artwork could be read: say what belongs here, over the picture rather than instead of it.
-    const failed = !image && !canvas.dataset.ordinal && pictures.get(wanted) === null;
+    const missing = !image && !canvas.dataset.ordinal && failed.has(wanted);
     const label = element.querySelector(".preview-missing");
-    if (failed && !label) element.append(make("p", "preview-missing", "Countdown: couldn’t load the artwork"));
-    else if (!failed) label?.remove();
+    if (missing && !label) element.append(make("p", "preview-missing", "Countdown: couldn’t load the artwork"));
+    else if (!missing) label?.remove();
   }
 
   // ---- what is on screen
@@ -211,22 +236,24 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
   void document.fonts?.ready.then(() => { if (!closed) for (const drawn of shown.values()) fit(drawn); });
 
   return {
-    load(plan) { items = previewGraphics(plan); draw(); },
-    show(next) { if (next !== frame) { frame = next; draw(); } },
+    load(plan) { items = previewGraphics(plan); rate = plan.frameRate.numerator / plan.frameRate.denominator; draw(); },
+    show(next) { if (next !== frame) { frame = next; moved = view.performance.now(); draw(); } },
     /** The artwork changed: read it again. */
     forgetCountdown() {
       for (const read of reads.values()) read.abort();
-      for (const image of pictures.values()) image?.close();
+      for (const image of pictures.values()) image.close();
       reads.clear();
+      failed.clear();
       pictures.clear();
       for (const { element } of shown.values()) delete element.querySelector("canvas")?.dataset.ordinal;
       draw();
     },
     close() {
       closed = true;
+      view.clearTimeout(timer);
       sizes.disconnect();
       for (const read of reads.values()) read.abort();
-      for (const image of pictures.values()) image?.close();
+      for (const image of pictures.values()) image.close();
       root.remove();
     },
   };

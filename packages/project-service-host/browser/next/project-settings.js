@@ -96,7 +96,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
@@ -122,6 +122,14 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   };
   follow(settings.title, onTitle);
   follow(settings.pace, onPace);
+  // A change of artwork the server has confirmed; the first read only says what it was.
+  let artwork;
+  if (onCountdown) settings.countdown.subscribe(({ phase, current }) => {
+    if (phase !== "ready" || !current) return;
+    const next = current.value?.assetId ?? null, before = artwork;
+    artwork = next;
+    if (before !== undefined && before !== next) onCountdown();
+  });
   const get = async path => {
     const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
       method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",

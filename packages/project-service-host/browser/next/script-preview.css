@@ -279,6 +279,8 @@
 #next-preview .preview-graphics :is(th, td) {
   padding: calc(0.7cqh * var(--fit)) calc(1.6cqw * var(--fit));
   border-bottom: 1px solid rgb(255 255 255 / 22%);
+  /* Whole words count toward the width, so a wide table shrinks before it breaks one. */
+  overflow-wrap: break-word;
   text-align: left;
 }
 #next-preview .preview-graphics th {

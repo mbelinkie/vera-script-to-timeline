@@ -108,6 +108,10 @@ it.each(sizes)("shows a lower third, a quote, a table and a credit on their own 
     expect(await lit()).toBe("rgb(196, 155, 80)");
     await expectReadable(page, "table", size.width === 1280 ? 11 : 10);
     await shot(page, "g3-table", size);
+    // The very end of the script is after the last picture, so nothing is drawn over it.
+    await at(page, plan().durationFrames);
+    expect(await panel(page).locator("[data-graphic]").count()).toBe(0);
+    await at(page, placed.highlightFrame!);
     // The same share of a larger picture.
     await named(page, "Enlarge preview").click();
     await expectReadable(page, "table", 20);
@@ -199,8 +203,22 @@ it("plays the Producer's countdown over the end of the previous clip, ending on 
     await shot(page, "g7-countdown", sizes[0]);
     await at(page, countdown.startFrame + 5);
     await expect.poll(bar).toBe(6);
+    // The host fails, then recovers: the panel says so, and then shows the right frame by itself.
+    await at(page, 0);
+    let refused = 0;
+    await page.route("**/countdown/assets/**", route => { refused += 1; return route.fulfill({ status: 503, json: {} }); });
+    await at(page, countdown.startFrame + 8);
+    await expect.poll(() => graphic(page, "countdown").innerText()).toBe("Countdown: couldn’t load the artwork");
+    await page.unroute("**/countdown/assets/**");
+    await expect.poll(bar).toBe(9);
+    expect(refused).toBeGreaterThan(0);
+    expect(await graphic(page, "countdown").innerText()).toBe("");
     await at(page, countdown.endFrame);
     expect(await graphic(page, "countdown").count()).toBe(0);
+    // A countdown saved in Project settings reaches the open preview.
+    const again = page.waitForResponse(response => /preview-plan/u.test(response.url()) && response.ok());
+    await page.evaluate(() => document.getElementById("next-frame")!.dispatchEvent(new CustomEvent("vera-countdown")));
+    await again;
     expect(await graphic(page, "wall").innerText()).toBe("Read this.");
   });
 }, 60_000);

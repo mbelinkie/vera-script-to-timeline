@@ -198,7 +198,7 @@ export default {
       enlarge(false);
     }, true);
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(() => panel?.changedScript()));
-    listen(frame, "vera-narration-pace", () => panel?.refresh());
+    for (const setting of ["vera-narration-pace", "vera-countdown"]) listen(frame, setting, () => panel?.refresh());
 
     // ---- redraws
 

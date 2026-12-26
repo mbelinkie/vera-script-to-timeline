@@ -543,7 +543,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (shown !== before) preparePictures(now);
     parkCovered(now);
     // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
-    onFrame(Math.max(0, Math.min(plan.durationFrames - 1, frameAt(now, plan) - (heldRowId === null ? 0 : 1))));
+    onFrame(Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1)));
     report(now);
     schedule();
   }
