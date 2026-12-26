@@ -334,7 +334,9 @@ function standaloneCards(saved) {
             unresolved_visual: "Need to Find" }[p?.pictureKind];
       if (kind) cards.push({ rowId: row.id, id: footage || graphic ? (index ? p.payloadId : row.id) : p.payloadId, kind,
         // The existing Trim controller addresses only the primary standalone Research clip.
-        trim: !!(footage && index === 0 && item.researchClip?.researchProjectId && item.researchClip?.clipId) });
+        trim: !!(footage && index === 0 && item.researchClip?.researchProjectId && item.researchClip?.clipId),
+        rename: ["clip", "image"].includes(p?.pictureKind),
+        stash: index === 0 && !row.additionalVisuals?.length && !row.clearedNarration && kind !== "Visual Undefined" });
     });
   }
   return cards;
@@ -355,7 +357,7 @@ async function occurrenceMenus(next, saved, rowId, waitingId, head) {
   const waiting = await check(rowId, waitingId, "Onscreen Placeholder");
   assert.ok(waiting.items.some(([label, action]) => label === "Delete" && action === "delete"));
   await next.locator(menu + ' [data-z51-action="type"]').click();
-  assert.ok((await shown(next)).items.some(([label, action]) => label === "Visual Undefined" && action === "unwired"));
+  assert.ok(!(await shown(next)).items.some(([label]) => label === "Visual Undefined" || label === "On Camera"));
   await act(next, () => next.locator(menu + ' [data-z51-action="change:needfind"]').click());
   const waitingPayload = (await head()).document.activeDraft.blocks.find(b => b.id === rowId).unattachedVisuals.find(v => v.slotId === waitingId).payload;
   assert.equal(waitingPayload.pictureKind, "unresolved_visual");
@@ -363,18 +365,28 @@ async function occurrenceMenus(next, saved, rowId, waitingId, head) {
   assert.deepEqual((await head()).document, saved.document);
   const standalone = standaloneCards(saved);
   assert.ok(standalone.length, "seed contains a supported standalone card");
-  assert.ok(standalone.some(card => !card.trim), "seed contains an all-inert standalone card");
+  assert.ok(standalone.some(card => !card.trim), "seed contains a non-Trim standalone card");
   assert.ok(standalone.some(card => card.trim), "seed contains a Trim-eligible standalone clip");
-  for (const { rowId, id, kind, trim } of standalone) {
-    if (!trim) {
+  for (const { rowId, id, kind, trim, rename, stash } of standalone) {
+    const expected = [...(rename ? [["Rename…", "rename"]] : []),
+      ...(trim ? [["Trim", "trim"]] : []), ...(stash ? [["Stash", "stash"]] : [])];
+    if (!expected.length) {
       const trigger = next.locator(`#z20-script [data-rowid="${rowId}"] [data-vmore="${id}"]`);
-      await unavailableTrigger(next, trigger);
+      assert.equal(await trigger.getAttribute("hidden"), "");
+      assert.equal(await trigger.isVisible(), false);
+      assert.equal(await trigger.getAttribute("aria-disabled"), "true");
+      assert.equal(await trigger.getAttribute("aria-haspopup"), null);
+      assert.equal(await trigger.getAttribute("aria-expanded"), null);
+      await trigger.dispatchEvent("click");
+      assert.equal(await next.locator(menu).count(), 0);
       continue;
     }
     const state = await check(rowId, id, kind);
-    assert.deepEqual(state.items.filter(([, action]) => action !== "unwired"), [["Trim", "trim"]]);
+    assert.deepEqual(state.items, expected);
     await next.keyboard.press("Escape");
   }
+  assert.deepEqual((await head()).document, saved.document);
+
 }
 
 async function unavailableTrigger(next, trigger) {
@@ -692,86 +704,96 @@ export default {
   async afterLoad({ next, saved }) {
     const row = cameraRow(saved);
     const camera = row.primaryVisualSequence.slots.find(slot => slot.payload?.kind === "on_camera");
-    const trigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${camera.id}"]`);
-    // The card's ⋯ and + Visual are wired: no "Not available yet" marker.
-    assert.deepEqual(await trigger.evaluate(button => [...button.attributes].map(a => a.name).filter(name => /unwired/u.test(name))), []);
-    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+    const cameraTrigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${camera.id}"]`);
+    // This legacy synthetic Producer has no comment account, and On Camera
+    // cannot be changed or deleted. No menu is offered, rather than an empty
+    // or inert menu masquerading as an actionable button.
+    assert.deepEqual(await cameraTrigger.evaluate(button => [...button.attributes].map(a => a.name).filter(name => /unwired/u.test(name))), []);
+    assert.equal(await cameraTrigger.getAttribute("hidden"), "");
+    assert.equal(await cameraTrigger.isVisible(), false);
+    assert.equal(await cameraTrigger.getAttribute("aria-disabled"), "true");
+    assert.equal(await cameraTrigger.getAttribute("aria-haspopup"), null);
+    assert.equal(await cameraTrigger.getAttribute("aria-expanded"), null);
     const add = next.locator(`#z20-script [data-addvisual="${row.id}"]`);
     assert.equal(await add.getAttribute("data-z35-unwired"), null);
     // r36's + Visual carries no aria-expanded, closed or open (the locked Z35 add zone's markup).
     assert.equal(await add.getAttribute("aria-expanded"), null);
 
-    // Native menu-button activation, wrap, unavailable no-op and same-trigger Escape.
-    // Keep the separate pointer checks below; keyboard focus reveals pseudo-copy.
     const keyboardReceipt = () => next.evaluate(async () => {
       const { document, undo, revision, save } = (await import("/next/app.js")).currentEdits();
       return { document, undo, revision, save };
     });
     const beforeKeyboard = await keyboardReceipt();
     assert.equal(beforeKeyboard.save, "saved");
-    // The trigger names only the three actions in the mounted On Camera menu.
-    const actionName = "Visual actions: Change type, Comment, Delete";
-    assert.equal(await trigger.getAttribute("aria-label"), actionName);
-    await trigger.scrollIntoViewIfNeeded();
-    await trigger.press("Enter");
+    await cameraTrigger.dispatchEvent("click");
+    assert.equal(await next.locator(menu).count(), 0);
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
+
+    // Exercise real keyboard and pointer activation on the Still Image menu.
+    // No unavailable actions are admitted, even by the synthetic account.
+    const still = stillRow(saved);
+    const stillTrigger = next.locator(`#z20-script [data-rowid="${still.id}"] [data-vmore]`).first();
+    assert.equal(await stillTrigger.getAttribute("aria-expanded"), "false");
+    const actionName = await stillTrigger.getAttribute("aria-label");
+    await stillTrigger.scrollIntoViewIfNeeded();
+    await stillTrigger.press("Enter");
+    assert.equal(await stillTrigger.getAttribute("aria-expanded"), "true");
     const first = next.locator(menu + " [role=menuitem]").first();
     const last = next.locator(menu + " [role=menuitem]").last();
     assert.equal(await first.evaluate(el => document.activeElement === el), true);
-    assert.match(await first.innerText(), /Change type/u);
+    assert.match(await first.innerText(), /Rename/u);
     await next.keyboard.press("ArrowUp");
     assert.equal(await last.evaluate(el => document.activeElement === el), true);
-    assert.equal(await last.getAttribute("data-z51-unwired"), "");
-    await next.keyboard.press("Space");
-    assert.equal(await next.locator(menu).count(), 1);
+    assert.equal(await last.getAttribute("data-z51-action"), "delete");
     await next.keyboard.press("Home");
     assert.equal(await first.evaluate(el => document.activeElement === el), true);
     await next.keyboard.press("Escape");
-    await assertNamedFocus(next, { locator: trigger, role: "button", name: actionName }, "Z51 card menu Escape");
+    await assertNamedFocus(next, { locator: stillTrigger, role: "button", name: actionName }, "Z51 card menu Escape");
+    assert.equal(await stillTrigger.getAttribute("aria-expanded"), "false");
     assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
-    console.log("DF-81 Z51: Enter, ArrowUp wrap, Space on unavailable Delete, Home, Escape to original card");
-
-    // On Camera: the model neither changes nor deletes it, so r36's items are shown unwired.
-    await trigger.click();
-    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
-    assert.deepEqual(await shown(next), { label: "On Camera actions", role: "menu", template: "z51-menu",
-      heading: "On Camera actions",
-      items: [["Change type…", "unwired"], ["Comment", "unwired"], ["Delete", "unwired"]] });
-    // Not wired yet: the note shows only on hover.
-    const comment = next.locator(menu + " [data-z51-unwired]").nth(1);
-    assert.equal(await comment.evaluate(item => getComputedStyle(item, "::after").display), "none");
-    await comment.hover();
-    assert.deepEqual(await comment.evaluate(item => [getComputedStyle(item, "::after").display, getComputedStyle(item, "::after").content]),
-      ["block", '"Not available yet"']);
+    // Space opens the same menu, but no write is made by menu navigation.
+    await stillTrigger.press("Space");
+    assert.equal(await stillTrigger.getAttribute("aria-expanded"), "true");
+    assert.equal(await first.evaluate(el => document.activeElement === el), true);
     await next.keyboard.press("Escape");
-    assert.equal(await next.locator(menu).count(), 0);
-    assert.equal(await trigger.getAttribute("aria-expanded"), "false");
-    assert.equal(await trigger.evaluate(button => document.activeElement === button), true);
+    assert.equal(await stillTrigger.getAttribute("aria-expanded"), "false");
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
 
-    // A pinned Research clip can be deleted but not changed in place by a plain save.
-    await next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore]`).nth(1).click();
-    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "reselect"], ["Trim", "trim"],
-      ["Change type…", "unwired"], ["Stash", "unwired"], ["Comment", "unwired"], ["Delete", "delete"]]);
+    // A pinned Research clip cannot be changed in place by a plain save.
+    const clip = row.primaryVisualSequence.slots.find(slot => slot.payload?.researchClip);
+    const clipTrigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${clip.id}"]`);
+    assert.equal(await clipTrigger.getAttribute("aria-expanded"), "false");
+    await clipTrigger.click();
+    assert.equal(await clipTrigger.getAttribute("aria-expanded"), "true");
+    const range = clip.payload.selectedSourceRange;
+    const stashable = range && Number.isSafeInteger(range.startFrame) && range.startFrame >= 0 &&
+      Number.isSafeInteger(range.durationFrames) && range.durationFrames > 0 &&
+      clip.payload.sourceUsage?.sourceInFrame === range.startFrame;
+    assert.deepEqual((await shown(next)).items, [["Rename…", "rename"], ["Reselect range", "reselect"], ["Trim", "trim"],
+      ...(stashable ? [["Stash", "stash"]] : []), ["Delete", "delete"]]);
     await next.keyboard.press("Escape");
+    assert.equal(await clipTrigger.getAttribute("aria-expanded"), "false");
+    assert.equal(await clipTrigger.evaluate(button => document.activeElement === button), true);
 
-    // A Still Image: Change type… swaps in r36's type list without saving anything.
-    const still = stillRow(saved);
-    const stillTrigger = next.locator(`#z20-script [data-rowid="${still.id}"] [data-vmore]`).first();
+    // A Still Image: Change type swaps in only representable choices without saving anything.
     await stillTrigger.click();
     const stillMenu = await shown(next);
     assert.equal(stillMenu.label, "Still Image actions");
-    // The trigger names exactly the items in the mounted menu, which has no Trim (#1591).
     assert.equal(await stillTrigger.getAttribute("aria-label"),
       "Visual actions: " + stillMenu.items.map(([label]) => label.replace("…", "")).join(", "));
+    assert.ok(stillMenu.items.every(([, action]) => action !== "unwired" && action !== "?"));
     await next.locator(menu + ' [data-z51-action="type"]').click();
     assert.deepEqual(await shown(next), { label: "Change type", role: "menu", template: "z51-menu", heading: "Change type",
-      items: [["Footage", "unwired"], ["On Camera", "unwired"], ["Web Capture", "unwired"], ["Graphic", "unwired"],
+      items: [["On Camera", "change:oc"], ["Web Capture", "change:capture"],
         ["Onscreen Placeholder", "change:placeholder"], ["Need to Find", "change:needfind"], ["Visual Undefined", "change:undefined"]] });
-    // Keyboard: arrows move between items.
+    await next.keyboard.press("Home");
+    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "On Camera");
     await next.keyboard.press("ArrowDown");
-    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Footage");
+    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Web Capture");
     await next.keyboard.press("End");
     assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Visual Undefined");
     await next.keyboard.press("Escape");
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
 
     await add.hover();
     await add.click();
@@ -823,15 +845,12 @@ export default {
     await openSelectionMenu(next);
     assert.equal((await shown(next)).label, "Add a visual on “the” … “channel”");
     assert.deepEqual((await shown(next)).items, [
-      ["Footage", "unwired"], ["On Camera", "unwired"], ["Still Image", "unwired"],
-      // #1176: Graphic opens the lower third's fields.
-      ["Web Capture", "unwired"], ["Graphic", "select:graphic"], ["Onscreen Placeholder", "select:placeholder"],
-      ["Need to Find", "select:needfind"]]);
-    await next.locator(menu + " [data-z51-unwired]").nth(1).click();
-    assert.equal(await next.locator(menu).count(), 1);
+      ["Footage", "select:clip"], ["On Camera", "select:oc"], ["Still Image", "select:still"],
+      ["Web Capture", "select:capture"], ["Graphic", "select:graphic"], ["Onscreen Placeholder", "select:placeholder"],
+      ["Need to Find", "select:needfind"], ["Visual Undefined", "select:undefined"]]);
     await next.keyboard.press("Home");
     await next.keyboard.press("End");
-    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Need to Find");
+    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Visual Undefined");
     await next.keyboard.press("Escape");
     assert.equal(await next.locator(menu).count(), 0);
     await selectWords(next, row, 1, 1);
