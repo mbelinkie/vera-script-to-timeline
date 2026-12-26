@@ -86,7 +86,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const musicWarnings = /^\/v1\/projects\/([^/]+)\/music-warnings$/u.exec(path);
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
       const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
-      const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel)?$/u.exec(path);
+      const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
       const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|countdown\/(0|[1-9]\d*))$/u.exec(path);
@@ -124,6 +124,9 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         }
         if (userJob && request.method === "POST" && userJob[3] === "/cancel" && request.body === null) {
           return reply(200, { status: await deps.status.cancel(userJob[1]!, principal, userJob[2]!) });
+        }
+        if (userJob && request.method === "POST" && userJob[3] === "/resume" && request.body === null) {
+          return reply(200, { status: await deps.submissions.resume(userJob[1]!, principal, userJob[2]!) });
         }
       }
       if (agentClaim && request.method === "POST" && request.body === null) {

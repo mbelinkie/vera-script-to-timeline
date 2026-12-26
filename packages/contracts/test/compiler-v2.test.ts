@@ -127,7 +127,7 @@ function lowerThirdFixture(values: LowerThirdValuesV2) {
   delete deps.quoteBoxTemplateRevision;
   deps.lowerThirdTemplateRevision = lowerThirdRevision;
   deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = { numerator: 3, denominator: 1 };
-  return { doc, deps };
+  return { doc, deps, overlay };
 }
 
 describe("#1117 word-timed graphics after a narration edit", () => {
@@ -246,6 +246,30 @@ describe("EV24 Lower Third", () => {
       if (code.includes("BADGE")) expect(compiled.manifest.events.some((event) => String(event.kind) === "lower_third")).toBe(false);
     },
   );
+
+  it.each([
+    ["saved", "repair_document"],
+    ["installed", "manual_review"],
+  ] as const)("blocks a mismatched %s template revision", (revision, remedy) => {
+    const { doc, deps, overlay } = lowerThirdFixture(builtIn);
+    const wrongRevision = digest("wrong Lower Third revision");
+    if (revision === "saved") {
+      overlay.lowerThird!.templateRevision = wrongRevision;
+    } else {
+      deps.lowerThirdTemplateRevision = wrongRevision;
+    }
+
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    expect(compiled.report.diagnostics).toContainEqual(expect.objectContaining({
+      code: "LOWER_THIRD_TEMPLATE_MISMATCH",
+      severity: "blocking",
+      entity: { kind: "overlay_event", id: overlay.id, path: "lowerThird/templateRevision" },
+      recoveryActionKinds: [remedy],
+    }));
+    expect(compiled.manifest.events.some((event) => event.kind === "lower_third")).toBe(false);
+  });
 });
 
 describe("EV24 Table build guard", () => {

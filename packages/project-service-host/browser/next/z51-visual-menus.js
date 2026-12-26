@@ -25,8 +25,8 @@ const SELECTION_ADD_ORDER = ["clip", "oc", "still", "capture", "graphic", "place
 const STASHABLE = ["clip", "still", "capture", "graphic", "placeholder", "needfind"];
 // The types the Authoring host saves without a source picked (authoring.ts visualCommand).
 const CHANGE_TO = { undefined: { type: "visual_undefined" }, placeholder: { type: "onscreen_placeholder" },
-  needfind: { type: "need_to_find" }, still: { type: "still_image" } };
-const WORDLESS_ADD = { placeholder: "onscreen_placeholder", needfind: "need_to_find" };
+  needfind: { type: "need_to_find" }, still: { type: "still_image" }, capture: { type: "web_capture" } };
+const WORDLESS_ADD = { placeholder: "onscreen_placeholder", needfind: "need_to_find", capture: "web_capture" };
 const R36_KIND = { still: "still", "web-capture": "capture", placeholder: "placeholder", "need-to-find": "needfind", undefined: "undefined" };
 
 function kindOf(payload, pin = payload?.researchClip) {
