@@ -2096,6 +2096,9 @@ def test_update_refuses_to_move_a_placed_effect() -> None:
         saved_items={"effect": {"resolveItemId": "native-effect"}},
         observed={"native-effect": {"status": ["unchanged"]}},
         takes={},
+        saved_map={},
+        observation={},
+        kind_of_change=None,
     )
     assert refusal is not None and "Build the timeline afresh" in refusal
     assert edits == []
