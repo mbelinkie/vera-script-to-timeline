@@ -5,7 +5,7 @@ import { createCommentAccountCapability } from "./comment-account-capability.js"
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
-import { hasUnsentComments } from "./comment-work.js";
+import { warnForUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -369,7 +369,8 @@ async function start() {
     // while optional region reads are still settling.
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
-      if ((leaving && hasUnsentComments(commentAccount, savedProject?.commentDiscussions?.view)) || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      warnForUnsentComments(event, commentAccount, savedProject?.commentDiscussions?.view);
+      if ((writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }
