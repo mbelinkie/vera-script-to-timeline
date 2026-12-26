@@ -101,6 +101,17 @@
         "$ref": "#/$defs/PresenterAlignmentResolutionV1"
       }
     },
+    "wallOfTextCountdown": {
+      "description": "Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assetId", "contentHash", "frameCount"],
+      "properties": {
+        "assetId": { "$ref": "#/$defs/EntityId" },
+        "contentHash": { "$ref": "#/$defs/ContentHash" },
+        "frameCount": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      }
+    },
     "lowerThirdTemplateRevision": {
       "description": "Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.",
       "anyOf": [

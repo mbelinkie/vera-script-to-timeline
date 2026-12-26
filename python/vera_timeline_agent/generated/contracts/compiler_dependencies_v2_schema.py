@@ -756,6 +756,12 @@ class MeasuredBoundaryAlgorithmV1(TypedDict):
     parameters: dict[str, Any]
 
 
+class WallOfTextCountdown(TypedDict):
+    assetId: EntityId
+    contentHash: ContentHash
+    frameCount: int
+
+
 class TokenPair(TypedDict):
     beforeTokenId: EntityId
     afterTokenId: EntityId
@@ -918,6 +924,7 @@ class CompilerDependenciesV2(TypedDict):
     ordinaryPdfDeliveries: NotRequired[list[OrdinaryPdfDeliveryV1]]
     youtubePages: NotRequired[list[YouTubePageInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
+    wallOfTextCountdown: NotRequired[WallOfTextCountdown]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]

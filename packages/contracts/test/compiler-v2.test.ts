@@ -2033,7 +2033,7 @@ function intentionalSlateBlock(durationOverrideMs?: number): VisualOnlyBlockV2 {
   };
 }
 
-describe("#967 Wall of Text build refusal", () => {
+describe("Wall of Text compilation", () => {
   const wall = (text: string): VisualOnlyBlockV2 => ({
     type: "visual_only", id: id(91001), orderKey: "z0", version: 1,
     payload: {
@@ -2047,23 +2047,32 @@ describe("#967 Wall of Text build refusal", () => {
     sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate,
   });
 
-  it.each([false, true])("refuses an active wall before emitting any build or media output (mixed: %s)", (mixed) => {
-    const row = wall(mixed ? "First paragraph.\n\nSecond paragraph." : "");
+  it.each([false, true])("compiles the full saved title and reading hold (mixed: %s)", (mixed) => {
+    const text = "First paragraph.\n\n" + "Second paragraph. ".repeat(150);
+    const row = wall(text);
     const doc = mixed ? document() : visualOnlyDocument(row);
     const deps = mixed ? dependencies() : visualOnlyDependencies();
     if (mixed) doc.activeDraft.blocks.push(row);
-    expect(validateScriptDocumentV2(doc).valid).toBe(true);
-    const refusal = {
-      ok: false,
-      diagnostics: [{
-        code: "WALL_OF_TEXT_BUILD_UNSUPPORTED",
-        message: "Wall of Text rows cannot be built yet. Move the row to Stash before building.",
-        jsonPath: `/activeDraft/blocks/${mixed ? 1 : 0}/payload`,
-        entityId: row.payload.payloadId,
-      }],
-    };
-    expect(compileTimelineV2(doc, deps)).toEqual(refusal);
-    expect(media(doc, deps)).toEqual(refusal);
+    const compiled = compileTimelineV2(doc, deps);
+    expect(compiled.ok, JSON.stringify(compiled)).toBe(true);
+    if (!compiled.ok) throw new Error("Expected a compiled wall");
+    const startFrame = mixed ? 96 : 0;
+    expect(compiled.manifest.events.filter(event => event.kind === "wall_of_text")).toEqual([
+      expect.objectContaining({
+        trackId: deps.roles.primaryRootTrackId,
+        recordRange: { startFrame, endFrame: startFrame + 96 },
+        wallOfText: { text },
+        sourceRange: null,
+        audio: null,
+      }),
+    ]);
+    expect(compiled.report.diagnostics).toContainEqual(expect.objectContaining({
+      code: "WALL_COUNTDOWN_NOT_SET", severity: "warning",
+    }));
+    const needs = media(doc, deps);
+    expect(needs.ok, JSON.stringify(needs)).toBe(true);
+    if (!needs.ok) throw new Error("Expected media requirements");
+    expect(needs.requirements.some(requirement => requirement.payloadId === row.payload.payloadId)).toBe(false);
   });
 
   it("keeps a stashed wall out of the otherwise unchanged build and media requirements", () => {
