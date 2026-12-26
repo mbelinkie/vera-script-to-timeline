@@ -89,3 +89,24 @@ test("a candidate cannot delete previously mapped coverage or downgrade a lock",
   assert.throws(() => assertCoverageRetained(manifest, dropped), /finding removed/);
   assert.doesNotThrow(() => assertCoverageRetained(manifest, structuredClone(manifest)));
 });
+
+test("unavailable control declarations require scoped unique identities, exact issues and source sites", () => {
+  assert.ok(manifest.unavailableControls.length > 0);
+  const checks = [
+    [m => delete m.unavailableControls, /inventory required/],
+    [m => m.unavailableControls.push(m.unavailableControls[0]), /duplicate unavailable control/],
+    [m => m.unavailableControls[0].id = "button", /invalid unavailable control id/],
+    [m => m.unavailableControls[0].area = "unknown", /unknown composition area/],
+    [m => m.unavailableControls[0].control = "", /control name required/],
+    [m => m.unavailableControls[0].issue = "https://github.com/mbelinkie/vera-script-to-timeline/pull/2226", /exact owner issue/],
+    [m => m.unavailableControls[0].issue = "https://github.com/other/vera-script-to-timeline/issues/2226", /exact owner issue/],
+    [m => m.unavailableControls[0].sites = [], /source sites required/],
+    [m => m.unavailableControls[0].sites.push(m.unavailableControls[0].sites[0]), /duplicate source site/],
+    [m => m.unavailableControls[0].sites = ["*.js#*"], /invalid source site/],
+  ];
+  for (const [mutate, error] of checks) {
+    const candidate = structuredClone(manifest);
+    mutate(candidate);
+    assert.throws(() => validateCoverage(candidate, map.regions), error);
+  }
+});

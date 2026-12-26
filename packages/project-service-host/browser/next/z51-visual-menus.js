@@ -1,3 +1,4 @@
+import { markUnavailable, debt, condition } from "./unavailable-control.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
@@ -83,7 +84,7 @@ const canDelete = visual => !!visual && visual.kind !== "oc" && visual.placement
 const canChange = (visual, type) => canDelete(visual) && !visual.pinned &&
   Object.hasOwn(CHANGE_TO, type) && !(visual.placement === "waiting" && type === "undefined");
 
-const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { meta } : {}) });
+const entry = (label, action = null, meta, unavailable) => ({ label, action, ...(meta ? { meta } : {}), ...(action ? {} : { unavailable }) });
 
 /**
  * r36 "vmore": the card's ⋯. The model keeps On Camera as what fills uncovered
@@ -95,32 +96,62 @@ export function cardMenu({ kind, words, pinned, placement, reselect = false, tri
   const visual = canDelete({ kind, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
-  if (named) items.push(entry("Rename…", null, "this placement only; the source file keeps its name"));
-  if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
-  if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
-  items.push(entry("Change type…", visual && !pinned ? "type" : null));
-  if (STASHABLE.includes(kind)) items.push(entry("Stash"));
-  items.push(entry("Comment"), entry("Delete", visual && !standalone ? "delete" : null));
+  if (named) items.push(entry("Rename…", null, "this placement only; the source file keeps its name", debt("script.menu.card.rename")));
+  if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm", condition("script.menu.card.reselect.no-controller")));
+  if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null, undefined, condition("script.menu.card.trim.no-selector")));
+  items.push(entry("Change type…", visual && !pinned ? "type" : null, undefined,
+    placement === "standalone" ? debt("script.menu.card.standalone.change") : condition("script.menu.card.change.restricted")));
+  if (STASHABLE.includes(kind)) items.push(entry("Stash", null, undefined, debt("script.menu.card.stash")));
+  items.push(entry("Comment", null, undefined, debt("script.menu.card.comment")), entry("Delete", visual && !standalone ? "delete" : null, undefined,
+    placement === "standalone" || standalone ? debt("script.menu.card.standalone.delete") : condition("script.menu.card.delete.restricted")));
   return { label: (KIND_NAME[kind] || "Visual") + " actions", items };
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
 export function typeMenu({ kind, cutaway, pinned, placement }) {
+  const unavailable = {
+      "clip": debt("script.menu.change.clip"),
+      "oc": debt("script.menu.change.oc"),
+      "still": condition("script.menu.change.still.restricted"),
+      "capture": debt("script.menu.change.capture"),
+      "graphic": debt("script.menu.change.graphic"),
+      "placeholder": condition("script.menu.change.placeholder.restricted"),
+      "needfind": condition("script.menu.change.needfind.restricted"),
+      "undefined": condition("script.menu.change.undefined.restricted")
+    };
   return { label: "Change type", items: ADD_ORDER.filter(type => type !== kind && !(cutaway && type === "oc"))
-    .map(type => entry(KIND_NAME[type], canChange({ kind, pinned, placement }, type) ? "change:" + type : null)) };
+    .map(type => entry(KIND_NAME[type], canChange({ kind, pinned, placement }, type) ? "change:" + type : null, undefined,
+      pinned || kind === "oc" || (placement === "waiting" && type === "undefined") ? condition("script.menu.change.restricted") : unavailable[type])) };
 }
 
 /** r36 "add": + Visual. Only a row with no words can save a new visual with no words chosen. */
 export function addMenu({ wordless }) {
+  const unavailable = {
+      "clip": debt("script.menu.add.clip"),
+      "oc": debt("script.menu.add.oc"),
+      "still": debt("script.menu.add.still"),
+      "capture": debt("script.menu.add.capture"),
+      "graphic": debt("script.menu.add.graphic"),
+      "placeholder": debt("script.menu.add.placeholder"),
+      "needfind": debt("script.menu.add.needfind"),
+      "undefined": debt("script.menu.add.undefined")
+    };
   return { label: "Add a visual", items: ADD_ORDER.map(type => entry(KIND_NAME[type],
     wordless && WORDLESS_ADD[type] ? "add:" + type : null,
-    type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)) };
+    type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined, unavailable[type])) };
 }
 
 /** r36 "addsel": the selection heading and the two source-free picks. */
 export function selectionMenu(words, shortcut, graphics = false) {
+  const unavailable = {
+      "clip": debt("script.menu.selection.clip"),
+      "oc": debt("script.menu.selection.oc"),
+      "still": debt("script.menu.selection.still"),
+      "capture": debt("script.menu.selection.capture"),
+      "graphic": debt("script.menu.selection.graphic")
+    };
   return { label: selectionHeading(words), items: SELECTION_ADD_ORDER.map(type => entry(KIND_NAME[type],
-    (selectionTypeAvailable(type) || (graphics && type === "graphic")) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
+    (selectionTypeAvailable(type) || (graphics && type === "graphic")) ? "select:" + type : null, type === "clip" ? shortcut : undefined, unavailable[type])) };
 }
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
@@ -163,7 +194,7 @@ export function renderMenu(document, viewport, menu) {
       ? itemMeta.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label, "0.0.1.0.0:text": choice.meta })
       : item.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label });
     if (choice.action) node.setAttribute("data-z51-action", choice.action);
-    else node.setAttribute("data-z51-unwired", "");
+    else markUnavailable(node, "data-z51-unwired", choice.unavailable);
     root.append(node);
   }
   return root;
@@ -224,14 +255,14 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       node.append(line);
     };
     heading("TRANSPARENT", "over the picture underneath");
-    for (const [name, action, detail] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2"], ["EV24 Quote Box", null, "Pinned revision"],
-      ["EV24 Table", onTable && "select:table", "Pinned revision 1 · paste from a sheet"]]) {
+    for (const [name, action, detail, unavailable] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2", condition("script.menu.graphic.lower-third.no-controller")], ["EV24 Quote Box", null, "Pinned revision", debt("script.menu.graphic.quote-box")],
+      ["EV24 Table", onTable && "select:table", "Pinned revision 1 · paste from a sheet", condition("script.menu.graphic.table.no-controller")]]) {
       const choice = element("button", "", "");
       choice.type = "button";
       choice.setAttribute("role", "menuitem");
       choice.append(element("span", "", name), element("span", "", detail));
       if (action) choice.setAttribute("data-z51-action", action);
-      else choice.setAttribute("data-z51-unwired", "");
+      else markUnavailable(choice, "data-z51-unwired", unavailable);
       node.append(choice);
     }
     node.append(element("div", "z73-menu-rule", ""));

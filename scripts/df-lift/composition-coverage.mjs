@@ -13,6 +13,29 @@ export const REQUIRED_AREAS = Object.freeze([
 ]);
 const issuePattern = /^https:\/\/github\.com\/mbelinkie\/vera-script-to-timeline\/issues\/[1-9]\d*$/u;
 
+const controlIdPattern = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/u;
+const controlIssuePattern = /^https:\/\/github\.com\/mbelinkie\/(?:vera-script-to-timeline|vera-research-video-clips)\/issues\/[1-9]\d*$/u;
+const controlSitePattern = /^[a-z][a-z0-9-]*\.js#[A-Za-z_$][A-Za-z0-9_$]*$/u;
+
+// This schema checks ownership declarations, not remote issue state or runtime reachability.
+export function validateUnavailableControls(controls, areas) {
+  assert.ok(Array.isArray(controls), "unavailableControls inventory required");
+  const ids = new Set();
+  for (const control of controls) {
+    assert.ok(control && typeof control === "object" && !Array.isArray(control), "invalid unavailable control");
+    const { id, area, control: label, issue, sites } = control;
+    assert.ok(typeof id === "string" && controlIdPattern.test(id), "invalid unavailable control id");
+    assert.ok(!ids.has(id), "duplicate unavailable control: " + id);
+    ids.add(id);
+    assert.ok(areas.has(area), id + ": unknown composition area");
+    assert.ok(typeof label === "string" && label.trim(), id + ": control name required");
+    assert.ok(typeof issue === "string" && controlIssuePattern.test(issue), id + ": exact owner issue required");
+    assert.ok(Array.isArray(sites) && sites.length > 0, id + ": source sites required");
+    assert.equal(new Set(sites).size, sites.length, id + ": duplicate source site");
+    for (const site of sites) assert.ok(typeof site === "string" && controlSitePattern.test(site), id + ": invalid source site");
+  }
+}
+
 export function validateCoverage(manifest, regions) {
   assert.equal(manifest.schemaVersion, 1);
   assert.ok(Array.isArray(manifest.areas));
@@ -52,6 +75,7 @@ export function validateCoverage(manifest, regions) {
   for (const id of ["header-navigation", "script-toolbar", "script-body", "footer-build", "sorting"]) {
     assert.equal(manifest.areas.find(area => area.id === id).coverage, "geometry", id + ": geometry coverage removed");
   }
+  validateUnavailableControls(manifest.unavailableControls, seen);
   return manifest;
 }
 

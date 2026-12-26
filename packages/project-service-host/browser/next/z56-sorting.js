@@ -1,3 +1,4 @@
+import { markUnavailable, controlDescriptor, debt, condition } from "./unavailable-control.js";
 // DF-56 (#1163): the Sorting list on /next/, built only from parts lifted from
 // S03 r36 (scripts/df-lift/regions/z56.lift.json) and bound to the saved script
 // (z56-sort-model.js). Only the verified trial controller may change order.
@@ -163,7 +164,15 @@ export function guardSortChrome(root, actions) {
   for (const control of root.querySelectorAll("button")) {
     const action = actions && Object.keys(actions).find(marker => control.hasAttribute(marker));
     if (action) continue;
-    control.setAttribute("data-z56-unwired", "");
+    markUnavailable(control, "data-z56-unwired", controlDescriptor(control, {
+      "data-omoveto": condition("sorting.toolbar.move-to.no-trial"),
+      "data-oundo": condition("sorting.toolbar.undo.no-trial"),
+      "data-odiscard": condition("sorting.toolbar.discard.no-trial"),
+      "data-ostatusundo": condition("sorting.toolbar.status-undo.no-trial"),
+      "data-oback": condition("sorting.toolbar.back.no-trial"),
+      "data-oaccept": condition("sorting.toolbar.accept.no-trial"),
+      "data-ostashsel": debt("sorting.toolbar.stash-selected")
+    }));
     let hovered = false, focused = false;
     const describe = ({ type }) => {
       if (type === "focus" || type === "blur") focused = type === "focus";
@@ -399,7 +408,12 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
     });
     for (const control of body.querySelectorAll("[data-ogutter], [data-ohandle], [data-osechandle], [data-obody]")) {
       if (!interaction?.supported || control.hasAttribute("data-obody")) {
-        control.setAttribute("data-z56-unwired", "");
+        markUnavailable(control, "data-z56-unwired", controlDescriptor(control, {
+      "data-ogutter": condition("sorting.row.select.no-trial"),
+      "data-ohandle": condition("sorting.row.move.no-trial"),
+      "data-osechandle": condition("sorting.section.move.no-trial"),
+      "data-obody": debt("sorting.row.summary")
+    }));
       }
       // Enabled native buttons already expose their enabled state. Keep the
       // lifted rest markup, and explicitly mark unavailable controls only.

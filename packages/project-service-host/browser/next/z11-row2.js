@@ -1,3 +1,4 @@
+import { markUnavailable, controlDescriptor, debt, condition } from "./unavailable-control.js";
 import * as editor from "./z11-row2-default.generated.js";
 import * as producer from "./z11-row2-role-producer.generated.js";
 import * as viewer from "./z11-row2-role-viewer.generated.js";
@@ -32,7 +33,17 @@ export function renderRow2(document, viewport, state, counts) {
     if (tab && (viewerPanels.includes(selected) || selected === "closed" || selected === "recording" || tab === "data-rec-btn")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
     if (tab && tabMarkers[tab] !== open && (tab === "data-rec-btn" || selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library"))) button.setAttribute("data-z11-tab", tabMarkers[tab]);
-    else if (!button.hasAttribute("data-r32hist-btn")) button.setAttribute("data-z11-unwired", "");
+    else if (!button.hasAttribute("data-r32hist-btn")) markUnavailable(button, "data-z11-unwired", controlDescriptor(button, {
+      "data-undo": condition("header.toolbar.undo.no-controller"),
+      "data-undomenu": condition("header.toolbar.undo-menu.no-controller"),
+      "data-otosort": condition("header.toolbar.sort.no-controller"),
+      "data-foot-btn": condition("header.toolbar.library.current-or-restricted"),
+      "data-stash-btn": condition("header.toolbar.stash.current-or-restricted"),
+      "data-cmt-view-btn": condition("header.toolbar.comments.current-or-restricted"),
+      "data-rec-btn": condition("header.toolbar.recording.current-or-restricted"),
+      "data-cxbtn": debt("header.toolbar.contributions"),
+      "data-r32build-btn": debt("header.toolbar.build")
+    }));
   }
   if (viewerPanels.includes(selected)) root.setAttribute("data-z11-" + selected, "");
   if (selected === "closed") root.setAttribute("data-z11-sidebar-closed", "");

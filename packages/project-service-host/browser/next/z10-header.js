@@ -1,3 +1,4 @@
+import { markUnavailable, identifyUnavailable, debt, condition } from "./unavailable-control.js";
 import * as editor from "./z10-header-authoring-editor.generated.js";
 import * as producer from "./z10-header-authoring-producer.generated.js";
 import * as viewer from "./z10-header-authoring-viewer.generated.js";
@@ -135,10 +136,13 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     link.setAttribute("role", "link");
     link.setAttribute("tabindex", "0");
   }
+  identifyUnavailable(root.querySelector("[data-vera-home]"), debt("header.home"));
+  identifyUnavailable(root.querySelector('[data-mode="research"]'), debt("header.research"));
+  identifyUnavailable(root.querySelector("[data-vs-btn]"), condition("header.view-settings.no-controller"));
   // The approved invited-person row has neither mode selected. The marker
   // is presentation-only, and is never derived from a URL or live receipt.
   if (state === "authoring-not-available") {
-    root.querySelector('[data-mode="authoring"]').setAttribute("data-authoring-unavailable", "1");
+    markUnavailable(root.querySelector('[data-mode="authoring"]'), "data-authoring-unavailable", condition("header.authoring.rollout"), "1");
   }
   const account = root.querySelector("[data-acct-btn]");
   // Live mounts attach the menu controller; pure/synthetic rows remain inert until then.

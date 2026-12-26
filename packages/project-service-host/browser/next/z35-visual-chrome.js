@@ -1,3 +1,4 @@
+import { markUnavailable, debt } from "./unavailable-control.js";
 import { scriptPageRole } from "./authoring-role.js";
 import { cardOwner, insertCard, insertRightChrome, z32Kind } from "./z20-card-order.js";
 import { PRESENTER } from "./z30-on-camera.js";
@@ -40,7 +41,7 @@ function r36Kind(item) {
 
 // Not wired yet: the control keeps r36's semantics and look, and says
 // "Not available yet" only on hover or keyboard focus (z35-visual-chrome.css).
-const unwired = button => button.setAttribute("data-z35-unwired", "");
+
 
 export function createReturn(document, viewport, item, templates, rowName) {
   const kind = r36Kind(item);
@@ -87,7 +88,7 @@ export function createReturn(document, viewport, item, templates, rowName) {
       const on = button.getAttribute("data-frame") === frame(item.framing);
       button.setAttribute("aria-pressed", String(on));
       button.setAttribute("tabindex", on ? "0" : "-1");
-      unwired(button);
+      markUnavailable(button, "data-z35-unwired", button.getAttribute("data-frame") === frame("wide") ? debt("script.return.camera.wide") : debt("script.return.camera.tight"));
     }
   } else {
     // r36 draws a non-camera return in its parent's colours, with no framing
@@ -115,7 +116,7 @@ export function createAddzone(document, viewport, row, templates, rowName) {
     "0.0.0:text": "+ Visual",
   });
   root.setAttribute("data-z35-addzone", row.id);
-  for (const button of root.querySelectorAll("button")) unwired(button);
+  for (const button of root.querySelectorAll("button")) markUnavailable(button, "data-z35-unwired", debt("script.row.add-visual"));
   return root;
 }
 

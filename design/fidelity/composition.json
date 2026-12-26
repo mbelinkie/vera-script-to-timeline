@@ -385,5 +385,325 @@
       "owner": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1879",
       "note": "The stress check covers 1152 and 1025, plus both approved sizes."
     }
+  ],
+  "unavailableControls": [
+    {
+      "id": "header.home",
+      "area": "header-navigation",
+      "control": "VERA home",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/287",
+      "sites": [
+        "z10-header.js#renderHeader"
+      ]
+    },
+    {
+      "id": "header.research",
+      "area": "header-navigation",
+      "control": "Switch to Research",
+      "issue": "https://github.com/mbelinkie/vera-research-video-clips/issues/287",
+      "sites": [
+        "z10-header.js#renderHeader"
+      ]
+    },
+    {
+      "id": "header.toolbar.contributions",
+      "area": "script-toolbar",
+      "control": "Show contributions",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1186",
+      "sites": [
+        "z11-row2.js#renderRow2"
+      ]
+    },
+    {
+      "id": "header.toolbar.build",
+      "area": "script-toolbar",
+      "control": "Build",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/70",
+      "sites": [
+        "z11-row2.js#renderRow2"
+      ]
+    },
+    {
+      "id": "script.card.camera.wide",
+      "area": "cards-clips",
+      "control": "On Camera Wide",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z30-on-camera.js#renderCamera"
+      ]
+    },
+    {
+      "id": "script.card.camera.tight",
+      "area": "cards-clips",
+      "control": "On Camera Tight",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z30-on-camera.js#renderCamera"
+      ]
+    },
+    {
+      "id": "script.card.menu",
+      "area": "cards-clips",
+      "control": "Visual card actions menu",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z30-on-camera.js#renderCamera",
+        "z31-footage.js#createFootageCard",
+        "z32-card-renderer.js#createZ32Card",
+        "z33-graphics.js#renderGraphicCard"
+      ]
+    },
+    {
+      "id": "script.card.comment-marker",
+      "area": "cards-clips",
+      "control": "Open visual card discussion",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z31-footage.js#createFootageCard"
+      ]
+    },
+    {
+      "id": "script.card.type-picker",
+      "area": "cards-clips",
+      "control": "Undefined visual type picker",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z32-card-renderer.js#createZ32Card"
+      ]
+    },
+    {
+      "id": "script.return.camera.wide",
+      "area": "cards-clips",
+      "control": "Return to On Camera Wide",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z35-visual-chrome.js#createReturn"
+      ]
+    },
+    {
+      "id": "script.return.camera.tight",
+      "area": "cards-clips",
+      "control": "Return to On Camera Tight",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z35-visual-chrome.js#createReturn"
+      ]
+    },
+    {
+      "id": "script.row.add-visual",
+      "area": "script-body",
+      "control": "Add visual menu trigger",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z35-visual-chrome.js#createAddzone"
+      ]
+    },
+    {
+      "id": "script.menu.change.clip",
+      "area": "menus-dialogs",
+      "control": "Change type to Footage",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#typeMenu"
+      ]
+    },
+    {
+      "id": "script.menu.change.oc",
+      "area": "menus-dialogs",
+      "control": "Change type to On Camera",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#typeMenu"
+      ]
+    },
+    {
+      "id": "script.menu.change.capture",
+      "area": "menus-dialogs",
+      "control": "Change type to Web Capture",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1179",
+      "sites": [
+        "z51-visual-menus.js#typeMenu"
+      ]
+    },
+    {
+      "id": "script.menu.change.graphic",
+      "area": "menus-dialogs",
+      "control": "Change type to Graphic",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#typeMenu"
+      ]
+    },
+    {
+      "id": "script.menu.add.clip",
+      "area": "menus-dialogs",
+      "control": "Add Footage",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#addMenu"
+      ]
+    },
+    {
+      "id": "script.menu.add.oc",
+      "area": "menus-dialogs",
+      "control": "Add On Camera",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#addMenu"
+      ]
+    },
+    {
+      "id": "script.menu.add.still",
+      "area": "menus-dialogs",
+      "control": "Add Still Image",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#addMenu"
+      ]
+    },
+    {
+      "id": "script.menu.add.capture",
+      "area": "menus-dialogs",
+      "control": "Add Web Capture",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#addMenu"
+      ]
+    },
+    {
+      "id": "script.menu.add.graphic",
+      "area": "menus-dialogs",
+      "control": "Add Graphic",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#addMenu"
+      ]
+    },
+    {
+      "id": "script.menu.add.placeholder",
+      "area": "menus-dialogs",
+      "control": "Add Onscreen Placeholder",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#addMenu"
+      ]
+    },
+    {
+      "id": "script.menu.add.needfind",
+      "area": "menus-dialogs",
+      "control": "Add Need to Find",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#addMenu"
+      ]
+    },
+    {
+      "id": "script.menu.add.undefined",
+      "area": "menus-dialogs",
+      "control": "Add Visual Undefined",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#addMenu"
+      ]
+    },
+    {
+      "id": "script.menu.selection.clip",
+      "area": "menus-dialogs",
+      "control": "Add Footage on selected words",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#selectionMenu"
+      ]
+    },
+    {
+      "id": "script.menu.selection.oc",
+      "area": "menus-dialogs",
+      "control": "Add On Camera on selected words",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#selectionMenu"
+      ]
+    },
+    {
+      "id": "script.menu.selection.still",
+      "area": "menus-dialogs",
+      "control": "Add Still Image on selected words",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#selectionMenu"
+      ]
+    },
+    {
+      "id": "script.menu.selection.capture",
+      "area": "menus-dialogs",
+      "control": "Add Web Capture on selected words",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#selectionMenu"
+      ]
+    },
+    {
+      "id": "script.menu.selection.graphic",
+      "area": "menus-dialogs",
+      "control": "Add Graphic on selected words",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#selectionMenu"
+      ]
+    },
+    {
+      "id": "script.menu.card.rename",
+      "area": "menus-dialogs",
+      "control": "Rename visual placement",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#cardMenu"
+      ]
+    },
+    {
+      "id": "script.menu.card.standalone.change",
+      "area": "menus-dialogs",
+      "control": "Change visual-only card type",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#cardMenu"
+      ]
+    },
+    {
+      "id": "script.menu.card.stash",
+      "area": "menus-dialogs",
+      "control": "Stash visual",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#cardMenu"
+      ]
+    },
+    {
+      "id": "script.menu.card.comment",
+      "area": "menus-dialogs",
+      "control": "Comment on visual",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#cardMenu"
+      ]
+    },
+    {
+      "id": "script.menu.card.standalone.delete",
+      "area": "menus-dialogs",
+      "control": "Delete visual-only card",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226",
+      "sites": [
+        "z51-visual-menus.js#cardMenu"
+      ]
+    },
+    {
+      "id": "sorting.toolbar.stash-selected",
+      "area": "sorting",
+      "control": "Stash selected rows",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2241",
+      "sites": [
+        "z56-sorting.js#guardSortChrome"
+      ]
+    }
   ]
 }

@@ -1,3 +1,4 @@
+import { markUnavailable, debt } from "./unavailable-control.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { createTableCard } from "./z73-table-card.js";
 import { insertCard } from "./z20-card-order.js";
@@ -35,7 +36,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
   card.setAttribute("data-z33-payload", graphic.payloadId);
   card.setAttribute("data-z33-kind", graphic.kind);
   if (graphic.cutaway) card.setAttribute("data-z33-cutaway", "true");
-  for (const control of [card, ...card.querySelectorAll("[data-vmore]")]) control.setAttribute("data-z33-unwired", "");
+  for (const control of [card, ...card.querySelectorAll("[data-vmore]")]) markUnavailable(control, "data-z33-unwired", control === card ? debt("script.card.graphic.open") : debt("script.card.menu"));
   if (graphic.source?.kind === "graphic_revision") {
     card.setAttribute("data-z33-graphic", graphic.source.graphicId);
     card.setAttribute("data-z33-revision", graphic.source.revisionId);

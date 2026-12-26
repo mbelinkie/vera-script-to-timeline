@@ -1,3 +1,4 @@
+import { markUnavailable, controlDescriptor, debt } from "./unavailable-control.js";
 import * as still from "./z32-still-default.generated.js";
 import * as viewer from "./z32-still-viewer.generated.js";
 import * as standalone from "./z32-still-standalone.generated.js";
@@ -169,7 +170,11 @@ export function createZ32Card(document, card, viewport, role) {
   // available yet" on hover or keyboard focus (z32-cards.css) and changes nothing.
   for (const control of root.querySelectorAll("button, input, select")) {
     control.removeAttribute("disabled");
-    control.setAttribute("data-z32-unwired", "");
+    markUnavailable(control, "data-z32-unwired", controlDescriptor(control, {
+      "data-vmore": debt("script.card.menu"),
+      "data-sel": debt("script.card.type-picker"),
+      "data-holdin": debt("script.card.hold-duration")
+    }));
     if (control.localName === "input") control.setAttribute("readonly", "");
     if (control.localName === "select") {
       control.addEventListener("keydown", event => { if (event.key !== "Tab") event.preventDefault(); });

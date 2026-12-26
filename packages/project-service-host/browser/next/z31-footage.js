@@ -1,3 +1,4 @@
+import { markUnavailable, controlDescriptor, debt, condition } from "./unavailable-control.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 import { isAuthoringReadOnly } from "./authoring-role.js";
 import { APPROXIMATE_TIMES, approximateTimesMark } from "./approximate-times.js";
@@ -126,7 +127,11 @@ export function createFootageCard(document, card, viewport, role) {
   // Opening the clip (the card itself), ⋯ and the comment marker are not wired yet. They
   // look as designed, say "Not available yet" only on hover or focus (z31-footage.css),
   // and do nothing.
-  for (const control of [element, ...element.querySelectorAll("button")]) control.setAttribute("data-z31-unwired", "");
+  for (const control of [element, ...element.querySelectorAll("button")]) markUnavailable(control, "data-z31-unwired", control === element ?
+    (card.clipId && card.kind === "visual_only" && card.placementId !== card.rowId ? debt("script.card.footage.additional-open") : condition("script.card.footage.no-selector")) : controlDescriptor(control, {
+      "data-vmore": debt("script.card.menu"),
+      "data-cmt-marker": debt("script.card.comment-marker")
+    }));
   return element;
 }
 

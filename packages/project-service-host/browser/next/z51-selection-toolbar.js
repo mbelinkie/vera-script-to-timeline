@@ -1,3 +1,4 @@
+import { markUnavailable, debt, condition } from "./unavailable-control.js";
 // DF-51: the selection toolbar has no persistence authority. The owner may
 // hand the immutable text/offset intent to the queued writer (phase 3).
 import { resolveSelection } from "./z51-selection-model.js";
@@ -95,7 +96,13 @@ export function renderSelectionToolbar(document, viewport, { actions, bad }) {
   for (const item of actions) {
     const template = { first, next, group }[item.border];
     const button = instance(template, document, viewport, { "data-cmt-selbtn": item.key, text: item.label });
-    if (!item.available) button.setAttribute("data-z51-unwired", "");
+    if (!item.available) markUnavailable(button, "data-z51-unwired", {
+      "comment": condition("script.selection.comment.no-capability"),
+      "stash": debt("script.selection.stash"),
+      "split": debt("script.selection.split"),
+      "joinprev": debt("script.selection.joinprev"),
+      "joinnext": debt("script.selection.joinnext")
+    }[item.key]);
     if (item.sectionBreak) button.setAttribute("data-z51-section-break", "");
     buttons.append(button);
   }
