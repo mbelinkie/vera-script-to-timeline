@@ -16,6 +16,8 @@ import tempfile
 import threading
 import wave
 from array import array
+from collections.abc import Iterator
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -58,6 +60,8 @@ def read_cut_clock(
 LIBRARY_SEGMENT_SECONDS = 3
 # Match the host's buffered worker ceiling; never publish a partial MP4.
 LIBRARY_SEGMENT_MAX_BYTES = 64 * 1024 * 1024
+# One waveform step: 100 samples of the 48 kHz source, 1/480 s.
+PEAK_SAMPLES = 100
 
 
 def preview_audio_bounds(
@@ -467,12 +471,8 @@ def music_settings_inputs(root: Path, request: dict[str, Any]) -> dict[str, Any]
     return resolve_music_bindings(document, deps, paths).dependencies
 
 
-def saved_audio_range_preview(root: Path, request: dict[str, Any]) -> bytes:
-    """Render a compiler-verified occurrence, not a caller-selected file or URL.
-
-    The host supplies the delivered frame range and mix values. Re-read and
-    hash the exact project artifact on the same descriptor as the PCM slice.
-    """
+def _saved_audio_path(root: Path, request: dict[str, Any]) -> tuple[Path, str]:
+    """Locate one saved occurrence's exact project artifact and its saved hash."""
     document = request["document"]
     spans = [
         span
@@ -490,7 +490,79 @@ def saved_audio_range_preview(root: Path, request: dict[str, Any]) -> bytes:
     key = f"event:{music_event_id(document['id'], span['id'], source['artifactId'])}"
     if key not in paths:
         raise BuildJobError("Verified audio locator is unavailable")
-    path = _plain_music_path(paths[key])
+    return _plain_music_path(paths[key]), source["contentHash"]
+
+
+@contextmanager
+def _saved_audio_wav(path: Path, content_hash: str) -> Iterator[wave.Wave_read]:
+    """Read PCM and hash the same descriptor, so the bytes read are the saved ones."""
+    descriptor = os.open(
+        path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+    )
+    with os.fdopen(descriptor, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise BuildJobError("Audio preview requires a regular file")
+        try:
+            with wave.open(stream, "rb") as wav:
+                if (
+                    wav.getnchannels(),
+                    wav.getsampwidth(),
+                    wav.getframerate(),
+                    wav.getcomptype(),
+                ) != (1, 2, 48000, "NONE"):
+                    raise BuildJobError("Verified audio preview bounds changed")
+                yield wav
+        except (wave.Error, EOFError) as error:
+            raise BuildJobError("Verified audio preview is not PCM") from error
+        stream.seek(0)
+        digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        after = os.fstat(stream.fileno())
+        if (
+            digest != content_hash
+            or (before.st_ino, before.st_dev, before.st_size, before.st_mtime_ns)
+            != (after.st_ino, after.st_dev, after.st_size, after.st_mtime_ns)
+            or (path.stat().st_ino, path.stat().st_dev)
+            != (before.st_ino, before.st_dev)
+        ):
+            raise BuildJobError("Verified audio preview bytes changed")
+
+
+def _pcm_samples(pcm: bytes) -> array[int]:
+    samples = array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples
+
+
+def saved_audio_peaks(root: Path, request: dict[str, Any]) -> bytes:
+    """Lowest and highest level of each 1/480 s of the whole source, as signed bytes.
+
+    The panel draws its waveform from these. They stay small however long the
+    source is, and they show the file itself, before the cue's level and fades.
+    """
+    path, content_hash = _saved_audio_path(root, request)
+    peaks = array("b")
+    with _saved_audio_wav(path, content_hash) as wav:
+        if wav.getnframes() // PEAK_SAMPLES * 2 > LIBRARY_SEGMENT_MAX_BYTES:
+            raise BuildJobError("Audio waveform exceeds the worker response limit")
+        while pcm := wav.readframes(PEAK_SAMPLES * 4096):
+            samples = _pcm_samples(pcm)
+            for start in range(0, len(samples), PEAK_SAMPLES):
+                window = samples[start : start + PEAK_SAMPLES]
+                peaks.append(max(-127, round(min(window) * 127 / 32768)))
+                peaks.append(min(127, round(max(window) * 127 / 32767)))
+    return peaks.tobytes()
+
+
+def saved_audio_range_preview(root: Path, request: dict[str, Any]) -> bytes:
+    """Render a compiler-verified occurrence, not a caller-selected file or URL.
+
+    The host supplies the delivered frame range and mix values. Re-read and
+    hash the exact project artifact on the same descriptor as the PCM slice.
+    """
+    path, content_hash = _saved_audio_path(root, request)
     geometry = request["geometry"]
     rate = Fraction(
         geometry["frameRate"]["numerator"], geometry["frameRate"]["denominator"]
@@ -514,42 +586,14 @@ def saved_audio_range_preview(root: Path, request: dict[str, Any]) -> bytes:
     ):
         raise BuildJobError("Invalid verified audio mix")
     fade_in, fade_out = (min(count, math.ceil(value * 48000 / rate)) for value in fades)
-    descriptor = os.open(
-        path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
-    )
-    with os.fdopen(descriptor, "rb") as stream:
-        before = os.fstat(stream.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            raise BuildJobError("Audio preview requires a regular file")
-        try:
-            with wave.open(stream, "rb") as wav:
-                if (
-                    wav.getnchannels(),
-                    wav.getsampwidth(),
-                    wav.getframerate(),
-                    wav.getcomptype(),
-                ) != (1, 2, 48000, "NONE") or last > wav.getnframes():
-                    raise BuildJobError("Verified audio preview bounds changed")
-                wav.setpos(first)
-                pcm = wav.readframes(count)
-        except (wave.Error, EOFError) as error:
-            raise BuildJobError("Verified audio preview is not PCM") from error
-        stream.seek(0)
-        digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-        after = os.fstat(stream.fileno())
-        if (
-            len(pcm) != count * 2
-            or digest != source["contentHash"]
-            or (before.st_ino, before.st_dev, before.st_size, before.st_mtime_ns)
-            != (after.st_ino, after.st_dev, after.st_size, after.st_mtime_ns)
-            or (path.stat().st_ino, path.stat().st_dev)
-            != (before.st_ino, before.st_dev)
-        ):
-            raise BuildJobError("Verified audio preview bytes changed")
-    samples = array("h")
-    samples.frombytes(pcm)
-    if sys.byteorder != "little":
-        samples.byteswap()
+    with _saved_audio_wav(path, content_hash) as wav:
+        if last > wav.getnframes():
+            raise BuildJobError("Verified audio preview bounds changed")
+        wav.setpos(first)
+        pcm = wav.readframes(count)
+    if len(pcm) != count * 2:
+        raise BuildJobError("Verified audio preview bytes changed")
+    samples = _pcm_samples(pcm)
     amplitude = 10 ** (gain / 20)
     for i, sample in enumerate(samples):
         ramp = min(
@@ -595,6 +639,8 @@ def main() -> int:
             print(json.dumps(music_settings_inputs(root, request)))
         elif request["action"] == "saved_clip_audio_duration":
             print(json.dumps(saved_clip_audio_duration(root, request)))
+        elif request["action"] == "saved_audio_peaks":
+            sys.stdout.buffer.write(saved_audio_peaks(root, request))
         elif request["action"] == "saved_audio_range_preview":
             sys.stdout.buffer.write(saved_audio_range_preview(root, request))
         else:

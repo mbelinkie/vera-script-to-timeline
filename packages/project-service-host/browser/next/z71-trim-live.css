@@ -1,0 +1,69 @@
+/* S17 r11 states the lifted 2a body does not contain. */
+[data-f="wpickbar"] {
+  box-sizing: border-box;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #17120a;
+  color: #f4e1b9;
+  border: 1px solid #c49b50;
+  outline: none;
+  font: 700 12.5px/1.3 Inter, sans-serif;
+}
+[data-f="wpickbar"] [data-f="wpstate"] { flex: 1; min-width: 0; font: 500 12px/1.3 Inter, sans-serif; color: #f4e1b9; }
+[data-f="wpickbar"] [data-f="wpstate"][data-refused] { color: #ffb4a8; }
+[data-f="wpickbar"] [data-f="wphelp"] { font: 400 11.5px/1.3 Inter, sans-serif; color: #c3c8d0; }
+[data-f="wpickbar"] button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid #6b5a33;
+  border-radius: 6px;
+  background: transparent;
+  color: #f4e1b9;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-f="wpickbar"] button[data-f="wpok"] { border: 0; background: #c49b50; color: #17120a; font-weight: 700; }
+::highlight(z71-pick) { background-color: rgb(196 155 80 / 32%); }
+
+/* Row menus and markers raise themselves inside the script; none may show through the panel. */
+#next-frame:has(> [data-z70-audio-editable]) #next-page-scroller { isolation: isolate; }
+
+/* r11's Library item (a named sound, what it is, one Place button) in the light
+   S03 r30 Library that owns this column. */
+[data-z71-library-audio] { display: grid; gap: 5px; margin-bottom: 5px; }
+[data-z71-library-audio] h3 { margin: 4px 0 2px; font: 600 12.5px/1.3 Inter, sans-serif; color: #16181c; }
+[data-z71-library-audio] > div { display: grid; justify-items: start; gap: 5px; padding: 9px; border: 1px solid #d3d6da; border-radius: 6px; background: #ffffff; }
+[data-z71-library-audio] > div > span:first-child { font: 500 12.5px/1.3 Inter, sans-serif; color: #16181c; }
+[data-z71-library-audio] > div > span { font: 400 11.5px/1.45 Inter, sans-serif; color: #3f4650; }
+[data-z71-library-audio] > p { margin: 2px 0 6px; font: 400 11px/1.45 Inter, sans-serif; color: #3f4650; text-wrap: pretty; }
+[data-z71-place-audio] {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #9aa1ab;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #16181c;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-z71-place-audio]:disabled { color: #5b626c; cursor: default; }
+[data-z71-place-audio]:focus-visible { outline: 2px solid #1d5fbf; outline-offset: 2px; }
+[data-z71-placement-status] { margin: 4px 0; font: 500 11.5px/1.4 Inter, sans-serif; color: #16181c; }
+
+/* The lift marks unwired controls as disabled; a live one takes the pointer and r11's focus ring. */
+[data-z70-audio-editable] button:not([disabled]),
+[data-z70-audio-editable] [data-z70-transport-row] button:not([disabled]) { pointer-events: auto !important; cursor: pointer; }
+[data-z70-audio-editable] [data-z71-live] [data-handle]:not([data-z71-off]) { cursor: ew-resize; touch-action: none; }
+[data-z70-audio-editable] :is(button, [tabindex]):focus-visible,
+[data-f="wpickbar"] button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+[data-z70-audio-editable] h3:focus { outline: none; }
+[data-z70-audio-editable] [data-z70-transport-row] [data-f="play"][aria-pressed="true"] { background: #f2efe8; }
+[data-z70-audio-editable] [data-z70-transport-row="secondary"] [aria-pressed="true"] { border-color: #b3a4ea; background: #241d38; }

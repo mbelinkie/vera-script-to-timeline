@@ -449,8 +449,25 @@ export function createEdits({ document, status, remount }) {
       if (owner === writer && audioCueId === cueId) await redraw(null);
     },
     async closeAudio() {
+      const closed = audioCueId;
       audioCueId = null;
-      if (writer) await redraw(null);
+      if (!writer) return;
+      await redraw(null);
+      if (closed && !audioCueId) document.querySelector(`[data-bed-face="${CSS.escape(closed)}"]`)?.focus({ preventScroll: true });
+    },
+    async removeAudio(cue) {
+      const owner = writer, sequence = ++receiptSequence;
+      if (!edits.writable || audioCueId !== cue.id) return { ok: false };
+      const result = await owner.removeAudio(cue, () => owner === writer && audioCueId === cue.id);
+      if (owner !== writer) return result;
+      if (result.ok || result.committed) { audioCueId = null; await redraw(null); }
+      await actionReceipt(owner, sequence, result, "Audio cue removed.");
+      return result;
+    },
+    async readAudioWaveform(cue, signal) {
+      const owner = writer;
+      if (!owner || !edits.writable || audioCueId !== cue.id) return null;
+      return owner.readAudioWaveform(cue, signal, () => owner === writer && audioCueId === cue.id);
     },
     async setAudioLevel(cue, level) {
       const owner = writer, sequence = ++receiptSequence;
@@ -656,7 +673,9 @@ export function createEdits({ document, status, remount }) {
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.placeAudio(source, target, { confirmed, current: () => writer === owner });
       if (writer !== owner) return result;
-      if (result.ok || result.committed) await redraw(result.focus);
+      // S17 r11: a placed sound opens in Trim and timing.
+      if (result.ok) audioCueId = result.cueId;
+      if (result.ok || result.committed) await redraw(result.ok ? null : result.focus);
       await actionReceipt(owner, sequence, result, "Audio placed.");
       return result;
     },

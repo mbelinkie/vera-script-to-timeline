@@ -42,9 +42,11 @@ export function savedMusicBrackets(document) {
   return spans.flatMap(cue => {
     if (!nonempty(cue?.id) || counts.get(cue.id) !== 1) return [];
     if (!byId.has(cue.startRowId) || !byId.has(cue.endRowId)) return [];
-    const from = boundary(cue.timing?.timelineIn, rows, byId, cue.startRowId, true);
-    const ends = calculatedEnd(cue, rows, from);
+    const pinnedStart = boundary(cue.timing?.timelineIn, rows, byId, cue.startRowId, true);
+    const ends = calculatedEnd(cue, rows, pinnedStart);
     const to = ends ?? boundary(cue.timing?.timelineOut, rows, byId, cue.endRowId, false);
+    const starts = calculatedStart(cue, rows, to);
+    const from = starts ?? pinnedStart;
     if (!from || !to || from[0] > to[0] || (from[0] === to[0] && from[1] >= to[1] && spoken(rows[from[0]]).length)) return [];
     const covered = rows.slice(from[0], to[0] + 1);
     const words = covered.reduce((sum, row, i) => {
@@ -60,6 +62,7 @@ export function savedMusicBrackets(document) {
       endToken: to[1] > 0 ? spoken(rows[to[0]])[to[1] - 1]?.id ?? null : null,
       words,
       ...(ends ? { calculatedEnd: true } : {}),
+      ...(starts ? { calculatedStart: true } : {}),
     }];
   });
 }
@@ -86,6 +89,19 @@ function calculatedEnd(cue, rows, from) {
       const count = spoken(rows[index]).length;
       return [index, Math.min(count, word + Math.max(1, Math.ceil(left / WORD_SECONDS)))];
     }
+    left -= room;
+  }
+  return null;
+}
+
+// A sound pinned at its end with a fixed length starts that much earlier.
+function calculatedStart(cue, rows, to) {
+  const { sourceInFrame, sourceOutFrame, timelineIn, timelineOut } = cue.timing ?? {};
+  if (!to || !timelineOut || timelineIn || sourceInFrame === undefined || !(sourceOutFrame > sourceInFrame)) return null;
+  let left = (sourceOutFrame - sourceInFrame) * FRAME_SECONDS;
+  for (let index = to[0], word = to[1]; index >= 0; index--, word = spoken(rows[index] ?? {}).length) {
+    const room = index === to[0] && spoken(rows[index]).length ? word * WORD_SECONDS : rowSeconds(rows[index]);
+    if (left <= room || index === 0) return [index, Math.max(0, word - Math.max(1, Math.ceil(left / WORD_SECONDS)))];
     left -= room;
   }
   return null;

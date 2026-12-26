@@ -34,6 +34,7 @@ from vera_timeline_agent.build_timeline_once import (
 from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.research_authoring_media import (
+    saved_audio_peaks,
     saved_audio_range_preview,
     saved_clip_audio_duration,
 )
@@ -124,9 +125,15 @@ def test_saved_audio_preview_uses_delivered_range_gain_and_fades(
     assert samples[2000] == 500
     assert samples[12000] == 1000
     assert samples[21999] == 500
+    # The waveform is the file itself, without this cue's gain and fades.
+    peaks = struct.unpack("<960b", saved_audio_peaks(tmp_path, request))
+    assert set(peaks[:240]) == {4}
+    assert set(peaks[240:]) == {39}
     path.write_bytes(data[:-2] + b"\x00\x00")
     with pytest.raises(BuildJobError, match="bytes changed"):
         saved_audio_range_preview(tmp_path, request)
+    with pytest.raises(BuildJobError, match="bytes changed"):
+        saved_audio_peaks(tmp_path, request)
 
 
 @pytest.mark.slow

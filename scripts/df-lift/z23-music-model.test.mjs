@@ -149,6 +149,10 @@ test("#1194 every saved sound is drawn alike, whatever its label", () => {
   const [once] = savedMusicBrackets(doc([cue("once", "a", "a", { role: "effects",
     timing: { sourceInFrame: 0, sourceOutFrame: 12, timelineIn: word("a", 0, "before", "one") } })]));
   assert.deepEqual([once.startToken, once.endToken, once.calculatedEnd], ["a-t0", "a-t1", true]);
+  // Pinned at its end instead (S17 r11 3b), it starts that much earlier.
+  const [late] = savedMusicBrackets(doc([cue("late", "b", "b", { role: "dialogue",
+    timing: { sourceInFrame: 24, sourceOutFrame: 36, timelineOut: word("b", 1, "after", "five") } })]));
+  assert.deepEqual([late.startToken, late.endToken, late.calculatedStart, late.calculatedEnd], ["b-t0", "b-t1", true, undefined]);
 });
 
 test("#1194 r11 rails: overlapping sounds take the next rail, touching ones share it", () => {

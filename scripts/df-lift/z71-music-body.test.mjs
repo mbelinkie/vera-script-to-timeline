@@ -51,18 +51,22 @@ test("verified live panel binds calculated source pin and refuses duplicate or d
     const ctx = { document, savedProject, frame, slots: new Map(), viewport: () => viewport,
       edits: { writable: true, audioCueId: cue.id, readAudioGeometry: async () => ({ frameRate: { numerator: 24, denominator: 1 },
         sourceFrames: 240, sourceDurationMs: 10000, sourceRange: { startFrame: 24, endFrame: 96 }, fadeInFrames: 0,
+        recordRange: { startFrame: 0, endFrame: 72 }, scriptRange: { startFrame: 0, endFrame: 72 }, programEndFrame: 96,
+        modeTimelineIn: cue.timing.timelineIn, modeTimelineOut: cue.timing.timelineOut, displayFilename: "tide.wav", shortfall: null,
         fadeOutFrames: 30, maxFadeMs: 1500 }),
       setAudioSettings: async (saved, edit) => { calls.push({ saved, edit }); await waiting; } } };
     z71.prepare(ctx);
     const panel = ctx.composeZ71Music(createFloatingPanel(document, viewport, { id: cue.id, title: "Music" }), cue);
     frame.append(panel);
-    await Promise.resolve();
+    await new Promise(resolve => setImmediate(resolve));
     const body = panel.children[1];
     const button = find(body, "sw-sOut");
     assert.equal(button.disabled, false);
-    assert.match(text(find(body, "pt-sOut")), /Frame 96/u);
-    assert.equal(find(body, "hOut").style.left, "40%");
-    assert.match(text(find(panel, "tsrcid")), /10 s verified/u);
+    // S17 r11 writes source points as m:ss:ff and never shows a raw frame count.
+    assert.match(text(find(body, "pt-sOut")), /0:04:00.*VERA · calculated/u);
+    assert.match(text(find(body, "pt-sIn")), /0:01:00.*Pinned/u);
+    assert.equal(find(body, "hOut").style.left, "calc(40.000% - 9px)");
+    assert.equal(text(find(panel, "tsrcid")), "Audio file · tide.wav · 0:10:00");
     button.events.get("click")();
     button.events.get("click")();
     assert.equal(calls.length, 1);
@@ -75,7 +79,7 @@ test("verified live panel binds calculated source pin and refuses duplicate or d
     assert.equal(calls.length, 1);
   }
 });
-const document = { createElementNS: (_ns, tag) => element(tag), createTextNode: value => ({ text: value }) };
+const document = { createElement: element, createElementNS: (_ns, tag) => element(tag), createTextNode: value => ({ text: value }) };
 const find = (root, f) => root.querySelector('[data-f="' + f + '"]');
 function receipt(end = "b", sourceInFrame = 0, fadeOutMs = 1250) {
   return { head: { document: { activeDraft: { blocks: [
@@ -143,7 +147,7 @@ test("real region runtime composes into Z70 once, replaces on resize and reads n
     mount(ctx) { ctx.slots.set("sidePanel", side); },
   }, z70, z71]);
   const styles = runtime.prepare();
-  assert.equal(styles.at(-1), "z71-music-body.generated.css");
+  assert.deepEqual(styles.slice(-2), ["z71-music-body.generated.css", "z71-trim-live.css"]);
   assert.equal(z71.styleOrder, 171);
   await runtime.mount(receipt());
   const panel = () => frame.querySelector('[data-f="float"]');

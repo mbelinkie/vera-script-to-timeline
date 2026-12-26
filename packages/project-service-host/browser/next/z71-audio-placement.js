@@ -25,10 +25,10 @@ export function audioIntent(source, document, snapshot, cueId, confirmed) {
   const common = { cueId, placement };
   if (source.kind === "file" && uuid(source.researchProjectId) && uuid(source.itemId) &&
       version(source.itemVersion) && version(source.sourceVersion) &&
-      Object.values(roles).includes(source.role) && (source.role !== "dialogue" || confirmed)) {
+      Object.values(roles).includes(source.role)) {
     const { researchProjectId, itemId, itemVersion, sourceVersion, role } = source;
     return { path: "research-audio-insert", body: { ...common, researchProjectId, itemId,
-      itemVersion, sourceVersion, role, acknowledgeNarrationOverlap: role === "dialogue" } };
+      itemVersion, sourceVersion, role, acknowledgeNarrationOverlap: false } };
   }
   if (source.kind === "clip" && uuid(source.researchProjectId) && uuid(source.clipId) &&
       version(source.clipVersion) && confirmed) {
@@ -40,10 +40,10 @@ export function audioIntent(source, document, snapshot, cueId, confirmed) {
   if (source.kind === "stash") {
     const item = document.stashResearchItems?.find(i => i.id === source.item?.id);
     if (item?.kind !== "audio" || !same(item, source.item) ||
-        (item.role === "dialogue" || item.source.researchClipAudio) && !confirmed) return null;
+        item.source.researchClipAudio && !confirmed) return null;
     return { prepare: "research-stash-audio-prepare", path: "research-stash",
       body: { ...common, action: "place", itemId: item.id,
-        acknowledgeNarrationOverlap: item.role === "dialogue",
+        acknowledgeNarrationOverlap: false,
         ...(item.source.researchClipAudio ? { authorizationConfirmed: true } : {}) } };
   }
   return null;
@@ -71,7 +71,7 @@ export function matchesAudioPlacement(prior, next, source, cueId, placement) {
       pin.clipId === source.clipId && pin.clipVersion === source.clipVersion;
   }
   const pin = cue.source?.researchSelection;
-  return (role === source.role || source.unassigned && role === "effects") &&
+  return role === source.role &&
     pin?.researchProjectId === source.researchProjectId && pin.itemId === source.itemId &&
     pin.itemVersion === source.itemVersion && pin.sourceVersion === source.sourceVersion;
 }
@@ -172,6 +172,22 @@ export function sourceAudioTimingEdit(document, cue, geometry, edge, frame) {
   return audioSettingsIntent(document, cue, edit) ? edit : null;
 }
 
+/** Remove exactly this saved occurrence. A visual timed to it gets its own hold back. */
+export function audioRemoveIntent(document, cue) {
+  const matches = (document?.rowAudioSpans ?? []).filter(item => item.id === cue?.id);
+  const revision = document?.rowEditRevision ?? 0;
+  if (matches.length !== 1 || !same(matches[0], cue) || !whole(revision) || revision === Number.MAX_SAFE_INTEGER) return null;
+  return (cue.role ?? "music") === "music" ? { kind: "delete_row_audio_span", cueId: cue.id }
+    : { kind: "edit_saved_row_audio", cueId: cue.id, expectedRevision: revision, edit: { kind: "delete" } };
+}
+
+export function matchesAudioRemoval(prior, next, cueId) {
+  const left = (prior.rowAudioSpans ?? []).filter(item => item.id !== cueId);
+  return next?.id === prior.id && next.projectId === prior.projectId &&
+    next.rowEditRevision === (prior.rowEditRevision ?? 0) + 1 && same(next.rowAudioSpans ?? [], left) &&
+    same(next.activeDraft?.blocks?.map(({ id, text }) => [id, text ?? null]), prior.activeDraft.blocks.map(({ id, text }) => [id, text ?? null]));
+}
+
 /** A word pick uses the exact current narration token, never a substring search
  * or an inferred word at a gap. In fixed-length mode the other script pin floats. */
 export function pickedAudioWord(document, edge, target) {
@@ -205,12 +221,13 @@ export function scriptAudioTimingEdit(document, cue, edge, target) {
 /** Switch timing modes using only compiler-projected edges and current words.
  * A legacy occurrence is not rewritten until the user explicitly converts it. */
 export function modeAudioTimingEdit(document, cue, geometry, mode, source = geometry?.sourceRange) {
-  if (!["fixed", "range-in", "range-out"].includes(mode) || !whole(geometry?.sourceFrames) ||
+  if (!["fixed", "fixed-end", "range-in", "range-out"].includes(mode) || !whole(geometry?.sourceFrames) ||
       !whole(source?.startFrame) || !whole(source?.endFrame) ||
       source.startFrame >= source.endFrame || source.endFrame > geometry.sourceFrames) return null;
   const timelineIn = geometry.modeTimelineIn, timelineOut = geometry.modeTimelineOut;
-  const timing = mode === "fixed"
-    ? { sourceInFrame: source.startFrame, sourceOutFrame: source.endFrame,
+  const timing = mode === "fixed-end"
+    ? { sourceInFrame: source.startFrame, sourceOutFrame: source.endFrame, timelineOut }
+    : mode === "fixed" ? { sourceInFrame: source.startFrame, sourceOutFrame: source.endFrame,
         ...(timelineIn ? { timelineIn } : timelineOut ? { timelineOut } : {}) }
     : { timelineIn, timelineOut, ...(mode === "range-in"
         ? { sourceInFrame: source.startFrame } : { sourceOutFrame: source.endFrame }) };

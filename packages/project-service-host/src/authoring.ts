@@ -2462,7 +2462,7 @@ export function createAuthoringHandler(
         const body = await request.json() as { document: ScriptDocumentV2; command: RowEditCommandV2;
           splitProof?: string; expectedSequenceVersion?: unknown; expectedRowEditRevision?: unknown };
         const { command, document, splitProof } = body;
-        if (record(command) && ["get_row_audio_settings", "preview_row_audio_range", "preview_row_audio_source"].includes(String(command.kind))) {
+        if (record(command) && ["get_row_audio_settings", "get_row_audio_waveform", "preview_row_audio_range", "preview_row_audio_source"].includes(String(command.kind))) {
           const selector: Record<string, unknown> = command;
           if (!record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
               !exact(selector, ["kind", "cueId", "expectedRevision"]) || !uuid(selector.cueId) ||
@@ -2475,6 +2475,14 @@ export function createAuthoringHandler(
             const { inputs, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId);
             const settings = projectVerifiedRowAudioGeometryV2(document, selector.cueId, inputs);
             if (settings && selector.kind === "get_row_audio_settings") return researchResponse(200, { ok: true, settings });
+            if (settings && researchMedia?.preparedInputs && selector.kind === "get_row_audio_waveform") {
+              const bytes = await runResearchMediaWorker(researchMedia, {
+                action: "saved_audio_peaks", preparedInputs: researchMedia.preparedInputs, document, cueId: selector.cueId,
+              }, undefined, request.signal);
+              await assertCurrent();
+              return new Response(new Uint8Array(bytes), { headers: { "Cache-Control": "no-store",
+                "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff" } });
+            }
             if (settings && researchMedia?.preparedInputs && (selector.kind === "preview_row_audio_range" || selector.kind === "preview_row_audio_source")) {
               const bytes = await runResearchMediaWorker(researchMedia, {
                 action: "saved_audio_range_preview", preparedInputs: researchMedia.preparedInputs,

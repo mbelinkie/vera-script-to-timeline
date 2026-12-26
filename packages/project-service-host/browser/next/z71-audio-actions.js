@@ -2,7 +2,11 @@ import { audioChoice } from "./z71-audio-placement.js";
 import { readSelection } from "./z51-selection-toolbar.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
 
-const labels = { effects: "Sound effect", music: "Music", ambience: "Ambience", dialogue: "Speech" };
+// S17 r11's Library item: "Audio file · Research · 1 min 0 s".
+function lengthText(ms) {
+  const seconds = Math.round(ms / 1000);
+  return !(ms > 0) ? null : seconds >= 60 ? Math.floor(seconds / 60) + " min " + (seconds % 60) + " s" : seconds + " s";
+}
 
 export function mountAudioActions(ctx) {
   if (!ctx.edits?.writable) return;
@@ -21,8 +25,10 @@ export function mountAudioActions(ctx) {
     if (!raw) return null;
     if (raw.selection.start !== raw.selection.end) return raw;
     const row = edits.state()?.document.activeDraft.blocks.find(b => b.id === raw.rowId);
-    const token = row?.tokens?.find(t => t.spoken !== false && t.startOffset <= raw.selection.start && t.endOffset > raw.selection.start);
-    return token && { ...raw, selection: { start: token.startOffset, end: token.endOffset }, point: true };
+    // One word starts the sound there and lets it play to the end of its row (#1194).
+    const words = row?.tokens?.filter(t => t.spoken !== false) ?? [];
+    const token = words.find(t => t.startOffset <= raw.selection.start && t.endOffset > raw.selection.start);
+    return token && { ...raw, selection: { start: token.startOffset, end: words.at(-1).endOffset } };
   };
   function button(parent, text, source) {
     const b = document.createElement("button");
@@ -42,19 +48,17 @@ export function mountAudioActions(ctx) {
       captured = null;
       if (!current() || pending) return;
       const choice = source();
-      const role = choice?.role ?? choice?.item?.role ?? "dialogue";
-      if (!choice || !raw || raw.point && ["ambience", "dialogue"].includes(role)) {
-        status.textContent = "Select current spoken words in the script first.";
+      if (!choice || !raw) {
+        status.textContent = "Select words in the script first.";
         parent.after(status);
         return;
       }
       const snapshot = await edits.captureSelection(raw);
       if (!current() || !snapshot || pending) return;
       const clip = choice.kind === "clip" || !!choice.item?.source?.researchClipAudio;
-      const confirmed = (clip || role === "dialogue") ? document.defaultView.confirm(clip
-        ? "Use the logged clip as audio only, overlapping narration? I have permission to use this audio."
-        : "Place speech over the selected narration?") : false;
-      if ((clip || role === "dialogue") && !confirmed) return;
+      // Only a logged clip asks, and only about the right to use it. A sound over narration is the writer's call.
+      const confirmed = clip && document.defaultView.confirm("Use this logged clip’s sound only? Confirm you have the rights to use it. Picture and narration don’t change.");
+      if (clip && !confirmed) return;
       pending = true;
       b.disabled = true;
       status.textContent = "Preparing audio…";
@@ -69,6 +73,7 @@ export function mountAudioActions(ctx) {
     }, options);
     parent.append(b);
     buttons.set(parent, b);
+    return b;
   }
   function refresh() {
     if (!current()) return;
@@ -80,7 +85,7 @@ export function mountAudioActions(ctx) {
     }
     for (const node of frame.querySelectorAll('[data-z44-research-kind="audio"]')) {
       if (buttons.has(node)) continue;
-      button(node, "Place audio", () => {
+      button(node, "Place on selected words", () => {
         const item = edits.state()?.document.stashResearchItems?.find(i => i.id === node.getAttribute("data-z44-research-id"));
         return item && { kind: "stash", item };
       });
@@ -99,6 +104,8 @@ export function mountAudioActions(ctx) {
     void (async () => {
       try {
         let offset = 0;
+        const note = document.createElement("p");
+        note.textContent = "Audio files. Place on selected words adds a ♪ cue; timing is set in Trim and timing.";
         const seen = new Set();
         while (offset !== null && current() && !seen.has(offset)) {
           seen.add(offset);
@@ -120,10 +127,13 @@ export function mountAudioActions(ctx) {
             }
             const item = document.createElement("div");
             const title = document.createElement("span");
-            title.textContent = (choice.title || "Audio") + " · " + (choice.unassigned ? "Unassigned" : labels[choice.role]);
-            item.append(title);
-            button(item, "Place " + (choice.title || "audio"), () => choice);
-            section.append(item);
+            title.textContent = choice.title || "Audio";
+            const about = document.createElement("span");
+            about.textContent = ["Audio file", "Research", lengthText(entry.selection.endMs - entry.selection.startMs)].filter(Boolean).join(" · ");
+            item.append(title, about);
+            button(item, "Place on selected words", () => choice)
+              .setAttribute("aria-label", "Place " + (choice.title || "audio") + " on selected words");
+            section.append(item, note);
           }
           offset = Number.isSafeInteger(page.nextOffset) && page.nextOffset > offset ? page.nextOffset : null;
         }
