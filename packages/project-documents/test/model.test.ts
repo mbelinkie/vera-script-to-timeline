@@ -524,4 +524,18 @@ describe("per-setting project settings model", () => {
     expect(() => mergedSettings(old, old.projectId, old.id, -1, "hideEncodedBars", false)).toThrow();
     expect(() => mergedSettings(old, old.projectId, randomUUID(), 8, "hideEncodedBars", false)).toThrow();
   });
+
+  it("rejects transition entry arrays that cannot round-trip as JSON", () => {
+    const old = legacySettings();
+    const entry = { id: "resolve/native/simple/cross-dissolve", startingDurationFrames: 12 };
+    const getter = Object.defineProperty([entry], "0", { get: () => entry });
+    const extra = Object.assign([entry], { extra: true });
+    const cycle: unknown[] = [];
+    cycle.push(cycle);
+    for (const entries of [Array(1), getter, extra, cycle, [undefined]]) {
+      expect(() => mergedSettings(old, old.projectId, old.id, 8, "transitions", {
+        entries, defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
+      })).toThrow(/Invalid settings JSON/);
+    }
+  });
 });

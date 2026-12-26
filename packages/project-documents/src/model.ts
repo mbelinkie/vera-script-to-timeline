@@ -245,14 +245,20 @@ export class SettingConflictError extends ProjectDocumentError {
 export function requireJsonValue(value: unknown, ancestors = new Set<object>()): void {
   if (value === null || typeof value === "string" || typeof value === "boolean" ||
       (typeof value === "number" && Number.isFinite(value))) return;
+  const array = Array.isArray(value);
   if (typeof value !== "object" || ancestors.has(value) ||
-      Object.getPrototypeOf(value) !== Object.prototype || Array.isArray(value)) {
+      Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) {
     throw new ProjectDocumentInputError("Invalid settings JSON value.");
   }
+  const keys = Reflect.ownKeys(value).filter(key => !array || key !== "length");
+  if (array && keys.length !== value.length) {
+    throw new ProjectDocumentInputError("Invalid settings JSON array.");
+  }
   ancestors.add(value);
-  for (const key of Reflect.ownKeys(value)) {
+  for (const [index, key] of keys.entries()) {
     const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
-    if (typeof key !== "string" || !descriptor.enumerable || !Object.hasOwn(descriptor, "value")) {
+    if (typeof key !== "string" || (array && key !== String(index)) ||
+        !descriptor.enumerable || !Object.hasOwn(descriptor, "value")) {
       throw new ProjectDocumentInputError("Invalid settings JSON property.");
     }
     requireJsonValue(descriptor.value, ancestors);
