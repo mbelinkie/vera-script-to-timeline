@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Local synthetic development-QA operator tool. Not a production backup service.
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import { pipeline } from "node:stream/promises";
 import {
   closeSync, constants, createReadStream, fstatSync, lstatSync,
   mkdirSync, openSync, readFileSync, realpathSync, statSync, writeFileSync,
@@ -65,7 +67,7 @@ const functionSignatures = [...new Set(migrationFiles.flatMap(({ sql }) =>
 const indexNames = new Set(sqlNames("(?:UNIQUE )?INDEX"));
 const migrations = migrationFiles.map(({ name, version, sql }) => ({
   name, version, checksum: createHash("sha256").update(sql).digest("hex"),
-})).sort((a, b) => a.name.localeCompare(b.name));
+})).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 function refuse(condition) { if (condition) throw FAIL; }
 
@@ -133,7 +135,7 @@ function pgEnv(db) {
   // A small allowlist prevents PGHOST/PGSERVICE/PGOPTIONS and shell overrides.
   return {
     PATH: process.env.PATH || "/usr/bin:/bin", PGPASSWORD: db.password,
-    PGCONNECT_TIMEOUT: "5", PGSSLMODE: "disable", PGTZ: "UTC",
+    PGCONNECT_TIMEOUT: "5", PGSSLMODE: "disable", PGTZ: "UTC", PGCLIENTENCODING: "UTF8",
   };
 }
 
@@ -161,14 +163,14 @@ function query(db, sql) {
     ...connectionArgs(db), "-c", sql], db).trim();
 }
 
-function targetGuard(db, fresh) {
-  const row = query(db, "SELECT current_database(),current_user,pg_get_userbyid(d.datdba)," +
+async function targetGuard(db, fresh, read = (sql) => query(db, sql)) {
+  const row = (await read("SELECT current_database(),current_user,pg_get_userbyid(d.datdba)," +
     "r.rolsuper,r.rolcreatedb,r.rolcreaterole,r.rolreplication,r.rolbypassrls " +
     "FROM pg_database d JOIN pg_roles r ON r.rolname=current_user " +
-    "WHERE d.datname=current_database()").split("|");
+    "WHERE d.datname=current_database()")).split("|");
   refuse(row.length !== 8 || row[0] !== db.name || row[1] !== db.user || row[2] !== db.user ||
     row.slice(3).some((v) => v !== "f"));
-  const objects = query(db, "SELECT n.nspname||'.'||c.relname,c.relkind FROM pg_class c " +
+  const objects = await read("SELECT n.nspname||'.'||c.relname,c.relkind FROM pg_class c " +
     "JOIN pg_namespace n ON n.oid=c.relnamespace " +
     "WHERE n.nspname NOT IN ('pg_catalog','pg_toast','information_schema') " +
     "AND n.nspname NOT LIKE 'pg_temp_%' AND n.nspname NOT LIKE 'pg_toast_temp_%' " +
@@ -184,28 +186,31 @@ function targetGuard(db, fresh) {
     return kind !== "i" || (!indexNames.has(name.slice(7)) &&
       !/^(stt_|vera_|ix_vera_)[a-z0-9_]+$/u.test(name.slice(7)));
   }));
-  refuse(query(db, "SELECT count(*) FROM pg_namespace WHERE nspname NOT IN " +
+  refuse(await read("SELECT count(*) FROM pg_namespace WHERE nspname NOT IN " +
     "('public','pg_catalog','pg_toast','information_schema') AND nspname NOT LIKE 'pg_temp_%' " +
     "AND nspname NOT LIKE 'pg_toast_temp_%'") !== "0");
-  refuse(query(db, "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'") !== "0");
+  refuse(await read("SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'") !== "0");
   if (fresh) {
     refuse(entries.length !== 0);
-    refuse(query(db, "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace " +
+    refuse(await read("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace " +
       "WHERE n.nspname='public'") !== "0");
   } else {
     refuse(tableNames.some((name) => !entries.includes(`public.${name}|r`)));
-    refuse(query(db, "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace " +
+    refuse(await read("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace " +
       "WHERE n.nspname='public' AND p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' NOT IN " +
       `(${functionSignatures.map((signature) => `'${signature}'`).join(",")})`) !== "0");
   }
   // The operator must stop the HTTP host and all other clients first.
-  refuse(query(db, "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() " +
+  // PostgreSQL caches the activity snapshot inside a transaction. Refresh it
+  // so the final guard observes connections opened during the restore.
+  await read("SELECT pg_stat_clear_snapshot()");
+  refuse(await read("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() " +
     "AND pid<>pg_backend_pid()") !== "0");
 }
 
-function migrationInventory(db) {
-  const rows = query(db, "SELECT migration_name||'|'||schema_version||'|'||encode(checksum,'hex') " +
-    "FROM vera_schema_migrations ORDER BY migration_name");
+async function migrationInventory(read) {
+  const rows = await read("SELECT migration_name||'|'||schema_version||'|'||encode(checksum,'hex') " +
+    "FROM public.vera_schema_migrations ORDER BY migration_name COLLATE \"C\"");
   const got = rows.split("\n").map((row) => {
     const [name, version, checksum] = row.split("|");
     return { name, version: Number(version), checksum };
@@ -214,10 +219,14 @@ function migrationInventory(db) {
   return got;
 }
 
+function digestSql(table) {
+  return `COPY (SELECT row_to_json(t)::text FROM public.${table} t ` +
+    'ORDER BY to_jsonb(t)::text COLLATE "C", row_to_json(t)::text COLLATE "C") TO STDOUT';
+}
+
 async function tableDigest(db, table) {
   const child = spawn("psql", ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1",
-    ...connectionArgs(db), "-c", `COPY (SELECT row_to_json(t)::text FROM public.${table} t ` +
-    "ORDER BY to_jsonb(t)::text) TO STDOUT"],
+    ...connectionArgs(db), "-c", digestSql(table)],
   { env: pgEnv(db), stdio: ["ignore", "pipe", "pipe"] });
   const hash = createHash("sha256");
   let rows = 0;
@@ -234,12 +243,14 @@ async function tableDigest(db, table) {
   return { rows, sha256: hash.digest("hex") };
 }
 
-async function inventory(db) {
-  targetGuard(db, false);
-  const receipts = migrationInventory(db);
+async function inventory(db, session) {
+  const read = session ? session.query : (sql) => query(db, sql);
+  await targetGuard(db, false, read);
+  const receipts = await migrationInventory(read);
   const tables = {};
-  for (const name of tableNames) tables[name] = await tableDigest(db, name);
-  targetGuard(db, false);
+  for (const name of tableNames) tables[name] = session
+    ? await session.digest(name) : await tableDigest(db, name);
+  await targetGuard(db, false, read);
   return { migrations: receipts, tables };
 }
 
@@ -306,6 +317,88 @@ async function backup(env) {
   reportHistorySize(db);
 }
 
+// Stage the restore inside a transaction on the existing restricted target. A
+// separate staging database would require CREATEDB (expressly forbidden by
+// targetGuard). psql reads the archive SQL and the verification queries on
+// one connection; only a fully verified inventory is allowed to commit.
+async function restoreVerified(db, file, manifest) {
+  const child = spawn("psql", ["-X", "-w", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1",
+    ...connectionArgs(db), "-f", "-"], { env: pgEnv(db), stdio: ["pipe", "pipe", "pipe"] });
+  const closed = new Promise((done) => {
+    child.once("error", () => done(null));
+    child.once("close", done);
+  });
+  child.stderr.resume();
+  // EPIPE is reported by the write callback, or by the missing response marker.
+  child.stdin.on("error", () => {});
+  const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const lines = output[Symbol.asyncIterator]();
+  const execute = async (sql, onLine = () => {}) => {
+    const marker = "qa_verify_" + randomUUID();
+    await new Promise((done, reject) => child.stdin.write(sql + ";\n\\echo " + marker + "\n",
+      (error) => error ? reject(error) : done()));
+    while (true) {
+      const line = await lines.next();
+      refuse(line.done);
+      if (line.value === marker) return;
+      onLine(line.value);
+    }
+  };
+  const session = {
+    query: async (sql) => {
+      const result = [];
+      await execute(sql, (line) => result.push(line));
+      return result.join("\n").trim();
+    },
+    digest: async (table) => {
+      const hash = createHash("sha256");
+      let rows = 0;
+      await execute(digestSql(table), (line) => { hash.update(line + "\n"); rows += 1; });
+      return { rows, sha256: hash.digest("hex") };
+    },
+  };
+  let dump, dumped;
+  const timeout = setTimeout(() => { dump?.kill(); child.kill(); }, timeoutFor(manifest.archiveBytes));
+  try {
+    await execute("BEGIN");
+    // Repeat the fresh guard on the actual transaction connection.
+    await targetGuard(db, true, session.query);
+    dump = spawn("pg_restore", ["--exit-on-error", "--no-owner", "--no-acl", "--file=-", file],
+      { env: pgEnv(db), stdio: ["ignore", "pipe", "pipe"] });
+    dumped = new Promise((done) => {
+      dump.once("error", () => done(null));
+      dump.once("close", done);
+    });
+    dump.stderr.resume();
+    await pipeline(dump.stdout, child.stdin, { end: false });
+    refuse(await dumped !== 0);
+    // pg_restore's SQL sets search_path to empty; all verification relations are
+    // explicitly qualified. Drain any archive command output before querying.
+    await execute("SET search_path = pg_catalog, public");
+    try {
+      const actual = await inventory(db, session);
+      refuse(JSON.stringify(actual) !== JSON.stringify(manifest.inventory));
+    } catch {
+      // The SQL stream has completed, so this is a valid statement boundary.
+      // Wait for rollback before reporting an inventory refusal.
+      await execute("ROLLBACK");
+      throw FAIL;
+    }
+    await execute("COMMIT");
+    child.stdin.end();
+    refuse(await closed !== 0);
+  } finally {
+    clearTimeout(timeout);
+    dump?.kill();
+    // On any error, EOF/connection loss aborts the uncommitted transaction.
+    child.stdin.destroy();
+    child.kill();
+    await closed;
+    if (dumped) await dumped;
+    output.close();
+  }
+}
+
 async function restore(env) {
   const sourceSha = checkoutPin(env);
   const db = parseDb(env.VERA_STT_QA_RESTORE_DATABASE_URL, true);
@@ -319,12 +412,8 @@ async function restore(env) {
     statSync(file).size !== manifest.archiveBytes ||
     await fileDigest(file) !== manifest.archiveSha256);
   run("pg_restore", ["--list", file], db);
-  targetGuard(db, true);
-  // No --create, --clean or role/ACL restores. Any failure rolls back ALL changes.
-  run("pg_restore", ["--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
-    ...connectionArgs(db), file], db, undefined, timeoutFor(manifest.archiveBytes));
-  const actual = await inventory(db);
-  refuse(JSON.stringify(actual) !== JSON.stringify(manifest.inventory));
+  await targetGuard(db, true);
+  await restoreVerified(db, file, manifest);
   process.stdout.write("STT development-QA fresh-database restore verified\n");
 }
 

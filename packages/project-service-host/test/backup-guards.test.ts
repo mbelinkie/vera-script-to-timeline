@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ALLOWED_TABLES, EXPECTED_MIGRATIONS } from "../src/migrate.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hasPostgres } from "./disposable-postgres.js";
 
 // These are multi-process correctness checks, not latency assertions.
 // Allow cold shared-runner I/O without changing any refusal expectations.
@@ -96,30 +97,35 @@ done
     // The fake psql responds to bounded, read-only preflight queries. It never connects.
     const fakePsql = `#!/usr/bin/env bash
 set -euo pipefail
-db='' user='' sql=''
+db='' user='' sql='' interactive=false
 while (( $# )); do
   case "$1" in
     --dbname) db="$2"; shift 2;;
     --username) user="$2"; shift 2;;
     -c) sql="$2"; shift 2;;
+    -f) interactive=true; shift 2;;
     *) shift;;
   esac
 done
+respond() {
 case "$sql" in
   *'SELECT current_database()'*)
     if [[ "$db" == *privileged* ]]; then echo "$db|$user|$user|t|f|f|f|f";
     else echo "$db|$user|$user|f|f|f|f|f"; fi;;
   *'FROM pg_class c'*)
-    if [[ "$db" != *restore* || "$db" == *existing* || -e '${join(scratch, "restored")}' ]]; then
+    if [[ "$db" != *restore* || "$db" == *existing* || -e '${join(scratch, "restored")}' || ( "$interactive" == true && -d '${join(scratch, "restore-stage")}' ) ]]; then
       ${names.map((n) => `echo 'public.${n}|r'`).join("\n      ")}
       echo 'public.stt_build_events_id_seq|S'
       ${indexNames.map((n) => `echo 'public.${n}|i'`).join("\n      ")}
     fi;;
-  *'FROM vera_schema_migrations'*)
+  *'FROM public.vera_schema_migrations'*)
     printf '%s\\n' ${receipts.map((r) => `'${r}'`).join(" ")};;
   *'COPY (SELECT row_to_json'*)
-    if [[ "$db" == *restore* ]]; then data='${join(scratch, "restore-db")}'; else data='${join(scratch, "source-db")}'; fi
+    if [[ "$db" == *restore* ]]; then
+      if [[ -d '${join(scratch, "restore-stage")}' ]]; then data='${join(scratch, "restore-stage")}'; else data='${join(scratch, "restore-db")}'; fi
+    else data='${join(scratch, "source-db")}'; fi
     if [[ "$sql" =~ public\\.([a-z_0-9]+)\\ t ]] && [[ -f "$data/\${BASH_REMATCH[1]}" ]]; then cat "$data/\${BASH_REMATCH[1]}"; fi;;
+  *'SELECT pg_stat_clear_snapshot()'*) ;;
   *'SELECT count(*)'*)
     if [[ "$sql" == *'pg_get_function_identity_arguments'* ]]; then
       # Evaluate the tool's function filter against the functions the migrations create.
@@ -137,19 +143,37 @@ case "$sql" in
     if [[ "$db" == *unsized* ]]; then exit 1; elif [[ "$db" == *large* ]]; then echo 50000000000; else echo 1200000000; fi;;
   *) exit 9;;
 esac
+}
+if ! $interactive; then respond; exit; fi
+stage='${join(scratch, "restore-stage")}'
+table=''
+while IFS= read -r line; do
+  case "$line" in
+    'BEGIN;') rm -rf "$stage";;
+    '@@TABLE '*)
+      table="\${line#@@TABLE }"
+      mkdir -p "$stage"; : > "$stage/$table";;
+    '@@END') table='';;
+    'ROLLBACK;') rm -rf "$stage";;
+    'COMMIT;')
+      mv "$stage" '${join(scratch, "restore-db")}'
+      touch '${join(scratch, "restored")}';;
+    'SET search_path = pg_catalog, public;') ;;
+    '\\echo '*) printf '%s\n' "\${line#* }";;
+    *)
+      if [[ -n "$table" ]]; then printf '%s\n' "$line" >> "$stage/$table"
+      else sql="\${line%;}"; respond; fi;;
+  esac
+done
+# EOF without COMMIT discards staged changes.
+rm -rf "$stage"
 `;
     const fakeRestore = `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == '--list' ]]; then echo 'mock archive list'; exit 0; fi
 dump="\${@: -1}"
-rm -rf '${join(scratch, "restore-db")}'
-mkdir '${join(scratch, "restore-db")}'
-table=''
-while IFS= read -r line || [[ -n "$line" ]]; do
-  if [[ "$line" == '@@TABLE '* ]]; then table="\${line#@@TABLE }"; : > '${join(scratch, "restore-db")}'/"$table";
-  else printf '%s\\n' "$line" >> '${join(scratch, "restore-db")}'/"$table"; fi
-done < "$dump"
-touch '${join(scratch, "restored")}'`;
+cat "$dump"
+printf '@@END\n'`;
     for (const [name, script] of [["psql", fakePsql], ["pg_dump", fakeDump()], ["pg_restore", fakeRestore]]) {
       writeFileSync(join(fakeTools, name!), script!, { mode: 0o700 });
     }
@@ -206,6 +230,7 @@ touch '${join(scratch, "restored")}'`;
     writeFileSync(join(fakeTools, "pg_dump"), fakeDump(table), { mode: 0o700 });
     expect(run("backup").status).toBe(0);
     expect(run("restore").status).not.toBe(0);
+    expect(() => readFileSync(join(scratch, "restored"))).toThrow();
   }, testTimeout);
 
   it("refuses a database with an extra overload of an allowed function name", () => {
@@ -299,6 +324,7 @@ printf 'PRIVATE_FAKE_DUMP_159'
     writeFileSync(join(archive, "manifest.json"), JSON.stringify(manifest), { mode: 0o600 });
     expect(run("restore").status).toBe(0);
     rmSync(join(scratch, "restored")); // Make the fake restore target fresh again.
+    rmSync(join(scratch, "restore-db"), { recursive: true, force: true });
     const link = join(scratch, "linked-archive");
     symlinkSync(archive, link);
     expect(run("restore", { VERA_STT_QA_ARCHIVE_DIR: link }).status).not.toBe(0);
@@ -318,4 +344,15 @@ printf 'PRIVATE_FAKE_DUMP_159'
     expect(refusedRestore.status).not.toBe(0);
     expect(refusedRestore.stderr).toBe("STT development-QA backup/restore refused\n");
   }, testTimeout);
+});
+
+describe("real PostgreSQL QA restore", () => {
+  it.skipIf(!hasPostgres)("verifies differing collations and permits a retry after inventory refusal", () => {
+    const result = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "packages/project-service-host/test/qa-restore-regression.mjs"], {
+      cwd: root, encoding: "utf8", timeout: 120_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("pass 1");
+  }, 125_000);
 });
