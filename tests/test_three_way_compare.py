@@ -865,10 +865,12 @@ def test_editor_at_transition_boundary_blocks_both_without_clip_overlap(
     assert rows[c]["editorOverlaps"] == []
 
 
-def _music_span(case: dict[str, Any], first: str, last: str) -> None:
+def _music_span(
+    case: dict[str, Any], first: str, last: str, kind: str = "music"
+) -> None:
     music = {
         "eventId": "music-event-id",
-        "kind": "music",
+        "kind": kind,
         "trackId": "music-a5",
         "provenance": {"documentId": case["baselineDocument"]["id"], "blockId": first},
         "recordRange": {"startFrame": 0, "endFrame": 30},
@@ -920,10 +922,13 @@ def test_music_span_propagates_change_atomically_to_every_participating_row() ->
     assert rows[c]["scriptChange"] == "unchanged"
 
 
-def test_shifted_music_requested_end_does_not_change_own_row_contents() -> None:
+@pytest.mark.parametrize("kind", ["music", "row_audio"])
+def test_shifted_music_requested_end_does_not_change_own_row_contents(
+    kind: str,
+) -> None:
     case, observation = _case(), _observation()
     a, b, c = _rows(case)
-    _music_span(case, b, c)
+    _music_span(case, b, c, kind)
     for side in ("baselineManifest", "currentManifest"):
         event = case[side]["events"][-1]
         event["recordRange"] = {"startFrame": 10, "endFrame": 30}

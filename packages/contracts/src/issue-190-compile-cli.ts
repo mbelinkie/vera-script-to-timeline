@@ -26,6 +26,7 @@ try {
       timing: value.narrationTimingMaps,
       boundaryEvidence: value.narrationBoundaryEvidence ?? [],
       compilerVersion: value.compiler.version,
+      ...(value.missingResolveTransitions ? { missingResolveTransitions: value.missingResolveTransitions } : {}),
       quietGapEvidence: value.narrationQuietGapEvidence ?? [],
       defaults: value.authoringDefaults,
       sourceDescriptors: value.occurrenceResolutions,
