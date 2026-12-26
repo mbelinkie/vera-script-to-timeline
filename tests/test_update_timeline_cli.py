@@ -1090,6 +1090,27 @@ def test_retry_refuses_creation_with_no_returned_id(
     assert not case.project.imported
 
 
+def test_retry_refuses_legacy_marker_without_setup_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    monkeypatch.setattr(case.project, "ImportMedia", lambda _: [])
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    marker = case.baseline / STARTED_NAME
+    note = json.loads(marker.read_text())
+    del note["setup"]
+    marker.write_text(json.dumps(note))
+    case.output = tmp_path / "retry"
+    saves = case.resolve.saves
+    with pytest.raises(NeedsAction, match="no recorded setup IDs"):
+        case.run("safe")
+    assert case.resolve.saves == saves
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.children) == 1
+    assert json.loads(marker.read_text()) == note
+
+
 def test_retry_refuses_a_different_selection_for_incomplete_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

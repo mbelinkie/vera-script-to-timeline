@@ -855,7 +855,12 @@ def update_once(
         stamp = archive_name.rsplit(" archive ", 1)[1]
         bin_name = f"VERA update {stamp}"
         note = read_started(baseline)
-        if note is None or "setup" not in note:
+        if note is not None and "setup" not in note:
+            raise NeedsAction(
+                "an earlier update has no recorded setup IDs; check its archive "
+                "and media bin in Resolve before starting another update"
+            )
+        if note is None:
             timeline_inventory = native.timeline_inventory(project)
             bin_inventory = native.update_bin_inventory(project)
             if (
