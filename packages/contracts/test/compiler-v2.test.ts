@@ -5510,6 +5510,12 @@ describe("#1035 saved audio compatibility", () => {
     music.settings = { gainDb: -12, fadeOutMs: 750 };
     expect(projectMusicCueSettingsV2(doc, music.id, deps)).not.toBeNull(); // preserve classic single-fade behavior
     expect(verifiedRowAudioCandidateProblemV2(doc, music.id, deps)).toContain("half the playable cue");
+    // The writer can still open the cue, see what was saved and the limit, and fix it.
+    music.settings = { gainDb: -12, fadeInMs: 750, fadeOutMs: 0 };
+    expect(JSON.stringify(compileTimelineV2(doc, deps))).toContain("Each audio fade can be at most half");
+    expect(projectVerifiedRowAudioGeometryV2(doc, music.id, deps)).toMatchObject({ fadesTooLong: true, maxFadeMs: 500,
+      fadeInFrames: 18, fadeOutFrames: 0, sourceRange: short!.sourceRange });
+    expect(short?.fadesTooLong).toBe(false);
 
     binding.durationSamples = 48000 * 30;
     music.settings = { gainDb: -12 };

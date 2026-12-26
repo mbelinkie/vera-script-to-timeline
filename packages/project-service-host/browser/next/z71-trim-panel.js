@@ -103,7 +103,7 @@ export function createTrimPanel({ document, root, body, basis, cue, geometry, ui
     heading?.before?.(box);
   };
   if (model.fadesTooLong) alert("tfadelong", "⚠ The fades are longer than this cue allows",
-    "Each fade can be at most half the cue: " + model.dur(model.maxFade) + " here. Shorten them, or the build leaves this sound out.");
+    "Each fade can be at most half the cue: " + model.dur(model.maxFade) + " here. Shorten them before you build.");
   if (model.warning) alert("tshort", model.warning.head, model.warning.text);
 
   // r11: once both source points have been set in a range, offer to keep both.
@@ -172,7 +172,7 @@ export function createTrimPanel({ document, root, body, basis, cue, geometry, ui
   const placeHandle = (handle, side, frame, pinned) => {
     const left = percent(frame), line = pinned ? "3px solid " + GOLD : "2px dashed " + VIOLET, start = side === "In";
     style(handle, { display: left < -0.5 || left > 100.5 ? "none" : "block", left: "calc(" + left.toFixed(3) + "% - " + (start ? 1 : 9) + "px)",
-      borderTop: line, borderBottom: line, borderLeft: start ? line : "0", borderRight: start ? "0" : line });
+      filter: "drop-shadow(0 0 1px rgb(0 0 0 / 80%))", borderTop: line, borderBottom: line, borderLeft: start ? line : "0", borderRight: start ? "0" : line });
   };
   function drawHead() {
     const left = percent(ui.playhead);
@@ -202,7 +202,7 @@ export function createTrimPanel({ document, root, body, basis, cue, geometry, ui
     for (const [path, x, pinned] of [["0.1.2.1", left, model.pinned.tIn], ["0.1.2.2", right, model.pinned.tOut]]) {
       const line = at(path);
       line?.setAttribute("x2", x);
-      style(line, { stroke: pinned ? GOLD : VIOLET, strokeDasharray: pinned ? "none" : "4 3" });
+      style(line, { vectorEffect: "non-scaling-stroke", stroke: pinned ? GOLD : VIOLET, strokeDasharray: pinned ? "none" : "4 3" });
     }
     if (ruler) {
       for (const old of [...ruler.children]) old.remove();
