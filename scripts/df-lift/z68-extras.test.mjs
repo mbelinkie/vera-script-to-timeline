@@ -8,17 +8,19 @@ import { fourOrdinaryItems, polishedFewFixture, provisionZ68EmptyFixture } from 
 import * as few from "../../packages/project-service-host/browser/next/z68-extras-few.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";
 import { projectZ68, extrasBreakdown, extrasCountLine, OPEN } from "../../packages/project-service-host/browser/next/z68-extras-model.js";
+import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { renderZ68, viewAddress, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
 import region from "../../packages/project-service-host/browser/next/98-z68-extras.region.js";
 
 class Element {
-  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; }
+  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; this.style = {}; }
   get localName() { return this.tag; }
   get textContent() { return this.text + this.nodes.map(child => child.textContent).join(""); }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
   removeAttribute(name) { delete this.attrs[name]; }
+  focus() {}
   addEventListener(type, listener) { (this.listeners[type] ??= []).push(listener); }
   fire(type, fields = {}) {
     const event = { type, defaultPrevented: false, ...fields, preventDefault() { this.defaultPrevented = true; } };
@@ -236,7 +238,7 @@ test("nothing from the script: TL1107's empty view", () => {
     assert.equal(root.querySelectorAll("[data-xsec]").length, 0);
     assert.equal(root.one("[data-empty]").textContent, "Nothing from the script is in Stash" +
       "Rows, visuals and quotes you stash from the script show here, grouped by the section they came from, so you can put them back.");
-    assert.equal(root.one("[data-strel]").getAttribute("aria-label"), "Stash text size, 100% of the Authoring size");
+    assert.equal(root.one("[data-strel]").getAttribute("aria-label"), "Stash text size, 100 percent on top of the Authoring size");
   }
 });
 
@@ -270,15 +272,30 @@ test("Extras uses the real Stash address and preserves project, sorting and frag
   assert.equal(z68Template(blank("viewer"), scriptParams), null, "address cannot grant editing authority");
 });
 
-test("Restore, ⋯ and text size are not wired yet; the picker and the filter are", () => {
-  const picks = [], filters = [];
-  const root = renderZ68(dom, "1280x800", sample(), { section: "all", pick: view => picks.push(view), filter: key => filters.push(key) });
-  for (const control of [...root.querySelectorAll("[data-xrestore]"), ...root.querySelectorAll("[data-more]"), root.one("[data-strel]")]) {
+test("Restore and ⋯ stay inert; the shared size, picker and filter are live", () => {
+  const picks = [], filters = [], preferences = createViewPreferences();
+  preferences.set("stash", 160);
+  const saved = sample(), before = structuredClone(saved);
+  const root = renderZ68(dom, "1280x800", saved, { section: "all", pick: view => picks.push(view), filter: key => filters.push(key), preferences });
+  for (const control of [...root.querySelectorAll("[data-xrestore]"), ...root.querySelectorAll("[data-more]")]) {
     for (const name of ["disabled", "tabindex"]) assert.equal(control.getAttribute(name), null, name);
     assert.ok(control.hasAttribute("data-z68-unwired"));
     assert.equal(control.fire("click").defaultPrevented, true);
   }
-  assert.equal(root.one("[data-strel]").fire("keydown", { key: "ArrowRight" }).defaultPrevented, true);
+  const slider = root.one("[data-strel]");
+  assert.equal(slider.value, "160");
+  assert.equal(slider.hasAttribute("data-z68-unwired"), false);
+  assert.equal(slider.fire("keydown", { key: "ArrowRight" }).defaultPrevented, false);
+  assert.equal(slider.fire("pointerdown").defaultPrevented, false);
+  assert.equal(root.one("[data-tree]").style.zoom, "1.6");
+  slider.value = "80";
+  slider.fire("change");
+  assert.equal(preferences.get().stash, 80);
+  assert.equal(root.one("[data-tree]").style.zoom, "0.8");
+  assert.equal(root.one("[data-stashctl]").style.zoom, undefined);
+  slider.fire("dblclick");
+  assert.equal(slider.value, "100");
+  assert.deepEqual(saved, before);
   assert.equal(root.one("[data-strel]").fire("keydown", { key: "Tab" }).defaultPrevented, false);
   for (const option of root.querySelectorAll("[data-xshow-opt]")) {
     assert.ok(!option.hasAttribute("data-z68-unwired"));
@@ -493,4 +510,36 @@ test("Extras visual-only summaries prefer a saved placement label over the sourc
   assert.equal(visual.text, "Wake close-up · 0:06");
   assert.equal(visual.sum, "Visual-only row “Wake close-up”");
   assert.equal(visual.aria, "From Arrival. Visual-only row “Wake close-up”. After “The ferry comes round the…”");
+});
+
+test("mounted Extras shares the relative size and updates without rebuilding the filtered tree", () => {
+  const slot = new Element("div"), preferences = createViewPreferences();
+  const document = { ...dom, defaultView: { location: { href: "https://example.test/next/?panel=stash&stash-view=script" } } };
+  const savedProject = sample();
+  let dispose;
+  const ctx = { document, savedProject, viewPreferences: preferences,
+    params: new URLSearchParams("panel=stash&stash-view=script"), viewport: () => sizes[0],
+    requireSlot: () => slot, defer: fn => { dispose = fn; }, onResize() {} };
+  region.mount(ctx);
+  let root = slot.nodes[1];
+  const filter = root.one("[data-xsec]");
+  // The fixture's filter event moves focus after the ordinary re-render.
+  {
+    filter.value = "h1";
+    filter.fire("change");
+    root = slot.nodes[1];
+    const slider = root.one("[data-strel]"), tree = root.one("[data-tree]");
+    preferences.set("stash", 180);
+    assert.equal(root.one("[data-xsec]").value, "h1");
+    assert.equal(slot.nodes[1], root);
+    assert.equal(slider.value, "180");
+    assert.equal(tree.style.zoom, "1.8");
+    slider.value = "85";
+    slider.fire("input");
+    assert.equal(preferences.get().stash, 85);
+    assert.equal(root.one("[data-xsec]").value, "h1");
+    dispose();
+    preferences.set("stash", 150);
+    assert.equal(slider.value, "85");
+  }
 });

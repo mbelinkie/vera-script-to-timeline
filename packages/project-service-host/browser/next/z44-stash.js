@@ -1,3 +1,4 @@
+import { wireStashSize } from "./view-preferences.js";
 import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
@@ -89,11 +90,12 @@ export function z44ChromePart(document, template, viewport, marker, breakdown, s
 
 // Not wired yet (Stash actions are DF-57, #1164). Each control keeps r36's look,
 // semantics and focus order, says "Not available yet" on hover or keyboard focus
-// (z44-stash.css) and changes nothing: no toggle, no slide, no menu.
+// (z44-stash.css) and changes nothing: no toggle or menu.
 const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
 const stop = event => event.preventDefault();
 export function z44Inert(root, writable = false) {
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
+    if (control.hasAttribute("data-strel")) continue;
     control.removeAttribute("disabled");
     if (writable && control.hasAttribute("data-more")) {
       control.setAttribute("type", "button");
@@ -110,16 +112,9 @@ export function z44Inert(root, writable = false) {
     }
   }
   for (const input of root.querySelectorAll("input")) {
-    if (input.hasAttribute("data-strel")) {
-      input.setAttribute("type", "range");
-      input.setAttribute("min", "80");
-      input.setAttribute("max", "200");
-      input.setAttribute("step", "5");
-      input.value = "100";
-    } else {
-      input.setAttribute("type", "checkbox");
-      if (input.hasAttribute("data-hidedone")) input.checked = false;
-    }
+    if (input.hasAttribute("data-strel")) continue;
+    input.setAttribute("type", "checkbox");
+    if (input.hasAttribute("data-hidedone")) input.checked = false;
   }
   return root;
 }
@@ -326,7 +321,7 @@ export function paintZ44Picture(document, viewport, root, rowId, picture) {
   thumb.style.backgroundImage = 'url("' + picture + '")';
 }
 
-export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map()) {
+export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), preferences) {
   const projection = projectZ44(savedProject.head.document);
   if (!projection) throw Error("Invalid saved Stash projection");
   const breakdown = stashBreakdown(projection);
@@ -368,5 +363,7 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     tree.append(group);
   }
   for (const [rowId, picture] of pictures) paintZ44Picture(document, viewport, root, rowId, picture);
-  return z44Inert(root, writable);
+  z44Inert(root, writable);
+  wireStashSize(root, preferences);
+  return root;
 }

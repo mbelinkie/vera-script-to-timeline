@@ -75,3 +75,29 @@ export function createViewPreferences({ params, storage = () => undefined } = {}
     clear() { actor = null; publish({ ...defaults }); },
   };
 }
+
+// r36 applies relative Stash zoom to the item tree only. The sidebar already
+// inherits Authoring zoom; the toolbar must not scale a second time.
+export function syncStashSize(root, { stash }) {
+  const slider = root.querySelectorAll("[data-strel]")[0];
+  const tree = root.querySelectorAll("[data-tree]")[0];
+  const value = String(stash);
+  if (slider.value !== value) slider.value = value;
+  slider.setAttribute("value", value);
+  slider.setAttribute("aria-label", "Stash text size, " + value + " percent on top of the Authoring size");
+  slider.setAttribute("aria-valuetext", value + "% of the Authoring size");
+  tree.style.zoom = stash === 100 ? "" : String(stash / 100);
+}
+
+export function wireStashSize(root, preferences = createViewPreferences()) {
+  const slider = root.querySelectorAll("[data-strel]")[0];
+  slider.removeAttribute("disabled");
+  slider.setAttribute("type", "range");
+  for (const [key, value] of Object.entries(viewRanges.stash)) slider.setAttribute(key, String(value));
+  const sync = () => syncStashSize(root, preferences.get());
+  const input = () => { preferences.set("stash", Number(slider.value)); sync(); };
+  slider.addEventListener("input", input);
+  slider.addEventListener("change", input);
+  slider.addEventListener("dblclick", () => { preferences.reset("stash"); sync(); });
+  sync();
+}
