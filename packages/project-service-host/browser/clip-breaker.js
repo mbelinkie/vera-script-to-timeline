@@ -1,4 +1,4 @@
-import { makeWall, readBest, saveBest, scoreHit, scoreMiss } from "./clip-breaker-model.js";
+import { formatBuildElapsed, makeWall, readBest, saveBest, scoreHit, scoreMiss } from "./clip-breaker-model.js";
 import { scriptSegments } from "./clip-breaker-segments.js";
 import { advanceBall, directionForKey, newBall, paddlePosition, clamp } from "./clip-breaker-physics.js";
 import { observeBuild } from "./clip-breaker-observer.js";
@@ -282,7 +282,9 @@ export function mountClipBreaker({ dialog, status, heading, readBuild, openResul
   function showReady(next) {
     stopFrame(); game.finished = true;
     text("#cb-ready-heading", readyLabel(next.build));
-    text("[data-cb-ready-copy]", next.build.mode === "studio" ? "The build has been independently verified." : "The import package has been independently verified.");
+    const elapsed = formatBuildElapsed(next.build.buildElapsedMs);
+    text("[data-cb-ready-copy]", elapsed !== null ? `Ready in ${elapsed} after submission.` :
+      next.build.mode === "studio" ? "The build has been independently verified." : "The import package has been independently verified.");
     text("[data-cb-final-score]", format(game.score));
     const newBest = game.best > game.initialBest;
     const best = find("[data-cb-final-best]");

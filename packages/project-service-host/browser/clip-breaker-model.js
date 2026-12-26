@@ -21,6 +21,15 @@ export function verifiedReady(build) {
     (build.mode === "free" && build.status === "verified_package")));
 }
 
+// Server submission-to-verification duration, never the game or polling clock.
+export function formatBuildElapsed(ms) {
+  if (!Number.isSafeInteger(ms) || ms < 0) return null;
+  const seconds = Math.floor(ms / 1000);
+  if (seconds === 0 && ms > 0) return "less than 1 s";
+  const minutes = Math.floor(seconds / 60);
+  return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
 export function stageDisplay(build) {
   if (!build || !modes.has(build.mode)) return null;
   if (verifiedReady(build)) return { ready: true, percent: 100 };
