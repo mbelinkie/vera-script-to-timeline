@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { LocalPageCaptureIdentityV2, StandaloneVisualPayloadV2, VisualOnlyBlockV2, ScriptDocumentV2, NarrationBlockV2, ContentSlot, NarratedVisualPayloadV2 } from "@vera/contracts/v2";
 import { pinNewPlacement, applyPageEdit, pageHead } from "@vera/contracts/page-revision";
 import { PageAuthoringService, type PageOperation, type PageAuthoringPort, type PageCaptureCommand } from "../src/page-authoring.js";
@@ -283,6 +283,65 @@ it("restores only the exact saved waiting Page after deletion", async () => {
     expect(await h.service.getDocument(projectId, h.owner)).toEqual(absent);
     await h.service.putDocument(projectId, h.owner, { expectedRevision: absent.revision, clientMutationId: randomUUID(), document: saved.document });
     expect((await h.service.getDocument(projectId, h.owner)).document).toEqual(saved.document);
+  } finally { await h.db.close(); }
+}, 30_000);
+
+it("restores only the exact saved Page after its type was changed, and after more changes or a deletion", async () => {
+  const h = await harness();
+  try {
+    const projectId = randomUUID(), researchProjectId = randomUUID(), occurrenceId = randomUUID(), rowId = randomUUID(), slotId = randomUUID();
+    const history = buildBaseHistory(), revision = history.revisions.at(-1)!;
+    const document = documentFor(projectId);
+    document.activeDraft.blocks = [{ type: "narration", id: rowId, orderKey: "1", text: "one two",
+      tokens: [{ id: randomUUID(), value: "one", startOffset: 0, endOffset: 3 }, { id: randomUUID(), value: "two", startOffset: 4, endOffset: 7 }],
+      overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1,
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{ id: slotId, kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval", version: 1,
+        payload: { kind: "visual", payloadId: occurrenceId, pictureKind: "capture", audioPolicy: "mute", sourceUsage: null,
+          framingPolicy: "contain", source: { kind: "url", url: "https://example.com/article" } } }] } }];
+    await h.service.createProject(h.owner, { projectId, title: document.title, document, clientRequestId: randomUUID() });
+    const pages = new PageAuthoringService(h.service, { stageLocal: vi.fn(), readResearch: vi.fn(),
+      latestResearch: vi.fn().mockResolvedValue(revision) });
+    const head = () => h.service.getDocument(projectId, h.owner);
+    const save = async (next: ScriptDocumentV2) => h.service.putDocument(projectId, h.owner, {
+      expectedRevision: (await head()).revision, clientMutationId: randomUUID(), document: next });
+    const first = await head();
+    await pages.apply(projectId, h.owner, { occurrenceId, expectedRevision: first.revision, expectedDigest: first.digest,
+      clientMutationId: randomUUID(), command: { kind: "insert_research", target: { researchProjectId,
+        sourceId: revision.sourceId, pageId: revision.pageId, revision: revision.revision, revisionHash: revision.revisionHash },
+        framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } } });
+    const placed = (await head()).document;
+    const change = (from: ScriptDocumentV2, type: "onscreen_placeholder" | "need_to_find" | "still_image" | "web_capture") => {
+      const edit = applyVisualSequenceEditV2(from, (from.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.version,
+        { kind: "change_visual_type", blockId: rowId, slotId, to: { type } });
+      expect(edit.ok, JSON.stringify(edit.diagnostics)).toBe(true);
+      return edit.document;
+    };
+    for (const type of ["onscreen_placeholder", "need_to_find", "still_image"] as const) {
+      const changed = change(placed, type);
+      await save(changed);
+      for (const kind of ["framing", "slot"] as const) {
+        const forged = structuredClone(placed);
+        const slot = (forged.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0] as ContentSlot;
+        if (kind === "slot") slot.id = randomUUID();
+        else if (slot.payload.kind === "visual") slot.payload.pageFraming = { startPercent: 0, endPercent: 10, target: { kind: "auto" } };
+        await expect(save(forged)).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+      }
+      expect((await head()).document).toEqual(changed);
+      await save(placed);
+      expect((await head()).document).toEqual(placed);
+    }
+    // Undo can go back several changes at once, past the type that asks for a page again and past a deletion.
+    const placeholder = change(placed, "onscreen_placeholder");
+    await save(placeholder);
+    await save(change(placeholder, "web_capture"));
+    await save(placed);
+    await save(placeholder);
+    const deleted = structuredClone(placeholder);
+    ((deleted.activeDraft.blocks[0] as NarrationBlockV2).primaryVisualSequence!.slots[0] as ContentSlot).payload = { kind: "on_camera", presenterChoiceId: null };
+    await save(deleted);
+    await save(placed);
+    expect((await head()).document).toEqual(placed);
   } finally { await h.db.close(); }
 }, 30_000);
 

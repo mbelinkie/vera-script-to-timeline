@@ -277,6 +277,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       ready: client.isDocumentReady, held, status: client.status, failure: client.failure,
       state: connectionRefused && client.state === "offline" ? "sync failed" : client.state,
       hasUnsyncedChanges: client.hasUnsyncedChanges, acknowledged: client.hasAcknowledgedDocument,
+      changeCount: client.changeCount, storedChangeCount: client.storedChangeCount,
       keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
       scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
     }),

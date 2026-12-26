@@ -6,6 +6,7 @@ import { createResearchClipOccurrenceV2, indexResearchClipUsageV2 } from "@vera/
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadError, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
 import type { Page } from "playwright";
+import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -73,6 +74,115 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
       undefined, undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+it("decodes actual PNG, JPEG and WebP bytes before publishing either picture route (#1332)", async () => {
+  await footage(true, async ({ open }) => {
+    const page = await open("owner");
+    // A string, because the test runner rewrites an import() inside a function.
+    await page.evaluate(`import("/next/card-pictures.js").then(module => { window.testCardPictures = module; })`);
+    const results = await page.evaluate(async () => {
+      const { createCardPictures } = (window as unknown as { testCardPictures: {
+        createCardPictures: (options: { headers: object; request: () => Promise<Response> }) => {
+          load(path: string, body: object): Promise<string | null>;
+          loadClipPicture(path: string): Promise<string | null>;
+          dispose(): void;
+        };
+      } }).testCardPictures;
+      const canvas = document.createElement("canvas");
+      canvas.width = 24;
+      canvas.height = 16;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = "#cc8844";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      const getPath = "/authoring/research/00000000-0000-4000-8000-000000000001/projects/00000000-0000-4000-8000-000000000002/clips/00000000-0000-4000-8000-000000000003/picture?version=2";
+      const results = [];
+      for (const type of ["image/png", "image/jpeg", "image/webp"]) {
+        const valid = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("No raster")), type));
+        if (valid.type !== type) throw new Error("Browser did not encode " + type);
+        const bytes = new Uint8Array(await valid.arrayBuffer());
+        const expected = `data:${type};base64,${btoa(String.fromCharCode(...bytes))}`;
+        for (const [kind, raster] of [["valid", valid], ["corrupt", new Blob([new Uint8Array([1, 2, 3])], { type })],
+          ["truncated", valid.slice(0, 12, type)]] as const) {
+          let requests = 0;
+          const pictures = createCardPictures({ headers: {}, request: () => {
+            requests++;
+            return Promise.resolve(new Response(raster, { headers: { "Content-Type": type } }));
+          } });
+          try {
+            const post = () => pictures.load("/authoring/research-media", { action: "frame" });
+            const get = () => pictures.loadClipPicture(getPath);
+            const wanted = kind === "valid" ? expected : null;
+            const first = await Promise.all([post(), get()]);
+            const second = await Promise.all([post(), get()]);
+            results.push({ type, kind, exact: [...first, ...second].every(value => value === wanted), requests });
+          } finally { pictures.dispose(); }
+        }
+      }
+      return results;
+    });
+    expect(results).toEqual(["image/png", "image/jpeg", "image/webp"].flatMap(type =>
+      ["valid", "corrupt", "truncated"].map(kind => ({ type, kind, exact: true, requests: 2 }))));
+  });
+}, 120_000);
+
+it("keeps the real Footage card empty on corrupt frame replies at both sizes (#1332)", async () => {
+  await footage(true, async ({ open, rows }) => {
+    const row = rows[1]!;
+    const selector = `[data-z31-footage][data-z31-placement="${row}"]`;
+    let requests = 0;
+    // Both replies are supplied here, so the two pages differ only in their bytes. (The host
+    // refuses a signed-in person's card frame: the page sends it without a write session.)
+    const replyWith = (page: Page, bytes: Buffer) => page.route("**/authoring/research-media", async route => {
+      const request = route.request();
+      const body = request.method() === "POST" ? request.postDataJSON() as { action?: string; clipRowId?: string } : null;
+      if (body?.action !== "frame" || body.clipRowId !== row) return route.continue();
+      requests++;
+      await route.fulfill({ status: 200, contentType: "image/png", body: bytes });
+    });
+    // A fresh context for the corrupt response: the loader deliberately caches
+    // both a good raster and null for the life of the project.
+    const good = await open("owner", "", async page => { await replyWith(page, PNG.sync.write(new PNG({ width: 16, height: 9 }))); });
+    const bad = await open("owner", "", async page => {
+      // Observe native completion without replacing the browser's decoder or
+      // changing its result. This distinguishes settled failure from loading.
+      await page.addInitScript(() => {
+        window.createImageBitmap = new Proxy(window.createImageBitmap.bind(window), {
+          apply(target, receiver, args: unknown[]) {
+            const result = Reflect.apply(target, receiver, args) as Promise<ImageBitmap>;
+            if (!(args[0] instanceof Blob) || args[0].size !== 3) return result;
+            return result.finally(() => { document.documentElement.dataset.testCorruptDecodeSettled = "yes"; });
+          },
+        });
+      });
+      await replyWith(page, Buffer.from([1, 2, 3]));
+    });
+    await good.locator(selector + '[data-z31-media="frame"]').waitFor({ timeout: 60_000 });
+    await bad.locator("html[data-test-corrupt-decode-settled=yes]").waitFor({ state: "attached", timeout: 60_000 });
+    expect(requests).toBeGreaterThanOrEqual(2);
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      for (const page of [good, bad]) {
+        await page.setViewportSize(viewport);
+        await page.locator(selector + `[data-df-variant="${viewport.width}x${viewport.height}"]`).waitFor();
+      }
+      await good.locator(selector + '[data-z31-media="frame"]').waitFor({ timeout: 20_000 });
+      // Let the settled loader's continuation paint (if it incorrectly does).
+      await bad.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      const state = (page: Page) => page.locator(selector).evaluate(node => {
+        const slot = node.querySelector<HTMLElement>('[data-df-node="0.1.0"]')!;
+        const box = node.getBoundingClientRect();
+        return { media: node.getAttribute("data-z31-media"), image: slot.style.backgroundImage,
+          label: slot.getAttribute("aria-label"), text: node.textContent,
+          width: box.width, height: box.height };
+      });
+      const positive = await state(good), negative = await state(bad);
+      expect(positive.image).toMatch(/^url\("data:image\//u);
+      expect(negative).toMatchObject({ media: "unavailable", image: "", text: positive.text,
+        width: positive.width, height: positive.height });
+      // The standalone empty template keeps the card's own headline as its name.
+      expect(negative.label).toBe(await bad.locator(selector + ' [data-df-node="0.1.1.0.0"]').innerText());
+    }
+  });
+}, 180_000);
 
 it("explains Library search and filter misses and clears them at both viewports (#2068)", async () => {
   await footage(true, async ({ open }) => {

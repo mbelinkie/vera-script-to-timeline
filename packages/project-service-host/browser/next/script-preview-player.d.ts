@@ -14,16 +14,16 @@ export interface PreviewMediaFile {
 
 /**
  * Finds media for the plan. Null or an error shows the picture's card, or leaves the sound out, and is asked for again
- * a few times. An answer may take as long as it needs; the picture comes in when it is ready.
+ * a few times, the first time at once; `attempt` counts the tries that failed. An answer may take as long as it needs; the picture comes in when it is ready.
  */
 export interface PreviewMediaSource {
   /** Clips need a browser-playable video, everything else an image. The file must run `offsetSeconds + durationSeconds` past the start. */
-  picture(request: { picture: PreviewPictureV2; offsetSeconds: number; durationSeconds: number; signal: AbortSignal }): PreviewMediaFile | null | Promise<PreviewMediaFile | null>;
+  picture(request: { picture: PreviewPictureV2; offsetSeconds: number; durationSeconds: number; attempt: number; signal: AbortSignal }): PreviewMediaFile | null | Promise<PreviewMediaFile | null>;
   /**
    * Narration, or the sound of `picture`. A 48 kHz PCM WAV served with byte ranges is read a few seconds at a time; any
    * other file is read and decoded whole, so keep those short.
    */
-  sound(request: { sound: PreviewSoundV2; picture: PreviewPictureV2 | null; durationSeconds: number; signal: AbortSignal }): PreviewMediaFile | null | Promise<PreviewMediaFile | null>;
+  sound(request: { sound: PreviewSoundV2; picture: PreviewPictureV2 | null; durationSeconds: number; attempt: number; signal: AbortSignal }): PreviewMediaFile | null | Promise<PreviewMediaFile | null>;
 }
 
 /** Blocked: the browser or the system refused or stopped the sound. Call `play` again from another press. */
@@ -71,6 +71,8 @@ export interface PreviewPlayerOptions {
   media: PreviewMediaSource;
   /** Called when the status, row, card, sound problem or length changes. Read `state()` for the running time. */
   onChange?: (state: PreviewPlayerState) => void;
+  /** Called on every pass with the project frame whose picture is on screen, for what is drawn over it. */
+  onFrame?: (frame: number) => void;
   /** Level of clip sound the script marks quiet. The plan does not carry the project's level. */
   quietGainDb?: number;
   fetchSound?: (url: string, init: RequestInit) => Promise<Response>;

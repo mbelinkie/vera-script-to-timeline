@@ -5,7 +5,7 @@ import { createCommentAccountCapability } from "./comment-account-capability.js"
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
-import { hasUnsentComments } from "./comment-work.js";
+import { warnForUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -116,6 +116,7 @@ function openSettings(options, loading) {
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
+    onCountdown: () => frame.dispatchEvent(new CustomEvent("vera-countdown")),
     onPace: pace => {
       const saved = project(), detail = paceInUse(pace);
       if (saved) saved.runtimePace = detail;
@@ -160,7 +161,11 @@ async function explainEnd() {
     try {
       const now = await closure.read();
       if (now === "gone") leaveProject({ kind: "gone", name, interrupted: true });
-      else if (now.state === "archived") leaveProject({ kind: "archived", name: now.name, interrupted: true });
+      else if (now.state === "archived") {
+        leaveProject({ kind: "archived", name: now.name, interrupted: true });
+        // A terminal presence response can reach this path without a fresh role receipt.
+        projectSettings?.setAccess({ headers: requestHeaders, role: "viewer", archived: true });
+      }
       return;
     } catch { await new Promise(resolve => { setTimeout(resolve, wait); }); }
   }
@@ -379,7 +384,8 @@ async function start() {
     // while optional region reads are still settling.
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
-      if ((leaving && hasUnsentComments(commentAccount, savedProject?.commentDiscussions?.view)) || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      warnForUnsentComments(event, commentAccount, savedProject?.commentDiscussions?.view);
+      if (projectSettings?.hasUnsavedName() || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }
