@@ -1547,14 +1547,18 @@ export function createAuthoringHandler(
       const requestedSettings = body.settings;
       if (requestedSettings !== undefined &&
           (!record(requestedSettings) ||
-            !exact(requestedSettings, ["includeSectionNavigation", "includeBeatNumbers"]) ||
+            !exact(requestedSettings, Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") ?
+              ["includeSectionNavigation", "includeBeatNumbers", "includeNonSpokenAnnotations"] :
+              ["includeSectionNavigation", "includeBeatNumbers"]) ||
             typeof requestedSettings.includeSectionNavigation !== "boolean" ||
-            typeof requestedSettings.includeBeatNumbers !== "boolean")) {
+            typeof requestedSettings.includeBeatNumbers !== "boolean" ||
+            (Object.hasOwn(requestedSettings, "includeNonSpokenAnnotations") &&
+              typeof requestedSettings.includeNonSpokenAnnotations !== "boolean"))) {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
       }
       const settings = requestedSettings === undefined ?
         { includeSectionNavigation: false, includeBeatNumbers: false } :
-        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean };
+        requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean; includeNonSpokenAnnotations?: boolean };
       try {
         const saved = await projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/document`, {
           method: "GET", headers: { authorization },
