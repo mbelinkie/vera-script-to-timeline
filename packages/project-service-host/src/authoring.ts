@@ -535,7 +535,7 @@ const VISUAL_KINDS = new Set([
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights", "edit_presenter_choices",
+  "edit_table_highlights", "edit_presenter_choices", "rename_visual_placement",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -624,6 +624,10 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
   if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
   switch (value.kind) {
+    case "rename_visual_placement":
+      if (!exact(value, ["kind", "rowId", "payloadId", "name"]) ||
+          !uuid(value.rowId) || !uuid(value.payloadId) || typeof value.name !== "string") return null;
+      break;
     case "edit_presenter_choices":
       if (!isPresenterChoicesCommandV2(value)) return null;
       break;
@@ -2483,8 +2487,8 @@ export function createAuthoringHandler(
               item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
-          if (rowCommand.kind === "edit_presenter_choices") {
-            // Saving is refused to a Viewer anyway; refuse the choice itself, before the page shows it.
+          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "rename_visual_placement") {
+            // Refuse preparation as well as persistence for a Viewer.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
             catch (error) {
               if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });

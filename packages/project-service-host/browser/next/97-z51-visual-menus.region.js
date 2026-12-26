@@ -40,6 +40,6 @@ export default {
     ctx.defer(toolbar.dispose);
     if (menus) ctx.defer(menus);
     if (reselect) ctx.defer(reselect.dispose);
-    ctx.onResize(() => { toolbar.close(); if (menus?.isSelectionOpen()) menus.close(); reselect?.resize(); });
+    ctx.onResize(() => { toolbar.close(); if (menus?.isSelectionOpen() || menus?.isRenameOpen()) menus.close(); reselect?.resize(); });
   },
 };

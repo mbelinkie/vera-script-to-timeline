@@ -177,7 +177,7 @@ test("waiting cards use the waiting slot ID, never payload ID or narrated words"
     { slotId: "w4", version: 1, payload: { kind: "visual", pictureKind: "unknown" } },
   ] }] } };
   const v = visualOf(d, "r1", "w1");
-  assert.deepEqual(v, { rowId: "r1", slotId: "w1", kind: "placeholder", words: false, cutaway: false, pinned: false, placement: "waiting" });
+  assert.deepEqual(v, { rowId: "r1", slotId: "w1", kind: "placeholder", words: false, cutaway: false, pinned: false, placement: "waiting", payloadId: "wp" });
   for (const id of ["wp", "w3", "w4", "", undefined]) assert.equal(visualOf(d, "r1", id), null);
   assert.equal(visualOf(d, "other", "w1"), null);
   assert.equal(cardMenu(v).label, "Onscreen Placeholder actions");
@@ -200,7 +200,7 @@ test("standalone Z32 primary and additional cards use payload IDs and have no sl
     payload: { kind: "visual", pictureKind: "image", payloadId: "p1" },
     additionalVisuals: [{ payload: { kind: "visual", pictureKind: "graphic", payloadId: "p2" } }] }] } };
   const v = visualOf(d, "v", "p1");
-  assert.deepEqual(v, { rowId: "v", slotId: "p1", kind: "still", words: false, cutaway: false, pinned: false, placement: "standalone" });
+  assert.deepEqual(v, { rowId: "v", slotId: "p1", kind: "still", words: false, cutaway: false, pinned: false, placement: "standalone", payloadId: "p1" });
   assert.equal(cardMenu(v).label, "Still Image actions");
   assert.ok(cardMenu(v).items.every(i => i.action === null));
   assert.ok(!cardMenu(v).items.some(i => i.label === "Reselect range"));
@@ -531,7 +531,8 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
   let holds = 0;
   const holdEvents = [];
   class Element {
-    constructor(tag, text) { this.tag = tag; this.text = text; this.attrs = {}; this.children = []; this.style = {}; this.scrollHeight = 200; }
+    constructor(tag, text) { this.tag = tag; this.text = text; this.attrs = {}; this.children = []; this.style = {}; this.scrollHeight = 200; this.events = new Map(); }
+    addEventListener(name, fn) { this.events.set(name, fn); }
     setAttribute(k, v) { this.attrs[k] = v; }
     getAttribute(k) { return this.attrs[k] ?? null; }
     hasAttribute(k) { return Object.hasOwn(this.attrs, k); }
@@ -563,7 +564,7 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
   const frame = new Element("frame");
   const scroller = new Element("scroller");
   scroller.getBoundingClientRect = () => ({ top: 0, bottom: 800 });
-  const doc = { createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element("#text", text),
+  const doc = { createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element("#text", text),
     get activeElement() { return focusState.active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" },
       addEventListener() {}, removeEventListener() {}, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
     getElementById: id => id === "next-page-scroller" ? scroller : null, addEventListener: (name, fn) => listeners.set(name, fn),
@@ -952,4 +953,76 @@ test("eligible Still and Footage menu navigation hands off once without committi
       assert.equal(f.holds, 0);
     } finally { f.owner(); }
   }
+});
+
+test("placement Rename opens the r36 dialog; Escape, Cancel and unchanged Save do not queue an edit", async t => {
+  const prior = globalThis.CSS;
+  globalThis.CSS = { escape: value => value };
+  t.after(() => { globalThis.CSS = prior; });
+  const saved = { id: "doc", projectId: "p", activeDraft: { id: "draft", blocks: [
+    { id: "row", type: "visual_only", version: 2, payload: { kind: "visual", pictureKind: "clip",
+      payloadId: "primary", displayName: "Old", researchClip: { video: { title: "Source" } } } },
+  ] } };
+  const f = mountMenuFixture(saved, [{ rowId: "row", id: "row" }]);
+  t.after(f.owner);
+  const [button] = f.buttons;
+  const click = target => f.listeners.get("click")({ target, detail: 1 });
+  const open = async () => {
+    click(button);
+    const choice = f.frame.children[0].querySelector("[data-z51-action=rename]");
+    assert.ok(choice);
+    click(choice);
+    await Promise.resolve();
+    const dialog = f.frame.children[0];
+    assert.equal(dialog.getAttribute("role"), "dialog");
+    assert.equal(dialog.getAttribute("data-r20ren"), "1");
+    assert.equal(f.holds, 1);
+    const input = dialog.querySelector("[data-r20renin]");
+    assert.equal(input.value, "Old");
+    assert.equal(f.active, input);
+    return { dialog, input };
+  };
+  const key = (dialog, input, key) => dialog.events.get("keydown")({
+    key, target: input, preventDefault() {}, stopPropagation() {},
+  });
+  let { dialog, input } = await open();
+  input.value = "Not saved";
+  key(dialog, input, "Escape");
+  assert.equal(f.active, button);
+  assert.equal(f.holds, 0);
+  assert.deepEqual(f.calls, []);
+  ({ dialog, input } = await open());
+  dialog.querySelector("[data-r20rencancel]").events.get("click")();
+  assert.deepEqual(f.calls, []);
+  ({ dialog, input } = await open());
+  key(dialog, input, "Enter");
+  assert.deepEqual(f.calls, []);
+  ({ dialog, input } = await open());
+  input.value = "New";
+  key(dialog, input, "Enter");
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0][1].kind, "rename_card_intent");
+  assert.equal(f.calls[0][1].basis.payloadId, "primary");
+  assert.equal(f.calls[0][1].name, "New");
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.holds, 0);
+  assert.ok(f.holdEvents.includes("visual:1"), "queue owns the action before releasing the dialog hold");
+});
+
+test("a changed occurrence after opening the menu cannot open Rename", async t => {
+  const saved = { id: "doc", projectId: "p", activeDraft: { id: "draft", blocks: [
+    { id: "row", type: "visual_only", version: 1, payload: { kind: "visual", pictureKind: "clip", payloadId: "p" } },
+  ] } };
+  const f = mountMenuFixture(saved, [{ rowId: "row", id: "row" }]);
+  t.after(f.owner);
+  f.listeners.get("click")({ target: f.buttons[0], detail: 1 });
+  const choice = f.frame.children[0].querySelector("[data-z51-action=rename]");
+  assert.ok(choice);
+  f.edits.savedDocument = structuredClone(saved);
+  f.edits.savedDocument.activeDraft.blocks[0].version++;
+  f.listeners.get("click")({ target: choice, detail: 1 });
+  await Promise.resolve();
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.holds, 0);
 });

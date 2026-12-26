@@ -1,3 +1,4 @@
+import { capturePlacement } from "./z51-card-action-model.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
@@ -39,11 +40,15 @@ function kindOf(payload, pin = payload?.researchClip) {
 /** The saved visual behind a card's ⋯, matched by the renderer's row-scoped occurrence identity. */
 export function visualOf(savedDocument, rowId, slotId) {
   if (typeof slotId !== "string" || !slotId) return null;
-  const row = savedDocument.activeDraft.blocks.find(block => block.id === rowId);
-  if (!row) return null;
+  const rows = savedDocument.activeDraft.blocks.filter(block => block.id === rowId);
+  if (rows.length !== 1) return null;
+  const row = rows[0];
   let payload, pin, placement, cutaway = false, words = false;
   if (row.type === "narration") {
-    const slot = row.primaryVisualSequence?.slots.find(item => item.id === slotId);
+    const placed = (row.primaryVisualSequence?.slots ?? []).filter(item => item.id === slotId);
+    const waiting = (row.unattachedVisuals ?? []).filter(item => item.slotId === slotId);
+    if (placed.length + waiting.length !== 1) return null;
+    const slot = placed[0];
     if (slot) {
       if (slot.kind !== "content") return null;
       payload = slot.payload;
@@ -51,9 +56,7 @@ export function visualOf(savedDocument, rowId, slotId) {
       cutaway = slot.relation?.kind === "cutaway";
       words = (row.tokens ?? []).some(token => token.spoken !== false);
     } else {
-      const waiting = (row.unattachedVisuals ?? []).find(item => item.slotId === slotId);
-      if (!waiting) return null;
-      payload = waiting.payload;
+      payload = waiting[0].payload;
       placement = "waiting";
     }
     pin = payload?.researchClip;
@@ -74,7 +77,10 @@ export function visualOf(savedDocument, rowId, slotId) {
   } else return null;
   const kind = kindOf(payload, pin);
   if (!kind || (placement === "waiting" && (kind === "oc" || kind === "undefined"))) return null;
-  return { rowId, slotId, kind, words, cutaway, pinned: !!pin, placement };
+  const payloadId = payload?.payloadId;
+  const renameBasis = (kind === "clip" || kind === "still") && capturePlacement(savedDocument, rowId, slotId, payloadId);
+  return { rowId, slotId, kind, words, cutaway, pinned: !!pin, placement,
+    ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}) };
 }
 
 // The current host's delete and type-change commands address narration slots,
@@ -91,11 +97,11 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned, placement, reselect = false, trim = false, standalone = false }) {
+export function cardMenu({ kind, words, pinned, placement, reselect = false, trim = false, standalone = false, renameBasis }) {
   const visual = canDelete({ kind, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
-  if (named) items.push(entry("Rename…", null, "this placement only; the source file keeps its name"));
+  if (named) items.push(entry("Rename…", renameBasis ? "rename" : null, "this placement only; the source file keeps its name"));
   if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", visual && !pinned ? "type" : null));
@@ -208,7 +214,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
   let open = null, release = null, pointer = null, cancelTimer = null;
-  let pendingPick = null, disposed = false;
+  let pendingPick = null, disposed = false, rename = null;
   const inside = (target) => !!target && !!open && (open.node.contains(target) || open.submenu?.contains(target));
   function showGraphicMenu(selected) {
     if (selected.submenu) { selected.submenu.querySelector("[data-z51-action]")?.focus(); return; }
@@ -280,7 +286,13 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const row = state.document.activeDraft.blocks.find(block => block.id === trigger.rowId);
     if (!row || row.state === "excluded") return null;
     let visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
-    if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway"].some(key => visual[key] !== trigger.visual[key]))) return null;
+    if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway", "payloadId"].some(key => visual[key] !== trigger.visual[key]))) return null;
+    // The mounted occurrence owns its original version; a changed name, row or
+    // slot is not a new rename target even if the same menu is still visible.
+    if (visual?.renameBasis && (!trigger.visual.renameBasis ||
+        Object.keys(visual.renameBasis).some(key => visual.renameBasis[key] !== trigger.visual.renameBasis[key]))) {
+      delete visual.renameBasis;
+    }
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
     return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
@@ -299,7 +311,81 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!pointer && !keepHold) endHold(restore && trigger.button ? { ...focusFor(trigger), ifActive: trigger.button } : undefined);
     if (trigger.snapshot && leave) void edits.leave(null);
   };
+  const closeRename = (restore = false) => {
+    if (!rename) return;
+    const { node, trigger, release: done } = rename;
+    rename = null;
+    releaseOverlay(document, closeRename);
+    node.remove();
+    if (restore && root.contains(trigger.button)) trigger.button.focus({ preventScroll: true });
+    void done(restore ? { ...focusFor(trigger), ifActive: trigger.button } : undefined);
+  };
+  const showRename = (trigger, basis) => {
+    const done = edits.holdBlurRefresh();
+    close(false);
+    closeRename();
+    claimOverlay(document, closeRename);
+    // S03 r36's placement-name dialog (data-r20ren), anchored to the card.
+    const node = document.createElement("div");
+    node.setAttribute("role", "dialog");
+    node.setAttribute("aria-label", "Rename this placement");
+    node.setAttribute("data-r20ren", "1");
+    const label = document.createElement("label");
+    label.append(document.createTextNode("Display name for this placement"));
+    const input = document.createElement("input");
+    input.type = "text";
+    input.setAttribute("data-r20renin", "1");
+    input.value = basis.displayName || basis.sourceName;
+    label.append(input);
+    const hint = document.createElement("span");
+    hint.textContent = (basis.sourceName ? "Source: " + basis.sourceName + ". " : "") +
+      "Other placements and the source keep their names. Leave it empty to use the source name.";
+    const buttons = document.createElement("div");
+    const save = document.createElement("button"), cancel = document.createElement("button");
+    save.type = cancel.type = "button";
+    save.setAttribute("data-r20rensave", "1");
+    cancel.setAttribute("data-r20rencancel", "1");
+    save.textContent = "Save";
+    cancel.textContent = "Cancel";
+    buttons.append(save, cancel);
+    node.append(label, hint, buttons);
+    const card = trigger.button.closest("[data-slot]") ?? trigger.button;
+    const rect = card.getBoundingClientRect();
+    node.style.left = Math.max(8, Math.min(rect.right - 300, window.innerWidth - 308)) + "px";
+    node.style.top = Math.max(8, Math.min(window.innerHeight - 190, rect.bottom + 6)) + "px";
+    rename = { node, trigger, release: done };
+    const submit = () => {
+      if (rename?.node !== node) return;
+      const value = input.value;
+      const name = value.trim();
+      // A deliberate Save is the only dispatch. Cancel/Escape/no-op never
+      // creates an Undo or save. Staleness is checked again by the writer.
+      if (name === (basis.displayName || basis.sourceName) || (!basis.displayName && !name)) {
+        closeRename(true);
+        return;
+      }
+      const undoLabel = name && name !== basis.sourceName ? "Rename placement to “" + name + "”" : "Restore placement name";
+      const focus = { ...focusFor(trigger), ifActive: trigger.button };
+      const queued = edits.visual(trigger.rowId, { kind: "rename_card_intent", basis, name: value }, undoLabel, focus);
+      closeRename(true);
+      void queued;
+    };
+    save.addEventListener("click", submit);
+    cancel.addEventListener("click", () => closeRename(true));
+    node.addEventListener("keydown", event => {
+      if (event.isComposing) return;
+      if (event.key === "Escape" || (event.key === "Enter" && event.target === input)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Escape") closeRename(true);
+        else submit();
+      }
+    });
+    frame.append(node);
+    input.focus({ preventScroll: true });
+  };
   const show = (trigger, menu, keyboard) => {
+    closeRename(false);
     close(false, true, false);
     claimOverlay(document, close);
     if (!trigger.snapshot) onOpen?.();
@@ -352,7 +438,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     }
     // A committed action owns a separate blur hold, even after its popover
     // closes. Navigation alone remains tied to the open menu.
-    const intent = { selected, navigation: action === "type" || action === "reselect", release: edits.holdBlurRefresh() };
+    const intent = { selected, navigation: action === "type" || action === "reselect" || action === "rename", release: edits.holdBlurRefresh() };
     pendingPick = intent;
     try {
       await edits.settled();
@@ -371,6 +457,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         // Acquire the new owner synchronously before either menu hold is released.
         onReselect?.(live.rowId, live.visual.slotId, trigger.button);
         if (stillOpen) close(false);
+        return;
+      }
+      if (action === "rename") {
+        showRename(trigger, live.visual.renameBasis);
         return;
       }
       if (intent.navigation) { show(trigger, typeMenu(live.visual), keyboard); return; }
@@ -416,6 +506,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     endPointer();
   };
   const pointerdown = (event) => {
+    if (rename && !rename.node.contains(event.target)) closeRename(false);
     if (triggers.some(t => t.footage && t.button?.contains(event.target)) ||
         (open?.trigger.footage && inside(event.target))) event.preventDefault();
     if (event.isPrimary && event.button === 0 && (open || (edits.writable && triggerOf(event.target)))) {
@@ -432,7 +523,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     cancelTimer = window.setTimeout(endPointer, 0);
   };
   const pointercancel = event => { if (pointer === event.pointerId) endPointer(); };
-  const windowBlur = () => { endPointer(); close(false); };
+  const windowBlur = () => { endPointer(); close(false); closeRename(false); };
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
@@ -486,6 +577,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   document.addEventListener("focusout", focusout);
   const dispose = () => {
     disposed = true;
+    closeRename(false);
     if (pendingPick) releasePick(pendingPick);
     endPointer();
     close(false, false, false);
@@ -511,7 +603,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     graphic?.setAttribute("aria-expanded", "false");
     return true;
   };
-  dispose.close = () => close(false);
+  dispose.close = () => { closeRename(false); close(false); };
   dispose.isSelectionOpen = () => !!open?.trigger.snapshot;
+  dispose.isRenameOpen = () => !!rename;
   return dispose;
 }

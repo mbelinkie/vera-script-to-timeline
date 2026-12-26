@@ -57,6 +57,7 @@ function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
+import { renameFor } from "./z51-card-action-model.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
@@ -1484,6 +1485,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     visual(rowId, command, label, focus) {
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
+      const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
@@ -1496,6 +1498,28 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (renameIntent) {
+          // Use one queue and the canonical row edit. A failed earlier save,
+          // a read-only role or a changed occurrence cannot be retargeted.
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before renaming this placement.");
+          if (live && latest() !== document) throw scriptMoved;
+          const edit = renameIntent.basis?.rowId === rowId
+            ? renameFor(document, renameIntent.basis, renameIntent.name) : null;
+          if (!edit) return refuse("This placement changed or already has that name. Reopen Rename.");
+          const before = document;
+          let next;
+          try {
+            next = await apply(before, edit, { expectedRowEditRevision: before.rowEditRevision ?? 0 });
+          } catch (error) {
+            return refuse(error.message || "This placement could not be renamed.");
+          }
+          if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          commit({ document: before, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
+        if (command?.kind === "rename_visual_placement") return refuse("Reopen Rename on the current placement.");
         if (tableIntent) {
           while (saving) await saving;
           if (failure || dirty || pending || trustedPending || placementPending || !read().writable)

@@ -25,7 +25,7 @@ const seconds = value => value.toFixed(1) + "s";
 // narrated card reads its title, the time its words need and its sound.
 function footageText(card) {
   const standalone = card.kind === "visual_only";
-  const headline = standalone ? quoted(card.transcript) : card.title;
+  const headline = standalone ? card.displayName || quoted(card.transcript) : card.title;
   const duration = standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";

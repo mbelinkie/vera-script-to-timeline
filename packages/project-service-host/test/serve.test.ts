@@ -131,6 +131,61 @@ it("#1963 frames a run of words over both command routes and refuses anything bu
   }
 });
 
+it("#2226 placement rename requires exact payload identity and row edit revision", async () => {
+  const { document, source } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+  const command = { kind: "rename_visual_placement", rowId: source.id, payloadId: slot.payload.payloadId, name: "  My placement  " };
+  const revision = document.rowEditRevision ?? 0;
+  const body = { document, command, expectedRowEditRevision: revision };
+  const { authorized } = await authoringRequests();
+  const result = await (await authorized("command", body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(result.ok).toBe(true);
+  const changed = result.document.activeDraft.blocks[0];
+  if (changed?.type !== "narration") throw new Error("missing renamed row");
+  expect(changed.primaryVisualSequence!.slots[0]).toMatchObject({ payload: { ...slot.payload, displayName: "My placement" } });
+  expect(result.document.activeDraft.blocks.slice(1)).toEqual(document.activeDraft.blocks.slice(1));
+  expect(result.document.rowEditRevision).toBe(revision + 1);
+  expect((await authorized("command", { document, command })).status).toBe(400);
+  for (const bad of [{ name: 12 }, { extra: true }, { payloadId: "" }]) {
+    expect((await authorized("command", { ...body, command: { ...command, ...bad } })).status).toBe(400);
+  }
+  for (const rejected of [
+    { ...body, expectedRowEditRevision: revision + 1 },
+    { ...body, command: { ...command, payloadId: slot.id } },
+    { ...body, document: result.document, expectedRowEditRevision: revision + 1 },
+  ]) {
+    expect(await (await authorized("command", rejected)).json()).toMatchObject({ ok: false });
+  }
+  const cleared = await (await authorized("command", {
+    document: result.document, expectedRowEditRevision: revision + 1, command: { ...command, name: "" },
+  })).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(cleared.ok).toBe(true);
+  const clearedRow = cleared.document.activeDraft.blocks[0];
+  if (clearedRow?.type !== "narration") throw new Error("missing cleared row");
+  const clearedSlot = clearedRow.primaryVisualSequence!.slots[0]!;
+  if (clearedSlot.kind !== "content") throw new Error("missing cleared slot");
+  expect(clearedSlot.payload).toEqual(slot.payload);
+});
+
+it("#2226 placement rename checks edit authorization before preparing the command", async () => {
+  const { document, source } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+  const command = { kind: "rename_visual_placement", rowId: source.id, payloadId: slot.payload.payloadId, name: "Denied" };
+  const authorize = vi.fn(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  const origin = "http://127.0.0.1:38429";
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, authorize);
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await host.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
+  expect((await post("command", { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 },
+    { "X-VERA-Session": sessionProof })).status).toBe(403);
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
+});
+
 it("#1965 saves take choices through the command route, for editors only", async () => {
   const { document, narrated } = pictureMoveFixture();
   const token = narrated.tokens[0]!.id;
