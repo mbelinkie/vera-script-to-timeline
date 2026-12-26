@@ -8,7 +8,7 @@
 //
 // Areas:
 //   python       - Python tests (6 shards)
-//   service_host - service-host tests (2 shards)
+//   service_host - service-host tests (4 shards)
 //   design       - design seed, r30 versus r36, C0 sheet, and unless skipped by
 //                  their own lists below, design fidelity shards and lift drift
 import { execFileSync } from "node:child_process";

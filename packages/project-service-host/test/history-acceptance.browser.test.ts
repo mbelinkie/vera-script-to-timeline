@@ -307,6 +307,9 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
         await page.goto(h.origin + "/next/?project=" + h.projectId);
         const opener = page.locator("button[data-r32hist-btn]");
         await opener.waitFor({ state: "visible" });
+        // The toolbar shows while the page still loads, and is drawn once more when the Library count
+        // arrives. The page keeps the focus then, but on a new button, so act on the finished page.
+        await page.locator('#next-frame[data-state="ready"]').waitFor({ state: "attached" });
         expect(await opener.isEnabled()).toBe(true);
         expect(await opener.getAttribute("data-z11-unwired")).toBeNull();
         expect(await historyRoot(page).count()).toBe(0);
