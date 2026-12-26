@@ -33,6 +33,7 @@ from vera_timeline_agent.build_timeline_once import (
     compile_prepared,
     package_compiled,
 )
+from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.prep_media import prepare_project
 from vera_timeline_agent.research_music import (
     locate_research_music,
@@ -221,9 +222,8 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
                 timing["timelineOut"] = anchor(end // 24 - 1, "after")
             if role != "ambience":
                 timing["sourceOutFrame"] = end - start
+            # Speech saves no acknowledgment: Prep Media and the Build both warn.
             settings = {"gainDb": gain}
-            if role == "dialogue":
-                settings["narrationOverlapAcknowledged"] = True
             span = {
                 "id": occurrence_id,
                 "startRowId": row["id"],
@@ -267,6 +267,8 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     frozen = json.loads((handoff / "compiler-dependencies.json").read_bytes())
     prepared_paths = json.loads((handoff / "media-paths.json").read_bytes())
     assert frozen["musicBindings"][0]["source"] == source
+    # Prep Media freezes the sound defaults; Build uses what it was handed.
+    assert frozen["rowAudioTreatment"] == DEFAULT_ROW_AUDIO_TREATMENT
     assert prepared_paths[locator] == paths[locator]
     compiled = compile_prepared(
         BuildOptions(handoff / "script.json", tmp_path / "build", handoff)
@@ -408,7 +410,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         wrong_provenance_delivery["v2Event"] = copy.deepcopy(wrong_provenance_event)
         with pytest.raises(
             workflow_v2.WorkflowV2Error,
-            match="row audio must be bound exclusively to its signed role lane",
+            match="a sound must be bound exclusively to signed audio A5-A8",
         ):
             workflow_v2._validate_view(
                 wrong_provenance_view,
@@ -465,7 +467,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
             event["trackId"] = track_id
             with pytest.raises(
                 workflow_v2.WorkflowV2Error,
-                match="row audio must be bound exclusively to its signed role lane",
+                match="a sound must be bound exclusively to signed audio A5-A8",
             ):
                 workflow_v2._validate_view(
                     changed, package.manifest, package.root, inventory

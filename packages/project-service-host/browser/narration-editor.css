@@ -273,3 +273,4 @@
 .row-audio-control { border: 1px solid currentColor; border-radius: .3rem; padding: .5rem; display: grid; gap: .4rem; }
 .row-audio-form { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .row-audio-form input { width: 6rem; }
+.row-audio-level { display: flex; gap: .75rem; margin: 0; padding: .25rem .5rem; border: 1px solid currentColor; border-radius: .3rem; }
