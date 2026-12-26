@@ -13,7 +13,8 @@ import { REPOSITORY_ROOT, VIEWPORTS, loadFidelityInputs, designSideOf, stageDesi
 const out = process.env.VERA_2229_CAPTURE_DIR;
 assert.ok(out && path.isAbsolute(out), "provide an absolute synthetic evidence directory");
 const results = [];
-const correction = process.env.VERA_2229_CAPTURE_SCOPE === "viewer-font-editor";
+const viewerOnly = process.env.VERA_2229_CAPTURE_SCOPE === "viewer-tabs";
+const correction = viewerOnly || process.env.VERA_2229_CAPTURE_SCOPE === "viewer-font-editor";
 const latest = correction || process.env.VERA_2229_CAPTURE_SCOPE === "menu-editor-section";
 async function attempt(size, name, run) {
   try {
@@ -45,7 +46,7 @@ await withSeed(async seed => {
   const context = await enrolledContext(browser, page);
   try {
     const extrasFixture = polishedFewFixture();
-    const extra = await provision(page, { baseProjectId: seed.projectId }, extrasFixture.document);
+    const extra = viewerOnly ? null : await provision(page, { baseProjectId: seed.projectId }, extrasFixture.document);
     const source = z68FixtureDocument();
     const gone = source.stash.at(-1).rows[0].id;
     const group = source.stashGroups[0].id;
@@ -73,6 +74,7 @@ await withSeed(async seed => {
     const grandchild = outline.find(entry => entry.parentRowId === child.rowId);
     const clip = outline.find(entry => entry.parentRowId === parent.id && entry.kind === "clip");
     for (const [name, size] of Object.entries(VIEWPORTS)) {
+      if (!viewerOnly) {
       const { copyId, original } = await createSavedCopy(page, saved);
       const stash = await openPage(context, origin, copyId, size);
       try {
@@ -234,6 +236,7 @@ await withSeed(async seed => {
         });
       } finally { await grouped.close(); }
       }
+      }
       await withViewerSession(browser, seed, async session => {
         for (const [state, query] of [["viewer-stash", ""], ["viewer-from-script", "&stash-view=script"]]) {
           await attempt(name, state, async file => {
@@ -255,6 +258,12 @@ await withSeed(async seed => {
                 const library = viewer.locator("#next-z11-row2 [data-foot-btn]");
                 assert.equal(await library.getAttribute("aria-pressed"), "false");
                 assert.equal(await library.evaluate(el => getComputedStyle(el).boxShadow), "none");
+                const tabStyle = el => {
+                  const css = getComputedStyle(el);
+                  return [css.backgroundColor, css.color, getComputedStyle(el.firstElementChild).color, css.boxShadow];
+                };
+                assert.deepEqual(await library.evaluate(tabStyle), ["rgb(28, 32, 40)", "rgb(231, 228, 221)", "rgb(231, 228, 221)", "none"]);
+                assert.deepEqual(await viewer.locator("#next-z11-row2 [data-stash-btn]").evaluate(tabStyle), ["rgb(46, 39, 23)", "rgb(244, 225, 185)", "rgb(244, 225, 185)", "rgb(196, 155, 80) 0px -2px 0px 0px inset"]);
                 if (!query) {
                   const rows = viewer.locator('[data-cmt-stash] [data-sitem]');
                   assert.equal(await rows.count(), 4);
