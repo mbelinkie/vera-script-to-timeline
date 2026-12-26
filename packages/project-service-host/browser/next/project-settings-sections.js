@@ -6,6 +6,9 @@ import { mountImageBackgroundCard } from "./image-background-settings.js";
 import { catalogNameLimit, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
+import { mountCatalogOwnership } from "./catalog-ownership.js";
+import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
+import { mountCatalogDescription } from "./catalog-description.js";
 import { mountClosureButton } from "./project-closure.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
@@ -34,7 +37,7 @@ const field = (h, label, control) => h("label", "ps-field", null, h("span", "ps-
 const when = (h, text) => h("div", "ps-when", null, h("span", "ps-when-label", null, "When it applies"), h("span", "ps-when-text", null, text));
 const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs });
 
-function general({ h, add, settings, readOnly, askClosure }) {
+function general({ h, add, settings, readOnly, askClosure, drafts }) {
   add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
   const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: String(settings.sharedCatalog ? catalogNameLimit : 300) });
   const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
@@ -81,9 +84,7 @@ function general({ h, add, settings, readOnly, askClosure }) {
   });
   void settings.title.open();
 
-  add(card(h, "desc", h("label", "ps-field ps-field-title", null, cardTitle(h, "Description"),
-    unwired(h("textarea", "ps-textarea", { rows: "3" }), readOnly)),
-  note(h, "A few lines on what the video is for. Shown under the name on the home page.")));
+  const releaseDescription = mountCatalogDescription({ h, add, settings, readOnly, drafts });
   const basis = (label, about) => h("label", "ps-option", null,
     unwired(h("input", "", { type: "radio", name: "ps-rights" })), h("span", "ps-option-text", null,
       h("span", "ps-option-name", null, label), note(h, about)));
@@ -104,7 +105,7 @@ function general({ h, add, settings, readOnly, askClosure }) {
     !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
-  return () => setting.release();
+  return () => { setting.release(); releaseDescription?.(); };
 }
 
 const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];
@@ -407,12 +408,9 @@ function members({ h, add, settings, actorId, readOnly }) {
     }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
   }
   add(list);
-  add(h("div", "ps-card ps-own", null, cardTitle(h, "Ownership"),
-    note(h, "The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on."),
-    !readOnly && h("div", "ps-actions", null, unwired(button(h, "Hand ownership on…")))));
-  add(h("div", "ps-card", null, h("label", "ps-choice ps-title", null, unwired(h("input", "", { type: "checkbox" }), readOnly), "Open to join"),
-    note(h, "When it’s on, anyone with a VERA account can join as a Researcher.")));
-  return () => { live = false; };
+  const releaseOwnership = mountCatalogOwnership({ h, add, settings, actorId, readOnly });
+  const releaseJoin = mountCatalogJoinPolicy({ h, add, settings, readOnly });
+  return () => { live = false; releaseOwnership?.(); releaseJoin?.(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */
