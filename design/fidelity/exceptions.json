@@ -6174,6 +6174,48 @@
           "maxChannelDelta": 233
         }
       }
+    },
+    {
+      "id": "z68-empty-antialiasing-1280",
+      "region": "tl1107.dfz-z68-extras.empty",
+      "viewport": "1280x800",
+      "difference": "Antialiasing on the rounded Stash tab group and native size slider, up to 34 pixels.",
+      "reason": "December 24 decision in #1746 accepts the residual raster difference after the size label alignment fix.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1746#issuecomment-8041731043"
+      },
+      "pixels": {
+        "rectangles": [
+          { "x": 0, "y": 0, "width": 7, "height": 7 },
+          { "x": 238, "y": 0, "width": 11, "height": 7 },
+          { "x": 0, "y": 21, "width": 7, "height": 8 },
+          { "x": 238, "y": 21, "width": 11, "height": 8 },
+          { "x": 254, "y": 59, "width": 57, "height": 16 }
+        ],
+        "limit": { "changedPixels": 34, "maxChannelDelta": 13 }
+      }
+    },
+    {
+      "id": "z68-empty-antialiasing-1024",
+      "region": "tl1107.dfz-z68-extras.empty",
+      "viewport": "1024x768",
+      "difference": "Antialiasing on the rounded Stash tab group and native size slider, up to 40 pixels.",
+      "reason": "December 24 decision in #1746 accepts the residual raster difference after the size label alignment fix.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1746#issuecomment-8041731043"
+      },
+      "pixels": {
+        "rectangles": [
+          { "x": 0, "y": 0, "width": 7, "height": 7 },
+          { "x": 238, "y": 0, "width": 11, "height": 7 },
+          { "x": 0, "y": 21, "width": 7, "height": 8 },
+          { "x": 238, "y": 21, "width": 11, "height": 8 },
+          { "x": 214, "y": 59, "width": 57, "height": 16 }
+        ],
+        "limit": { "changedPixels": 40, "maxChannelDelta": 8 }
+      }
     }
   ]
 }

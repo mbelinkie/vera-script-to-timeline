@@ -607,14 +607,18 @@ test("measurement readiness timeout identifies receipt stage and frame state wit
   }
 });
 
-test("pending Extras regions select their own saved fixtures at both sizes", async () => {
+test("locked empty and pending few Extras regions select their own saved fixtures at both sizes", async () => {
   const { regions } = (await loadFidelityInputs()).regions;
   const hooks = await discoverStateHooks();
-  for (const [name, provisionFixture] of [["empty", provisionZ68EmptyFixture], ["few", provisionZ68Fixture]]) {
+  const cases = [
+    ["empty", "locked", provisionZ68EmptyFixture],
+    ["few", "pending", provisionZ68Fixture],
+  ];
+  for (const [name, status, provisionFixture] of cases) {
     const id = "tl1107.dfz-z68-extras." + name;
     const region = regions.find(item => item.id === id);
     assert.ok(region, id);
-    assert.equal(region.status, "pending");
+    assert.equal(region.status, status, id);
     assert.deepEqual(region.viewports, sizes);
     const plan = resolveState(region, hooks);
     assert.ok(plan, id);
