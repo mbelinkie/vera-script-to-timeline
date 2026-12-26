@@ -416,7 +416,7 @@ both editors, and a Viewer posted a reply in the rebuilt one.
 | --- | --- |
 | Live editing | Two people can type in the same script, even in the same row. |
 | Who is here | Names of the people in the script, and where they are. |
-| Working offline | Your typing is kept and joined up when you reconnect. |
+| Working offline | Your typing is kept and joined up when you reconnect, or when you sign in again and open the script. VERA says so once it’s saved. |
 | **Comments** | Discuss words, a picture, a row or the gap between rows. Mention people, reply, **Resolve** and **Reopen**. |
 | ★ **Show contributions** | Highlights what others changed since your last visit. |
 

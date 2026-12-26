@@ -12,6 +12,8 @@ import { commentPanelView } from "./z45-comments-model.js";
 import { readDiscussions } from "./z58-discussion-state.js";
 import { row2Selected, row2Tab, sidebarPanel } from "./z11-row2-data.js";
 import footage from "./81-z31-footage.region.js";
+import { waitingEdits } from "./waiting-edits.js";
+import { createAccountNotices, demotedNotice, otherAccountNotice, savedNotice } from "./account-notices.js";
 
 const firstHeadMs = 2_500;
 const savedHeadMs = 6_000;
@@ -45,6 +47,11 @@ const savingMs = 12_000;
 const finishingMs = 2_000;
 const deliveries = 4;
 const redeliverMs = 700;
+// #1184: a reconnection sooner than this interrupts nobody with a notice; the save status says enough.
+const briefMs = 3_000;
+const keepEveryMs = 200;
+// Asking again cannot help with these. Sent again on every visit, such an edit would stop all later saving.
+const neverStored = new Set(["update_refused", "update_too_large", "client_identity_conflict"]);
 const editors = new Set(["editor", "producer"]);
 
 // ---- what changed between two documents ---------------------------------------
@@ -275,6 +282,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // and which of this person's changes was the last in it.
   const unsentRows = new Map();
   let lastCommit = null;
+  // #1184. `waiting`: this person's edits while the host cannot confirm them, also kept in this
+  // browser. `earlier`: what an earlier visit left there. `lostAccess`: unsaved edits of someone who
+  // may only read now, offered in the notice. `copyIds`: kept records whose words the page offers to copy.
+  const kept = waitingEdits(access.projectId, access.actorId);
+  const notices = createAccountNotices({ document, frame, ready: () => connected && drawn(), drawing: () => drawing || edits.redrawing });
+  let waiting = null, earlier = [], lostAccess = null, keepTimer, handedOver = false, checkingAccount = false, unprovenIds = [];
+  const copyIds = new Set();
 
   // ---- connection ------------------------------------------------------------
 
@@ -284,12 +298,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const own = await openLiveAuthoring(access, 0, { signal, beforeLock: finishTyping, onAccessEnded: terminal => {
       if (own !== binding && binding !== undefined) return;
       endedForGood = terminal;
+      if (terminal) void checkAccount();
       // Nobody listens while a connection is still being handed over; openPresence reports it then.
       if (presenceEnded) reportEnded();
       else writer?.refresh();
     } });
     binding = own;
     binding.subscribe(changed);
+    binding.subscribe(trackWaiting);
   }
   // The host is about to lock the script. Everything typed here reaches the shared script
   // first: a section name still in its field, a command on its way, a composed character.
@@ -326,14 +342,31 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       setPresence: presence => own.setPresence(presence) };
   }
   // Signed out, or no longer a member: nothing typed from here on could be saved.
-  openPresence.denied = () => { ended = true; writer?.refresh(); };
+  openPresence.denied = () => { ended = true; writer?.refresh(); void checkAccount(); };
   // A changed membership ends the old client for good. What it never sent is kept to copy.
   async function renew(fresh) {
     const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
     const before = previous.readDocument();
     if (unsentEdits) ended = true;
     if (editors.has(access.role) && !editors.has(fresh.role)) demoted = true;
-    access = { ...access, ...fresh };
+    // An archived project makes everyone a reader; that is not a change of role, and the page closes.
+    const nowReads = fresh.role !== access.role && !editors.has(fresh.role) && !fresh.archived && !access.archived;
+    access = { ...access, roleChangedBy: undefined, archived: undefined, ...fresh };
+    const left = unsentEdits ? { ids: waiting?.ids ?? [], ...describeUnsent() } : null;
+    view.clearTimeout(keepTimer);
+    keepTimer = undefined;
+    waiting = null;
+    if (nowReads) {
+      lostAccess = { ids: [...lostAccess?.ids ?? [], ...left?.ids ?? []], items: [...lostAccess?.items ?? [], ...left?.items ?? []], counted: (lostAccess?.counted ?? true) && (left?.counted ?? true) };
+      if (left) lostAccess.ids = keepToCopy(lostAccess.items, lostAccess.ids, lostAccess.counted);
+      // Offered in the notice, so not a second time in the line above the script.
+      typedRows.clear();
+    } else if (left) unprovenIds.push(...left.ids);
+    if (editors.has(fresh.role) && !lostAccess?.items.length) {
+      if (lostAccess?.ids.length) void kept.remove(lostAccess.ids).catch(() => {});
+      lostAccess = null;
+      notices.withdraw("demoted");
+    }
     headers = { ...headers, "X-VERA-CSRF": fresh.csrfToken };
     lease = null;
     releaseFollows();
@@ -341,7 +374,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     peerRows.clear();
     connected = false;
     // Held before the new connection takes over: it knows nothing of these words and reads as saved.
-    if (unsentEdits && before) for (const row of before.activeDraft.blocks)
+    if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks)
       if (unsentRows.has(row.id) && row.text) unproven.set(row.id, row.text);
     await connect();
     previous.close();
@@ -354,6 +387,191 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     behind = true;
     changed();
     later(0);
+    if (nowReads) showLostAccess();
+  }
+
+  // ---- edits waiting for the host (#1184) --------------------------------------------
+
+  const wordsOf = row => row.text ?? row.title ?? "";
+  const everyRow = doc => [...new Map([...allRows(doc), ...(doc.extras ?? []).flatMap(bundle => bundle.rows ?? [])].map(row => [row.id, row])).values()];
+  /** The rows whose words the host has not stored, in script order, and whether they are all there is. */
+  function describeUnsent() {
+    const now = binding.readDocument(), was = binding.unsentBasis();
+    if (!now || !was) return { items: [], counted: false };
+    const before = new Map(everyRow(was).map(row => [row.id, row]));
+    const numbers = new Map(now.activeDraft.blocks.filter(row => row.type !== "section").map((row, i) => [row.id, i + 1]));
+    const items = [];
+    let counted = everyRow(now).length >= before.size;
+    for (const row of everyRow(now)) {
+      const text = wordsOf(row), old = before.has(row.id) ? wordsOf(before.get(row.id)) : null;
+      // A collaborator's change can have arrived after this person's first unsent one.
+      if (text === old || peerRows.has(row.id) && !unsentRows.has(row.id)) continue;
+      if (!text) counted = false;
+      else items.push({ rowId: row.id, text, before: old ?? "", ...(numbers.has(row.id) && { label: "Row " + numbers.get(row.id) }) });
+    }
+    return { items, counted: counted && items.length > 0 };
+  }
+  function trackWaiting() {
+    if (signal.aborted) return;
+    const live = binding.readState();
+    if (!live.hasUnsyncedChanges) {
+      if (waiting && connected) settleWaiting(live);
+      return;
+    }
+    const away = live.held || live.failure !== undefined || ["offline", "sync failed"].includes(live.state);
+    if (!waiting && away) waiting = { ids: [view.crypto.randomUUID()], since: view.performance.now(), reconnected: true,
+      binding, documents: live.documentsReplaced, lost: [], items: [], counted: false };
+    if (!waiting) return;
+    // Counted while nobody else's changes can arrive.
+    if (away) Object.assign(waiting, describeUnsent());
+    keepTimer ??= view.setTimeout(keepWaiting, keepEveryMs);
+  }
+  /** Resolves to whether this browser now holds everything unsent. */
+  function keepWaiting() {
+    view.clearTimeout(keepTimer);
+    keepTimer = undefined;
+    const update = waiting && binding.unsentUpdate();
+    if (!update) return Promise.resolve(!waiting);
+    const own = waiting, refused = neverStored.has(binding.readState().failure);
+    return kept.save({ id: own.ids[0], items: own.items, counted: own.counted, ...update, ...(refused && { copyOnly: true }) }).then(async () => {
+      // The copies it was taken from would be sent again.
+      if (refused) await kept.remove(own.ids.splice(1));
+      return true;
+    }).catch(() => false);
+  }
+  /** Nothing is unsent any more. The host stored it all, unless a lock or a Restore began a new document. */
+  function settleWaiting(live) {
+    const done = waiting;
+    waiting = null;
+    view.clearTimeout(keepTimer);
+    keepTimer = undefined;
+    const stored = binding === done.binding && live.documentsReplaced === done.documents;
+    if (done.lost.length) for (const id of keepToCopy(done.lost, done.ids)) copyIds.add(id);
+    else void kept.remove(done.ids).catch(() => {});
+    if (stored && !done.partly && !done.lost.length && !unproven.size && live.status?.materialization !== "unstorable" && (!done.reconnected || view.performance.now() - done.since >= briefMs))
+      notices.show(savedNotice({ name: access.displayName, reconnected: done.reconnected, items: done.items, counted: done.counted }));
+  }
+  /** Words that may now only be copied, never sent: one record in place of `ids`. */
+  function keepToCopy(items, ids = [], counted = true) {
+    const id = view.crypto.randomUUID();
+    // Saved before the other is removed, so there is no moment without them.
+    void kept.save({ id, items, counted, copyOnly: true }).then(() => ids.length && kept.remove(ids)).catch(() => {});
+    return [id];
+  }
+  /** Offer words in the line above the script, and keep them until the page is left after its warning. */
+  function offerToCopy(items, ids) {
+    if (!items.length) { if (ids?.length) void kept.remove(ids).catch(() => {}); return; }
+    for (const id of keepToCopy(items, ids)) copyIds.add(id);
+    for (const { text } of items) edits.retain(text);
+  }
+  function showLostAccess() {
+    if (!lostAccess) return;
+    if (ready() && lostAccess.items.length) {
+      // As in keepUnproven: an answer can be lost after the host stored the words.
+      const now = new Map(everyRow(binding.readDocument()).map(row => [row.id, wordsOf(row)]));
+      const items = lostAccess.items.filter(({ rowId, text }) => now.get(rowId) !== text);
+      if (items.length !== lostAccess.items.length) lostAccess.ids = items.length ? keepToCopy(items, lostAccess.ids, lostAccess.counted) : lostAccess.ids;
+      if (!items.length) void kept.remove(lostAccess.ids).catch(() => {});
+      lostAccess.items = items;
+    }
+    const own = lostAccess;
+    own.checked = ready();
+    notices.show(demotedNotice({ by: access.roleChangedBy, role: access.role, items: own.items, counted: own.counted }), () => {
+      if (own.ids.length) void kept.remove(own.ids).catch(() => {});
+      if (lostAccess === own) lostAccess = null;
+      writer?.refresh();
+    });
+    writer?.refresh();
+  }
+  /** What an earlier visit left here, now that this account and what it may do are known. */
+  function takeEarlier() {
+    // An archived project makes everyone a reader for now: what waits goes on waiting.
+    if (!earlier.length || access.archived || !ready() || !binding.readState().status || binding.readState().held) return;
+    const records = earlier;
+    earlier = [];
+    if (!editors.has(access.role)) {
+      lostAccess = { ids: records, items: records.flatMap(({ items }) => items), counted: records.every(({ counted }) => counted) };
+      // Said not to have been saved, so never sent later.
+      lostAccess.ids = keepToCopy(lostAccess.items, lostAccess.ids, lostAccess.counted);
+      showLostAccess();
+      return;
+    }
+    const sent = [], lost = [], start = binding.readDocument();
+    for (const record of records) {
+      const was = new Map(everyRow(binding.readDocument()).map(row => [row.id, wordsOf(row)]));
+      let taken = false;
+      applying = true;
+      try { taken = !record.copyOnly && writable() && binding.adopt(record); } catch { /* Offered to copy instead. */ } finally { applying = false; }
+      if (!taken) { offerToCopy(record.items, [record]); continue; }
+      sent.push(record);
+      // Words with no place left: their row was joined, deleted or made again meanwhile (#2273).
+      const now = new Map(everyRow(binding.readDocument()).map(row => [row.id, wordsOf(row)]));
+      for (const item of record.items) {
+        const text = now.get(item.rowId), typed = textEdit(item.before, item.text)?.insertedText;
+        if (text === undefined || typed && text === was.get(item.rowId) && !text.includes(item.text)) lost.push(item);
+      }
+    }
+    if (!sent.length) return;
+    known = binding.readDocument();
+    holdUnsent(start, known);
+    for (const { text } of lost) edits.retain(text);
+    // Under an ID of its own: the page that kept them may still be open and writing.
+    waiting = { ids: [view.crypto.randomUUID(), ...sent], partly: sent.length < records.length, since: 0, reconnected: false, binding, documents: binding.readState().documentsReplaced,
+      lost, items: sent.flatMap(({ items }) => items), counted: sent.every(({ counted }) => counted) };
+    writer?.refresh();
+    behind = true;
+    later(0);
+    trackWaiting();
+  }
+  async function readEarlier() {
+    // Browser storage that never answers must not hold back the script.
+    const read = (async () => {
+      const own = await kept.load(), others = await kept.others();
+      return { own, others };
+    })().catch(() => null);
+    const found = await Promise.race([read, new Promise(resolve => { view.setTimeout(resolve, firstHeadMs, null); })]);
+    if (signal.aborted || !found) return;
+    earlier = found.own;
+    if (found.others) notices.show(otherAccountNotice({ name: access.displayName }), found.others.seen);
+  }
+  /**
+   * This page can send nothing any more. Its writer may have signed in again in another tab: open it
+   * again, and what waits goes through. If it is somebody else, take the words off the screen first.
+   */
+  async function checkAccount() {
+    if (checkingAccount || handedOver || signal.aborted || !(ended || endedForGood)) return;
+    if (!waiting && !lostAccess?.items.length && !edits.hasRetainedInput()) return;
+    checkingAccount = true;
+    try {
+      const ask = async (path, more) => {
+        const response = await request(path, { method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+          headers: { "X-VERA-Authoring": "1", ...more }, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) });
+        return response.ok ? response.json() : null;
+      };
+      const identity = await ask("/authoring/account");
+      if (identity?.mode !== "account" || typeof identity.actorId !== "string") return;
+      const same = identity.actorId === access.actorId;
+      document.body.style.display = same ? "" : "none";
+      if (same) {
+        // Someone who may no longer edit keeps this page, which still has their words to copy.
+        if (!waiting || edits.hasRetainedInput()) return;
+        const member = await ask(`/authoring/projects/${access.projectId}/access`, { "X-VERA-CSRF": identity.csrfToken });
+        if (member?.actorId !== access.actorId || !editors.has(member.role) || !await keepWaiting()) return;
+      } else {
+        if (!await keepWaiting()) return;
+        if (edits.hasRetainedInput()) {
+          const text = edits.retainedText();
+          // Already kept, unless they were never in the script (a refused key or a composed word).
+          await kept.save({ id: view.crypto.randomUUID(), items: [{ text }], counted: true, copyOnly: true });
+          await kept.remove([...copyIds]);
+          copyIds.clear();
+          edits.dropRetained();
+        }
+      }
+      handedOver = true;
+      writer?.refresh();
+      view.location.reload();
+    } catch { /* Asked again when the page is next looked at. */ } finally { checkingAccount = false; }
   }
 
   // A lock got there first (#2046). The client starts again from the shared script, so
@@ -377,10 +595,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   function keepUnproven() {
     if (!unproven.size) return;
     const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, row.text]));
-    const waiting = [...unproven];
+    const held = [...unproven];
     unproven.clear();
     unprovenByLock = false;
-    for (const [id, words] of waiting) if (now.get(id) !== words) edits.retain(words);
+    offerToCopy(held.filter(([id, words]) => now.get(id) !== words).map(([rowId, text]) => ({ rowId, text })), unprovenIds.splice(0));
     writer?.refresh();
   }
 
@@ -445,6 +663,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       draftReadRetry: false };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
     if (lockedOutOf) Object.assign(status, { message: lockedFirst, kept: { instead: lockedFirst, label: lockedKept }, refused: locked() });
+    // These edits are kept for the next time this page opens, which is now.
+    if (handedOver) return status;
+    if (lostAccess?.items.length) return { ...status, save: "failed", message: accessHeld };
     if (unproven.size) return { ...status, save: "failed", message: unprovenByLock ? lockedFirst : accessHeld };
     if (ended || demoted || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
@@ -570,7 +791,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (words && words !== before && times(next, words) < times(known, words)) lost.set(id, words);
     }
     // In script order, as other held words are.
-    if (lost.size) for (const { id } of allRows(known)) if (lost.has(id)) { typedRows.delete(id); edits.retain(lost.get(id)); }
+    if (lost.size) for (const { id } of allRows(known)) if (lost.has(id)) {
+      typedRows.delete(id);
+      waiting?.lost.push({ rowId: id, text: lost.get(id) });
+      edits.retain(lost.get(id));
+    }
   }
 
   // Follow the exact words of a row from what it reads now.
@@ -650,6 +875,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       const rowId = typing.rowId;
       // A join or a paste also puts words into a row that was already there.
       holdUnsent(basis, known, rowId);
+      trackWaiting();
       if (rowId !== undefined) {
         typedRows.add(rowId);
         // A page still missing someone else's row must not count as shown because of this key.
@@ -697,6 +923,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         batches.delete(action);
         const after = known = binding.readDocument();
         holdUnsent(before, after);
+        trackWaiting();
         focus = (undoing ? entry?.focus : entry?.reverseFocus ?? entry?.focus) ?? null;
         if (focus?.rowId !== undefined) {
           const row = rowOf(after, focus.rowId);
@@ -866,7 +1093,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const next = binding.readDocument(), words = active.textContent;
     const elsewhere = [...next.activeDraft.blocks, ...(next.stash ?? []).flatMap(bundle => bundle.rows)]
       .some(row => (row.text ?? "").includes(words));
-    if (!elsewhere) edits.retain(words);
+    if (elsewhere) return;
+    waiting?.lost.push({ rowId: id, text: words });
+    edits.retain(words);
   }
   async function redraw() {
     drawing = true;
@@ -962,6 +1191,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     writer?.refresh();
     if (!ready()) return;
     keepUnproven();
+    takeEarlier();
+    if (lostAccess?.checked === false) showLostAccess();
     const next = binding.readDocument();
     if (next !== known) keepLostWords(next);
     const { hasUnsyncedChanges, storedChangeCount } = binding.readState();
@@ -986,6 +1217,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (signal.aborted) return;
     view.clearTimeout(timer);
     view.clearTimeout(renewTimer);
+    view.clearTimeout(keepTimer);
+    notices.dispose();
     unsubscribe();
     releaseFollows();
     lifetime.abort();
@@ -995,6 +1228,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   listen(document, "pointerdown", () => { pointer = true; });
   for (const type of ["pointerup", "pointercancel", "dragend"]) listen(document, type, () => { pointer = false; });
   listen(view, "blur", () => { pointer = false; });
+  listen(view, "focus", () => { void checkAccount(); });
+  listen(document, "visibilitychange", () => { if (!document.hidden) void checkAccount(); });
+  let touched = false;
+  for (const type of ["pointerdown", "keydown"]) listen(document, type, event => { touched ||= event.isTrusted; });
+  // The browser has asked about the words offered to copy, and this person left them. It asks nobody
+  // who has not touched the page; then they are offered again.
+  // Not tied to `signal`: the page ends this session first, on the same event.
+  view.addEventListener("pagehide", event => { if (!event.persisted && touched) kept.leaveBehind([...copyIds]); });
   listen(document, "compositionstart", () => { followPlace(); composing = true; });
   listen(document, "compositionend", () => { composing = false; if (connected) later(0); });
   listen(document, "selectionchange", () => {
@@ -1011,6 +1252,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const unsubscribe = edits.subscribe(() => { if (behind && !edits.redrawing) later(0); });
   frame.addEventListener("vera-comments-changed", () => { void refreshComments(); }, { signal });
 
+  const earlierRead = readEarlier();
   await connect();
   writer = createWriter({ live: port, request: send });
   await until(() => ready() && binding.readState().status, firstHeadMs);
@@ -1025,6 +1267,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   }
   drawnWritable = writable();
   drawnLocked = project.scriptLocked = locked();
+  await earlierRead;
+  takeEarlier();
   const page = {
     writer, reading, withComments, keepComments,
     showsRevision: revision => savedAs(revision, mounted()?.head.document),
