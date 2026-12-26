@@ -152,6 +152,8 @@
   "test/version-storage-shared.postgres.test.ts": 3.8,
   "test/visual-only-actions.test.ts": 0.0,
   "test/visual-selection.test.ts": 0.0,
+  "test/build-production-notes.test.ts": 2.6,
+  "test/restore-draft-retry-eligibility.browser.test.ts": 0.5,
   "test/next-lower-third.browser.test.ts": 52.2,
   "test/next-table.browser.test.ts": 60.2,
   "test/youtube-camera-crop.test.ts": 0.0,
