@@ -90,6 +90,57 @@ it.each([["Enter", 1400], ["Space", 1024], [undefined, 1400]] as const)("comes b
   await page.context().close();
 });
 
+it("reopens History, keeps the end of a script in a wide window, and closes a running preview", async () => {
+  const page = await open(1920);
+  await page.locator("[data-r32hist-btn]").click();
+  await page.locator("[data-z62-history]").waitFor();
+  await ready(page);
+  await scrollTo(page, 1e6);
+  const end = await top(page);
+  await prompter(page).click();
+  await page.locator(".z77-row").first().waitFor();
+  expect(await page.locator("[data-z62-history]").count()).toBe(0);
+  expect(await top(page)).toBe(end);
+  await back(page).click();
+  await page.locator("[data-z77-prompter]").waitFor({ state: "detached" });
+  await page.locator("[data-z62-history]").waitFor();
+  await ready(page);
+  expect(await top(page)).toBe(end);
+  await page.locator("[data-preview-toggle]").click();
+  await page.locator("#next-preview").waitFor({ state: "attached" });
+  await prompter(page).click();
+  await page.locator(".z77-row").first().waitFor();
+  expect(await page.locator("#next-preview").count()).toBe(0);
+  await page.context().close();
+});
+
+it("opens on the first click after typing, and other views still open from inside a panel", async () => {
+  await studio(["alpha one", "beta two"], async ({ h: host, rows, open: openAs }) => {
+    const page = await openAs("owner");
+    await caret(page, rows[0]!, 9);
+    await page.keyboard.type(" more");
+    const box = (await prompter(page).boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + 10);
+    await page.mouse.down();
+    await expect.poll(() => savedTexts(host), { timeout: 10_000 }).toEqual(["alpha one more", "beta two"]);
+    await page.waitForTimeout(500);
+    await page.mouse.up();
+    await expect.poll(() => page.locator(".z77-row").allInnerTexts(), { timeout: 10_000 }).toEqual([expect.stringContaining("alpha one more"), expect.stringContaining("beta two")]);
+    await back(page).click();
+    await closed(page);
+    // The control that asked for a view can be gone once it is shown: focus then goes to that view's tab.
+    await page.locator("[data-stash-btn]").click();
+    await page.locator('[data-stash-btn][aria-pressed="true"]').waitFor();
+    await ready(page);
+    await page.goto(page.url() + "&stash-view=script");
+    await ready(page);
+    await page.locator("[data-xshow-opt]").filter({ hasText: "Notes" }).click();
+    await page.waitForURL(url => !url.searchParams.has("stash-view"));
+    await ready(page);
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(false);
+  });
+});
+
 it("a Viewer can open it too, and Sorting leaves it out", async () => {
   const viewer = await open(1024, { who: "viewer", query: "" });
   await prompter(viewer).click();

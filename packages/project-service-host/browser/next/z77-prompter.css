@@ -4,6 +4,7 @@
 #next-frame:has(> [data-z77-prompter]) :is(#next-z11-row2, #next-script-lock, #next-footer) { display: none; }
 /* The script and its panel keep their size and every scroll position under this page (#2010),
    but nothing in them is drawn, reached by keyboard or read out. */
+#next-frame:has(> [data-z77-prompter]) { position: relative; }
 #next-frame:has(> [data-z77-prompter]) > #next-body-row { position: absolute; inset: 0 0 auto; height: var(--z77-script-height, 100%); visibility: hidden; content-visibility: hidden; pointer-events: none; }
 .z77-page, .z77-page * { box-sizing: border-box; }
 .z77-page { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; background: #0f1116; color: #e7e4dd; font: 400 16px/normal Inter, sans-serif; }

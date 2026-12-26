@@ -296,6 +296,8 @@ export function mountPrompter(ctx) {
   async function close(item) {
     const url = new URL(view.location.href);
     url.searchParams.delete("float");
+    // History, open over the script before, opens again. Going to a passage is going to the script.
+    if (!item && view.history.state?.under) url.searchParams.set("float", view.history.state.under);
     const at = head();
     if (!saved.openView) { view.location.assign(url.href); return; }
     const shown = await saved.openView(url.href);
