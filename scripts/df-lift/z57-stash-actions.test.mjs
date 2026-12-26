@@ -264,7 +264,7 @@ test("plain direction and visual-only row still use the ordinary action order an
   }
 });
 
-import { renderPlacementDialog, renderStashMenu, mountStashPlacement } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
+import { renderPlacementDialog, renderStashMenu, mountStashPlacement, restoreExtra } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
 
 // Lightweight DOM double: these tests exercise the real generated template
 // binders and event handlers without a browser or pixel comparison.
@@ -776,5 +776,31 @@ test("range does not intercept typing, IME or global Undo, and late refusal cann
   f.buttons.c.focus();
   await f.finish(false);
   assert.equal(f.document.activeElement, f.buttons.c);
+  f.dispose();
+});
+
+
+test("direct Restore holds the physical click through typing blur and dispatches captured identity only while writable", async () => {
+  const f = remountFixture();
+  const extras = node(f.document, "div", { "data-z68-extras": "" });
+  const button = node(f.document, "button", { "data-xrestore": "saved" });
+  extras.append(button); f.frame.append(extras);
+  const intent = { rowIds: ["saved"], destination: { sectionId: null, afterRowId: null, beforeRowId: null } };
+  const item = { id: "saved", sum: "Row" };
+  let holds = 0; const calls = [];
+  f.edits.holdBlurRefresh = () => { holds++; return () => { holds--; }; };
+  f.edits.placement = async (...args) => { calls.push(args); return { ok: true }; };
+  f.document.fire("pointerdown", { target: button, button: 0, pointerId: 1 });
+  assert.equal(holds, 1);
+  f.document.fire("pointerup", { target: button, pointerId: 1 });
+  assert.equal(holds, 1);
+  assert.equal((await restoreExtra(f.edits, intent, item)).ok, true);
+  f.frame.fire("click", { target: button, detail: 1, pointerId: 1 });
+  assert.equal(holds, 0);
+  assert.equal(calls[0][0], intent);
+  assert.equal(calls[0][2].undoFocus.selector, '[data-xrestore="saved"]');
+  f.edits.writable = false;
+  assert.equal((await restoreExtra(f.edits, intent, item)).ok, false);
+  assert.equal(calls.length, 1);
   f.dispose();
 });

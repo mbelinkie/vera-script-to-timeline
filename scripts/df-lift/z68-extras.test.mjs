@@ -270,7 +270,7 @@ test("Extras uses the real Stash address and preserves project, sorting and frag
   assert.equal(z68Template(blank("viewer"), scriptParams), null, "address cannot grant editing authority");
 });
 
-test("Restore, ⋯ and text size are not wired yet; the picker and the filter are", () => {
+test("Without a writable owner Restore, ⋯ and text size are inert; picker and filter work", () => {
   const picks = [], filters = [];
   const root = renderZ68(dom, "1280x800", sample(), { section: "all", pick: view => picks.push(view), filter: key => filters.push(key) });
   for (const control of [...root.querySelectorAll("[data-xrestore]"), ...root.querySelectorAll("[data-more]"), root.one("[data-strel]")]) {
@@ -493,4 +493,51 @@ test("Extras visual-only summaries prefer a saved placement label over the sourc
   assert.equal(visual.text, "Wake close-up · 0:06");
   assert.equal(visual.sum, "Visual-only row “Wake close-up”");
   assert.equal(visual.aria, "From Arrival. Visual-only row “Wake close-up”. After “The ferry comes round the…”");
+});
+
+test("direct Restore captures the displayed exact gap, complete group and no unproven cue", async () => {
+  const { captureExtraRestore, originalExtraGap } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const document = sample().head.document;
+  const gap = (sectionId, afterRowId, beforeRowId) => ({ sectionId, afterRowId, beforeRowId });
+  assert.deepEqual(originalExtraGap(document, gap("h2", "a2", null)), gap("h1", "a2", null));
+  assert.deepEqual(originalExtraGap(document, gap("h1", null, "a2")), gap("h1", "a1", "a2"));
+  assert.deepEqual(originalExtraGap(document, gap("h3", "lost", null)), gap("h3", null, null));
+  assert.equal(originalExtraGap(document, gap("gone", "a2", null)), null);
+  assert.equal(originalExtraGap(document, gap("h2", "lost", "g1")), null);
+  assert.equal(originalExtraGap(document, {}), null);
+  const group = captureExtraRestore(document, "m1");
+  assert.deepEqual(group.rowIds, ["m1", "m2"]);
+  assert.equal(group.groupId, "g");
+  assert.equal(group.kind, "place_stash_group");
+  assert.equal(captureExtraRestore(document, "m2"), null, "not a second independent item");
+  assert.equal(captureExtraRestore(document, "r1").kind, "place_stash_rows");
+  assert.deepEqual(captureExtraRestore(document, "r1").destination, gap("h1", "a2", null));
+  assert.equal(captureExtraRestore(document, "v1").kind, "restore_stash_rows");
+  assert.equal(captureExtraRestore(document, "l1"), null);
+  assert.equal(captureExtraRestore(document, "d1"), null);
+  const changed = structuredClone(document);
+  changed.stash.find(bundle => bundle.id === "b-grp").rows.pop();
+  changed.stash.push({ id: "other", rows: [row("m2", "Second of the pair.")], originalGap: gap("h2", "g1", null) });
+  assert.equal(captureExtraRestore(changed, "m1"), null, "mixed origins cannot prove one group destination");
+});
+
+test("writable Restore sends the captured intent, not a recaptured source; read-only cannot dispatch", () => {
+  const saved = sample(), calls = [];
+  const root = renderZ68(dom, sizes[0], saved, { writable: true, restore: (intent, item) => calls.push([intent, item.id]) });
+  const controls = root.querySelectorAll("[data-xrestore]");
+  assert.equal(controls[0].hasAttribute("data-z68-unwired"), false);
+  saved.head.document.stash[1].originalGap.afterRowId = "changed-after-render";
+  controls[0].fire("click");
+  assert.equal(calls[0][1], "v1");
+  assert.deepEqual(calls[0][0].rowIds, ["v1"]);
+  assert.deepEqual(calls[0][0].destination, { sectionId: "h1", afterRowId: "a1", beforeRowId: "a2" });
+  controls[1].fire("click");
+  assert.deepEqual(calls[1][0].rowIds, ["m1", "m2"]);
+  controls[3].fire("click");
+  assert.equal(calls.length, 2, "Sorting fallback cannot mutate directly");
+  const locked = renderZ68(dom, sizes[0], saved, { writable: false, restore: () => assert.fail("read-only dispatch") });
+  assert.equal(locked.querySelectorAll("[data-xrestore]").length, 0);
+  assert.equal(locked.querySelectorAll("[data-more]").length, 0);
+  const viewer = renderZ68(dom, sizes[0], { ...saved, headerContext: { role: "viewer" } }, { writable: true, restore: () => assert.fail("Viewer dispatch") });
+  assert.equal(viewer.querySelectorAll("[data-xrestore]").length, 0);
 });

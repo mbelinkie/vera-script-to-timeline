@@ -326,3 +326,32 @@ it("tells someone who was offline during a Restore that their edits were kept as
     expect(await savedTexts(h)).toEqual(["alpha one after recovery", "beta two"]);
   });
 }, 120_000);
+
+
+it("#2229 direct original-gap Restore persists exact row identity and reverses only its own change", async () => {
+  await studio(["alpha one", "beta two", "gamma three"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner", "&panel=stash&stash-view=script"), open("editor")]);
+    await stashRow(a, rows[1]!);
+    await shows(b, ["alpha one", "gamma three"]);
+    const restore = a.locator(`[data-xrestore="${rows[1]!}"]`);
+    await restore.waitFor();
+    expect(await restore.innerText()).toBe("Restore");
+    await caret(b, rows[0]!, 9);
+    await b.keyboard.type(" kept");
+    await shows(a, ["alpha one kept", "gamma three"]);
+    await restore.click();
+    const restored = ["alpha one kept", "beta two", "gamma three"];
+    await shows(a, restored);
+    await shows(b, restored);
+    const savedIds = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.map(block => block.id);
+    await expect.poll(savedIds).toEqual(rows);
+    await a.locator("[data-undo]").click();
+    await shows(b, ["alpha one kept", "gamma three"]);
+    await restore.waitFor();
+    await expect.poll(savedIds).toEqual([rows[0], rows[2]]);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await shows(b, restored);
+    await expect.poll(savedIds).toEqual(rows);
+    await expect.poll(() => savedTexts(h)).toEqual(restored);
+  });
+}, 90_000);

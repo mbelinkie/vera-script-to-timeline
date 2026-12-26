@@ -8,6 +8,16 @@ import * as gapTemplate from "./z57-place-gap.generated.js";
 import * as headingTemplate from "./z57-place-heading.generated.js";
 import { createPlacementChooser, filterChoices, placementIntent, placementFocus, stashMenuItems } from "./z57-placement-model.js";
 
+// Direct Restore is a captured choice just like a placement dialog. Never
+// derive its destination again on a later head or dispatch in read-only mode.
+export async function restoreExtra(edits, intent, item) {
+  if (!edits?.writable || !intent || !item || intent.rowIds[0] !== item.id) return { ok: false };
+  return edits.placement(intent, "Restore " + item.sum, {
+    undoFocus: { selector: '[data-xrestore=' + JSON.stringify(item.id) + ']' },
+    after: { selector: '[data-rowmenu=' + JSON.stringify(item.id) + ']' },
+  });
+}
+
 export function renderStashMenu(document, viewport, trigger, items) {
   const menu = menuTemplate.instantiate(document, viewport, {
     "0:data-smenu": trigger.getAttribute("data-more"),
@@ -27,7 +37,8 @@ export function renderStashMenu(document, viewport, trigger, items) {
   return menu;
 }
 
-const selector = '[data-cmt-stash] [data-more]:not([data-z44-unwired])';
+const selector = '[data-cmt-stash] [data-more]:not([data-z44-unwired]):not([data-z68-unwired])';
+const directRestoreSelector = '[data-z68-extras] [data-xrestore]:not([data-z68-unwired])';
 const findTrigger = (host, id) => [...host.querySelectorAll(selector)].find(el => el.getAttribute("data-more") === id);
 const html = (document, tag, text) => {
   const node = document.createElement(tag);
@@ -164,11 +175,11 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   const document = host.ownerDocument;
   let open = null, modal = null, disposed = false, pressed = null, consumed = null;
   const project = edits.state()?.document?.id;
-  let release = null, clickTimer = null;
+  let release = null, clickTimer = null, restorePress = null;
   const clearPress = () => {
     globalThis.clearTimeout(clickTimer);
     clickTimer = null;
-    pressed = consumed = null;
+    pressed = consumed = restorePress = null;
     const done = release;
     release = null;
     void done?.();
@@ -261,6 +272,11 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   };
   const pointerdown = event => {
     clearPress();
+    const direct = event.target.closest?.(directRestoreSelector);
+    if (direct && host.contains(direct) && event.button === 0 && event.isPrimary !== false && edits.writable && !pending && !modal) {
+      release = edits.holdBlurRefresh?.();
+      restorePress = { trigger: direct, pointerId: event.pointerId };
+    }
     const trigger = liveTrigger(event.target);
     if (trigger && event.button === 0 && event.isPrimary !== false && edits.writable && !pending && !modal) {
       // Typing blur can redraw the entire Stash between pointerdown and click.
@@ -272,6 +288,12 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (open && !open.menu.contains(event.target) && !open.trigger.contains(event.target)) closeMenu();
   };
   const cancelPress = event => {
+    if (restorePress) {
+      if (event.pointerId != null && event.pointerId !== restorePress.pointerId) return;
+      if (event.type === "pointerup" && restorePress.trigger.contains(event.target)) clickTimer = globalThis.setTimeout(clearPress, 0);
+      else clearPress();
+      return;
+    }
     const press = pressed ?? consumed;
     if (!press || (event.pointerId != null && event.pointerId !== press.pointerId)) return;
     if (event.type === "pointerup" && liveTrigger(event.target)?.getAttribute("data-more") === press.id) {

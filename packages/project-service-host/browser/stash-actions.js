@@ -250,6 +250,8 @@ export function stashOutlineMoveCommand(documentModel, rowId, destination) {
 export function captureStashGroupPlacement(documentModel, groupId, destination) {
   const group = documentModel?.stashGroups?.find((item) => item.id === groupId);
   if (!group || !validRowIds(group.rowIds) || !rowGaps(draftBlocks(documentModel)).some((gap) => sameGap(gap, destination))) return null;
+  const saved = new Set((documentModel.stash ?? []).flatMap(bundle => bundle.rows.map(row => row.id)));
+  if (!group.rowIds.every(id => saved.has(id))) return null;
   return Object.freeze({ projectId: documentModel.projectId, documentId: documentModel.id, groupId,
     rowIds: Object.freeze([...group.rowIds]), destination: copyGap(destination),
     stashSnapshot: stashSnapshot(documentModel), draftSnapshot: JSON.stringify(documentModel.activeDraft) });

@@ -39,9 +39,10 @@ describe("Extras whole-row command allowlist", () => {
     { kind: "restore_stash", bundleId: id(12), destination },
     { kind: "restore_stash_rows", rowIds: [id(11)], destination },
     { kind: "place_stash_rows", rowIds: [id(11)], destination, includeDescendants: false },
+    { kind: "place_stash_group", groupId: id(12), destination },
   ];
 
-  it("accepts only the four exact, bounded v2 Stash-backed command shapes", () => {
+  it("accepts only the exact, bounded v2 Stash-backed command shapes", () => {
     for (const command of accepted) expect(parseExtrasStorageCommand(command)).toEqual(command);
     const rejected: unknown[] = [
       null, [], "stash_rows", {},
@@ -59,6 +60,10 @@ describe("Extras whole-row command allowlist", () => {
       { kind: "restore_stash", bundleId: id(12), destination: { ...destination, afterRowId: id(11), beforeRowId: id(11) } },
       { kind: "restore_stash_rows", rowIds: [id(11)], destination: { ...destination, sectionId: 12 } },
       { kind: "place_stash_rows", rowIds: [id(11)], destination, includeDescendants: "false" },
+      { kind: "place_stash_group", groupId: "not-uuid", destination },
+      { kind: "place_stash_group", groupId: id(12), destination, rowIds: [id(11)] },
+      { kind: "place_stash_group", groupId: id(12) },
+      { kind: "place_stash_group", groupId: id(12), destination: { ...destination, parentRowId: null } },
       { ...accepted[0], __proto__: null }, // a null-prototype command is not a JSON object
       Object.assign(Object.create(null) as Record<string, unknown>, accepted[0]),
       Object.assign([], accepted[0]),

@@ -1,3 +1,4 @@
+import { restoreExtra } from "./z57-stash-placement.js";
 import { renderZ68, viewAddress, z68Template } from "./z68-extras.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
@@ -37,6 +38,8 @@ export default {
       const size = ctx.viewport();
       const next = renderZ68(ctx.document, size, ctx.savedProject, {
         section,
+        writable: Boolean(ctx.edits?.writable),
+        restore: (intent, item) => restoreExtra(ctx.edits, intent, item),
         pick: picked => { if (picked !== "script") openAddress(ctx.savedProject, view, viewAddress(view.location.href, picked)); },
         filter: key => { section = key; focusFilter = true; render(); },
       });

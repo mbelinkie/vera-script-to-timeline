@@ -11,7 +11,7 @@
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
-import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
+import { captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
@@ -851,14 +851,27 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return result;
   }
 
+  // The exact same snapshot guard protects direct group Restore and ordinary
+  // saved placement. The group command is atomic, not a series of row moves.
+  function placementCommand(script, intent, refreshDraft = false) {
+    if (intent?.kind === "place_stash_group") {
+      const groupIntent = { ...intent };
+      delete groupIntent.kind;
+      if (refreshDraft) groupIntent.draftSnapshot =
+        captureStashGroupPlacement(script, groupIntent.groupId, groupIntent.destination)?.draftSnapshot;
+      return stashGroupPlacementCommand(script, groupIntent);
+    }
+    return savedPlacementCommand(script, refreshDraft ? { ...intent, draftSnapshot: captureSavedPlacement(script,
+      intent?.kind, intent?.rowIds, intent?.destination, intent?.includeDescendants)?.draftSnapshot } : intent);
+  }
+
   // #1979: the same Stash endpoint in a signed-in session. The result comes back
   // through the shared script, and the host itself reverses exactly this placement.
   async function livePlacement(intent, label, undoFocus, redoFocus) {
     let saved;
     // The Stash and the chosen place must still be as they were. What someone else
     // types in the script meanwhile does not make this a different choice.
-    const command = script => savedPlacementCommand(script, { ...intent, draftSnapshot: captureSavedPlacement(script,
-      intent.kind, intent.rowIds, intent.destination, intent.includeDescendants)?.draftSnapshot });
+    const command = script => placementCommand(script, intent, true);
     try { saved = await live.saveExtras(command, { recordHistory: true }); }
     catch (error) { return refuse(error.message || "Choose the Stash material again."); }
     if (!saved.ok) return refuse(saved.message);
@@ -1344,8 +1357,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * preview or retry an uncertain POST with a different ID.
      */
     placement(intent, label, { undoFocus = null, redoFocus = null } = {}) {
-      if (placementPending || blocked()) return Promise.resolve({ ok: false, message: blocked() ?
-        blockedMessage() : "A Stash action is already saving." });
+      if (placementPending || !read().writable) return Promise.resolve({ ok: false, message: blocked() ?
+        blockedMessage() : placementPending ? "A Stash action is already saving." : "The script is not editable." });
       placementPending = true;
       const result = run(async () => {
         group = null;
@@ -1354,6 +1367,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           refusal = message;
           return { ok: false, message };
         };
+        if (!read().writable) return refuse("The script is not editable.");
         if (live) return livePlacement(intent, label, undoFocus, redoFocus);
         // Do not await settled(): it waits on this very queued task.
         while (saving) await saving;
@@ -1364,7 +1378,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const prior = document, basisRevision = revision, basisDigest = digest;
         let operation;
         try {
-          operation = savedPlacementCommand(prior, intent);
+          operation = placementCommand(prior, intent);
         } catch (error) {
           return refuse(error.message || "Choose the Stash material again.");
         }

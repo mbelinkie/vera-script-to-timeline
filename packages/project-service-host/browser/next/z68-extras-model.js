@@ -3,6 +3,8 @@
 // left the script and kept its original gap (section and anchor row). No sample
 // content from the design is a source of anything here.
 import { projectZ44, clipPresentation } from "./z44-stash-model.js";
+import { rowGaps } from "../row-model.js";
+import { captureSavedPlacement, captureStashGroupPlacement } from "../stash-actions.js";
 import { rowHasApproximateTimes } from "./approximate-times.js";
 
 // TL1107 r4's helpers (FMT, OPEN, Q), the same words for the same input.
@@ -29,6 +31,51 @@ function liveScript(document) {
     }
   }
   return { sections, rows };
+}
+
+// Resolve the historical place against the current adjacency. A deleted
+// original heading wins over a surviving anchor; an empty original section
+// is still a real gap. Do not guess from the other neighbour of a lost anchor.
+export function originalExtraGap(document, origin) {
+  const blocks = document?.activeDraft?.blocks;
+  if (!Array.isArray(blocks) || !origin ||
+      !["sectionId", "afterRowId", "beforeRowId"].every(key =>
+        origin[key] === null || typeof origin[key] === "string" && origin[key].length > 0)) return null;
+  const { sectionId, afterRowId, beforeRowId } = origin;
+  if (sectionId !== null && !blocks.some(block => block.type === "section" && block.id === sectionId)) return null;
+  const gaps = rowGaps(blocks);
+  return gaps.find(gap => gap.sectionId === sectionId && gap.afterRowId === null && gap.beforeRowId === null) ??
+    (afterRowId !== null ? gaps.find(gap => gap.afterRowId === afterRowId) :
+      beforeRowId !== null ? gaps.find(gap => gap.beforeRowId === beforeRowId) : null) ?? null;
+}
+
+const sameGap = (a, b) => !!a && !!b && a.sectionId === b.sectionId &&
+  a.afterRowId === b.afterRowId && a.beforeRowId === b.beforeRowId;
+const completed = entry => entry.row.stashChecklist?.completed === true;
+
+// Use the canonical group order, not a row's position in a filtered view.
+// Mixed provenance cannot prove one original group destination. Compact
+// clips need a separate cue/placement decision; a row gap is not a word anchor.
+function directRestore(document, entry, members, gap, gapOf) {
+  const destination = originalExtraGap(document, gap);
+  if (!destination || entry.kind !== "row") return null;
+  if (entry.groupId) {
+    if (!members.every(member => sameGap(gap, gapOf.get(member.rowId)))) return null;
+    return { kind: "place_stash_group", groupId: entry.groupId, destination };
+  }
+  const kind = entry.parentRowId === null && !entry.hasChildren ? "restore_stash_rows" : "place_stash_rows";
+  if (kind === "place_stash_rows" && completed(entry)) return null;
+  return { kind, rowIds: [entry.rowId], destination, includeDescendants: kind === "place_stash_rows" ? false : undefined };
+}
+
+export function captureExtraRestore(document, rowId) {
+  const plan = projectZ68(document)?.extras.find(item => item.id === rowId)?.restorePlan;
+  if (!plan) return null;
+  if (plan.kind === "place_stash_group") {
+    const intent = captureStashGroupPlacement(document, plan.groupId, plan.destination);
+    return intent ? Object.freeze({ ...intent, kind: plan.kind }) : null;
+  }
+  return captureSavedPlacement(document, plan.kind, plan.rowIds, plan.destination, plan.includeDescendants);
 }
 
 // TL1107 rowLabel: a row by its first five words, or "Visual only".
@@ -63,11 +110,11 @@ export function projectZ68(document) {
   for (const entry of entries) {
     // Attached footage is a separate Notes/All item, not an outline row.
     if (entry.attachment) { notes++; all++; }
-    const gap = ["row", "clip"].includes(entry.kind) ? gapOf.get(entry.rowId) : undefined;
-    if (!gap) { notes++; all++; continue; }
     if (entry.groupId && seenGroups.has(entry.groupId)) continue;
-    const members = entry.groupId ? entries.filter(other => other.groupId === entry.groupId) : [entry];
+    const members = entry.groupId ? document.stashGroups.find(group => group.id === entry.groupId).rowIds.map(id => byId.get(id)) : [entry];
     if (entry.groupId) seenGroups.add(entry.groupId);
+    const gap = ["row", "clip"].includes(entry.kind) ? members.map(member => gapOf.get(member.rowId)).find(Boolean) : undefined;
+    if (!gap) { notes += members.length; all += members.length; continue; }
     all++;
     if (entry.parentRowId !== null) notes++;
     extras.push({ entry, members, gap, index: extras.length });
@@ -84,18 +131,18 @@ export function projectZ68(document) {
     const anchor = script.rows.find(live => live.id === gap.afterRowId);
     const next = gap.afterRowId === null ? script.rows.find(live => live.id === gap.beforeRowId) : undefined;
     const sectionEmpty = !deleted && !script.rows.some(live => live.sectionId === sectionId);
-    let where = "", restoreOne = false;
+    let where = "";
     if (deleted) where = "";
-    else if (sectionEmpty) { where = sectionTitle + " is empty · Restore makes " + (group ? "these its only rows" : "this its only row"); restoreOne = true; }
+    else if (sectionEmpty) { where = sectionTitle + " is empty · Restore makes " + (group ? "these its only rows" : "this its only row"); }
     else if (anchor) {
       where = "After " + Q(rowLabel(anchor.row)) + (anchor.sectionId !== sectionId ? " · its row is now in " + title(anchor.sectionId) : "");
-      restoreOne = true;
     } else if (gap.afterRowId === null && next) {
       // Stashed from the top of its section: the saved gap is "before the next
       // row", still a valid place while that row is live (stash-actions.js rowGaps).
       where = "Before " + Q(rowLabel(next.row)) + (next.sectionId !== sectionId ? " · its row is now in " + title(next.sectionId) : "");
-      restoreOne = true;
     } else where = "Its place in the script is gone";
+    const restorePlan = directRestore(document, entry, members, gap, gapOf);
+    const restoreOne = Boolean(restorePlan);
     const parent = entry.parentRowId !== null ? byId.get(entry.parentRowId) : null;
     if (parent) where += (where ? " · " : "") + "Under note " + Q(OPEN(parent.row.text, 5));
     const line = visual ? visualLine(row) : clip ? clipPresentation(row) : null;
@@ -103,7 +150,7 @@ export function projectZ68(document) {
       : clip ? "Clip " + Q(line.title) : visual ? "Visual-only row " + Q(line.title) : "Row " + Q(OPEN(row.text, 6));
     const plain = deleted ? "" : where;
     return {
-      id: entry.rowId, kind: group ? "group" : clip ? "clip" : "row", sectionId, sectionTitle, deleted, sectionEmpty, index,
+      id: entry.rowId, restorePlan, kind: group ? "group" : clip ? "clip" : "row", sectionId, sectionTitle, deleted, sectionEmpty, index,
       // Script order of its place: after its anchor, or just before its next row;
       // items with no live place sort last in their section.
       order: anchor ? liveIndex.get(anchor.id) : next ? liveIndex.get(next.id) - 0.5 : Infinity,

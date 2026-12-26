@@ -5,7 +5,7 @@ import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
-import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
+import { captureSavedPlacement, captureStashGroupPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { captureGap } from "../../packages/project-service-host/browser/next/z20-gap-model.js";
 import { subscribePresentation, paintPresentationControls } from "../../packages/project-service-host/browser/next/youtube-footage-entry.js";
@@ -673,11 +673,16 @@ const placementBefore = { projectId, id: "script-1", schemaVersion: "script-docu
 const placementGap = { sectionId: null, afterRowId: "r1", beforeRowId: "r2" };
 const placementFocus = { undoFocus: { selector: "#saved-more" }, redoFocus: { selector: "#undo" } };
 
-function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings } = {}) {
+function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings, group = false } = {}) {
   const before = structuredClone(placementBefore);
+  if (group) {
+    before.stash[0].rows.push(row("saved2", "second saved row"));
+    before.stashGroups = [{ id: "group-1", rowIds: ["saved", "saved2"] }];
+  }
   const after = structuredClone(before);
-  after.activeDraft.blocks.splice(1, 0, { ...before.stash[0].rows[0], id: copy ? "server-copy" : "saved" });
+  after.activeDraft.blocks.splice(1, 0, ...before.stash[0].rows.map(item => ({ ...item, id: copy ? "server-copy" : item.id })));
   if (!copy) after.stash = [];
+  if (group) delete after.stashGroups;
   const calls = [];
   let serverRevision = 4, serverDocument = before;
   const reply = (status, value) => ({ ok: status >= 200 && status < 300, status, json: async () => value });
@@ -2260,4 +2265,32 @@ test("spelling correction uses the normal queued edit and exactly one isolated u
   assert.equal((await w.redo()).ok, true);
   await w.settled();
   assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+});
+
+test("direct group Restore uses one atomic group command and one verified Undo/Redo step", async () => {
+  const { w, before, after, calls } = placementWriter({ group: true });
+  const intent = { ...captureStashGroupPlacement(before, "group-1", placementGap), kind: "place_stash_group" };
+  assert.deepEqual(intent.rowIds, ["saved", "saved2"]);
+  const partial = { ...intent, rowIds: ["saved"] };
+  assert.equal((await w.placement(partial, "Restore group", placementFocus)).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal((await w.placement(intent, "Restore group", placementFocus)).ok, true);
+  assert.deepEqual(calls[0].body.operation, { kind: "place_stash_group", groupId: "group-1", destination: placementGap });
+  assert.deepEqual(w.read().document, after);
+  assert.deepEqual(w.read().undo, [{ label: "Restore group" }]);
+  assert.deepEqual((await w.undo()).focus, placementFocus.undoFocus);
+  await w.settled();
+  assert.deepEqual(w.read().document, before);
+  assert.deepEqual((await w.redo()).focus, placementFocus.redoFocus);
+  await w.settled();
+  assert.deepEqual(w.read().document, after);
+});
+
+test("direct Restore cannot write during the history restore lock", async () => {
+  const { w, before, calls } = placementWriter();
+  const intent = captureSavedPlacement(before, "restore_stash_rows", ["saved"], placementGap);
+  assert.equal(w.beginRestore({ projectId, documentId: before.id, revision: 4, digest: placementDigest(4) }, {}), true);
+  assert.equal((await w.placement(intent, "Restore saved")).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal(w.read().undo.length, 0);
 });

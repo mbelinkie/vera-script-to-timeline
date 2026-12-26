@@ -4,7 +4,7 @@ import * as few from "./z68-extras-few.generated.js";
 import * as empty from "./z68-extras-empty.generated.js";
 import { row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
 import { approximateTimesMark } from "./approximate-times.js";
-import { projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
+import { captureExtraRestore, projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
 
 // The address keeps the view: Stash tab plus `stash-view=script`.
 export const z68View = params => sidebarPanel(params) === "stash" && params.get("stash-view") === "script" ? "script" : null;
@@ -141,7 +141,7 @@ function itemPart(document, viewport, path, item, options) {
   }, options);
 }
 
-function renderItem(document, viewport, item, parentWhere) {
+function renderItem(document, viewport, item, parentWhere, writable, restore) {
   const shape = item.kind === "group" ? shapes.group : item.kind === "clip" ? shapes.clip : item.visual ? shapes.visualRow : parentWhere ? shapes.nestedRow : shapes.row;
   const node = itemPart(document, viewport, shape, item, { shallow: true });
   node.setAttribute("role", "treeitem"); // TL1107's role; the lift does not carry role attributes.
@@ -165,10 +165,21 @@ function renderItem(document, viewport, item, parentWhere) {
   if (item.why) box.append(itemPart(document, viewport, shapes.goneRow + ".2.2", item));
   else box.append(itemPart(document, viewport, shape + ".2.3", item));
   node.append(box, itemPart(document, viewport, shape + ".3", item));
+  const button = node.querySelector("[data-xrestore]");
+  if (writable === false) {
+    button?.remove();
+    node.querySelector("[data-more]")?.remove();
+  } else if (writable && item.restorePlan && restore && button) {
+    button.removeAttribute("disabled");
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      void restore(item);
+    });
+  } else if (button) inert(button);
   return node;
 }
 
-// Not wired yet: Restore, ⋯ and the text size. Each keeps TL1107's look and
+// Not wired yet: destination-choice Restore, ⋯ and the text size. Each keeps TL1107's look and
 // focus order, says "Not available yet" on hover or keyboard focus (z68-extras.css),
 // and changes nothing.
 const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
@@ -189,7 +200,12 @@ function inert(control) {
   }
 }
 
-export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {} } = {}) {
+export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {}, writable, restore } = {}) {
+  if (!["producer", "editor"].includes(savedProject.headerContext?.role)) writable = false;
+  // One immutable display basis, not a full Draft/Stash snapshot for every row.
+  // Capture the command from that basis, never from a later writer head.
+  const basis = writable && restore ? structuredClone(savedProject.head.document) : null;
+  const dispatch = basis ? item => restore(captureExtraRestore(basis, item.id), item) : null;
   const model = projectZ68(savedProject.head.document);
   if (!model) throw Error("Invalid saved Stash projection");
   const template = model.extras.length ? few : empty;
@@ -223,7 +239,7 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     const path = index ? shapes.block : shapes.firstBlock;
     const group = blockPart(document, viewport, path, block, { shallow: true });
     group.append(blockPart(document, viewport, path + ".0", block));
-    for (const item of block.items) group.append(renderItem(document, viewport, item, item.where.includes("Under note")));
+    for (const item of block.items) group.append(renderItem(document, viewport, item, item.where.includes("Under note"), writable, dispatch));
     tree.append(group);
   }
   // One tab stop in the list (TL1107: the first item), arrow keys move along it.
@@ -240,7 +256,7 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
       next.focus?.();
     });
   });
-  for (const control of [...root.querySelectorAll("[data-xrestore]"), ...root.querySelectorAll("[data-more]"), ...root.querySelectorAll("[data-strel]")]) inert(control);
+  for (const control of [...root.querySelectorAll("[data-more]"), ...root.querySelectorAll("[data-strel]")]) inert(control);
   // The view picker is wired: TL1107's radio group, arrow keys included.
   const views = ["notes", "script", "all"];
   for (const option of root.querySelectorAll("[data-xshow-opt]")) {
