@@ -1,5 +1,10 @@
 /* DF-51: what r36's visual menu does that its lifted rest state cannot carry. */
 
+/* Lifted card buttons specify display explicitly, overriding the browser's
+   default [hidden] rule. An unavailable menu trigger must not be visible or
+   focusable, even when the card or row is hovered. */
+#z20-script [data-vmore][hidden] { display: none !important; }
+
 /* r36 gives a focused item the browser's own focus ring; the lifted rest
    state's outline-style: none would hide it. */
 [data-menu-pop][data-df-lift] [role="menuitem"]:focus-visible {
