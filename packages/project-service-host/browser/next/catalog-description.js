@@ -1,4 +1,4 @@
-import { catalogProducer } from "./catalog-settings-client.js";
+import { catalogProducer, catalogUnavailable } from "./catalog-settings-client.js";
 import { button, card, cardTitle, note, unwired } from "./settings-dom.js";
 
 export function mountCatalogDescription({ h, add, settings, readOnly, drafts }) {
@@ -8,14 +8,15 @@ export function mountCatalogDescription({ h, add, settings, readOnly, drafts }) 
     h("label", "ps-field ps-field-title", null, cardTitle(h, "Description"), client ? field : unwired(field, readOnly)),
     note(h, "A few lines on what the video is for. Shown under the name on the home page.")));
   if (!client) {
-    row.append(note(h, "The shared VERA catalog is unavailable on this host."));
+    row.append(note(h, catalogUnavailable));
     return;
   }
 
   const lifetime = new AbortController(), { signal } = lifetime;
   const status = h("span", "ps-note", { role: "status", "aria-live": "polite" });
   const save = button(h, "Save description", " ps-btn-gold");
-  const actions = h("div", "ps-actions", null, save);
+  const cancel = button(h, "Cancel");
+  const actions = h("div", "ps-actions", null, save, cancel);
   row.append(actions, status);
   let project, busy = true, refused = false;
   const editable = () => !readOnly && settings.writable && !settings.archived &&
@@ -26,6 +27,7 @@ export function mountCatalogDescription({ h, add, settings, readOnly, drafts }) 
     field.disabled = !editable() || busy || refused;
     actions.hidden = !editable() || drafts.description === undefined || field.value.trim() === project?.description;
     save.disabled = field.disabled;
+    cancel.disabled = busy;
   };
   async function read() {
     const now = await client.project(signal, settings.archived);
@@ -35,6 +37,12 @@ export function mountCatalogDescription({ h, add, settings, readOnly, drafts }) 
   field.addEventListener("input", () => {
     drafts.description = field.value;
     draw();
+  });
+  cancel.addEventListener("click", () => {
+    delete drafts.description;
+    if (!refused) status.textContent = "";
+    draw();
+    (field.disabled ? row : field).focus();
   });
   save.addEventListener("click", async () => {
     if (signal.aborted || save.disabled || !editable() || actions.hidden) return;
@@ -69,6 +77,7 @@ export function mountCatalogDescription({ h, add, settings, readOnly, drafts }) 
     } finally {
       busy = false;
       draw();
+      if (!signal.aborted && row.ownerDocument.activeElement === row.ownerDocument.body) (field.disabled ? row : field).focus();
     }
   });
   async function open() {

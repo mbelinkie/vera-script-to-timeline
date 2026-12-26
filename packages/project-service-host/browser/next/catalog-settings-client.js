@@ -2,6 +2,7 @@
 // Research session's CSRF token only after matching its person to this page.
 import { uuid } from "./setting-controller.js";
 
+export const catalogUnavailable = "The shared VERA catalog is unavailable on this host.";
 export const catalogProducer = role => role === "owner" || role === "administrator";
 export const catalogVersion = value => Number.isSafeInteger(value) && value > 0;
 
