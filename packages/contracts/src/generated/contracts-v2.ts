@@ -2248,6 +2248,10 @@ export interface CompilerDependenciesV2 {
    * Verified registered quote templates frozen by the trusted build host. Missing bindings never fall back to the scalar legacy EV24 pin.
    */
   quoteBoxTemplateBindings?: QuoteBoxTemplateBindingV2[];
+  /**
+   * Production-note comments frozen with the build, oldest first. Absent means the build was not told about notes; an empty array means there are none.
+   */
+  productionNotes?: FrozenProductionNoteV2[];
   narrationBoundaryEvidence?: NarrationBoundaryEvidenceV1[];
   /**
    * Quiet intervals observed on the delivered narration PCM and bound to its frozen timing map.
@@ -2682,6 +2686,35 @@ export interface QuoteBoxTemplateBindingV2 {
   packageDigest: string;
   profileDigest: string;
   receiptDigest: string;
+}
+export interface FrozenProductionNoteV2 {
+  threadId: string;
+  /**
+   * The whole comment. Comments are limited to 20,000 bytes when they are saved.
+   */
+  note: string;
+  status: "attached" | "stale";
+  anchor:
+    | {
+        kind: "text";
+        blockId: string;
+        startTokenId: string;
+        endTokenId: string;
+      }
+    | {
+        kind: "card";
+        blockId: string;
+        cardId: string;
+      }
+    | {
+        kind: "block";
+        blockId: string;
+      }
+    | {
+        kind: "between_blocks";
+        afterBlockId: string;
+        beforeBlockId: string;
+      };
 }
 export interface NarrationBoundaryEvidenceV1 {
   blockId: string;
@@ -3296,7 +3329,8 @@ export interface BuildDiagnosticV2 {
     | "TABLE_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
     | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
-    | "SAVED_PAGE_SHOT_SOFT";
+    | "SAVED_PAGE_SHOT_SOFT"
+    | "PRODUCTION_NOTE_OMITTED";
   message: string;
   entity: EntityReferenceV2;
   evidence:
@@ -3435,6 +3469,10 @@ export interface AuthoringProjectSettingsV2 {
    * Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off.
    */
   hideEncodedBars?: boolean;
+  /**
+   * Do not flag or suggest against jump cuts between on-camera takes; absent means jump cuts are not allowed. Every join is still reported.
+   */
+  allowJumpCuts?: boolean;
   narrationPace?: SettingsNarrationPaceV2;
   narratorVoice?: SettingsNarratorVoiceV2;
   videoFormat?: SettingsVideoFormatV2;

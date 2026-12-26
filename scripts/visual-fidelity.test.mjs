@@ -314,7 +314,8 @@ test("approved #1108 revisions register every state and preserve legacy overview
       assert.deepEqual(overview.reference, { design: id, entry: "default" });
       assert.deepEqual(overview.viewports, viewports);
       assert.equal(overview.design.selector, null);
-      assert.equal(overview.app, null);
+      if (legacy === "table-card") assert.deepEqual(overview.app, { state: "next-project", selector: null });
+      else assert.equal(overview.app, null);
       const map = (change) => ({ schemaVersion: 1, regions: [{ ...overview, ...change }] });
       assert.throws(() => validateRegionMap(map({ authority: "s03-r36" }), references, book), /scope of authority/);
       assert.throws(() => validateRegionMap(map({ state: oldId }), references, book), /renders/);
@@ -328,7 +329,11 @@ test("page-Y alignment is opt-in and requires paired selectors", async () => {
   const optedIn = inputs.regions.regions.filter((region) => region.alignPageY === true).map((region) => region.id).sort();
   assert.deepEqual(optedIn, ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default",
     "s03.dfz-z33-graphic.default", "s03.dfz-z33-graphic.role-viewer", "s03.dfz-z35-return.default",
-    "s17.dfz-z70-floating-base.trim-play", "s17.dfz-z70-floating-base.trim-secondary"]);
+    "s17.dfz-z70-floating-base.trim-play", "s17.dfz-z70-floating-base.trim-secondary",
+    // S17's review page draws its frame at a fractional height (#1176); the comparison is still exact.
+    ...inputs.regions.regions.filter(region => region.id.startsWith("table-card.dfz-z73.")).map(region => region.id),
+    ...inputs.regions.regions.filter(region => /^s17\.dfz-z72-(?:fields|lookup-unavailable)(?:\.|$)/u.test(region.id)).map(region => region.id),
+    "s17.dfz-z72-template-missing"].sort());
   const invalid = JSON.parse(JSON.stringify(inputs.regions));
   invalid.regions.find((region) => region.id === optedIn[0]).app.selector = undefined;
   assert.throws(() => validateRegionMap(invalid, inputs.references, inputs.states), /alignPageY needs design and app selectors/);

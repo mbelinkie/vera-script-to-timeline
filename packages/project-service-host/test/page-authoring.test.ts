@@ -1,20 +1,31 @@
 import { createHash, randomUUID } from "node:crypto";
+<<<<<<< HEAD
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+=======
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PNG } from "pngjs";
+>>>>>>> origin/main
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import type { SavedPage } from "@vera/contracts/saved-page";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
+<<<<<<< HEAD
+=======
+import type { LeaseAssignment, LeaseProof, PrincipalRef, PublicPageCaptureProvenanceV1, StagedObjectDescriptor } from "@vera/contracts";
+>>>>>>> origin/main
 import type { DocumentView, PageForwardCommand } from "@vera/project-documents";
 import { applyPublicCaptureMigration, CAPTURE_PROFILE_V2, CapabilitySigner, CaptureService,
   CaptureServiceError, MemoryImmutableObjectStore,
   OUTPUT_HEIGHT, OUTPUT_WIDTH, PooledCaptureDatabase, readPinnedLocalCapture, RestrictedRequestCipher, sha256 } from "@vera/public-page-capture";
-import { createPageAuthoringReferencePort, type PageAuthoringInfrastructure } from "../src/page-authoring.js";
+import { createPageAuthoringReferencePort, preparePageBuildInputs, type PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import type { LocalPageCaptureIdentityV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { accountFixture } from "./account-fixture.js";
 import { raster, stageForCommit } from "./page-capture-worker-fixture.js";
@@ -98,6 +109,16 @@ async function whileResponseHeld<T>(barrier: ReturnType<typeof responseBarrier>,
   }
 }
 
+/** The host step that hands saved captures to Prep Media (#319). */
+function buildInputs(documents: Parameters<typeof preparePageBuildInputs>[0], infrastructure: PageAuthoringInfrastructure,
+  projectId: string) {
+  const root = mkdtempSync(join(tmpdir(), "vera-319-"));
+  return { root,
+    prepare: (head: DocumentView, principal: PrincipalRef) => preparePageBuildInputs(documents, infrastructure, {
+      projectId, principal, expectedRevision: head.revision, expectedDigest: head.digest, projectRoot: root, inputDirectory: root }),
+    read: () => JSON.parse(readFileSync(join(root, "page-captures.json"), "utf8")) as { captures: unknown[] } };
+}
+
 it("routes strict Page commands through authenticated account host and verifies actual Research raster bytes", async () => {
   const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC", "base64");
   const researchProjectId = randomUUID(), sourceId = randomUUID(), pageId = randomUUID();
@@ -147,6 +168,23 @@ it("routes strict Page commands through authenticated account host and verifies 
         rasterDigest: revision.capture.rasterDigest, width: 1, height: 1 },
       pageFraming: input.command.framing,
     } });
+    const { root, prepare, read: readHandoff } = buildInputs(h.documents, { researchFor }, h.projectId);
+    try {
+      const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      await prepare(head, h.actors.editor!);
+      expect(readHandoff().captures).toMatchObject([{ payloadId: occurrenceId, status: "ready",
+        rasterDigest: revision.capture.rasterDigest }]);
+      const forged = () => {
+        read.mockResolvedValueOnce({ revision, bytes: Buffer.from("forged") });
+        return prepare(head, h.actors.editor!);
+      };
+      for (const [refuse, status] of [[() => prepare(before, h.actors.editor!), 409],
+        [() => prepare(head, h.actors.outsider!), 403], [forged, 503]] as const) {
+        await prepare(head, h.actors.editor!);
+        await expect(refuse()).rejects.toMatchObject({ status });
+        expect(readHandoff).toThrow("ENOENT");
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
     expect((await post("editor", input)).status).toBe(403);
   } finally { await h.stop(); }
@@ -225,6 +263,12 @@ it("reads one exact saved page for an editor of the script, through that person'
     const inserted = await visual();
     expect(inserted.payload).toMatchObject({ pageFraming: framing, source: { kind: "research_saved_page", savedPageId: details.id,
       savedPageDigest: pin.digest, pictureWidth: 150, pictureHeight: 150, width: 150, height: 150 } });
+    const build = buildInputs(h.documents, {}, h.projectId);
+    try {
+      // The picture-strip route verifies this saved page when building it.
+      expect(await build.prepare(inserted.head, h.actors.editor!)).toEqual([]);
+      expect(build.read().captures).toEqual([]);
+    } finally { rmSync(build.root, { recursive: true, force: true }); }
     // An ordinary save cannot name another version or move the framing.
     for (const edit of [(p: typeof inserted.payload) => { Object.assign(p.source, { savedPageDigest: "sha256:" + "c".repeat(64) }); },
       (p: typeof inserted.payload) => { p.pageFraming = { startPercent: 0, endPercent: 100, target: { kind: "auto" } }; }]) {
@@ -502,6 +546,15 @@ it("acquires, previews and places a local URL, then explicitly switches recaptur
     expect((await readPinnedLocalCapture(service, identity(restored), ref, h.actors.editor!)).equals(first.bytes)).toBe(true);
     expect((await readPinnedLocalCapture(service, identity(afterSecond), ref, h.actors.editor!)).equals(second.bytes)).toBe(true);
     await reload(restored);
+    const build = buildInputs(h.documents, { capture: service }, h.projectId);
+    try {
+      // The sibling still holds only an address; its shared page capture is prepared too.
+      const captures = await build.prepare(restored, h.actors.editor!);
+      expect(captures.find(item => item.payloadId === occurrenceId)).toMatchObject({ status: "ready",
+        revisionId: one.identity.revisionId, artifactDigest: one.identity.rasterDigest, selectedPage: identity(restored) });
+      expect(captures.find(item => item.payloadId === siblingId)).toMatchObject({ status: "pending", rasterPath: null });
+      expect(await saved()).toEqual(restored);
+    } finally { rmSync(build.root, { recursive: true, force: true }); }
     // The ordinary editor history path writes a document snapshot, not a
     // Page-specific command. Exercise that same HTTP boundary for deletion Undo.
     const deletedDocument = structuredClone(restored.document);
