@@ -398,7 +398,7 @@ test("region makes no picture reads for denied/non-Stash/empty/invalid receipts 
     [pictureSample(), "panel=stash"], [sample(), "panel=stash"], [invalid, "panel=stash"],
     [{ headerContext: { role: "editor" }, head: { document: { schemaVersion: "script-document/v2" } } }, "panel=stash"],
   ];
-  cases[2][0].headerContext.role = "viewer";
+  cases[2][0].headerContext.role = "unknown";
   for (const [saved, query] of cases) {
     const calls = [];
     saved.pictures = { loadClipPicture: async url => { calls.push(url); return picture; } };
@@ -423,4 +423,22 @@ test("a rejected picture read does not suppress another authorized picture", asy
   assert.equal(rowThumb(root, "nested-clip").style.backgroundImage, undefined);
   assert.equal(rowThumb(root, "root-clip").style.backgroundImage, 'url("' + picture + '")');
   assert.equal(root.querySelectorAll("[data-clipopen]")[1].textContent, "night.mov0:08 · logged 0:12–0:20");
+});
+
+
+test("read-only Stash uses only authorized pinned picture capability, never an editing action", async () => {
+  for (const role of ["viewer", "researcher"]) {
+    const saved = pictureSample(), calls = [];
+    saved.headerContext.role = role;
+    saved.pictures = { loadClipPicture: async url => { calls.push(url); return picture; } };
+    const h = mountContext(saved);
+    await region.mount(h.ctx);
+    const root = mountedBody(h.slot);
+    assert.deepEqual(calls, [path + "2", path + "3"]);
+    assert.equal(root.querySelectorAll("[data-more]").length, 0);
+    assert.equal(root.querySelectorAll("[data-done]").length, 0);
+    assert.equal(root.querySelectorAll("[data-addsec]").length, 0);
+    assert.ok(root.one("[data-footthumb]").style.backgroundImage.includes(picture));
+    h.dispose();
+  }
 });
