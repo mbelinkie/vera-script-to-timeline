@@ -83,9 +83,11 @@ const ranges = [[opening, 0], [closing, 0], [closing, 2], [closing, 0, 1]].map((
   select(transcript, durationMs, transcript.tokens.filter(token => token.segmentId === segment.id).slice(...tokens))));
 
 // Brightness rises with source time, so a decoded frame shows which moment it came from.
+// FFmpeg 7.1+ copies primaries/transfer from the first filtered frame over encoder
+// options (upstream #20736). Tag the generated SDR frames themselves, not the cut.
 const source = join(root, "source.mp4");
 await promisify(execFile)("ffmpeg", ["-v", "error", "-nostdin", "-f", "lavfi", "-i",
-  `color=c=black:s=64x64:r=25:d=6.1,format=yuv420p,geq=lum='20+30*T':cb=128:cr=128`,
+  `color=c=black:s=64x64:r=25:d=6.1,format=yuv420p,geq=lum='20+30*T':cb=128:cr=128,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709`,
   "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6.1",
   "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709",
   "-color_trc", "bt709", "-color_range", "tv", "-c:a", "aac", source]);

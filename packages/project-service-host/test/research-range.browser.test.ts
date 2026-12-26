@@ -163,15 +163,49 @@ it("offers Try again after a failed preparation, without another revision", asyn
     const failed = card(page, f).locator('[data-z36-media="failed"]');
     await failed.waitFor();
     expect(await failed.innerText()).toContain("Media for 02:14–02:22 couldn’t be prepared. The clip range is saved.");
-    const { revision } = await f.head();
-    // The same block names a cut that is ready here but that a build still refuses (#1962).
-    await f.media("sound-first");
+    const saved = await f.head();
+    // More than one source frame is still a deterministic build refusal (#1962).
+    await f.media("sound-too-early");
     await failed.locator("button").click();
     const refused = card(page, f).locator('[data-z36-media="unbuildable"]');
     await refused.waitFor();
-    expect(await refused.innerText()).toContain("can’t be built yet");
+    expect(await refused.innerText()).toContain("can’t be built because its sound starts more than one video frame before its picture. The clip range is saved.");
     expect(await refused.locator("button").count()).toBe(0);
-    expect((await f.head()).revision).toBe(revision);
+    expect(await f.head()).toEqual(saved);
+  }, f => f.media("missing"));
+});
+
+it("clears a failed preparation after retrying a supported one-frame sound lead", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const before = await f.head();
+    await compare(page, f);
+    await page.locator('[data-z36-choice="update"]').click();
+    const failed = card(page, f).locator('[data-z36-media="failed"]');
+    await failed.waitFor();
+    const saved = await f.head();
+    expect(saved.revision).toBe(before.revision + 1);
+    await f.media("sound-first");
+    const completed = page.waitForResponse(response => response.url().endsWith("/prepare") &&
+      response.request().postData() === '{"clipVersion":4}');
+    await failed.locator("button").click();
+    const response = await completed;
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toEqual({ clipVersion: 4, buildable: true });
+    await page.waitForLoadState("networkidle");
+    // Retry clears the transient update note as well as the media warning.
+    // The underlying footage card and its full, updated saved range remain.
+    const footage = card(page, f);
+    await footage.locator("[data-z36-card]").waitFor({ state: "detached" });
+    expect(await footage.getAttribute("data-z31-clip-version")).toBe("4");
+    expect(await footage.getAttribute("data-z31-start-frame")).toBeNull();
+    expect(await footage.getAttribute("data-z31-end-frame")).toBeNull();
+    const row = saved.document.activeDraft.blocks.find(block => block.id === f.rowId);
+    if (row?.type !== "narration") throw new Error("Expected the saved narrated use");
+    const slot = row.primaryVisualSequence?.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected the saved visual");
+    expect(slot.payload.researchClip?.loggedSelection).toMatchObject({ exportStartMs: 134_000, exportEndMs: 142_000 });
+    expect(slot.payload.selectedSourceRange).toBeUndefined();
+    expect(await f.head()).toEqual(saved);
   }, f => f.media("missing"));
 });
 

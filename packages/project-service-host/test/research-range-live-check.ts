@@ -9,10 +9,10 @@
  */
 import assert from "node:assert/strict";
 import { execFile, fork, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { realpathSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -417,6 +417,30 @@ export async function runResearchRangeLiveCheck(checkout: string) {
         cut: join(research.exportRoot, `${logged.id}-v${version}`, logged.id + ".mp4") })) });
     assert.deepEqual([delivered.clips, delivered.early], [18, 9]);
 
+    // #2191: the very same versioned 25 fps cut that just compiled, packaged and
+    // passed decoded sync must not receive the obsolete card warning.
+    const exact = uses.find(item => item.rate === "25" && item.early);
+    assert(exact, "25 fps early-cut fixture is required");
+    const resolution = synced.resolutions.find(item =>
+      item.sourceSnapshot.snapshotId === exact.logged.id && item.sourceSnapshot.version === exact.version);
+    assert(resolution, "same versioned cut must be in the sound-on build");
+    const cut = join(research.exportRoot, `${exact.logged.id}-v${exact.version}`, exact.logged.id + ".mp4");
+    const contentHash = "sha256:" + createHash("sha256").update(await readFile(cut)).digest("hex");
+    assert.equal(resolution.sourceSnapshot.contentHash, contentHash);
+    assert.deepEqual(resolution.sourceFrameMap.sourceAudioStreamMappings[0]!.loggedTimeAtPackageOrigin,
+      { numerator: -1, denominator: 25 });
+    assert.deepEqual(resolution.sourceFrameMap.decodedPackageFrameRate, { numerator: 25, denominator: 1 });
+    const beforeCard = await head();
+    const beforeCardHistory = await history();
+    const card = await fetch(host.origin + "/authoring/projects/" + host.projectId +
+      "/research-choices/" + exact.id + "/prepare", {
+      method: "POST", headers: { ...headers, "x-vera-session": sessionProof },
+      body: JSON.stringify({ clipVersion: exact.version }),
+    });
+    assert.deepEqual([card.status, await card.json()], [200, { clipVersion: exact.version, buildable: true }]);
+    assert.deepEqual(await head(), beforeCard);
+    assert.deepEqual(await history(), beforeCardHistory);
+
     return {
       services: "real Research API and cutter, real Timeline host, synthetic media",
       compare: { pinnedVersion: first.version, latestVersion: latest.version, scriptUntouched: true },
@@ -429,6 +453,8 @@ export async function runResearchRangeLiveCheck(checkout: string) {
       rangeStartsBetweenFrames: { onNarration: "built", standalone: "built", wholeCut: "built", soundLeadsByFrames: 1 },
       newRangeShorterThanNarration: { refused: tooShort.error, scriptUntouched: true, buildInputsWritten: 0 },
       updatedRangesInSync: delivered,
+      oneFrameLeadCard: { clipId: exact.logged.id, clipVersion: exact.version, contentHash, buildable: true,
+        extraRevisions: 0 },
       retry: { reusedSavedUpdate: true, extraRevisions: 0, secondRunFetched: reused.acquired.length },
     };
   } finally {

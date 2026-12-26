@@ -38,10 +38,12 @@ const mode = fs.readFileSync(path.join(root, "mode"), "utf8"), version = request
 if (mode === "missing" && version > 3) process.exit(3);
 if (request.action === "resolve") {
   const mediaReferenceId = ${JSON.stringify([3, 4, 5].map(mediaId))}[version - 3];
-  const numerator = mode === "sound-first" && version > 3 ? -1 : 0;
+  const numerator = version > 3 ? (mode === "sound-first" ? -2000 : mode === "sound-too-early" ? -2001 : 0) : 0;
   console.log(JSON.stringify({ binding: { clipId: request.pin.clipId, clipVersion: version, mediaReferenceId,
     loggedStartFrame: 0, loggedEndFrame: ${frames} },
-    descriptor: { sourceFrameMap: { sourceAudioStreamMappings: [{ loggedTimeAtPackageOrigin: { numerator, denominator: 48000 } }] } } }));
+    descriptor: { sourceFrameMap: { loggedTimeAtPackageFrameZero: { numerator: 0, denominator: 1 },
+      decodedPackageFrameRate: { numerator: 24, denominator: 1 },
+      sourceAudioStreamMappings: [{ loggedTimeAtPackageOrigin: { numerator, denominator: 48000 } }] } } }));
 } else if (request.action === "library_preview") {
   fs.appendFileSync(path.join(root, "previews"), JSON.stringify([version, request.startFrame, request.endFrame]) + "\\n");
   process.stdout.write(fs.readFileSync(path.join(root, "v" + version + ".mp4")));
@@ -121,7 +123,7 @@ export async function researchRangeFixture(options: { rows?: string[]; signedIn?
     get reads() { return reads; },
     change(next: ResearchLoggedCandidateInputV2 = changedRange) { current = next; },
     allow(value: boolean) { allowed = value; },
-    media: (mode: "ok" | "missing" | "sound-first") => writeFile(join(mediaRoot, "mode"), mode),
+    media: (mode: "ok" | "missing" | "sound-first" | "sound-too-early") => writeFile(join(mediaRoot, "mode"), mode),
     /** Changes the enrolled browser's own saved role, so every check sees the real membership. */
     setRole: (role: "editor" | "researcher" | "viewer") =>
       host.auth.changeMembership(host.projectId, owner, host.actors.editor!.principalId, role),
