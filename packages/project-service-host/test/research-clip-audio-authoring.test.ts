@@ -191,7 +191,10 @@ describe("#800 / #961 logged clip audio intent", () => {
       const stashPlace = { action: "place", timelineProjectId: document.projectId, document: captured.document,
         expectedDocumentRevision: captured.document.rowEditRevision, itemId: saved.id, cueId: body.cueId,
         placement: body.placement, authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
-      expect((await send({ ...stashPlace, acknowledgeNarrationOverlap: false }))?.status).toBe(400);
+      // #1194: nobody is asked to confirm the overlap, so none is claimed.
+      const unasked = await (await send({ ...stashPlace, acknowledgeNarrationOverlap: false }))!.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(unasked.ok, JSON.stringify(unasked)).toBe(true);
+      expect(unasked.document.rowAudioSpans![0]!.settings).toEqual({ overlapPolicy: "allow_overlap", fadeInMs: 0, fadeOutMs: 0 });
       expect((await send({ ...stashPlace, placement: { ...body.placement, expectedRowVersion: row.version + 1 } }))?.status).toBe(409);
       state.visible = false;
       expect((await send(stashPlace))?.status).toBe(403);

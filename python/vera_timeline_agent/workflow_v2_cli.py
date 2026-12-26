@@ -38,6 +38,8 @@ RUNTIME_FILES = (
     "lower_third_native.py",
     "ev24_fusion_spike.py",
     "studio_graphics_runtime.py",
+    "music_input.py",
+    "build_jobs.py",
     "presenter_warning_validation.py",
     "production_notes.py",
 )
@@ -81,6 +83,7 @@ def attest_package_v2(package_root: Path, output: Path) -> Path:
         Path("python/vera_timeline_agent/native_image_motion.py"),
         Path("python/vera_timeline_agent/ordinary_pdf_package.py"),
         Path("python/vera_timeline_agent/ordinary_pdf_delivery.py"),
+        Path("python/vera_timeline_agent/youtube_page_package.py"),
         Path("python/vera_timeline_agent/presenter_still_crop.py"),
         Path("python/vera_timeline_agent/cropdetect.py"),
         Path("python/vera_timeline_agent/source_audio_endpoint.py"),

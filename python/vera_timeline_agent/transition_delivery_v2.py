@@ -136,6 +136,16 @@ def _intact_parked_pair(
     return adjacent and parked_ids.count(from_id) == parked_ids.count(to_id) == 1
 
 
+MISSING_TRANSITION_CODE = "ROW_TRANSITION_CUT_MISSING_EFFECT"
+
+
+def missing_transition_message(pair: Mapping[str, Any]) -> str:
+    return (
+        f"{pair['effect']} ({pair.get('fromRowId', 'opening')} -> {pair['toRowId']}): "
+        "missing from this computer's last Resolve check. Built as Cut."
+    )
+
+
 def validate_signed_transitions(
     document: Mapping[str, Any],
     dependencies: Mapping[str, Any],
@@ -176,6 +186,25 @@ def validate_signed_transitions(
         for pair in authored
         if not _intact_parked_pair(pair, rows, document.get("stash", []))
     ]
+    missing_effects = dependencies.get("missingResolveTransitions", [])
+    omitted = {
+        pair["id"]: missing_transition_message(pair)
+        for pair in authored
+        if pair["effect"] in missing_effects
+    }
+    if report is not None:
+        warnings = [
+            diagnostic
+            for diagnostic in report.get("diagnostics", [])
+            if diagnostic.get("code") == MISSING_TRANSITION_CODE
+        ]
+        _need(
+            len(warnings) == len(omitted)
+            and {d["entity"]["id"]: d["message"] for d in warnings} == omitted
+            and all(d.get("severity") == "warning" for d in warnings),
+            "missing transition warnings differ from the authored cuts and inventory",
+        )
+    authored = [pair for pair in authored if pair["id"] not in omitted]
     _need(
         len(authored) == len(raw),
         "signed transition plan differs from authored active row pairs",

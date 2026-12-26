@@ -13,6 +13,11 @@ import time
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageStat
+from vera_timeline_agent.youtube_page_package import (
+    PAGE_TOKEN,
+    SOURCE_TOKEN,
+    page_composition,
+)
 
 ROOT = Path(
     os.environ.get("VERA_165_ROOT", "~/.local/share/vera/issue-165/resolve-check")
@@ -43,9 +48,28 @@ CASES = {
         "clip": PLAYER,
         "framing": {"x": 0, "y": 1050, "width": 1280},
     },
+    # New on December 26: never yet tried in Resolve.
+    "corrected-player": {
+        "size": (640, 480),
+        "source_in": 30,
+        "player": {"x": 100, "y": 200, "width": 800, "height": 800},
+        "clip": {"x": 100, "y": 300, "width": 800, "height": 600},
+        "framing": {"x": 0, "y": 100, "width": 1280},
+    },
+    "past-the-page": {
+        "size": (1280, 720),
+        "source_in": 30,
+        "clip": PLAYER,
+        "framing": {"x": -640, "y": 0, "width": 2560},
+        "beyond": "#FFFFFF",
+    },
 }
 BITS = 9
 VERSION = [21, 2, 1]
+# Resolve's name for the project rate, and the exact rate ffmpeg encodes.
+RATE = os.environ.get("VERA_165_RATE", "30")
+EXACT_RATE = {"30": "30", "23.976": "24000/1001"}[RATE]
+BASE = {"30": 30, "23.976": 24}[RATE]
 
 
 def require(condition, message):
@@ -96,92 +120,48 @@ def reference(case, frame):
     """The composite drawn independently of Resolve, from the same rectangles."""
     page = Image.open(ROOT / "page.png").convert("RGB")
     canvas = page.copy()
+    player = case.get("player", PLAYER)
     raster = page.width / PAGE[0]
 
     def paste(image, rect):
         x, y, w, h = (round(rect[k] * raster) for k in ("x", "y", "width", "height"))
         canvas.paste(image.resize((w, h), Image.Resampling.BICUBIC), (x, y))
 
-    paste(Image.new("RGB", (8, 8), "black"), PLAYER)
+    paste(Image.new("RGB", (8, 8), "black"), player)
     paste(clip_frame(case["size"], case["source_in"] + frame), case["clip"])
     x, y, width = (case["framing"][k] * raster for k in ("x", "y", "width"))
-    return canvas.resize(
-        OUTPUT, Image.Resampling.BICUBIC, box=(x, y, x + width, y + width * 9 / 16)
+    # White surrounds the page wherever the framing reaches past it.
+    margin = canvas.width
+    around = Image.new(
+        "RGB", (canvas.width + 2 * margin, canvas.height + 2 * margin), "white"
+    )
+    around.paste(canvas, (margin, margin))
+    left, top = x + margin, y + margin
+    return around.resize(
+        OUTPUT,
+        Image.Resampling.BICUBIC,
+        box=(left, top, left + width, top + width * 9 / 16),
     )
 
 
-def merge(name, background, foreground, rect, native_width):
-    x, y, width, height = rect
-    center = ((x + width / 2) / OUTPUT[0], 1 - (y + height / 2) / OUTPUT[1])
-    return f"""
-        {name} = Merge {{ Inputs = {{
-            Background = Input {{ SourceOp = "{background}", Source = "Output", }},
-            Foreground = Input {{ SourceOp = "{foreground}", Source = "Output", }},
-            Center = Input {{ Value = {{ {center[0]!r}, {center[1]!r} }}, }},
-            Size = Input {{ Value = {width / native_width!r}, }},
-            PerformDepthMerge = Input {{ Value = 0, }},
-        }}, }},"""
-
-
-def background(name, width, height):
-    return f"""
-        {name} = Background {{ Inputs = {{
-            GlobalOut = Input {{ Value = {DURATION - 1}, }},
-            UseFrameFormatSettings = Input {{ Value = 0, }},
-            Width = Input {{ Value = {width}, }},
-            Height = Input {{ Value = {height}, }},
-            TopLeftRed = Input {{ Value = 0, }}, TopLeftGreen = Input {{ Value = 0, }},
-            TopLeftBlue = Input {{ Value = 0, }}, TopLeftAlpha = Input {{ Value = 1, }},
-        }}, }},"""
-
-
 def composition(case):
-    framing = case["framing"]
-    whole = {"x": 0, "y": 0, "width": PAGE[0], "height": PAGE[1]}
-    last = DURATION - 1
-    return f"""Composition {{
-    CurrentTime = 0, RenderRange = {{ 0, {last} }},
-    GlobalRange = {{ {-case["source_in"]}, {DURATION} }}, HiQ = true,
-    Tools = {{
-        PagePicture = Loader {{ Clips = {{ Clip {{
-            ID = "Clip1", Filename = "{ROOT / "page.png"}", FormatID = "PNGFormat",
-            Length = 1, LengthSetManually = true, TrimIn = 0, TrimOut = 0,
-            ExtendFirst = 0, ExtendLast = {last}, Loop = 0, AspectMode = 0, Depth = 0,
-            TimeCode = 0, GlobalStart = 0, GlobalEnd = {last}
-        }} }}, Inputs = {{
-            ["Clip1.PNGFormat.PostMultiply"] = Input {{ Value = 1, }},
-        }}, }},
-        @SOURCE@
-        SourceClock = TimeStretcher {{ Inputs = {{
-            SourceTime = Input {{ Expression = "{clock(case)}", }},
-            InterpolateBetweenFrames = Input {{ Value = 0, }},
-            Input = Input {{ SourceOp = "MediaIn1", Source = "Output", }},
-        }}, }},{background("Canvas", *OUTPUT)}{background("PlayerFill", 1280, 720)}{
-        merge("PageMerge", "Canvas", "PagePicture", output_rect(whole, framing), 1920)
-    }{
-        merge(
-            "FillMerge", "PageMerge", "PlayerFill", output_rect(PLAYER, framing), 1280
-        )
-    }{
-        merge(
-            "ClipMerge",
-            "FillMerge",
-            "SourceClock",
-            output_rect(case["clip"], framing),
-            case["size"][0],
-        )
+    """The product's own composition, for one compiled event."""
+    first = case["source_in"]
+    composite = {
+        "page": {"raster": {"width": 1920, "height": 4320}},
+        "player": case.get("player", PLAYER),
+        "clip": case["clip"],
+        "framing": case["framing"],
     }
-        MediaOut1 = MediaOut {{ Inputs = {{
-            Index = Input {{ Value = "0", }},
-            Input = Input {{ SourceOp = "ClipMerge", Source = "Output", }},
-        }}, }},
-    }}
-}}
-"""
-
-
-def clock(case):
-    return f"time + MediaIn1.GlobalIn + {case['source_in']}"
+    if "beyond" in case:
+        composite["beyondPage"] = case["beyond"]
+    event = {
+        "sourceRange": {"startFrame": first, "endFrame": first + DURATION},
+        "recordRange": {"startFrame": 0, "endFrame": DURATION},
+        "youtubePageComposite": composite,
+    }
+    text = page_composition(event, case["size"], OUTPUT)
+    return text.replace(PAGE_TOKEN, str(ROOT / "page.png"))
 
 
 def prepare():
@@ -193,13 +173,13 @@ def prepare():
             [
                 "ffmpeg", "-v", "error", "-y",
                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
-                "-r", "30", "-i", "-",
+                "-r", EXACT_RATE, "-i", "-",
                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
                 "-vf", "scale=out_color_matrix=bt709:out_range=tv",
                 "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p",
                 "-colorspace", "bt709", "-color_primaries", "bt709",
                 "-color_trc", "bt709", "-c:a", "pcm_s16le",
-                "-t", str(FRAMES / 30), str(ROOT / f"{name}.mov"),
+                "-frames:v", str(FRAMES), "-shortest", str(ROOT / f"{name}.mov"),
             ],
             stdin=subprocess.PIPE,
         )  # fmt: skip
@@ -268,7 +248,7 @@ def run():
     project = manager.CreateProject(project_name)
     require(project, "Resolve refused a new project; the name may exist")
     for key, value in {
-        "timelineFrameRate": "30",
+        "timelineFrameRate": RATE,
         "timelineResolutionWidth": str(OUTPUT[0]),
         "timelineResolutionHeight": str(OUTPUT[1]),
     }.items():
@@ -304,9 +284,9 @@ def run():
         require(source, f"{name}: no MediaIn in the exported composition")
         graph = (ROOT / f"{name}.comp").read_text()
         final = stills / f"{name}.comp"
-        final.write_text(graph.replace("@SOURCE@", source.group(0).strip()))
+        final.write_text(graph.replace(SOURCE_TOKEN, source.group(0).strip()))
         require(item.ImportFusionComp(str(final)), f"{name}: import refused")
-        item.LoadFusionCompByName(page_composition(item)[0])
+        item.LoadFusionCompByName(attached_composition(item)[0])
     before = observe(resolve, project, stills / "before")
     begin = time.monotonic()
     require(manager.SaveProject() and manager.CloseProject(project), "save and close")
@@ -336,7 +316,7 @@ def run():
     print(f"PASS. Pictures are in {stills}. Delete project {project_name} when done.")
 
 
-def page_composition(item):
+def attached_composition(item):
     found = [
         (name, item.GetFusionCompByName(name))
         for name in item.GetFusionCompNameList()
@@ -370,16 +350,17 @@ def observe(resolve, project, folder):
                 (item.GetSourceStartFrame(), item.GetDuration()) == (first, DURATION),
                 f"{name}: clip or sound moved",
             )
-        _, comp = page_composition(video)
+        _, comp = attached_composition(video)
         tools = {tool.Name: tool for tool in comp.GetToolList(False).values()}
         require(
-            tools["SourceClock"].SourceTime.GetExpression() == clock(case),
+            tools["SourceClock"].SourceTime.GetExpression()
+            == f"time + MediaIn1.GlobalIn + {first}",
             f"{name}: source clock lost",
         )
         report[name] = {"tools": sorted(tools), "mean_difference": {}}
         for frame in SAMPLES:
             picture = folder / f"{name}-{frame:03}.png"
-            timecode = f"00:00:{frame // 30:02}:{frame % 30:02}"
+            timecode = f"00:00:{frame // BASE:02}:{frame % BASE:02}"
             require(timeline.SetCurrentTimecode(timecode), timecode)
             stable_still(project, timeline, timecode, picture)
             report[name]["mean_difference"][frame] = compare(case, frame, picture, name)

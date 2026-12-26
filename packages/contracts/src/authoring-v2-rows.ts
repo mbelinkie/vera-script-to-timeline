@@ -4,7 +4,7 @@ import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
-import { planDirectClipAudioV2, type PlaceDirectClipAudioV2 } from "./row-audio-cue.js";
+import { planDirectClipAudioV2, ROW_AUDIO_NOMINAL_GAIN_DB, type PlaceDirectClipAudioV2, type RowAudioRoleV2 } from "./row-audio-cue.js";
 import { applyStageDirectionEditV2, defaultDirectionNarrationRowV2, type StageDirectionEditCommandV2 } from "./authoring-v2-stage-direction-edits.js";
 import { applyStashRowEditV2 } from "./authoring-v2-stash.js";
 import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
@@ -227,6 +227,7 @@ export type TransitionMenuCommandV2 = {
     actions: ({ transitionId: string; kind: "cut" } | ({ transitionId: string; kind: "replace" } & TransitionChoiceV2))[] }[];
 };
 export type TrustedTransitionMenuV2 = {
+  menuIds?: readonly string[];
   target?: TransitionBuildTargetV2;
   validateCandidate: (original: ScriptDocumentV2, candidate: ScriptDocumentV2,
     choices: readonly { transitionId: string; choice: TransitionChoiceV2 }[]) =>
@@ -342,7 +343,7 @@ export type RowEditCommandV2 =
   | { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] }
   | { kind: "set_visual_only_hold"; rowId: string; payloadId: string; holdSeconds: number }
   /** Add a new source-free picture or promote an empty narration row, in one saved revision. */
-  | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" }
+  | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" | "web_capture" }
   /** Save the plain copy of one exclusive Wall of Text, without normalization. */
   | { kind: "set_wall_of_text_copy"; rowId: string; payloadId: string; text: string }
   /** Move one whole wordless placement. A narrated target receives it waiting for words. */
@@ -351,7 +352,9 @@ export type RowEditCommandV2 =
   /** Explicitly match or unmatch one untimed visual to one saved music cue. */
   | { kind: "set_visual_only_audio_match"; rowId: string; payloadId: string; cueId: string | null }
   /** Start a bounded cue with a source selected from the caller's trusted project catalog. */
-  | { kind: "create_row_audio_span"; cueId: string; rowId: string; expectedRowVersion: number; source: RowAudioSourceV2 }
+  /** Without pins the sound plays under the whole row. `from` and `through` limit it to chosen words (#1194). */
+  | { kind: "create_row_audio_span"; cueId: string; rowId: string; expectedRowVersion: number; source: RowAudioSourceV2;
+    from?: MusicCueTimingV2["timelineIn"]; through?: MusicCueTimingV2["timelineOut"]; startingLevelRole?: RowAudioRoleV2 }
   /** Delete one saved music cue and restore fixed holds for visuals explicitly matched to it. */
   | { kind: "delete_row_audio_span"; cueId: string }
   | MoveMusicCueEndpointV2
@@ -734,7 +737,12 @@ function validVisualOnlyCommand(value: unknown): boolean {
   if (!plainObject(value) || !isJsonValue(value)) return false;
   if (value.kind === "create_row_audio_span") {
     const source = value.source;
-    return exactKeys(value, ["kind", "cueId", "rowId", "expectedRowVersion", "source"]) &&
+    const pins = ["from", "through"].filter((key) => Object.hasOwn(value, key));
+    const hasLevelRole = Object.hasOwn(value, "startingLevelRole");
+    return exactKeys(value, ["kind", "cueId", "rowId", "expectedRowVersion", "source", ...pins,
+      ...(hasLevelRole ? ["startingLevelRole"] : [])]) &&
+      (!hasLevelRole || typeof value.startingLevelRole === "string" && Object.hasOwn(ROW_AUDIO_NOMINAL_GAIN_DB, value.startingLevelRole)) &&
+      (pins.length === 0 || pins.length === 2 && pins.every((key) => plainObject(value[key]))) &&
       uuid(value.cueId) && uuid(value.rowId) &&
       Number.isSafeInteger(value.expectedRowVersion) && (value.expectedRowVersion as number) > 0 &&
       plainObject(source) && exactKeys(source, ["mediaReferenceId", "artifactId", "artifactVersion", "contentHash",
@@ -759,7 +767,7 @@ function validVisualOnlyCommand(value: unknown): boolean {
   if (value.kind === "add_visual_to_wordless_row") {
     return exactKeys(value, ["kind", "rowId", "payloadId", "slotId", "visualType"]) &&
       uuid(value.rowId) && uuid(value.payloadId) && uuid(value.slotId) &&
-      (value.visualType === "onscreen_placeholder" || value.visualType === "need_to_find" || value.visualType === "wall_of_text");
+      (value.visualType === "onscreen_placeholder" || value.visualType === "need_to_find" || value.visualType === "wall_of_text" || value.visualType === "web_capture");
   }
   if (value.kind === "set_wall_of_text_copy") {
     return exactKeys(value, ["kind", "rowId", "payloadId", "text"]) &&
@@ -1788,6 +1796,11 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     const timings = [block.visualOnlyTiming, ...(block.additionalVisuals ?? []).map((visual) => visual.visualOnlyTiming)];
     return timings.some((timing) => timing.matchAudioDuration?.cueId === cueId) ? [block.id] : [];
   });
+  const isRowBound = (span: typeof spans[number], rowId: string) =>
+    span.startRowId === rowId && span.endRowId === rowId &&
+    (!span.timing || [span.timing.timelineIn, span.timing.timelineOut].every((pin) =>
+      pin?.kind === "word" ? pin.anchor.blockId === rowId : pin?.kind === "row_edge" && pin.blockId === rowId)) &&
+    matchedRows(before, span.id).every((matchedRowId) => matchedRowId === rowId);
   for (const [index, span] of spans.entries()) {
     const oldRows = covered(priorLocations, span.startRowId, span.endRowId);
     const nextRows = covered(nextLocations, span.startRowId, span.endRowId);
@@ -1795,11 +1808,16 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
     const nextFlat = flattenedCoverage(after, span.startRowId, span.endRowId);
     const touches = moved.has(span.startRowId) || moved.has(span.endRowId) || oldRows?.some((id) => moved.has(id)) || oldFlat?.some((id) => moved.has(id)) || JSON.stringify(oldRows) !== JSON.stringify(nextRows) || JSON.stringify(oldFlat) !== JSON.stringify(nextFlat);
     if (!touches) continue;
-    const problem = () => diagnostic("AUDIO_REVIEW_REQUIRED", "This audio-span edit has no adopted audible policy. Review it explicitly before moving these rows.");
+    const problem = () => diagnostic("AUDIO_REVIEW_REQUIRED", "This edit could change when a sound plays. Check where the sound starts and ends before trying again.");
     if (!oldRows || command.kind === "stash_rows" || command.kind === "stash_group_rows" || command.kind === "restore_stash" || command.kind === "restore_stash_rows" || command.kind === "place_stash_rows" || command.kind === "place_stash_group") return problem();
     if (span.role === "dialogue") return problem();
     if ((span.role ?? "music") !== "music") continue;
-    const overlaps = spans.some((other, otherIndex) => otherIndex !== index && (other.role ?? "music") === "music" && covered(priorLocations, other.startRowId, other.endRowId)?.some((id) => oldRows.includes(id)));
+    // Cues pinned to the same row keep their relationship when that row moves intact.
+    const movingTogether = (command.kind === "move_rows" || command.kind === "move_section") && moved.has(span.startRowId) &&
+      isRowBound(span, span.startRowId);
+    const overlaps = spans.some((other, otherIndex) => otherIndex !== index && (other.role ?? "music") === "music" &&
+      !(movingTogether && isRowBound(other, span.startRowId)) &&
+      covered(priorLocations, other.startRowId, other.endRowId)?.some((id) => oldRows.includes(id)));
     if (overlaps) return problem();
     if (JSON.stringify(oldRows) === JSON.stringify(nextRows)) continue;
     const oldSection = priorLocations.find((part) => part.rows.some((row) => row.id === span.startRowId));
@@ -1832,18 +1850,12 @@ function updateRelationships(before: ScriptDocumentV2, after: ScriptDocumentV2, 
   return null;
 }
 
-function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>, forMusicCreation = false): boolean {
+function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>): boolean {
   const activeRows = document.activeDraft.blocks.filter((block): block is Row => block.type !== "section");
   const places = locations(document);
   return (document.rowAudioSpans ?? []).some((span) => {
-    if (forMusicCreation && (span.role ?? "music") !== "music") return false;
     if (selected.has(span.startRowId) || selected.has(span.endRowId)) return true;
-    const timelineOut = span.timing?.timelineOut;
-    // Only creation uses half-open occupancy: an end pin at a row's start
-    // does not occupy that row, but still references it for structural edits.
-    const endReference = forMusicCreation && timelineOut?.kind === "row_edge" && timelineOut.edge === "start"
-      ? undefined : timelineOut;
-    if ([span.timing?.timelineIn, endReference].some((point) =>
+    if ([span.timing?.timelineIn, span.timing?.timelineOut].some((point) =>
       point?.kind === "word" ? selected.has(point.anchor.blockId) : point?.kind === "row_edge" && selected.has(point.blockId))) return true;
     const samePlace = places.find((part) => part.rows.some((row) => row.id === span.startRowId) && part.rows.some((row) => row.id === span.endRowId));
     if (samePlace) {
@@ -1855,41 +1867,6 @@ function audioSpanTouchesRows(document: ScriptDocumentV2, selected: Set<string>,
     const end = activeRows.findIndex((row) => row.id === span.endRowId);
     return start >= 0 && end >= 0 && activeRows.slice(Math.min(start, end), Math.max(start, end) + 1).some((row) => selected.has(row.id));
   });
-}
-
-// Authored row coverage, not structural references or measured frame times.
-// Match moveMusicCueEndpointV2's timed row order and half-open row edges.
-function musicPinIntervalCoversRow(document: ScriptDocumentV2, rowId: string): boolean {
-  const rows = document.activeDraft.blocks.filter((row) => row.type === "visual_only" ||
-    row.type === "narration" && row.state === "active" && row.plainDirection !== true && spokenTokensV2(row).length > 0);
-  const index = rows.findIndex((row) => row.id === rowId);
-  if (index < 0) return false;
-  type Order = readonly [number, number];
-  const compare = (a: Order, b: Order) => a[0] - b[0] || a[1] - b[1];
-  const boundary = (point: MusicCueTimingV2["timelineIn"]): Order | undefined => {
-    if (!point || point.kind === "frame") return undefined;
-    const rowIndex = rows.findIndex((row) => row.id === (point.kind === "word" ? point.anchor.blockId : point.blockId));
-    const row = rows[rowIndex];
-    if (!row || !isMusicCuePointCurrentV2(point, row)) return undefined;
-    if (point.kind === "row_edge") return point.edge === "start" ? [rowIndex, 0] : [rowIndex + 1, 0];
-    if (row.type !== "narration") return undefined;
-    const order = wordBoundaryOrderV2(point.anchor, row);
-    return order === null ? undefined : [rowIndex, order + 1];
-  };
-  const rowStart: Order = [index, 0], rowEnd: Order = [index + 1, 0];
-  return (document.rowAudioSpans ?? []).some((span) => {
-    if ((span.role ?? "music") !== "music") return false;
-    const start = boundary(span.timing?.timelineIn), end = boundary(span.timing?.timelineOut);
-    return start !== undefined && end !== undefined && compare(start, end) < 0 &&
-      compare(start, rowEnd) < 0 && compare(rowStart, end) < 0;
-  });
-}
-
-/** #1100/#1188: a role-less Library sound becomes Effects over a Music bed,
- * including intermediate timed rows reached by its moved brackets. */
-export function roleLessRowAudioRoleV2(document: ScriptDocumentV2, rowId: string): "music" | "effects" {
-  return audioSpanTouchesRows(document, new Set([rowId]), true) ||
-    musicPinIntervalCoversRow(document, rowId) ? "effects" : "music";
 }
 
 function deleteRows(working: ScriptDocumentV2, rowIds: string[], stashBranch?: { attachedClipIds: string[] }): { rows: Row[] } | AuthoringDiagnosticV2 {
@@ -2647,7 +2624,7 @@ export function applyRowEditV2(
       }
       if (command.kind === "add_row_transition" && command.choice) {
         const descriptor = transitionMenuDescriptorV2(command.choice.menuId);
-        if (!descriptor || !transitionMenuIdsV2(document.scriptSettings).includes(command.choice.menuId)) {
+        if (!descriptor || !(trustedTransitionMenu?.menuIds ?? transitionMenuIdsV2(document.scriptSettings)).includes(command.choice.menuId)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose a verified effect in the current menu.");
         }
         const availability = transitionMenuRequestAvailabilityV2(command.choice.menuId, trustedTransitionMenu?.target, {
@@ -2661,7 +2638,7 @@ export function applyRowEditV2(
         const resolved = trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
         if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? "Qualified transition evidence is unavailable.");
       } else {
-        if (command.kind === "add_row_transition" && document.scriptSettings?.transitionMenu !== undefined) {
+        if (command.kind === "add_row_transition" && (trustedTransitionMenu?.menuIds !== undefined || document.scriptSettings?.transitionMenu !== undefined)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose an explicit verified effect from the saved menu.");
         }
         const requested = command.kind === "edit_row_transition" ? command.settings : undefined;
@@ -3191,8 +3168,15 @@ export function applyRowEditV2(
         [source.mediaReferenceId, source.artifactId].some((id) => id.toLowerCase() === command.cueId.toLowerCase())) {
       return refused(document, "MUSIC_CUE_ID_OCCUPIED", "Use a new music cue ID.");
     }
-    if (audioSpanTouchesRows(document, new Set([row.id]), true)) {
-      return refused(document, "MUSIC_CUE_ROW_OCCUPIED", "Review the existing music cue on this row before adding another.");
+    const { from, through } = command;
+    const pinned = (point: typeof from, edge: "start" | "end") => point?.kind === "row_edge"
+      ? point.blockId === row.id && point.edge === edge
+      : point?.kind === "word" && point.anchor.blockId === row.id && point.anchor.affinity === (edge === "start" ? "before" : "after") &&
+        isMusicCuePointCurrentV2(point, row);
+    if (from && through && !(pinned(from, "start") && pinned(through, "end") &&
+        (from.kind !== "word" || through.kind !== "word" || orderedRowAudioWords(document,
+          currentRowAudioWord(document, from, "before", true), currentRowAudioWord(document, through, "after", true))))) {
+      return refused(document, "MUSIC_CUE_ANCHOR_INVALID", "Choose ordered current spoken words in this row.");
     }
     // Initial intent uses the existing bounded row-span planner: from the
     // row's start to its end, source starts at zero and short audio is not
@@ -3200,7 +3184,8 @@ export function applyRowEditV2(
     // #587's explicit three-pin timing can be set later by its existing editor.
     (working.rowAudioSpans ??= []).push({
       id: command.cueId, startRowId: row.id, endRowId: row.id,
-      source: structuredClone(source), settings: { gainDb: -12 },
+      source: structuredClone(source), settings: { gainDb: ROW_AUDIO_NOMINAL_GAIN_DB[command.startingLevelRole ?? "music"] },
+      ...(from && through ? { timing: { sourceInFrame: 0, timelineIn: structuredClone(from), timelineOut: structuredClone(through) } } : {}),
     });
   } else if (command.kind === "delete_row_audio_span") {
     const spanIndex = working.rowAudioSpans?.findIndex((span) => span.id === command.cueId) ?? -1;

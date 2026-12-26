@@ -63,7 +63,7 @@ test("+ Visual lists the eight types, Footage first; a wordless row can add the 
     ["Visual Undefined", "choose the type later", "range:undefined"],
   ]);
   assert.deepEqual(addMenu({ wordless: true }).items.filter(item => item.action).map(item => item.action),
-    ["add:placeholder", "add:needfind"]);
+    ["add:capture", "add:placeholder", "add:needfind"]);
 });
 
 const row = { id: "r1", type: "narration", state: "active", text: "Fog rolls in.",

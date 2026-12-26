@@ -602,8 +602,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
         card.dataset.stashResearchKind = saved.kind;
         card.draggable = !readonly && !sorting();
         const payload = saved.kind === "quote" ? saved.quote : saved.kind === "still" ? saved.still : saved.source;
-        const roleLabel = { effects: "Sound effect", ambience: "Ambience", dialogue: "Dialogue", music: "Music" }[saved.role];
-        card.append(make(doc, "strong", saved.kind === "quote" ? "Quote" : saved.kind === "still" ? "Still Image" : roleLabel));
+        card.append(make(doc, "strong", saved.kind === "quote" ? "Quote" : saved.kind === "still" ? "Still Image" : "Audio"));
         const content = make(doc, saved.kind === "quote" ? "blockquote" : "p",
           saved.kind === "quote" ? payload.displayText : saved.kind === "still" ? payload.title :
             payload.researchSelection?.title ?? payload.researchClipAudio?.snapshot.video.title);
