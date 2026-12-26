@@ -2,8 +2,8 @@ import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWa
   prompterRows, samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
 import { entryRange } from "./z75-recording.js";
 
-// #2010 owns the toolbar opener. Its destination is the normal rebuilt project
-// address with float=prompter; this region owns the full script page itself.
+// The toolbar's Prompter button (#2010) opens the project's own address with
+// float=prompter; this region owns the page itself.
 const preferences = new WeakMap();
 export function mountPrompter(ctx) {
   const { document, frame } = ctx, view = document.defaultView;
@@ -71,6 +71,9 @@ export function mountPrompter(ctx) {
   column.append(intro, group, warnings, paper);
   scroller.append(column);
   root.append(bar, scroller, footer, live);
+  // The script under this page keeps the height it was read at, so it keeps its place too.
+  const height = document.getElementById("next-body-row")?.offsetHeight;
+  if (height) frame.style.setProperty("--z77-script-height", height + "px");
   frame.append(root);
   const ready = [created, spacer, download, copy, details];
   const setCreate = on => create.setAttribute("aria-disabled", String(!on));
@@ -293,6 +296,8 @@ export function mountPrompter(ctx) {
   async function close(item) {
     const url = new URL(view.location.href);
     url.searchParams.delete("float");
+    // History, open over the script before, opens again. Going to a passage is going to the script.
+    if (!item && view.history.state?.under) url.searchParams.set("float", view.history.state.under);
     const at = head();
     if (!saved.openView) { view.location.assign(url.href); return; }
     const shown = await saved.openView(url.href);
