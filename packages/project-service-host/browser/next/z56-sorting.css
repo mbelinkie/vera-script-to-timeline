@@ -5,15 +5,6 @@
   margin-top: -0.0625px;
 }
 
-/* The empty startup message follows the nav in the shell. In Sorting
-   reserve r36's title bar above the nav instead of two paragraph margins
-   between Back and the toolbar. */
-#next-frame:has(> #next-sort-toolbar) > #next-status:empty {
-  order: -1;
-  margin-block: 0;
-  flex: 0 0 var(--titlebar-h);
-}
-
 /* r36's style-hover and style-focus for the Sorting list (S03 Integrated Authoring r36.dc.html, lines 524-560). */
 #next-sort-body [data-osechandle]:hover,
 #next-sort-body [data-ocollapse]:hover {

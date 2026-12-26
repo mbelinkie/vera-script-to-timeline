@@ -8,8 +8,9 @@ clip comes back as:
 
 - `paired`: one sound file clearly matches, at a measured offset.
 - `unsure`: there was sound to compare, but none of it could be trusted: it
-  was too quiet, belonged to something else, or drifted. Shown as "check sync".
-  Any offset it carries is only a starting point for a person.
+  was too quiet, belonged to something else, drifted, or multiple files
+  matched equally well. Shown as "check sync". Any offset it carries is
+  only a starting point for a person; a tie has no chosen file.
 - `unpaired`: there was no separate sound to compare.
 
 One sound file may serve several clips. A file that cannot be read is listed
@@ -29,7 +30,7 @@ from pathlib import Path
 from typing import Literal
 
 from .presenter_sync import RefusalReason, Samples, SyncRefused, find_offset
-from .presenter_takes import RATE, TakesError, _run, decode_audio, probe_video
+from .presenter_takes import RATE, TakesError, decode_audio, probe_video, run_tool
 
 PairState = Literal["paired", "unsure", "unpaired"]
 
@@ -81,7 +82,7 @@ class ClipPairing:
     clip: str
     fps: tuple[int, int]
     state: PairState
-    chosen: SoundCheck | None  # the match, or the closest guess when unsure
+    chosen: SoundCheck | None  # match or closest guess; None for a tie
     checks: tuple[SoundCheck, ...]  # every sound file, best first
     nudge_frames: int = 0
     camera_sound: bool = False  # a person chose the camera's own sound
@@ -197,13 +198,21 @@ def pair_clip(
             for name, sound in sounds.items()
         ]
     checks.sort(key=_rank)
+    # Each check represents a different sound file, not another track of the
+    # same file. Equal best accepted evidence cannot justify choosing either.
+    if (
+        checks[0].problem is None
+        and len(checks) > 1
+        and _rank(checks[0]) == _rank(checks[1])
+    ):
+        return ClipPairing(clip, fps, "unsure", None, tuple(checks))
     state: PairState = "paired" if checks[0].problem is None else "unsure"
     return ClipPairing(clip, fps, state, checks[0], tuple(checks))
 
 
 def _streams(path: Path) -> tuple[bool, int]:
     """(has a moving picture, number of audio streams). Cover art is no picture."""
-    raw = _run(
+    raw = run_tool(
         [
             "ffprobe",
             "-v",
@@ -285,10 +294,15 @@ def describe(pairing: ClipPairing) -> str:
     if pairing.camera_sound:
         return f"{pairing.clip}: camera sound."
     chosen = pairing.chosen
+    if pairing.state == "unsure":
+        detail = (
+            chosen.detail
+            if chosen is not None
+            else "Multiple sound files match equally well."
+        )
+        return f"{pairing.clip}: check sync. {detail}"
     if chosen is None:
         return f"{pairing.clip}: no separate sound."
-    if pairing.state == "unsure":
-        return f"{pairing.clip}: check sync. {chosen.detail}"
     offset = pairing.offset_s or 0.0
     order = "before" if offset >= 0 else "after"
     line = (

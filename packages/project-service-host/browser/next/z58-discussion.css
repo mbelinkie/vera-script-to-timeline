@@ -157,10 +157,13 @@
 }
 #next-side-panel [data-cmt-loc] [data-cmt-act="reattach"] {
   justify-self: start;
+  height: auto;
   min-height: 24px;
   padding: 2px 0;
   border: none;
+  border-radius: 0;
   background: transparent;
+  white-space: normal;
   color: #3f4650;
   font: 600 11.5px/1.3 Inter, sans-serif;
   text-decoration: underline;
@@ -169,3 +172,337 @@
 }
 
 #next-side-panel [data-z58-discussion] [data-cmt-resolve][aria-disabled="true"] { cursor: default; }
+
+/* #1278, TL1278 Comment types r2 (docs/prototypes/issue-1278): the pill row,
+   "Also on these words", the type choice and a citation without a reply box. */
+#next-side-panel [data-cmt-tags] {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+#next-side-panel [data-cmt-also] {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  font: 500 11.5px/1.45 Inter, sans-serif;
+  color: #3f4650;
+}
+#next-side-panel [data-cmt-also] button {
+  min-height: 24px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: #3f4650;
+  font: 600 11.5px/1.3 Inter, sans-serif;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  text-align: left;
+}
+#next-side-panel [data-cmt-empty] {
+  font: 500 12px/1.4 Inter, sans-serif;
+  color: #5b626c;
+}
+#next-side-panel [data-cmt-choice] {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+#next-side-panel [data-cmt-types-pick] {
+  box-sizing: border-box;
+  display: flex;
+  justify-self: start;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  overflow: hidden;
+  max-width: 100%;
+}
+#next-side-panel [data-cmt-typeopt] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  background: #fff;
+  color: #2b2f36;
+  font: 600 11.5px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#next-side-panel [data-cmt-typeopt] + [data-cmt-typeopt] {
+  border-left: 1px solid #c9cdd3;
+}
+#next-side-panel [data-cmt-typeopt][data-cmt-taken] {
+  background: #f1f2f4;
+  color: #6b727c;
+  cursor: not-allowed;
+  text-decoration: line-through;
+}
+#next-side-panel [data-cmt-typeopt][aria-checked="true"] {
+  background: #2b2f36;
+  color: #fff;
+}
+#next-side-panel [data-z58-discussion] [data-cmt-typeopt]:focus-visible {
+  outline-offset: 1px;
+}
+#next-side-panel [data-cmt-typedot] {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #b88f3e;
+}
+#next-side-panel [data-cmt-typedot="citation"] { background: #353d6e; }
+#next-side-panel [data-cmt-typedot="productionNote"] { background: #1f5a33; }
+#next-side-panel [data-cmt-taken] [data-cmt-typedot] { opacity: .45; }
+#next-side-panel [data-cmt-typehelp] {
+  font: 500 11px/1.4 Inter, sans-serif;
+  color: #5b626c;
+  text-wrap: pretty;
+}
+#next-side-panel [data-cmt-noreply] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+#next-side-panel [data-cmt-noreply] > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: 500 11.5px/1.45 Inter, sans-serif;
+  color: #3f4650;
+  text-wrap: pretty;
+}
+#next-side-panel [data-cmt-noreply] [data-cmt-resolve] {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #9aa1ab;
+  border-radius: 5px;
+  background: #fff;
+  color: #2b2f36;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* #1075, TL1278 r2: your own messages, their "edited" mark and earlier versions. */
+#next-side-panel [data-cmt-head] {
+  flex-wrap: wrap;
+}
+#next-side-panel [data-cmt-gap] {
+  flex: 1 1 auto;
+}
+#next-side-panel [data-cmt-edited] {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #5b626c;
+  font: 400 11px/1.2 Inter, sans-serif;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#next-side-panel [data-cmt-edited]:hover {
+  color: #2b2f36;
+}
+#next-side-panel [data-cmt-editbtn],
+#next-side-panel [data-cmt-delbtn] {
+  min-height: 24px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: #3f4650;
+  font: 600 11.5px/1.3 Inter, sans-serif;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+#next-side-panel [data-cmt-editbox] {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 4px;
+}
+#next-side-panel [data-cmt-edit] {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  resize: vertical;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid #b9bfc7;
+  border-radius: 5px;
+  outline: none;
+  background: #fff;
+  color: #2b2f36;
+  font: 400 12.5px/1.45 Inter, sans-serif;
+}
+#next-side-panel [data-z58-discussion] [data-cmt-edit]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+#next-side-panel [data-z58-discussion] [data-cmt-editerr] {
+  max-height: none;
+  padding: 7px 9px;
+  border: 1px solid #c98a82;
+  border-radius: 6px;
+  background: #fbf1ef;
+  color: #8c2f26;
+  font: 600 12px/1.45 Inter, sans-serif;
+  overflow-wrap: normal;
+  text-wrap: pretty;
+}
+#next-side-panel [data-cmt-editactions] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+#next-side-panel [data-cmt-editsave] {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #d1ad67;
+  border-radius: 5px;
+  background: #c49b50;
+  color: #17120a;
+  font: 700 12px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#next-side-panel [data-cmt-editsave][aria-disabled="true"] {
+  border-color: #c9cdd3;
+  background: #eef0f2;
+  color: #6b727c;
+  cursor: not-allowed;
+}
+#next-side-panel [data-cmt-editcancel],
+#next-side-panel [data-cmt-delcancel] {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid #c9cdd3;
+  border-radius: 5px;
+  background: #fff;
+  color: #4b525d;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#next-side-panel [data-cmt-edithint] {
+  font: 500 11px/1.4 Inter, sans-serif;
+  color: #5b626c;
+}
+#next-side-panel [data-cmt-versions] {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 2px 0 2px 9px;
+  border-left: 2px solid #e2e5e8;
+  min-width: 0;
+}
+#next-side-panel [data-cmt-current],
+#next-side-panel [data-cmt-version] > span:first-child {
+  font: 500 11px/1.3 Inter, sans-serif;
+  color: #5b626c;
+}
+#next-side-panel [data-cmt-version] {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+#next-side-panel [data-cmt-version] > span:last-child {
+  font: 400 12.5px/1.5 Inter, sans-serif;
+  color: #4b525d;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+/* #1351, TL1278 r2: deleting your own message. */
+#next-side-panel [data-cmt-deleted] {
+  margin: 0;
+  outline: none;
+  font: italic 400 12.5px/1.5 Inter, sans-serif;
+  color: #4b525d;
+}
+#next-side-panel [data-cmt-delconfirm] {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 9px 11px;
+  border: 1px solid #c98a82;
+  border-radius: 6px;
+  background: #fbf1ef;
+  min-width: 0;
+}
+#next-side-panel [data-cmt-delconfirm] > span:first-child {
+  font: 600 12.5px/1.35 Inter, sans-serif;
+  color: #16181c;
+}
+#next-side-panel [data-cmt-delconfirm] > span:nth-child(2) {
+  font: 500 12px/1.45 Inter, sans-serif;
+  color: #3f4650;
+  text-wrap: pretty;
+}
+#next-side-panel [data-z58-discussion] [data-cmt-delerr] {
+  color: #8c2f26;
+  font: 600 12px/1.45 Inter, sans-serif;
+}
+#next-side-panel [data-cmt-delok] {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid #c98a82;
+  border-radius: 6px;
+  background: #8c2f26;
+  color: #fff;
+  font: 700 12px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* r2's toast, over the script. */
+[data-z58-toast] {
+  box-sizing: border-box;
+  position: sticky;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: min(560px, calc(100% - 32px));
+  padding: 7px 7px 7px 14px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  color: #e7e4dd;
+  box-shadow: 0 14px 34px rgb(0 0 0 / 46%);
+  font: 500 12.5px/1.4 Inter, sans-serif;
+}
+[data-z58-toast] > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-wrap: pretty;
+}
+[data-z58-toast] > button {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 500 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-z58-toast] > button:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}

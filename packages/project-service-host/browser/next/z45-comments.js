@@ -1,6 +1,7 @@
 import * as header from "./z45-comments-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { instantiate as list } from "./z45-comments-list.generated.js";
+import { typePill } from "./comment-types.js";
 
 // r36's list (S03 Integrated Authoring r36, `cmVList`). The lift captured the
 // Comments-open state, whose first item holds keyboard focus, so every thread
@@ -30,6 +31,10 @@ function item(document, viewport, thread) {
     [ITEM + ".1.0.0:text"]: thread.snippet,
     [ITEM + ".2.0.0:text"]: thread.meta,
   }, {path: ITEM});
+  if (thread.type) {
+    button.setAttribute("data-cmt-type", thread.type);
+    button.children[0].prepend(typePill(document, thread.type));
+  }
   // r36 draws an orphaned or resolved thread's reason after its target (`it.status`).
   if (thread.status) button.children[0].append(note(document, thread.status, "data-z45-status"));
   return button;

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createProjectBuildHttpHandler } from "../src/http-builds.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "../src/submission.js";
+import type { ProjectResolveInventoryService } from "../src/resolve-inventory.js";
 import { type ProjectBuildStatusService } from "../src/status.js";
 
 const projectId = randomUUID();
@@ -35,6 +36,7 @@ function harness() {
   const inspectEvidence = vi.fn(async () => "6");
   const reportBarResults = vi.fn(async () => undefined);
   const handler = createProjectBuildHttpHandler({
+    resolveInventory: {} as ProjectResolveInventoryService,
     identity: { authenticate: async () => ({ issuer: "test", subject: "synthetic" }) },
     authorization: { authenticateRequest } as unknown as ProjectAuthorizationService,
     submissions: { submit, resume } as unknown as ProjectBuildSubmissionService,

@@ -28,7 +28,7 @@ const QA_DB = /^vera_stt_qa_[a-z0-9][a-z0-9_]{2,50}$/u;
 const SAFE_USER = /^[a-z_][a-z0-9_]{0,62}$/u;
 const PORT = /^[1-9][0-9]{3,4}$/u;
 
-function parseDatabaseUrl(value: string | undefined): {
+export function parseDatabaseUrl(value: string | undefined): {
   databaseUrl: string;
   databaseName: string;
   databaseUser: string;
@@ -110,6 +110,21 @@ export class SharedCatalogConfigError extends Error {
   constructor() { super("invalid shared catalog configuration"); }
 }
 
+/** The restricted Authoring login at a loopback address. Which database it names is for the caller to check. */
+export function parseSharedDatabaseUrl(value: string | undefined): Pick<SharedCatalogConfig, "databaseUrl" | "databaseName" | "databaseUser"> {
+  const fail = () => new SharedCatalogConfigError();
+  if (!value || value.length > 4096) throw fail();
+  let url: URL;
+  try { url = new URL(value); } catch { throw fail(); }
+  const databaseName = url.pathname.slice(1);
+  if (!["postgres:", "postgresql:"].includes(url.protocol) || url.hostname !== "127.0.0.1" ||
+      (url.port !== "" && (!/^\d+$/u.test(url.port) || Number(url.port) < 1)) ||
+      url.search !== "" || url.hash !== "" || !SAFE_USER.test(databaseName) || QA_DB.test(databaseName) ||
+      ["postgres", "template0", "template1"].includes(databaseName) ||
+      url.username !== "vera_authoring_runtime" || !url.password) throw fail();
+  return { databaseUrl: value, databaseName, databaseUser: "vera_authoring_runtime" };
+}
+
 /** The exact cluster/database identity and source SHA come from independently verified host configuration, not the URL. */
 export function parseSharedCatalogConfig(env: NodeJS.ProcessEnv, checkedOutSourceSha: string,
   expectedDatabase: SharedDatabaseIdentity): SharedCatalogConfig {
@@ -120,19 +135,10 @@ export function parseSharedCatalogConfig(env: NodeJS.ProcessEnv, checkedOutSourc
       !PORT.test(env.VERA_STT_SHARED_PORT ?? "") ||
       typeof systemIdentifier !== "string" || !/^[1-9][0-9]{0,19}$/u.test(systemIdentifier) || BigInt(systemIdentifier) > 18446744073709551615n ||
       typeof databaseOid !== "string" || !/^[1-9][0-9]{0,9}$/u.test(databaseOid) || BigInt(databaseOid) > 4294967295n ||
-      !SAFE_USER.test(expectedDatabaseName) || QA_DB.test(expectedDatabaseName) ||
-      ["postgres", "template0", "template1"].includes(expectedDatabaseName) ||
       Object.keys(env).some(key => key.startsWith("VERA_STT_QA_") && env[key] !== undefined)) throw fail();
   const port = Number(env.VERA_STT_SHARED_PORT);
-  const value = env.VERA_STT_SHARED_DATABASE_URL;
-  if (port < 1024 || port > 65535 || !value || value.length > 4096) throw fail();
-  let url: URL;
-  try { url = new URL(value); } catch { throw fail(); }
-  if (!["postgres:", "postgresql:"].includes(url.protocol) || url.hostname !== "127.0.0.1" ||
-      (url.port !== "" && (!/^\d+$/u.test(url.port) || Number(url.port) < 1)) ||
-      url.search !== "" || url.hash !== "" || url.pathname !== "/" + expectedDatabaseName ||
-      url.username !== "vera_authoring_runtime" || !url.password) throw fail();
+  const database = parseSharedDatabaseUrl(env.VERA_STT_SHARED_DATABASE_URL);
+  if (port < 1024 || port > 65535 || database.databaseName !== expectedDatabaseName) throw fail();
   return { deploymentMode: "shared-catalog", bindHost: "127.0.0.1", port,
-    sourceSha: checkedOutSourceSha, databaseUrl: value, databaseName: expectedDatabaseName,
-    databaseUser: "vera_authoring_runtime", systemIdentifier, databaseOid };
+    sourceSha: checkedOutSourceSha, ...database, systemIdentifier, databaseOid };
 }

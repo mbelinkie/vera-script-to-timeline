@@ -7,18 +7,20 @@ import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
-  applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
+  applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, ProjectDocumentService,
   type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { startQaServer } from "../src/serve.js";
+import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
 import type { QaPgPool } from "../src/pg-pool.js";
 import type { AccountMode } from "../src/account-session.js";
 import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
+import type { PreviewVoice } from "../src/preview-voice.js";
 import type { ResearchReaders } from "../src/research-readers.js";
+import type { LocalFilesConfig } from "../src/local-file-authoring.js";
 import type { ProblemReportConfig } from "../src/problem-reports.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -31,11 +33,15 @@ interface QaAuthoringFixture {
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
-  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders) {
+  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
+  database?: { db: PGlite; pool: QaPgPool },
+  accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability">,
+  seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice) {
   const localMode = qaAuthoring !== undefined || localIdentity;
-  const db = new PGlite(); await db.waitReady;
+  // A measurement may bring its own disposable database and real connection pool.
+  const db = database?.db ?? new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
-  const pool: QaPgPool = { connect: async () => {
+  const pool: QaPgPool = database?.pool ?? { connect: async () => {
     const wait = previous;
     let unlock = () => {};
     previous = new Promise<void>((resolve) => { unlock = resolve; }); await wait;
@@ -87,7 +93,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
         },
       } }),
     };
-    const projectId = randomUUID();
+    const projectId = seed?.projectId ?? randomUUID();
     const researchMedia = qaAuthoring?.media?.(projectId);
     const port = await unusedLoopbackPort();
     const startHost = (migrate: boolean) => startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port,
@@ -101,6 +107,9 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
       ...(countdownRoot && { countdownRoot }),
+      ...(localFiles && { localFiles }),
+      ...accountResearch,
+      ...(previewVoice && { previewVoice }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];
@@ -108,6 +117,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       await applyProjectCommentsMigration(db); await applyProjectHistoryMigration(db);
       await applyProjectIdeasMigration(db); await applyProjectSubtitleCopiesMigration(db);
       await applyProjectPresenterRecordingsMigration(db);
+      await applyProjectDictionaryMigration(db);
       await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db); return [];
     } });
     let host = await startHost(true);
@@ -117,9 +127,9 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     const documents = new ProjectDocumentService(pool, auth);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,
       await auth.resolveActor({ issuer: localMode ? qaIssuer : "https://account.synthetic.test", subject: who })] as const)));
-    const document = (JSON.parse(readFileSync(new URL(
+    const document = seed ? structuredClone(seed) : (JSON.parse(readFileSync(new URL(
       "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 }).document;
-    document.projectId = projectId; document.id = randomUUID(); document.title = "Synthetic account script";
+    document.projectId = projectId; document.id = seed?.id ?? randomUUID(); document.title = "Synthetic account script";
     await documents.createProject(actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
     await auth.changeMembership(projectId, actors.owner!, actors.editor!.principalId, "editor");
     await auth.changeMembership(projectId, actors.owner!, actors.viewer!.principalId, "viewer");
@@ -142,6 +152,12 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     finally { try { await pool.close(); } finally { await rm(directory, { recursive: true, force: true }); } }
     throw error;
   }
+}
+
+/** /next/ reads the saved comments again every few seconds while it is visible (#1075). A test that
+ * counts or replaces one particular read holds that off; next-comment-edit.test.ts covers it. */
+export async function holdCommentRefresh(context: import("playwright").BrowserContext) {
+  await context.addInitScript(() => { Object.defineProperty(document, "hidden", { get: () => true }); });
 }
 
 // A presence handshake issues an ephemeral ticket without changing the saved script.

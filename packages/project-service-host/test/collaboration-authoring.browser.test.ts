@@ -75,7 +75,7 @@ async function trackedPage(context: BrowserContext) {
 async function actorPage(browser: Browser, h: Fixture, who: string, projectId = h.projectId) {
   const context = await actorContext(browser, h, who);
   const tab = await trackedPage(context);
-  await tab.page.goto(`${h.origin}/?project=${projectId}`);
+  await tab.page.goto(`${h.origin}/classic?project=${projectId}`);
   await status(tab.page, "Synced");
   await saved(tab.page);
   return { ...tab, context };
@@ -135,7 +135,7 @@ it("keeps the access-ended screen when removal aborts the first projection", asy
       await route.abort();
     });
     const projection = page.waitForRequest("**/authoring/projection");
-    await page.goto(`${h.origin}/?project=${h.projectId}`);
+    await page.goto(`${h.origin}/classic?project=${h.projectId}`);
     const request = await projection;
     await expect.poll(() => sockets.size).toBe(1);
     const failed = page.waitForEvent("requestfailed", candidate => candidate === request);
@@ -309,7 +309,7 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     expect(editor.opened()).toBe(1);
 
     const second = await trackedPage(editor.context);
-    await second.page.goto(`${h.origin}/?project=${h.projectId}`);
+    await second.page.goto(`${h.origin}/classic?project=${h.projectId}`);
     await status(second.page, "Synced");
     // Playwright normally emulates document focus on every page. Use Chromium's
     // actual window focus so both tabs cannot report a foreground selection.
@@ -892,12 +892,15 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     const dim = panel.getByLabel("Dim (%)");
     const background = panel.locator('[data-sub="bg"]');
     const blur = background.getByRole("radio", { name: "Blurred copy of the image", exact: true });
+    const openVideo = async () => { await gear.click(); await panel.locator('[data-set-nav="video"]').click(); };
+    // A role change redraws the open panel where the reader is, rather than closing it (#1170).
+    const stillOpen = async () => { expect(await panel.locator('[data-set-nav="video"]').getAttribute("aria-current")).toBe("true"); };
     const change = (role: "producer" | "viewer") => h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }),
     });
     await page.bringToFront();
-    await gear.click();
-    await expect.poll(() => panel.textContent()).toContain("Read only");
+    await openVideo();
+    await expect.poll(() => panel.textContent()).toContain("Only a Producer can change project settings.");
     await expect.poll(() => dim.inputValue()).not.toBe("");
     expect(await dim.isDisabled()).toBe(true);
     await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
@@ -906,24 +909,24 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     await expect.poll(() => ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }]);
     await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Producer");
     await expect.poll(() => serverSockets.size).toBe(1);
-    await gear.click();
+    await stillOpen();
     await expect.poll(() => dim.isEnabled()).toBe(true);
     await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
     expect(await blur.isEnabled()).toBe(true);
-    // Leave the producer panel open: demotion must retire its writable controller.
+    // The producer panel is still open: demotion must make its controls read-only.
     expect((await change("viewer")).status).toBe(200);
     await expect.poll(() => ticketBodies).toEqual([
       { actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }, { actorId, membershipVersion: 3 },
     ]);
     await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Viewer, read only");
     await expect.poll(() => serverSockets.size).toBe(1);
-    await gear.click();
-    await expect.poll(() => panel.textContent()).toContain("Read only");
+    await stillOpen();
+    await expect.poll(() => panel.textContent()).toContain("Only a Producer can change project settings.");
     await expect.poll(() => dim.inputValue()).not.toBe("");
     expect(await dim.isDisabled()).toBe(true);
     await expect.poll(() => background.getAttribute("data-phase")).toBe("ready");
     expect(await blur.isDisabled()).toBe(true);
-    expect(await panel.getByRole("button", { name: "Save", exact: true }).isDisabled()).toBe(true);
+    expect(await panel.getByRole("button", { name: "Save", exact: true }).count()).toBe(0);
     expect(await page.evaluate("import('/next/app.js').then(app => app.currentProject().headerContext)")).toMatchObject({ role: "viewer", memberCount: null });
     expect(editor.opened()).toBe(3);
     expect(editor.sockets.size).toBe(1);

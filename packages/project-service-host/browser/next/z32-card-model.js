@@ -6,6 +6,15 @@ const wanted = new Map([["image", "still"], ["capture", "web-capture"]]);
 const text = value => typeof value === "string" && value.trim() ? value : null;
 const validId = id => typeof id === "string" && id.length > 0;
 
+// A web page saved by its address is named by it, without "https://www." or a closing slash.
+function pageAddress(source) {
+  if (source?.kind !== "url" || !text(source.url)) return null;
+  try {
+    const { host, pathname, search } = new URL(source.url);
+    return host ? host.replace(/^www\./u, "") + pathname.replace(/\/$/u, "") + search : null;
+  } catch { return null; }
+}
+
 export function z32CardData(payload, pin) {
   const kind = z32Kind(payload, pin);
   if (kind === null) return null;
@@ -17,7 +26,7 @@ export function z32CardData(payload, pin) {
   else if (kind === "placeholder") detail = source?.kind === "intentional_placeholder" ? text(source.text) : null;
   else if (kind === "need-to-find" || pending) detail = source?.kind === "unresolved_visual" ? text(source.description) : null;
   else if (kind === "still") detail = text(payload.displayName) ?? text(payload.researchStill?.title);
-  else if (kind === "web-capture") detail = text(payload.displayName);
+  else if (kind === "web-capture") detail = text(payload.displayName) ?? pageAddress(source);
 
   const mediaKind = kind === "still" || kind === "web-capture";
   const selected = mediaKind && !pending && (
@@ -57,19 +66,22 @@ export function z32Rows(document) {
     if (!validId(block.id) || seenRows.has(block.id)) throw Error("Invalid or duplicate Z32 row identity");
     seenRows.add(block.id);
     const rowWords = block.type === "narration" && spoken(block.text);
+    // The ⋯ menu's own rule for Reselect range (z51-visual-menus.js visualOf): a saved spoken token.
+    const spokenTokens = (block.tokens ?? []).some(token => token.spoken !== false);
     const cards = [], seen = new Set(), swaps = new Set();
     function reserve(id) {
       if (!validId(id) || seen.has(id)) throw Error("Invalid or duplicate Z32 occurrence identity");
       seen.add(id);
     }
-    function add(id, payload, ordinal, placement, displayOrdinal, timing, pin) {
+    function add(id, payload, ordinal, placement, displayOrdinal, timing, pin, cutaway = false) {
       reserve(id);
       const model = z32CardData(payload, pin);
       if (!model) return;
       if (!validId(model.payloadId)) throw Error("Missing Z32 payload identity");
       cards.push({
-        ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal,
+        ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal, cutaway,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
+        canReselect: model.kind === "still" && placement === "content" && spokenTokens,
       });
     }
     // r36 canSwap: two level-0 visuals, neither On Camera nor a placeholder, and neither
@@ -85,7 +97,9 @@ export function z32Rows(document) {
       // The shared r36 numbering: the card's bracket and lane carry the same number.
       const ordinals = visualOrdinals(block, document);
       slots.forEach((slot, i) => {
-        if (slot.kind === "content") add(slot.id, slot.payload, i, "content", ordinals.get(slot.id) ?? null); else if (slot.kind === "return") reserve(slot.id);
+        if (slot.kind === "content") {
+          add(slot.id, slot.payload, i, "content", ordinals.get(slot.id) ?? null, undefined, undefined, slot.relation?.kind === "cutaway");
+        } else if (slot.kind === "return") reserve(slot.id);
       });
       (block.unattachedVisuals ?? []).forEach((item, i) =>
         add(item.slotId, item.payload, slots.length + i, "waiting", null));

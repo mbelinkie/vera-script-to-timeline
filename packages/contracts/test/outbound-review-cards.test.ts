@@ -59,7 +59,7 @@ describe("outbound review — complete saved #137 examples", () => {
     ["C10", [card(["r2"], "row-edited")]],
     ["C11", [card(["r7"], "row-edited")]],
     ["C12", [card(["r8"], "row-edited")]],
-    ["C13", [card(["r6"], "row-edited"), card(["r7"], "row-edited")]],
+    ["C13", [card(["r6", "r7"], "clips-traded", "row-edited")]],
     ["C14", [card(["r21"], "row-edited")]],
     ["C15a", [card(["r8"], "music")]],
     ["C15b", [card(["r8"], "music")]],
@@ -118,6 +118,15 @@ describe("outbound review — complete saved #137 examples", () => {
     const latest = { ...input.currentDocument, rowAudioSpans: [{ startRowId: "r19", endRowId: "r22" }] };
     const { cards } = buildOutboundReviewCards(input, latest);
     expect(cards.filter(c => c.badge).map(c => c.newerRows)).toEqual([["r19"]]);
+  });
+
+  it("keeps a trade with a moved row as one card, with no row on two cards", () => {
+    const input = structuredClone(fixture("C13"));
+    const blocks = [...input.currentDocument.activeDraft.blocks];
+    const [row] = blocks.splice(blocks.findIndex(({ id }) => id === "r7"), 1);
+    blocks.splice(blocks.findIndex(({ id }) => id === "r12"), 0, row!);
+    const moved = { ...input, currentDocument: { ...input.currentDocument, activeDraft: { blocks } } };
+    expect(buildOutboundReviewCards(moved).cards.map(({ rows }) => [...rows].sort())).toEqual([["r6", "r7"]]);
   });
 
   it("covers every live outbound fixture exactly once", () => {
@@ -190,6 +199,7 @@ describe("outbound review structural and row-local cards", () => {
     const baseline = event("a", "r1", 0);
     for (const changed of [
       { ...baseline, pictureTreatment: { scale: 2 } },
+      { ...baseline, youtubePageComposite: { version: 1 } },
       { ...baseline, sourceRange: { startFrame: 1, endFrame: 11 } },
       { ...baseline, provenance: { blockId: "r1", deliveredSourceHash: "media-b" } },
       { ...baseline, recordRange: { startFrame: 0, endFrame: 11 } },

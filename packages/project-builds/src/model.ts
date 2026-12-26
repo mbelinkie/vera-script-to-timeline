@@ -22,6 +22,9 @@ interface BuildIntentFields {
 /** Expects the current saved script to be this revision and digest. */
 export interface PreviewBuildIntent extends BuildIntentFields {
   readonly buildClass: "preview";
+  /** The live edit the requesting page last heard was saved. The live editor always sends it;
+   * without it, the saved revision and digest alone say which script is meant. */
+  readonly expectedLiveSequence?: number;
 }
 /** Expects this checkpoint to have been made from this revision and digest. */
 export interface ReleaseBuildIntent extends BuildIntentFields {
@@ -66,8 +69,11 @@ function digest(value: unknown): value is string {
 
 /** No authorization or source verification takes place at this input boundary. */
 export function parseBuildIntent(raw: unknown): BuildIntent {
-  if (!ownObject(raw) ||
-      !exactKeys(raw, raw.buildClass === "release" ? [...INTENT_KEYS, "checkpointId"] : INTENT_KEYS) ||
+  if (!ownObject(raw)) throw new BuildInputRefusal();
+  const live = raw.buildClass === "preview" && Object.hasOwn(raw, "expectedLiveSequence");
+  if (!exactKeys(raw, [...INTENT_KEYS, ...(raw.buildClass === "release" ? ["checkpointId"] : []),
+        ...(live ? ["expectedLiveSequence"] : [])]) ||
+      (live && (!Number.isSafeInteger(raw.expectedLiveSequence) || (raw.expectedLiveSequence as number) < 0)) ||
       (raw.buildClass !== "preview" && raw.buildClass !== "release") ||
       (raw.mode !== "free" && raw.mode !== "studio") ||
       typeof raw.expectedRevision !== "number" ||
@@ -109,7 +115,10 @@ export function parseBuildIntent(raw: unknown): BuildIntent {
     render: false,
     delivery: false,
   };
-  if (raw.buildClass === "preview") return Object.freeze({ buildClass: raw.buildClass, ...fields });
+  if (raw.buildClass === "preview") {
+    return Object.freeze({ buildClass: raw.buildClass, ...fields,
+      ...(live && { expectedLiveSequence: raw.expectedLiveSequence as number }) });
+  }
   if (!uuid(raw.checkpointId)) throw new BuildInputRefusal();
   return Object.freeze({ buildClass: raw.buildClass, checkpointId: raw.checkpointId.toLowerCase(), ...fields });
 }

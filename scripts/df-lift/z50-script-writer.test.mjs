@@ -615,6 +615,27 @@ test("permanent save rejection does not schedule a retry", async () => {
   assert.equal(fake.calls.filter(call => call.method === "PUT").length, 1);
 });
 
+// #2033: a host that will not take this script says so for good; a later edit may still be savable.
+test("a refused script says so plainly, keeps every word, and gives way to the next edit", async () => {
+  const { w, fake, timers } = writer({ failSave: 2, failureStatus: 400 });
+  const puts = () => fake.calls.filter(call => call.method === "PUT").map(call => call.body);
+  await w.edit("r1", "The harbor light", "The harbor lights");
+  await w.settled();
+  assert.equal(w.read().save, "failed");
+  assert.match(w.read().message, /can’t save this script.*only on this page.*Copy anything/u);
+  assert.equal(timers.size, 0);
+  await w.retry();
+  assert.equal(puts()[1].clientMutationId, puts()[0].clientMutationId, "the same script is the same save");
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "The harbor lights");
+  await w.edit("r1", "The harbor lights", "The harbor lights up");
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().message, "");
+  assert.equal(puts().length, 3);
+  assert.notEqual(puts()[2].clientMutationId, puts()[0].clientMutationId);
+  assert.equal(puts()[2].document.activeDraft.blocks[0].text, "The harbor lights up");
+});
+
 test("cleared narration is restored only with its empty basis; exact undo retains the cleared identity", async () => {
   const { w, fake } = writer({ convertCleared: true });
   const original = w.read().document;
@@ -652,7 +673,7 @@ const placementBefore = { projectId, id: "script-1", schemaVersion: "script-docu
 const placementGap = { sectionId: null, afterRowId: "r1", beforeRowId: "r2" };
 const placementFocus = { undoFocus: { selector: "#saved-more" }, redoFocus: { selector: "#undo" } };
 
-function placementWriter({ mode = "ok", copy = false, delay, saveFails = false } = {}) {
+function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings } = {}) {
   const before = structuredClone(placementBefore);
   const after = structuredClone(before);
   after.activeDraft.blocks.splice(1, 0, { ...before.stash[0].rows[0], id: copy ? "server-copy" : "saved" });
@@ -687,7 +708,7 @@ function placementWriter({ mode = "ok", copy = false, delay, saveFails = false }
       return reply(200, { projectId: mode === "wrong-project" ? "other" : projectId,
         clientMutationId: mode === "wrong-mutation" ? "other" : body.clientMutationId,
         revision: mode === "wrong-revision" ? 9 : serverRevision,
-        digest: mode === "wrong-digest-format" ? "bad" : placementDigest(serverRevision) });
+        digest: mode === "wrong-digest-format" ? "bad" : placementDigest(serverRevision), ...(warnings && { warnings }) });
     }
     assert.equal(init.method, "GET");
     if (mode === "read-failed") return reply(503, {});
@@ -733,6 +754,18 @@ for (const kind of ["restore_stash_rows", "place_stash_rows", "duplicate_stash_r
     assert.deepEqual(w.read().document, before);
   });
 }
+
+test("a copy saved without its take choices says so until the next action", async () => {
+  const message = "The copy has no take choices. The saved original keeps them.";
+  const { w, before } = placementWriter({ copy: true, warnings: [{ code: "PRESENTER_CHOICES_NOT_COPIED", rowId: "saved", message },
+    { code: "PRESENTER_CHOICES_NOT_COPIED", rowId: "saved-2", message }] });
+  const intent = captureSavedPlacement(before, "duplicate_stash_rows", ["saved"], placementGap);
+  assert.equal((await w.placement(intent, "Copy saved", placementFocus)).ok, true);
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().message, message);
+  await w.undo();
+  assert.equal(w.read().message, "");
+});
 
 test("placement intent queued behind typing is revalidated after the save drain", async () => {
   const { w, before, calls } = placementWriter();
@@ -855,7 +888,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -887,7 +920,8 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
       return response({ ok: true, document: next });
     }
     if (init.method === "PUT") {
-      if (putDenied) return response({}, putDenied);
+      const denied = typeof putDenied === "function" ? putDenied() : putDenied;
+      if (denied) return response({}, denied);
       assert.equal(body.expectedRevision, revision);
       for (const id of ["v1", "v2"]) {
         if (owner(saved, id) && owner(body.document, id)) assert.deepEqual(state(body.document, id), state(saved, id));
@@ -942,7 +976,8 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
   };
   let serial = 0;
   const w = createScriptWriter({ projectId, head: { document: structuredClone(saved), revision, digest: digestAt(revision) },
-    headers: { "X-VERA-Session": "verified" }, request, onChange, now: () => 1000, newId: () => "id-" + ++serial });
+    headers: { "X-VERA-Session": "verified" }, request, onChange, now: () => 1000, newId: () => "id-" + ++serial,
+    ...(scheduleRetry ? { scheduleRetry, cancelRetry } : {}) });
   return { w, calls, card, state: id => state(w.read().document, id),
     hostState: id => state(saved, id), setDeny: status => { deny = status; }, setBad: value => { bad = value; } };
 }
@@ -1203,6 +1238,63 @@ test("trim route refusal and unacknowledged PUT never issue a trim receipt", asy
     if (options.trimDenied) assert.equal(w.read().undo.length, 0);
     else assert.equal(w.read().save, "failed");
   }
+});
+
+test("a retried trim acknowledgement identifies the original mutation and undo epoch", async () => {
+  let attempt = 0;
+  const { w, calls } = presentationFixture({ putDenied: () => ++attempt === 1 ? 503 : 0 });
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  const receipts = [];
+  const result = await w.trim(w.read(), command, undefined, receipt => receipts.push(receipt));
+  assert.equal(result.ok, false);
+  assert.deepEqual(receipts, []);
+  const epoch = w.read().undoEpoch;
+  await w.retry();
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].undoToken, epoch);
+  assert.equal(receipts[0].head.document, w.read().document);
+  assert.equal(receipts[0].head.revision, w.read().revision);
+  assert.equal(w.read().undo.length, 1);
+  const puts = calls.filter(c => c.method === "PUT");
+  assert.equal(puts.length, 2);
+  assert.equal(puts[0].body.clientMutationId, puts[1].body.clientMutationId);
+  w.dispose();
+});
+
+test("a delayed trim receipt is suppressed after a superseding edit, conflict, or disposal", async () => {
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  for (const invalidation of ["edit", "conflict", "dispose"]) {
+    let attempt = 0;
+    const { w, calls } = presentationFixture({ putDenied: () => ++attempt === 1 ? 503 : invalidation === "conflict" ? 409 : 0 });
+    const receipts = [];
+    assert.equal((await w.trim(w.read(), command, undefined, receipt => receipts.push(receipt))).ok, false);
+    if (invalidation === "edit") {
+      assert.equal((await w.edit("r1", "before", "after")).ok, true);
+      await w.settled();
+    } else if (invalidation === "dispose") {
+      w.dispose();
+      await w.retry();
+    } else await w.retry();
+    assert.deepEqual(receipts, [], invalidation);
+    if (invalidation === "conflict") assert.equal(w.read().save, "conflict");
+    if (invalidation === "dispose") assert.equal(calls.filter(c => c.method === "PUT").length, 1);
+    w.dispose();
+  }
+});
+
+test("automatic replay publishes a single trim acknowledgement without affecting save on observer failure", async () => {
+  let attempt = 0, scheduled, observed = 0;
+  const { w } = presentationFixture({ putDenied: () => ++attempt === 1 ? 503 : 0,
+    scheduleRetry: fn => { scheduled = fn; return 1; }, cancelRetry: () => { scheduled = null; } });
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  assert.equal((await w.trim(w.read(), command, undefined, () => { observed++; throw new Error("observer failure"); })).ok, false);
+  assert.equal(typeof scheduled, "function");
+  scheduled();
+  await w.settled();
+  assert.equal(observed, 1);
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().undo.length, 1);
+  w.dispose();
 });
 
 const replaceLast = (rowId, text) => ({ kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 100, insertedText: text });
@@ -2145,4 +2237,27 @@ test("controller publishes saved receipt and focus, refuses IME, discards obsole
   assert.equal(old.calls.length, 1);
   assert.equal(mounts.length, 1);
   assert.equal(receipts.length, 2);
+});
+
+test("spelling correction uses the normal queued edit and exactly one isolated undo entry", async () => {
+  const { w, fake } = writer({}, doc(row("r1", "hel")));
+  globalThis.CSS ??= { escape: String };
+  const document = { querySelector: () => null, activeElement: null };
+  const edits = createEdits({ document, status: {}, remount: async () => {} });
+  edits.attach(w);
+  // The corrected word differs by a single inserted letter, so ordinary typing
+  // could coalesce with an adjacent insertion. The spelling adapter must not.
+  assert.equal((await edits.type("r1", "hel", "hell", 4)).ok, true);
+  assert.equal((await edits.type("r1", "hell", "hello", 5, { typing: false })).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+  assert.equal(w.read().undo.length, 2);
+  assert.equal(fake.calls.filter(call => call.path === "/authoring/command").length, 2);
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hell");
+  assert.equal(w.read().undo.length, 1);
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
 });

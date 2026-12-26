@@ -1,3 +1,4 @@
+import type { YouTubeCameraPreset } from "@vera/contracts/youtube-camera-presets";
 /** Explicit half-open source-clock seconds (not project or cut-relative time). */
 export interface SourceSpan {
   readonly startSeconds: number;
@@ -15,7 +16,7 @@ export interface TimelineLaneItem extends SourceSpan {
   readonly label?: string;
   /** Exact resolver status, when supplied; inactive highlights may have empty support. */
   readonly status?: TimelineTrimStatus;
-  readonly edges?: { readonly startWordId: string; readonly endWordId: string | null };
+  readonly edges?: { readonly startWordId: string; readonly endWordId: string | null; readonly fadeOutSeconds?: number };
 }
 export type TimelineKind = "camera" | "highlight";
 import type { CameraHoldPair, CameraHoldEdge } from "./youtube-camera-holds.js";
@@ -47,6 +48,12 @@ export interface TimelineState extends TimelineInput {
   readonly editable?: boolean;
   readonly selected?: TimelineSelection | null;
   readonly pairs?: readonly CameraHoldPair[];
+  /** The framings "Add camera frame" offers, with the page picture they are drawn from. */
+  readonly framings?: TimelineFramings | null;
+}
+export interface TimelineFramings {
+  readonly src: string;
+  readonly choices: readonly YouTubeCameraPreset[];
 }
 export interface ValidatedTimelineState extends TimelineModel {
   readonly sourceTimeSeconds: number | null;
@@ -83,9 +90,17 @@ export function edgePosition(model: TimelineModel | null, geometry: TimelineGeom
 /** Display-only spans; excluded items remain at their authored location. */
 export function layoutLane(items: readonly TimelineLaneItem[], use: SourceSpan):
   { item: TimelineLaneItem; status: TimelineTrimStatus; startSeconds: number; endSeconds: number; row: number }[];
+/** Paint-only outer camera extension; authored item/status stay unchanged. */
+export function cameraDisplayLane(holds: readonly TimelineLaneItem[], use: SourceSpan):
+  (ReturnType<typeof layoutLane>[number] & { startEditable: boolean; endEditable: boolean })[];
 /** Latch resets only on an observed paused state, never on a noisy clock tick. */
 export function endStopTransition(latched: boolean, state: ValidatedTimelineState | null):
   { latched: boolean; pause: boolean };
 
 export function nearestWordEdge(words: readonly TimelineWord[], geometry: TimelineGeometry | null,
   x: number, edge: CameraHoldEdge): number | null;
+
+export interface BlockEdgeGeometry { id: string; edge: "start" | "end"; left: number; right: number; top: number; x: number }
+export function blockEdgeHit<T extends BlockEdgeGeometry>(entries: readonly T[], x: number, y: number, selectedId?: string): T | null;
+export function highlightSupportTarget(model: TimelineModel | null, geometry: TimelineGeometry | null,
+  edge: "start" | "end", x: number, fadeOut: number): { wordId: string | null } | null;

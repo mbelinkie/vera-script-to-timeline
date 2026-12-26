@@ -44,6 +44,18 @@ describe("strict frozen build intent (input only; never authority)", () => {
     expect(buildIntentFingerprint(one)).not.toBe(buildIntentFingerprint(two));
   });
 
+  it("takes the live sequence a Preview's page acknowledged, as part of its request identity", () => {
+    const base = good();
+    const seen = { ...base, expectedLiveSequence: 4 };
+    expect(parseBuildIntent(seen)).toMatchObject({ buildClass: "preview", expectedLiveSequence: 4 });
+    expect(buildIntentFingerprint(parseBuildIntent(seen)))
+      .not.toBe(buildIntentFingerprint(parseBuildIntent({ ...seen, expectedLiveSequence: 5 })));
+    for (const expectedLiveSequence of [-1, 0.5, "4", null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => parseBuildIntent({ ...base, expectedLiveSequence })).toThrow(BuildInputRefusal);
+    }
+    expect(() => parseBuildIntent({ ...seen, buildClass: "release", checkpointId: randomUUID() })).toThrow(BuildInputRefusal);
+  });
+
   it("refuses extra/missing fields, caller roles, commands, paths and delivery", () => {
     const base = good();
     const invalid: unknown[] = [

@@ -1,0 +1,302 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
+import { accountFixture } from "./account-fixture.js";
+import { caret, narration, opened, prose, savedTexts, status, texts, type Fixture, type Studio } from "./next-live-studio.js";
+import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+
+// #1979: footage edits checked by the host, with two signed-in people on /next/ and
+// real verified media. Each person has their own Research catalog here; a host that
+// gives a person none refuses these, as the last test shows.
+
+const clipOf = (document: ScriptDocumentV2) => {
+  const row = document.activeDraft.blocks.find(block => block.type === "visual_only");
+  if (row?.type !== "visual_only") throw new Error("Missing footage row");
+  return row;
+};
+const saved = async (h: Fixture) => clipOf((await h.documents.getDocument(h.projectId, h.actors.owner!)).document);
+const panel = (page: Page) => page.locator("[data-next-occurrence-footage]");
+const openFootage = async (page: Page) => {
+  await page.locator("[data-z31-footage]").first().click();
+  await panel(page).waitFor();
+};
+/** The range the script page itself shows for the footage. */
+const range = (page: Page) => panel(page).locator("[data-occurrence-range]").innerText();
+
+const quoteText = "A quiet clue surfaced.";
+const citationText = 'Vale, Mara. "A quiet clue surfaced." The Harbor Ledger, 25 Nov. 2026.';
+const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, text: quoteText, displayText: quoteText,
+  speakerName: "Mara Vale", speakerTitle: "Reporter", sourceTitle: "The Harbor Ledger", citationText,
+  italicSpan: { start: citationText.indexOf("The Harbor"), end: citationText.indexOf("The Harbor") + "The Harbor Ledger".length },
+  createdAt: "2026-11-25T16:00:00.000Z", logger: randomUUID(), topics: ["Harbor"], credit: "Synthetic quote credit",
+  sourceKind: "web_page" as const };
+
+let granted = true;
+async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText) {
+  const root = await mkdtemp(join(tmpdir(), "vera-live-footage-"));
+  try {
+    const seed = await createPresentationSeed(root), { researchCatalog, ...infrastructure } = seed.infrastructure;
+    seed.document.activeDraft.blocks.push(narration("Another row"));
+    const [project] = await researchCatalog!.projects();
+    const quotes = [{ ...quote, text: said, displayText: said, researchProjectId: project!.id }];
+    const catalog = { ...researchCatalog!, quotes: (_project: string, offset: number) => Promise.resolve({ quotes: quotes.slice(offset), nextOffset: null }),
+      quote: () => Promise.resolve(structuredClone(quotes[0]!)), quotePicture: () => Promise.resolve(null) };
+    if (!bound) {
+      const { id: rowId, orderKey, payload: { payloadId } } = clipOf(seed.document);
+      seed.document.activeDraft.blocks[1] = createResearchClipOccurrenceV2({ rowId, orderKey, payloadId: payloadId, candidate: researchCandidate() });
+    }
+    await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+it("explains Library search and filter misses and clears them at both viewports (#2068)", async () => {
+  await footage(true, async ({ open }) => {
+    const page = await open("owner", "&panel=library");
+    const search = page.locator("[data-fp-q]");
+    const none = page.locator("[data-fp-none]");
+    const clear = none.getByRole("button", { name: "Clear search and filters" });
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "visible", timeout: 20_000 });
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      await page.locator('[data-fpanel][data-df-variant="' + viewport.width + "x" + viewport.height + '"]').waitFor();
+      await page.locator('[data-q30kind="all"]').click();
+      await search.click();
+      await page.keyboard.type("zzzz");
+      await none.waitFor({ state: "visible" });
+      expect(await none.locator("span").innerText()).toBe("Nothing in the Library matches “zzzz”. Search looks at clip titles and transcripts, quote text, speakers and source titles.");
+      expect(await card.isVisible()).toBe(false);
+      await clear.click();
+      await none.waitFor({ state: "hidden" });
+      await card.waitFor({ state: "visible" });
+      expect(await search.inputValue()).toBe("");
+      expect(await search.evaluate(node => node === document.activeElement)).toBe(true);
+
+      await page.locator('[data-q30kind="quotes"]').click();
+      await page.locator('[data-fp-use="used"]').click();
+      await none.waitFor({ state: "visible" });
+      expect(await none.locator("span").innerText()).toBe("Nothing matches these filters.");
+      expect(await card.isVisible()).toBe(false);
+      await clear.focus();
+      await page.keyboard.press(viewport.width === 1280 ? "Enter" : "Space");
+      await none.waitFor({ state: "hidden" });
+      await card.waitFor({ state: "visible" });
+      expect(await page.locator('[data-fp-use="all"]').getAttribute("aria-checked")).toBe("true");
+      expect(await page.locator('[data-q30kind="quotes"]').getAttribute("aria-checked")).toBe("true");
+      expect(await search.evaluate(node => node === document.activeElement)).toBe(true);
+    }
+  });
+}, 120_000);
+
+it("trims footage while the other person types, shows it to them, and undoes only the trim", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await openFootage(a);
+    await openFootage(b);
+    await expect.poll(() => range(b)).toContain("Frames 1–3");
+    await a.locator("[data-occurrence-toggle]").click();
+    await expect.poll(() => a.locator("#occurrence-out").isEnabled(), { timeout: 20_000 }).toBe(true);
+    await a.locator("#occurrence-out").focus();
+    await a.keyboard.press("ArrowRight");
+    await a.keyboard.press("Tab");
+    await expect.poll(() => range(b), { timeout: 15_000 }).toContain("Frames 1–4");
+    // B is shown the trim before the host has written it into the saved script.
+    await expect.poll(async () => (await saved(h)).visualOnlyTiming.selectedSourceRange, { timeout: 15_000 })
+      .toMatchObject({ startFrame: 1, durationFrames: 3 });
+    // B's words meanwhile, then A's Undo.
+    await b.locator("[data-occurrence-preview-close]").click();
+    await caret(b, rows[0]!, 0);
+    await b.keyboard.type("Oh ");
+    await a.locator("[data-occurrence-preview-close]").click();
+    await a.locator("[data-undo]").click();
+    await expect.poll(async () => (await saved(h)).visualOnlyTiming.selectedSourceRange, { timeout: 15_000 })
+      .toMatchObject({ startFrame: 1, durationFrames: 2 });
+    await expect.poll(async () => (await savedTexts(h))[0], { timeout: 10_000 }).toMatch(/^Oh /u);
+    expect(await status(a)).toBe("");
+  });
+}, 120_000);
+
+it("binds verified footage for both people", async () => {
+  await footage(false, async ({ h, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await openFootage(b);
+    await openFootage(a);
+    await a.locator("[data-occurrence-bind]").click({ timeout: 20_000 });
+    await expect.poll(async () => (await saved(h)).frameBinding, { timeout: 20_000 }).toBeTruthy();
+    await expect.poll(() => range(b), { timeout: 15_000 }).toContain("Frames ");
+    expect(await status(a)).toBe("");
+  });
+}, 120_000);
+
+it("turns the YouTube presentation on and off for both people, with Undo and Redo", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await openFootage(a);
+    await openFootage(b);
+    const toggle = (page: Page) => panel(page).getByLabel("Present on YouTube page");
+    await expect.poll(() => toggle(a).isEnabled(), { timeout: 20_000 }).toBe(true);
+    await toggle(a).click();
+    await expect.poll(() => toggle(b).isChecked(), { timeout: 20_000 }).toBe(true);
+    expect((await saved(h)).payload.youtubePresentation).toMatchObject({ enabled: true, frames: [], groups: [] });
+    await b.locator("[data-occurrence-preview-close]").click();
+    await caret(b, rows[0]!, 0);
+    await b.keyboard.type("Oh ");
+    await expect.poll(() => toggle(a).isEnabled(), { timeout: 20_000 }).toBe(true);
+    await a.locator("[data-occurrence-preview-close]").click();
+    await a.locator("[data-undo]").click();
+    const enabled = async () => (await saved(h)).payload.youtubePresentation?.enabled;
+    await expect.poll(enabled, { timeout: 20_000 }).toBe(false);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(enabled, { timeout: 20_000 }).toBe(true);
+    expect(await status(a)).toBe("");
+  });
+}, 120_000);
+
+it("attaches a quote to words while the other person types in another row", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const card = a.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "attached", timeout: 20_000 });
+    const before = (await prose(a, rows[0]!).textContent())!, first = before.split(" ")[0]!;
+    await caret(a, rows[0]!, 0, first.length);
+    await card.locator("[data-q30place]").click();
+    await caret(b, rows[2]!, 11);
+    const typing = b.keyboard.type(" and B types on", { delay: 40 });
+    await a.locator("[data-q30go]").click();
+    await typing;
+    const boxes = async () => {
+      const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks[0]!;
+      return row.type === "narration" ? [row.text, row.overlayEvents.filter(event => event.quoteBox).length, (await savedTexts(h))[2]] : null;
+    };
+    await expect.poll(boxes, { timeout: 15_000 }).toEqual([before, 1, "Another row and B types on"]);
+    // What each page was last drawn from. As text, so the module loads in the page.
+    const drawn = (page: Page) => page.evaluate(`import("/next/app.js").then(app => app.currentProject().head.document
+      .activeDraft.blocks.find(row => row.id === "${rows[0]!}").overlayEvents.length)`);
+    for (const page of [a, b]) await expect.poll(() => drawn(page), { timeout: 10_000 }).toBe(1);
+    await a.locator("[data-undo]").click();
+    await expect.poll(boxes, { timeout: 15_000 }).toEqual([before, 0, "Another row and B types on"]);
+    expect(await status(a)).toBe("");
+  });
+}, 120_000);
+
+it("spell checks the narration around a quote, never the quote (#1888)", async () => {
+  await footage(true, async ({ rows, open }) => {
+    const page = await open("owner");
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "attached", timeout: 20_000 });
+    await caret(page, rows[0]!, 0, (await prose(page, rows[0]!).textContent())!.split(" ")[0]!.length);
+    await card.locator("[data-q30place]").click();
+    await page.locator("[data-q30go]").click();
+    // The quote is drawn in the script with its slip as it was spoken.
+    const spoken = page.locator("#z20-script").getByText("surfacedd").first();
+    await spoken.waitFor({ timeout: 15_000 });
+    await caret(page, rows[2]!, 11);
+    await page.keyboard.type(" harbr here");
+    const words = () => page.evaluate(() => [...CSS.highlights.get("vera-spelling") ?? []].map(range => ({
+      word: (range as Range).toString(), typed: !!(range as Range).startContainer.parentElement?.closest("[data-prose][contenteditable]") })));
+    await expect.poll(words, { timeout: 10_000 }).toContainEqual({ word: "harbr", typed: true });
+    expect((await words()).filter(({ word, typed }) => !typed || word === "surfacedd")).toEqual([]);
+    await spoken.click({ button: "right" });
+    expect(await page.getByRole("menu", { name: "Spelling suggestions" }).count()).toBe(0);
+  }, "A quiet clue surfacedd.");
+}, 120_000);
+
+it("keeps the Library's clip player and quotes open through both people's edits", async () => {
+  await footage(true, async ({ rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const card = a.locator(`[data-z42-card="${quote.itemId}"]`);
+    await card.waitFor({ state: "attached", timeout: 20_000 });
+    // Never without its quotes from here on, however often the script is redrawn.
+    await a.evaluate(id => {
+      const seen = window as unknown as { missing: number };
+      seen.missing = 0;
+      const look = () => {
+        if (!document.querySelector(`[data-z42-card="${id}"]`)) seen.missing++;
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    }, quote.itemId);
+    await a.locator("[data-z55-preview] [data-ftitle]").first().click();
+    const player = a.locator(".z55-player");
+    await player.waitFor();
+    await player.evaluate(node => { (node as { kept?: boolean }).kept = true; });
+    await caret(b, rows[2]!, 7);
+    await b.keyboard.press("Tab");
+    await expect.poll(async () => (await texts(a)).slice(-2), { timeout: 5_000 }).toEqual(["Another", "row"]);
+    await caret(a, rows[2]!, 7);
+    await a.keyboard.type(" typed");
+    await player.locator("button").first().focus();
+    await expect.poll(async () => (await texts(b)).slice(-2)).toEqual(["Another typed", "row"]);
+    await a.waitForTimeout(1_000);
+    expect(await player.evaluate(node => (node as { kept?: boolean }).kept === true && node.contains(document.activeElement))).toBe(true);
+    expect(await a.evaluate(() => (window as unknown as { missing: number }).missing)).toBe(0);
+    // Still the same clip, and its card still opens it.
+    await player.locator('[aria-label="Close the clip player"]').click();
+    await a.locator("[data-z55-preview] [data-ftitle]").first().click();
+    await player.waitFor();
+  });
+}, 120_000);
+
+it("stops a signed-in session's Research at once when the host takes it away", async () => {
+  await footage(true, async ({ h }) => {
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const { document, revision, digest } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const describe = async () => (await h.request("/authoring/research-media", "editor", { method: "POST",
+      headers: { "content-type": "application/json", "x-vera-write-session": lease }, body: JSON.stringify({ timelineProjectId: h.projectId,
+        expectedRevision: revision, expectedDigest: digest, expectedRowEditRevision: document.rowEditRevision ?? 0,
+        clipRowId: clipOf(document).id, action: "describe" }) })).status;
+    expect(await describe()).toBe(200);
+    granted = false;
+    try { expect(await describe()).toBe(404); } finally { granted = true; }
+    expect(await describe()).toBe(200);
+  });
+}, 60_000);
+
+it("refuses footage and quotes for a person the host gives no Research access", async () => {
+  const h = await accountFixture();
+  try {
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const post = async (path: string, body: object) => (await h.request("/authoring" + path, "editor", { method: "POST",
+      headers: { "content-type": "application/json", "x-vera-write-session": lease }, body: JSON.stringify(body) })).status;
+    const { document, revision, digest } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const basis = { timelineProjectId: h.projectId, expectedRevision: revision, expectedDigest: digest, expectedRowEditRevision: 0 };
+    expect(await post("/research-media", { ...basis, clipRowId: randomUUID(), action: "describe" })).toBe(404);
+    expect(await post("/research-quote-insert", { timelineProjectId: h.projectId, document, researchProjectId: randomUUID(),
+      quoteId: randomUUID(), quoteVersion: 1, expectedDocumentRevision: 0,
+      placement: { kind: "row_gap", sectionId: null, afterRowId: null, beforeRowId: document.activeDraft.blocks[0]!.id } })).toBeGreaterThanOrEqual(400);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toMatchObject({ revision, digest });
+  } finally { await h.stop(); }
+}, 60_000);
+
+it("refuses a Researcher's and a Viewer's footage, quote and Sorting writes on the server, even with an Editor's write session", async () => {
+  await footage(true, async ({ h }) => {
+    await h.addResearcher();
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const { document, revision, digest } = before, clip = clipOf(document);
+    const basis = { timelineProjectId: h.projectId, expectedRevision: revision, expectedDigest: digest, expectedRowEditRevision: document.rowEditRevision ?? 0 };
+    const writes: [string, object][] = [
+      ["/research-media", { ...basis, clipRowId: clip.id, action: "bind" }],
+      ["/research-trim", { ...basis, command: { kind: "trim_research_clip", clipRowId: clip.id, edge: "reset" } }],
+      ["/youtube-presentation", { ...basis, clientMutationId: randomUUID(), command: { kind: "edit_youtube_presentation", rowId: clip.id,
+        payloadId: clip.payload.payloadId, expectedRowVersion: clip.version, expectedSequenceVersion: null, expectedSlotVersion: null,
+        edit: { kind: "set_enabled", enabled: true } } }],
+      ["/research-quote-insert", { timelineProjectId: h.projectId, document, researchProjectId: randomUUID(), quoteId: quote.itemId, quoteVersion: 3,
+        expectedDocumentRevision: 0, placement: { kind: "gap", destination: { sectionId: null, afterRowId: null, beforeRowId: clip.id } } }],
+      [`/projects/${h.projectId}/sorting-trial`, { expectedRevision: revision, expectedDigest: digest, operations: [], action: "preview" }],
+    ];
+    for (const who of ["researcher", "viewer"]) for (const [path, body] of writes) for (const session of [undefined, lease]) {
+      const response = await h.request("/authoring" + path, who, { method: "POST", body: JSON.stringify(body),
+        headers: { "content-type": "application/json", ...(session && { "x-vera-write-session": session }) } });
+      expect(response.status, who + " " + path).toBe(403);
+    }
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  });
+}, 60_000);

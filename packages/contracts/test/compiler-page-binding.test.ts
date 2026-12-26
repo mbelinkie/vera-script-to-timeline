@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { compileTimelineV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
-import type { CompilerDependenciesV2, LocalPageCaptureIdentityV2, NarratedVisualPayloadV2, ResearchPageRevisionSourceV2, ScriptDocumentV2, StandaloneVisualPayloadV2 } from "../src/generated/contracts-v2.js";
+import type { CompilerDependenciesV2, LocalPageCaptureIdentityV2, NarratedVisualPayloadV2, ResearchPageRevisionSourceV2, ResearchSavedPageSourceV2, ScriptDocumentV2, StandaloneVisualPayloadV2 } from "../src/generated/contracts-v2.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 const digest = (c: string) => `sha256:${c.repeat(64)}`;
@@ -103,4 +103,26 @@ describe("exact selected Page identity in compiler and media-needs", () => {
       });
     }
   }
+});
+
+it("plans a page saved in Research, but never builds its small overview in place of its strips", () => {
+  const { input, desc, binding } = setup("standalone", "research");
+  const block = input.document.activeDraft.blocks[0]!;
+  if (block.type !== "visual_only") throw new Error("fixture");
+  const page: ResearchSavedPageSourceV2 = { kind: "research_saved_page", researchProjectId: input.document.projectId, sourceId: id(105),
+    savedPageId: id(106), savedPageDigest: digest("e"), pictureWidth: 2880, pictureHeight: 16_000,
+    rasterDigest: desc.sourceSnapshot.contentHash, width: 32, height: 24 };
+  delete block.payload.pagePin;
+  block.payload.source = page;
+  desc.selectedPage = page; binding.selectedPage = page;
+  const planned = needs(input);
+  expect(planned.ok, JSON.stringify(planned)).toBe(true);
+  const compiled = compileTimelineV2(input.document, input.dependencies);
+  expect(compiled.ok).toBe(false);
+  expect(JSON.stringify(compiled)).toContain("needs its prepared pictures");
+  // Framing is on the joined strips, not on the overview.
+  const box = (y: number) => { block.payload.pageFraming = { startPercent: 0, endPercent: 100,
+    target: { kind: "box", rect: { x: 100, y, width: 1920, height: 1080 } } }; };
+  box(14_920); expect(needs(input).ok).toBe(true);
+  box(14_921); expect(needs(input).ok).toBe(false);
 });

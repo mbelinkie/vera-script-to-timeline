@@ -231,27 +231,20 @@ def _segment_frames(path: Path, tools: MediaTools) -> int:
     return int(counted)
 
 
-def resolve(
+def select_cut_source(
     root: Path,
     export_root: Path | None,
-    request: dict[str, Any],
-    cancel: threading.Event | None = None,
-) -> None:
-    tools = MediaTools(cancel=cancel)
-    tools.check_cancel()
-    pin = request["pin"]
+    pin: Json,
+    *,
+    allow_export: bool = True,
+    materialize: bool = False,
+) -> tuple[Path, bool]:
+    """Locate a candidate cut; callers must still verify the entire package."""
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
-    action = request["action"]
     require_revision = False
-    if (
-        cut is None
-        and export_root is not None
-        and action
-        in {"resolve", "frame", "library_frame", "library_preview", "library_segment"}
-    ):
+    if cut is None and export_root is not None and allow_export:
         # Library previews and frame reads may use verified exports without copying.
-        materialize = action == "resolve" and request["materialize"]
         revisioned = export_root / f"{directory.parent.name}-v{directory.name}"
         if revisioned.exists() or revisioned.is_symlink():
             require_revision = True
@@ -266,6 +259,27 @@ def resolve(
                 cut = copy_cut(candidate, pin, directory) if materialize else candidate
     if cut is None:
         raise FileNotFoundError("Verified project cut is missing")
+    return cut, require_revision
+
+
+def resolve(
+    root: Path,
+    export_root: Path | None,
+    request: dict[str, Any],
+    cancel: threading.Event | None = None,
+) -> None:
+    tools = MediaTools(cancel=cancel)
+    tools.check_cancel()
+    pin = request["pin"]
+    action = request["action"]
+    cut, require_revision = select_cut_source(
+        root,
+        export_root,
+        pin,
+        allow_export=action
+        in {"resolve", "frame", "library_frame", "library_preview", "library_segment"},
+        materialize=action == "resolve" and request["materialize"],
+    )
     row = {
         "id": request["rowId"],
         "payload": {"payloadId": request["payloadId"]},

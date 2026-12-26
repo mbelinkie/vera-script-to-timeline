@@ -2,12 +2,78 @@ import { describe, expect, it } from "vitest";
 
 import {
   deriveSpotlightMatte,
+  derivePdfSpotlightMatte,
+  type PdfMatteInput,
   type ConfirmedOcrEvidence,
   type DerivationInput,
 } from "../src/spotlight-matte.js";
 
 const CAPTURE_HASH = `sha256:${"a".repeat(64)}`;
 const DIFFERENT_CAPTURE_HASH = `sha256:${"b".repeat(64)}`;
+
+describe("PDF Spotlight masks on the delivered pixel grid", () => {
+  const base = {
+    pdfDigest: DIFFERENT_CAPTURE_HASH, pageIndex: 2,
+    pageBox: { x: 0, y: 0, width: 1440, height: 810 },
+    logicalToPdf: { scaleX: 0.75, scaleY: 0.75, translateX: 0, translateY: 0 },
+    logicalToRaster: { scaleX: 2, scaleY: 2, translateX: 0, translateY: 0 },
+    words: [{ id: "word", x: 720.375, y: 405.1875, width: 9.375, height: 4.6875 }],
+  } satisfies Omit<PdfMatteInput, "picture" | "mapping">;
+
+  function check(input: PdfMatteInput, edges: readonly [number, number, number, number]) {
+    const result = derivePdfSpotlightMatte(input);
+    const [left, top, right, bottom] = edges;
+    const expected = { id: "word", x: Math.floor(left), y: Math.floor(top),
+      width: Math.ceil(right) - Math.floor(left), height: Math.ceil(bottom) - Math.floor(top) };
+    expect(result.receipt.openings).toEqual([expected]);
+    expect(result.matte.width).toBe(input.picture.width);
+    expect(result.matte.height).toBe(input.picture.height);
+    const { alpha, width } = result.matte;
+    for (let y = expected.y; y < expected.y + expected.height; y++) {
+      expect(alpha.subarray(y * width + expected.x, y * width + expected.x + expected.width).every(a => a === 0)).toBe(true);
+    }
+    expect(alpha[expected.y * width + expected.x - 1]).toBe(191);
+    expect(alpha[expected.y * width + expected.x + expected.width]).toBe(191);
+    return result;
+  }
+
+  for (const density of [1, 2]) {
+    it(`recomputes wide and tight fractional effective crops at ${1080 * density}p`, () => {
+      const picture = { hash: CAPTURE_HASH, width: 1920 * density, height: 1080 * density };
+      const wide = check({ ...base, picture, mapping: { kind: "still", effectiveCrop: { x: 0, y: 0, width: 1920, height: 1080 } } },
+        [960.5 * density, 540.25 * density, 973 * density, 546.5 * density]);
+      const tight = check({ ...base, picture, mapping: { kind: "still", effectiveCrop: { x: 900.25, y: 500.125, width: 160, height: 90 } } },
+        [60.25 * 12 * density, 40.125 * 12 * density, 72.75 * 12 * density, 46.375 * 12 * density]);
+      expect(wide.matte.sha256).not.toBe(tight.matte.sha256);
+    });
+
+    it(`uses each sequence frame's evaluated camera at ${1080 * density}p`, () => {
+      const picture = { hash: CAPTURE_HASH, width: 1920 * density, height: 1080 * density };
+      const compositor = { x: 0, y: 0, width: picture.width, height: picture.height };
+      const authorizedSource = { x: 0, y: 0, width: 3840, height: 2160 };
+      const frame = (source: PdfMatteInput["pageBox"]) => ({ ...base, picture,
+        mapping: { kind: "sequence" as const, source, compositor, footprint: compositor, authorizedSource } });
+      const first = check(frame(authorizedSource), [960.5 * density, 540.25 * density, 973 * density, 546.5 * density]);
+      const second = check(frame({ x: 1800.5, y: 1000.25, width: 320, height: 180 }),
+        [120.5 * 6 * density, 80.25 * 6 * density, 145.5 * 6 * density, 92.75 * 6 * density]);
+      expect(first.matte.sha256).not.toBe(second.matte.sha256);
+      const offscreen = derivePdfSpotlightMatte(frame({ x: 0, y: 0, width: 320, height: 180 }));
+      expect(offscreen.receipt.openings).toEqual([]);
+      expect(offscreen.matte.alpha.every(a => a === 191)).toBe(true);
+    });
+  }
+
+  it("clips a selected word at a fractional crop edge and refuses foreign geometry", () => {
+    const input = { ...base, picture: { hash: CAPTURE_HASH, width: 1920, height: 1080 },
+      mapping: { kind: "still" as const, effectiveCrop: { x: 961.125, y: 540.375, width: 160, height: 90 } } };
+    const result = derivePdfSpotlightMatte(input);
+    expect(result.receipt.openings).toEqual([{ id: "word", x: 0, y: 0, width: 143, height: 74 }]);
+    expect(result.matte.alpha[0]).toBe(0);
+    expect(result.matte.alpha[143]).toBe(191);
+    expect(() => derivePdfSpotlightMatte({ ...input, words: [{ ...base.words[0]!, x: -1 }] })).toThrow("Invalid selected PDF word rectangle");
+    expect(() => derivePdfSpotlightMatte({ ...input, logicalToPdf: { ...base.logicalToPdf, scaleX: 0 } })).toThrow("Invalid PDF Spotlight picture or page geometry");
+  });
+});
 
 const OCR_INPUT: DerivationInput & { evidence: ConfirmedOcrEvidence } = {
   capture: { hash: CAPTURE_HASH, width: 8, height: 6 },

@@ -30,6 +30,9 @@ async function fixture() {
     expectedDigest: head.digest, idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false,
     ...(checkpointId && { checkpointId }),
   });
+  /** As the live editor asks: also naming the live edit its page last heard was saved. */
+  const pageIntent = (head: { revision: number; digest: string }) =>
+    ({ ...intent(head), expectedLiveSequence: client.status!.liveSequence });
   const head = () => h.documents.getDocument(projectId, h.actors.owner!);
   const jobs = async () => (await h.db.query("SELECT id FROM stt_build_submissions")).rows.length;
   const collaboration = new ProjectCollaborationService(h.pool, h.auth, h.documents, { materializeDelayMs: 3_600_000 });
@@ -43,7 +46,8 @@ async function fixture() {
   };
   const rowId = h.document.activeDraft.blocks.find(block => block.type === "narration")!.id;
   const type = async (text: string) => { editRow(client, rowId, () => text); await settle(connection); };
-  return { ...h, send, intent, head, jobs, collaboration, change, type, rowId,
+  return { ...h, send, intent, pageIntent, head, jobs, collaboration, change, type, rowId,
+    close: () => connection.drop(),
     stop: async () => { connection.drop(); await hub.close(); await h.stop(); } };
 }
 
@@ -73,6 +77,43 @@ it("previews only a script that holds every accepted live edit, and at once afte
     await h.type("Typed after the build");
     expect(await h.send("editor", "/builds", input)).toEqual({ status: 202, body: { ...built.body, duplicateDelivery: true } });
     expect(await h.jobs()).toBe(1);
+  } finally { await h.stop(); }
+});
+
+it("refuses a Preview whose live acknowledgment is older than a colleague's typed and undone edit", async () => {
+  const h = await fixture();
+  try {
+    const stale = h.pageIntent(await h.head());
+    const words = h.document.activeDraft.blocks.find((block): block is NarrationBlockV2 => block.id === h.rowId)!.text;
+    await h.type(words + " typed");
+    await h.type(words);
+    await h.collaboration.flush(h.projectId);
+    // Nothing about the saved script gives the older acknowledgment away.
+    const saved = await h.head();
+    expect(saved).toMatchObject({ revision: stale.expectedRevision, digest: stale.expectedDigest });
+    const current = h.pageIntent(saved);
+    expect(current.expectedLiveSequence).toBeGreaterThan(stale.expectedLiveSequence);
+
+    const refusal = { status: 409, body: { error: "stale_snapshot" } };
+    expect(await h.send("editor", "/builds", stale)).toEqual(refusal);
+    expect(await h.jobs()).toBe(0);
+    // The refusal used nothing up: the same request goes through on the newer basis.
+    expect(await h.send("editor", "/builds", { ...current, idempotencyKey: stale.idempotencyKey }))
+      .toMatchObject({ status: 202, body: { status: "queued", duplicateDelivery: false } });
+    // A client that names no live edit is judged by the saved words, which are the ones it saw.
+    expect(await h.send("editor", "/builds", h.intent({ revision: stale.expectedRevision, digest: stale.expectedDigest })))
+      .toMatchObject({ status: 202, body: { status: "queued", duplicateDelivery: false } });
+  } finally { await h.stop(); }
+});
+
+it("previews by saved revision and digest alone after the script was opened live and closed unedited", async () => {
+  const h = await fixture();
+  try {
+    h.close();
+    expect((await h.db.query("SELECT 1 FROM stt_live_heads WHERE project_id=$1 AND materialization='current'",
+      [h.projectId])).rows).toHaveLength(1);
+    expect(await h.send("editor", "/builds", h.intent(await h.head())))
+      .toMatchObject({ status: 202, body: { status: "queued", duplicateDelivery: false } });
   } finally { await h.stop(); }
 });
 

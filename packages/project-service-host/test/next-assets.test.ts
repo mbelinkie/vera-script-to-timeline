@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
+import ts from "typescript";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { serveNextAsset } from "../src/next-assets.js";
 
@@ -12,7 +13,8 @@ const upstream = vi.fn(() => Promise.resolve(new Response(null, { status: 500 })
 const host = createAuthoringHandler(origin, "synthetic", upstream);
 const get = (path: string, method = "GET") => host.handle(new Request(origin + path, { method }));
 
-it("serves the independent shell, module, CSS and the bundled Inter faces without changing the old root", async () => {
+const entryId = "f0703a65-5e23-578d-b195-7ba6d5643394";
+it("serves the chooser, rebuilt project entry, explicit classic shell and bundled Inter faces", async () => {
   const root = await get("/");
   expect(await root?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
   expect(root?.headers.get("x-content-type-options")).toBeNull();
@@ -26,10 +28,27 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");
   const html = await shell?.text();
-  expect(html).toContain('src="./app.js"');
+  for (const path of ["/?project=" + entryId, "/?project=" + entryId + "&panel=comments", "/?project=" + entryId + "&float=history"]) {
+    const entry = await get(path);
+    expect(entry?.status, path).toBe(200);
+    expect(await entry?.text(), path).toBe(html);
+    expect(Object.fromEntries(entry!.headers), path).toEqual(Object.fromEntries(shell!.headers));
+  }
+  expect((await get("/?project=" + entryId.toUpperCase()))?.headers.get("x-content-type-options")).toBe("nosniff");
+  // An empty or malformed link stays with the chooser, which says what to enter.
+  for (const path of ["/?project=", "/?project", "/?project=abc", "/?project=" + entryId + "/", "/?open=" + entryId]) {
+    expect(await (await get(path))?.text(), path).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
+  }
+  const classic = await get("/classic?project=synthetic");
+  expect(classic?.status).toBe(200);
+  expect(await classic?.text()).toBe(await readFile(new URL("../browser/index.html", import.meta.url), "utf8"));
+  expect((await get("/classic"))?.status).toBe(200);
+  expect((await get("/classic", "POST"))?.status ?? 404).toBe(404);
+  expect((await get("/?project=" + entryId, "POST"))?.status ?? 404).toBe(404);
+  expect(html).toContain('src="/next/app.js"');
   expect(html).toContain('id="next-frame"');
-  expect(html).toContain('href="./foundation-frame.generated.css"');
-  expect(html).toContain('href="./frame.css"');
+  expect(html).toContain('href="/next/foundation-frame.generated.css"');
+  expect(html).toContain('href="/next/frame.css"');
   for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"],
     ["foundation-frame.generated.css", "text/css"], ["frame.css", "text/css"]]) {
     const response = await get("/next/" + path);
@@ -43,6 +62,12 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
   }
   expect((await get("/next/youtube-viewport.d.ts"))?.status).toBe(404);
+  for (const [name, mime] of [["vera-icon.svg", "image/svg+xml"], ["vera-icon-32.png", "image/png"]] as const) {
+    expect(html).toContain(`href="/${name}"`);
+    const icon = await get("/" + name);
+    expect(icon?.headers.get("content-type")).toBe(mime);
+    expect(Buffer.from(await icon!.arrayBuffer())).toEqual(await readFile(new URL("../browser/" + name, import.meta.url)));
+  }
   const redirect = await get("/next?project=synthetic");
   expect(redirect?.status).toBe(308);
   expect(redirect?.headers.get("location")).toBe("/next/?project=synthetic");
@@ -71,12 +96,87 @@ it("serves the DF-53 planner and its existing shared pure helpers through same-o
 });
 
 it("serves the rebuilt divider controller, planner and shared row helper", async () => {
-  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/rows-editor.js"]) {
+  for (const path of ["/next/z20-gap-controls.js", "/next/z20-gap-model.js", "/next/z20-section-controls.js", "/row-model.js", "/rows-editor.js"]) {
     const response = await get(path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toContain("text/javascript");
   }
 });
+
+it("serves only the shared spelling modules and allows same-origin module workers in both shells", async () => {
+  for (const shell of ["/", "/classic", "/next/"]) {
+    const response = await get(shell);
+    expect(response?.headers.get("content-security-policy")).toContain("worker-src 'self';");
+  }
+  for (const name of ["spellcheck-core", "spellcheck-preference", "spellcheck-worker",
+    "spellcheck-vendor", "spellcheck-dictionary-key", "spellcheck-controller", "spellcheck-input", "spellcheck-menu"]) {
+    const response = await get("/" + name + ".js");
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(response?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(await response?.text()).toBe(await readFile(new URL("../browser/" + name + ".js", import.meta.url), "utf8"));
+  }
+  expect((await get("/spellcheck.css"))?.headers.get("content-type")).toContain("text/css");
+  expect(await get("/spellcheck-vendor.LICENSE.txt")).toBeUndefined();
+});
+
+it("keeps the rebuilt module graph independent of classic view assets", async () => {
+  // Public root modules needed by the rebuilt shell, including literal lazy
+  // imports. A new dependency must be intentionally classified as shared.
+  const shared = new Set([
+    "/row-model.js", "/comment-model.js", "/history-comparison-model.js",
+    "/live-authoring.js", "/comments-client.js", "/stash-actions.js",
+    "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
+    "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
+    "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
+    "/ev24-lower-third-schema.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
+    "/spellcheck-controller.js", "/spellcheck-core.js", "/spellcheck-dictionary-key.js",
+    "/spellcheck-input.js", "/spellcheck-menu.js", "/spellcheck-preference.js",
+  ]);
+  const pending = new Set(["/next/app.js"]);
+  const visited = new Set<string>();
+  const rootDependencies = new Set<string>();
+  while (pending.size) {
+    const paths = [...pending];
+    pending.clear();
+    await Promise.all(paths.map(async path => {
+      if (visited.has(path)) return;
+      visited.add(path);
+      if (!path.startsWith("/next/")) {
+        expect(shared.has(path), "Rebuilt module depends on classic-only asset " + path).toBe(true);
+        rootDependencies.add(path);
+      }
+      // The collaboration bundle is served by the separately configured
+      // account handler, not by the local Authoring asset handler.
+      if (path === "/collaboration-client.js") return;
+      const response = await get(path);
+      expect(response?.status, path).toBe(200);
+      expect(response?.headers.get("content-type"), path).toBe("text/javascript; charset=utf-8");
+      if (path !== "/ev24-lower-third-schema.js") {
+        expect(response?.headers.get("cross-origin-resource-policy"), path).toBe("same-origin");
+        expect(response?.headers.get("referrer-policy"), path).toBe("no-referrer");
+        expect(response?.headers.get("content-security-policy"), path).toContain("script-src 'self'");
+      }
+      if (path.startsWith("/next/")) expect(response?.headers.get("x-content-type-options"), path).toBe("nosniff");
+      const source = await response!.text();
+      for (const specifier of ts.preProcessFile(source, true, true).importedFiles) {
+        const url = new URL(specifier.fileName, origin + path);
+        expect(url.origin, path + " -> " + specifier.fileName).toBe(origin);
+        if (!visited.has(url.pathname)) pending.add(url.pathname);
+      }
+    }));
+  }
+  expect(rootDependencies).toEqual(shared);
+  // The legacy route and view exports remain served during the transition.
+  for (const path of ["/app.js", "/rows-editor.js", "/comments-panel.js",
+    "/comments-composer.js", "/history-compare.js", "/authoring.css"]) {
+    expect((await get(path))?.status, path).toBe(200);
+    expect(visited.has(path), path).toBe(false);
+  }
+  for (const path of ["/row-model.js", "/comment-model.js", "/history-comparison-model.js"]) {
+    expect(await get(path, "POST"), path).toBeUndefined();
+  }
+}, 30_000);
 
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {
   for (const path of ["/next/missing.js", "/next/index.html", "/next/read-project.d.ts", "/next/app.js.map",

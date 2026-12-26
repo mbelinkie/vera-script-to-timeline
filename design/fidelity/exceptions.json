@@ -576,6 +576,230 @@
       }
     },
     {
+      "id": "z22-open-cap-linux-font-1280x800",
+      "region": "s03.dfz-z22-open-cap.default",
+      "viewport": "1280x800",
+      "difference": "Linux runner fallback font: exact 21×14 design / 22×14 app crop, 20.8 / 22.27 CSS px root width, and glyph raster within the padded cap.",
+      "reason": "Producer Dec 21 approved the CI-only bracket font difference; Director reviewed run 49990484273. Mac Menlo widths match (PR #1731 comment 7806729979). No other region or style difference approved.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1675#issuecomment-7930264876"
+      },
+      "whenSizeMatches": true,
+      "size": {
+        "design": [
+          21,
+          14
+        ],
+        "app": [
+          22,
+          14
+        ]
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "button",
+          "appPath": "span",
+          "design": 20.8,
+          "app": 22.27
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 2,
+            "y": 0,
+            "width": 18,
+            "height": 14
+          },
+          {
+            "x": 21,
+            "y": 0,
+            "width": 1,
+            "height": 14
+          }
+        ]
+      }
+    },
+    {
+      "id": "z22-open-cap-linux-font-1024x768",
+      "region": "s03.dfz-z22-open-cap.default",
+      "viewport": "1024x768",
+      "difference": "Linux runner fallback font: exact 21×14 design / 22×14 app crop, 20.8 / 22.27 CSS px root width, and glyph raster within the padded cap.",
+      "reason": "Producer Dec 21 approved the CI-only bracket font difference; Director reviewed run 49990484273. Mac Menlo widths match (PR #1731 comment 7806729979). No other region or style difference approved.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1675#issuecomment-7930264876"
+      },
+      "whenSizeMatches": true,
+      "size": {
+        "design": [
+          21,
+          14
+        ],
+        "app": [
+          22,
+          14
+        ]
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "button",
+          "appPath": "span",
+          "design": 20.8,
+          "app": 22.27
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 2,
+            "y": 0,
+            "width": 18,
+            "height": 14
+          },
+          {
+            "x": 21,
+            "y": 0,
+            "width": 1,
+            "height": 14
+          }
+        ]
+      }
+    },
+    {
+      "id": "z22-close-cap-linux-font-1280x800",
+      "region": "s03.dfz-z22-close-cap.default",
+      "viewport": "1280x800",
+      "difference": "Linux runner fallback font: exact 21×14 design / 22×14 app crop, 20.8 / 22.27 CSS px root width, and glyph raster within the padded cap.",
+      "reason": "Producer Dec 21 approved the CI-only bracket font difference; Director reviewed run 49990484273. Mac Menlo widths match (PR #1731 comment 7806729979). No other region or style difference approved.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1675#issuecomment-7930264876"
+      },
+      "whenSizeMatches": true,
+      "size": {
+        "design": [
+          21,
+          14
+        ],
+        "app": [
+          22,
+          14
+        ]
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "button",
+          "appPath": "span",
+          "design": 20.8,
+          "app": 22.27
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 2,
+            "y": 0,
+            "width": 18,
+            "height": 14
+          },
+          {
+            "x": 21,
+            "y": 0,
+            "width": 1,
+            "height": 14
+          }
+        ]
+      }
+    },
+    {
+      "id": "z22-close-cap-linux-font-1024x768",
+      "region": "s03.dfz-z22-close-cap.default",
+      "viewport": "1024x768",
+      "difference": "Linux runner fallback font: exact 21×14 design / 22×14 app crop, 20.8 / 22.27 CSS px root width, and glyph raster within the padded cap.",
+      "reason": "Producer Dec 21 approved the CI-only bracket font difference; Director reviewed run 49990484273. Mac Menlo widths match (PR #1731 comment 7806729979). No other region or style difference approved.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1675#issuecomment-7930264876"
+      },
+      "whenSizeMatches": true,
+      "size": {
+        "design": [
+          21,
+          14
+        ],
+        "app": [
+          22,
+          14
+        ]
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "button",
+          "appPath": "span",
+          "design": 20.8,
+          "app": 22.27
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 2,
+            "y": 0,
+            "width": 18,
+            "height": 14
+          },
+          {
+            "x": 21,
+            "y": 0,
+            "width": 1,
+            "height": 14
+          }
+        ]
+      }
+    },
+    {
+      "id": "z22-open-cap-app-blue-1280x800",
+      "region": "s03.dfz-z22-open-cap.default",
+      "viewport": "1280x800",
+      "difference": "One structure difference, zero changed pixels: the opening bracket button's color is rgb(29, 89, 96) in the design and rgb(36, 79, 105) in the app.",
+      "reason": "Producer decision, December 22: keep the app's blue (#1711) so the bracket matches the rest of the Script page. Only this value on this element; any other color, element or region still fails.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1675#issuecomment-7977862198"
+      },
+      "structure": {
+        "exactStyle": {
+          "path": "button",
+          "appPath": "span",
+          "property": "color",
+          "design": "rgb(29, 89, 96)",
+          "app": "rgb(36, 79, 105)"
+        }
+      }
+    },
+    {
+      "id": "z22-open-cap-app-blue-1024x768",
+      "region": "s03.dfz-z22-open-cap.default",
+      "viewport": "1024x768",
+      "difference": "One structure difference, zero changed pixels: the opening bracket button's color is rgb(29, 89, 96) in the design and rgb(36, 79, 105) in the app.",
+      "reason": "Producer decision, December 22: keep the app's blue (#1711) so the bracket matches the rest of the Script page. Only this value on this element; any other color, element or region still fails.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1675#issuecomment-7977862198"
+      },
+      "structure": {
+        "exactStyle": {
+          "path": "button",
+          "appPath": "span",
+          "property": "color",
+          "design": "rgb(29, 89, 96)",
+          "app": "rgb(36, 79, 105)"
+        }
+      }
+    },
+    {
       "id": "z22-open-cap-inert-mark",
       "region": "s03.dfz-z22-open-cap.default",
       "difference": "The bracket is an inert <span> with the default cursor and its glyph as generated content; r36 draws a <button> (cursor ew-resize) with a child text span. Structure: tag, style.cursor and the element count (design 2, app 1).",
@@ -1175,6 +1399,162 @@
             "width": 11,
             "height": 13
           }
+        ]
+      }
+    },
+    {
+      "id": "z33-saved-graphic-name-default-1280",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1280x800",
+      "difference": "The card is named by the graphic's saved text: r36 \"Lower third\"; app \"Lower third · Otis\", with \"Otis\" in the small picture. Only those words and their boxes differ.",
+      "reason": "Blank and generic Graphic cards were hard to review, so the Producer approved naming them from what the script already saves (#138). The seed types no line, so the saved country names it.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 22,
+            "y": 61,
+            "width": 89,
+            "height": 12
+          },
+          {
+            "x": 135,
+            "y": 37,
+            "width": 91,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label",
+          "div>div:1>span:0>span:0>span:0 text",
+          "div>div:1>span:0>span:0>span:0 box.width",
+          "div>div:1>span:0>span:0>span:0 box.x",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z33-saved-graphic-name-viewer-1280",
+      "region": "s03.dfz-z33-graphic.role-viewer",
+      "viewport": "1280x800",
+      "difference": "The card is named by the graphic's saved text: r36 \"Lower third\"; app \"Lower third · Otis\", with \"Otis\" in the small picture. Only those words and their boxes differ.",
+      "reason": "Blank and generic Graphic cards were hard to review, so the Producer approved naming them from what the script already saves (#138). The seed types no line, so the saved country names it.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 22,
+            "y": 61,
+            "width": 89,
+            "height": 12
+          },
+          {
+            "x": 135,
+            "y": 37,
+            "width": 91,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label",
+          "div>div:1>span:0>span:0>span:0 text",
+          "div>div:1>span:0>span:0>span:0 box.width",
+          "div>div:1>span:0>span:0>span:0 box.x",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z33-saved-graphic-name-default-1024",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "The card is named by the graphic's saved text: r36 \"Lower third\"; app \"Lower third · Otis\", with \"Otis\" in the small picture. Only those words and their boxes differ.",
+      "reason": "Blank and generic Graphic cards were hard to review, so the Producer approved naming them from what the script already saves (#138). The seed types no line, so the saved country names it.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 8,
+            "y": 26,
+            "width": 49,
+            "height": 34
+          },
+          {
+            "x": 18,
+            "y": 68,
+            "width": 92,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label",
+          "div>div:1>span:0>span:0 box.height",
+          "div>div:1>span:0>span:0>span:0 text",
+          "div>div:1>span:0>span:0>span:0 box.height",
+          "div>div:1>span:0>span:0>span:0 box.width",
+          "div>div:1>span:0>span:0>span:0 box.x",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z33-saved-graphic-name-viewer-1024",
+      "region": "s03.dfz-z33-graphic.role-viewer",
+      "viewport": "1024x768",
+      "difference": "The card is named by the graphic's saved text: r36 \"Lower third\"; app \"Lower third · Otis\", with \"Otis\" in the small picture. Only those words and their boxes differ.",
+      "reason": "Blank and generic Graphic cards were hard to review, so the Producer approved naming them from what the script already saves (#138). The seed types no line, so the saved country names it.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 8,
+            "y": 26,
+            "width": 49,
+            "height": 34
+          },
+          {
+            "x": 18,
+            "y": 68,
+            "width": 92,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label",
+          "div>div:1>span:0>span:0 box.height",
+          "div>div:1>span:0>span:0>span:0 text",
+          "div>div:1>span:0>span:0>span:0 box.height",
+          "div>div:1>span:0>span:0>span:0 box.width",
+          "div>div:1>span:0>span:0>span:0 box.x",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
         ]
       }
     },
@@ -3771,6 +4151,70 @@
       }
     },
     {
+      "id": "z32-action-name-still-1280x800",
+      "region": "s03.dfz-z32-still.default",
+      "viewport": "1280x800",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Rename, Reselect range, Change type, Stash, Comment, Delete\".",
+      "reason": "#1591: the Still Image card's menu has Rename, Reselect range, Change type, Stash, Comment and Delete, not Trim. Producer approved only this name property; the runtime name remains explicitly tested against the menu.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7964815244"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:3 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z32-action-name-still-1024x768",
+      "region": "s03.dfz-z32-still.default",
+      "viewport": "1024x768",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Rename, Reselect range, Change type, Stash, Comment, Delete\".",
+      "reason": "#1591: the Still Image card's menu has Rename, Reselect range, Change type, Stash, Comment and Delete, not Trim. Producer approved only this name property; the runtime name remains explicitly tested against the menu.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7964815244"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:3 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z32-action-name-unpicked-1280x800",
+      "region": "s03.dfz-z32-unpicked.default",
+      "viewport": "1280x800",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Rename, Reselect range, Change type, Stash, Comment, Delete\".",
+      "reason": "#1591: the Still Image card's menu has Rename, Reselect range, Change type, Stash, Comment and Delete, not Trim. Producer approved only this name property; the runtime name remains explicitly tested against the menu.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7964815244"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:3 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z32-action-name-unpicked-1024x768",
+      "region": "s03.dfz-z32-unpicked.default",
+      "viewport": "1024x768",
+      "difference": "One of 40 structure differences: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Rename, Reselect range, Change type, Stash, Comment, Delete\". The region's size (226x92 vs 226x128) and its other 39 differences are not covered, so it stays pending.",
+      "reason": "#1591: the Still Image card's menu has Rename, Reselect range, Change type, Stash, Comment and Delete, not Trim. Producer approved only this name property; the runtime name remains explicitly tested against the menu.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7964815244"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:3 aria.aria-label"
+        ]
+      }
+    },
+    {
       "id": "z45-count-only-1280",
       "region": "s03.dfz-z45-comments.comments",
       "viewport": "1280x800",
@@ -3902,6 +4346,12 @@
             "y": 503,
             "width": 122,
             "height": 11
+          },
+          {
+            "x": 83,
+            "y": 591,
+            "width": 120,
+            "height": 12
           }
         ]
       }
@@ -5286,6 +5736,38 @@
           {"x": 19, "y": 20, "width": 3, "height": 1},
           {"x": 23, "y": 20, "width": 3, "height": 1},
           {"x": 20, "y": 21, "width": 6, "height": 1}
+        ]
+      }
+    },
+    {
+      "id": "z53-cancel-action-name-still-1280x800",
+      "region": "s03.dfz-z53-card.cancelled",
+      "viewport": "1280x800",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Rename, Reselect range, Change type, Stash, Comment, Delete\".",
+      "reason": "Same resting s01 still after Escape, with exactly the Z32 bounds. #1591: the Still Image card's menu has Rename, Reselect range, Change type, Stash, Comment and Delete, not Trim. Producer approved only this name property; the runtime name remains explicitly tested against the menu.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7964815244"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:3 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z53-cancel-action-name-still-1024x768",
+      "region": "s03.dfz-z53-card.cancelled",
+      "viewport": "1024x768",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Rename, Reselect range, Change type, Stash, Comment, Delete\".",
+      "reason": "Same resting s01 still after Escape, with exactly the Z32 bounds. #1591: the Still Image card's menu has Rename, Reselect range, Change type, Stash, Comment and Delete, not Trim. Producer approved only this name property; the runtime name remains explicitly tested against the menu.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7964815244"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:3 aria.aria-label"
         ]
       }
     },

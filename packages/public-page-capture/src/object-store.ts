@@ -4,7 +4,7 @@ import { sha256 } from "./crypto.js";
 
 /* eslint-disable @typescript-eslint/require-await -- In-memory async port adapter. */
 
-export type StagingPurpose = "provenance" | "raster";
+export type StagingPurpose = "provenance" | "raster" | "pdf";
 
 export interface VerifiedStagingGrant {
   readonly grantId: string;
@@ -13,7 +13,7 @@ export interface VerifiedStagingGrant {
   readonly attemptId: string;
   readonly leaseEpoch: number;
   readonly purpose: StagingPurpose;
-  readonly mimeType: "application/json" | "image/png";
+  readonly mimeType: "application/json" | "image/png" | "application/pdf";
   readonly maxBytes: number;
   readonly expiresAt: string;
 }
@@ -26,7 +26,7 @@ export interface StagedObject {
   readonly attemptId: string;
   readonly leaseEpoch: number;
   readonly purpose: StagingPurpose;
-  readonly mimeType: "application/json" | "image/png";
+  readonly mimeType: "application/json" | "image/png" | "application/pdf";
   readonly byteLength: number;
   readonly digest: string;
 }
@@ -34,10 +34,10 @@ export interface StagedObject {
 export interface PromotedObject {
   readonly objectStoreId: string;
   readonly projectId: string;
-  readonly kind: "capture_provenance" | "capture_raster";
+  readonly kind: "capture_provenance" | "capture_raster" | "capture_pdf";
   readonly byteLength: number;
   readonly digest: string;
-  readonly mimeType: "application/json" | "image/png";
+  readonly mimeType: "application/json" | "image/png" | "application/pdf";
 }
 
 export class ObjectStoreError extends Error {
@@ -96,7 +96,7 @@ export class MemoryImmutableObjectStore implements ImmutableObjectStorePort {
       throw new ObjectStoreError("staging_limit_exceeded");
     }
     const expectedMime =
-      grant.purpose === "raster" ? "image/png" : "application/json";
+      grant.purpose === "raster" ? "image/png" : grant.purpose === "pdf" ? "application/pdf" : "application/json";
     if (grant.mimeType !== expectedMime) {
       throw new ObjectStoreError("staging_scope_mismatch");
     }
@@ -147,7 +147,7 @@ export class MemoryImmutableObjectStore implements ImmutableObjectStorePort {
     }
     const source = this.staged.get(stagingObjectId);
     if (!source) throw new ObjectStoreError("staged_object_not_found");
-    const expectedPurpose = kind === "capture_raster" ? "raster" : "provenance";
+    const expectedPurpose = kind === "capture_raster" ? "raster" : kind === "capture_pdf" ? "pdf" : "provenance";
     if (
       source.descriptor.projectId !== projectId ||
       source.descriptor.purpose !== expectedPurpose

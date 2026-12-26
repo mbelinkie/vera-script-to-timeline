@@ -20,6 +20,7 @@ const schemas = [
   readSchema("public-page-capture-api-v1.schema.json"),
   readSchema("public-page-capture-worker-v1.schema.json"),
   readSchema("public-page-capture-provenance-v1.schema.json"),
+  readSchema("public-page-capture-provenance-v2.schema.json"),
 ];
 const ajv = new Ajv2020({
   allErrors: true,
@@ -41,6 +42,9 @@ const validators = {
   ),
   provenance: requiredValidator(
     "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json",
+  ),
+  qualifiedProvenance: requiredValidator(
+    "https://schemas.vera.video/contracts/public-page-capture-provenance-v2.schema.json",
   ),
   worker: requiredValidator(
     "https://schemas.vera.video/contracts/public-page-capture-worker-v1.schema.json",
@@ -90,4 +94,13 @@ export function validateProvenance(value: unknown): void {
       safeFieldPaths(validators.provenance.errors),
     );
   }
+}
+
+/** The v1 public contract is unchanged. The synthetic watch path uses its own strict schema. */
+export function validateCaptureObservationProvenance(value: unknown): void {
+  if (value && typeof value === "object" && "schemaVersion" in value &&
+      value.schemaVersion === "public-page-capture-provenance/v2") {
+    if (!validators.qualifiedProvenance(value)) throw new ContractValidationError(
+      "qualifiedProvenance", safeFieldPaths(validators.qualifiedProvenance.errors));
+  } else validateProvenance(value);
 }
