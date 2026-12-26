@@ -394,7 +394,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           if (!result) return "saved_head_pending";
           if (result.saved) return "saved";
           return result.status.materialization === "unstorable" ? "saved_head_unstorable" : "stale_snapshot";
-        }),
+        }, liveCommentAnchorResolver),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
