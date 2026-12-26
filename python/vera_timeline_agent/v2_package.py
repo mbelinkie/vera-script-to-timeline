@@ -92,6 +92,15 @@ from vera_timeline_agent.transition_delivery_v2 import (
     TransitionRefusal,
     validate_signed_transitions,
 )
+from vera_timeline_agent.youtube_page_package import (
+    PagePackageError,
+    check_page_events,
+    is_page_event,
+    page_composition,
+    page_digest,
+    page_key,
+    page_paths,
+)
 
 BUILD_DIRECTORY = "Builds"
 MEDIA_DIRECTORY = "Media"
@@ -106,6 +115,7 @@ ENCODED_BARS_FILENAME = "encoded-bars.json"
 ENCODED_BARS_SCHEMA_VERSION = "encoded-bars-evidence/v1"
 VIEW_SCHEMA_VERSION = "resolve-native-view/v2"
 VERIFICATION_SCHEMA_VERSION = "v2-package-verification/v1"
+AWAITING_RESOLVE_CHECK = "awaiting_resolve_check"
 _HASH_PREFIX = "sha256:"
 _MAX_SAFE = 2**53 - 1
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -302,21 +312,31 @@ class _CompilerJSONEncoder(json.JSONEncoder):
         )(o, 0)
 
 
-_PDF_GEOMETRY = frozenset({"ordinaryPdfDeliveries", "ordinaryPdfComposite"})
+# Page positions sit between pixels, and saved fades last part of a second.
+_PDF_DECIMALS = frozenset({"x", "y", "width", "height"})
+_YOUTUBE_DECIMALS = _PDF_DECIMALS | {"textRight", "fadeInSeconds", "fadeOutSeconds"}
+_DECIMALS = {
+    "ordinaryPdfDeliveries": _PDF_DECIMALS,
+    "ordinaryPdfComposite": _PDF_DECIMALS,
+    "youtubePresentation": _YOUTUBE_DECIMALS,
+    "youtubePages": _YOUTUBE_DECIMALS,
+    "youtubePageComposite": _YOUTUBE_DECIMALS,
+}
+_NO_DECIMALS: frozenset[str] = frozenset()
 
 
 def _compiler_json_values(
-    value: object, *, key: str | None = None, pdf: bool = False
+    value: object, *, key: str | None = None, decimals: frozenset[str] = _NO_DECIMALS
 ) -> object:
     if isinstance(value, dict):
         return {
             name: _compiler_json_values(
-                nested, key=name, pdf=pdf or name in _PDF_GEOMETRY
+                nested, key=name, decimals=decimals or _DECIMALS.get(name, _NO_DECIMALS)
             )
             for name, nested in value.items()
         }
     if isinstance(value, list):
-        return [_compiler_json_values(nested, pdf=pdf) for nested in value]
+        return [_compiler_json_values(nested, decimals=decimals) for nested in value]
     if isinstance(value, float):
         if key in {"fullGainDb", "gainDb"} and value == -0.1:
             return value
@@ -324,11 +344,8 @@ def _compiler_json_values(
             value
         )
         presenter_crop_coordinate = key in {"centerX", "centerY"} and 0 <= value <= 1
-        # An evaluated PDF camera sits between page pixels.
-        pdf_coordinate = (
-            pdf and key in {"x", "y", "width", "height"} and math.isfinite(value)
-        )
-        if image_motion_decimal or presenter_crop_coordinate or pdf_coordinate:
+        page_decimal = key in decimals and math.isfinite(value)
+        if image_motion_decimal or presenter_crop_coordinate or page_decimal:
             # JS canonicalJson writes integral 1.0 as 1.
             return int(value) if value.is_integer() and abs(value) < 1e21 else value
         if not math.isfinite(value) or not value.is_integer() or abs(value) > _MAX_SAFE:
@@ -968,6 +985,11 @@ def _validate_manifest_semantics(
         check_pdf_events(manifest, dependencies)
     except (PdfPackageError, KeyError, TypeError) as error:
         raise _error(f"ordinary PDF pictures refused: {error}") from error
+    # Never deliver the bare clip where the writer asked for its page.
+    try:
+        check_page_events(authored_visuals, dependencies, manifest)
+    except (PagePackageError, KeyError, TypeError) as error:
+        raise _error(f"YouTube page refused: {error}") from error
     page_descriptors = {
         item["payloadId"]: item
         for item in dependencies.get("occurrenceResolutions", [])
@@ -1333,15 +1355,6 @@ def _validate_manifest_semantics(
         if event_kind in {"primary_visual", "overlay_visual"}:
             provenance = cast(JsonObject, event.get("provenance"))
             payload = authored_visuals.get(cast(str, provenance.get("payloadId")))
-            # Never deliver the bare clip where the writer asked for its page.
-            presentation = (payload or {}).get("youtubePresentation")
-            if "youtubePageComposite" in event or (
-                isinstance(presentation, dict) and presentation.get("enabled") is True
-            ):
-                raise _error(
-                    f"visual event {event_id} plays inside a YouTube page, "
-                    "which this Resolve package cannot include yet"
-                )
             authored_source = (payload or {}).get("source", {})
             selected_page = (
                 authored_source
@@ -1402,7 +1415,12 @@ def _validate_manifest_semantics(
             if hide_encoded_bars and payload is not None:
                 picture_kind = payload.get("pictureKind")
                 framing = payload.get("framingPolicy")
-                if framing is not None:
+                if is_page_event(event):
+                    expected_bars_intent = {
+                        "mode": "keep",
+                        "reason": "explicit_framing",
+                    }
+                elif framing is not None:
                     expected_bars_intent = {
                         "mode": "keep",
                         "reason": (
@@ -3179,6 +3197,39 @@ def _pdf_artifact(event: JsonObject) -> _InputArtifact:
     )
 
 
+def _page_composition_artifact(
+    event: JsonObject, prepared: Mapping[str, _Preparation], timeline: JsonObject
+) -> _InputArtifact:
+    """The Fusion composition that places this clip on its page."""
+    preparation = next(
+        item
+        for item in prepared.values()
+        if _compiler_hash(item.record["binding"]) == event["preparationBindingHash"]
+    )
+    video = next(
+        item
+        for item in cast(JsonObject, preparation.record["deliveredProbe"])["streams"]
+        if item.get("codec_type") == "video"
+    )
+    try:
+        raw = page_composition(
+            event,
+            (video["width"], video["height"]),
+            (timeline["width"], timeline["height"]),
+        ).encode()
+    except PagePackageError as error:
+        raise _error(f"YouTube page refused: {error}") from error
+    path = page_paths(event)[1]
+    return _InputArtifact(
+        f"composition:{event['eventId']}",
+        Path("."),
+        path,
+        _hash_bytes(raw),
+        "composition",
+        raw,
+    )
+
+
 def _verify_background_asset(
     path: Path, expected_hash: str, preparation: _Preparation
 ) -> None:
@@ -3372,6 +3423,9 @@ def _media_artifacts(
         for key, (digest, relative) in pdf_files(event).items():
             expected_hashes[key] = (digest, "Pdf", "pdf")
             pdf_paths[key] = relative
+    page_events = [event for event in events.values() if is_page_event(event)]
+    for event in page_events:
+        expected_hashes[page_key(event)] = (page_digest(event), "Page", "page")
     if set(media_paths) != set(expected_hashes):
         missing = sorted(set(expected_hashes) - set(media_paths))
         extra = sorted(set(media_paths) - set(expected_hashes))
@@ -3395,6 +3449,15 @@ def _media_artifacts(
         if key in pdf_paths:
             relative = pdf_paths[key]
             artifacts[key] = _InputArtifact(key, source_path, relative, actual, kind)
+            continue
+        if kind == "page":
+            # Two cuts of one clip each carry the page, as each needs its own name.
+            for event in page_events:
+                if page_key(event) == key:
+                    relative = page_paths(event)[0]
+                    artifacts[f"{key}:{event['eventId']}"] = _InputArtifact(
+                        key, source_path, relative, actual, kind
+                    )
             continue
         suffix = _suffix(source_path)
         if key.startswith(("source:", "original:")):
@@ -3468,6 +3531,9 @@ def _media_artifacts(
                 "pdf",
                 raw,
             )
+    for event in page_events:
+        composition = _page_composition_artifact(event, prepared, manifest["timeline"])
+        artifacts[composition.key] = composition
     for event in events.values():
         if event["kind"] in {"quote_box", "lower_third"}:
             carrier = _fusion_title_carrier(event["eventId"], manifest["timeline"])
@@ -5624,6 +5690,12 @@ def _copy_artifact(
         )
 
 
+def _package_status(manifest: JsonObject) -> str:
+    """The interchange file shows a page clip without its page, so it is not ready."""
+    waits = any(is_page_event(event) for event in manifest["events"])
+    return AWAITING_RESOLVE_CHECK if waits else "ready_to_import"
+
+
 def _build_staging(
     staging: Path,
     *,
@@ -5689,7 +5761,7 @@ def _build_staging(
     dep_build = cast(JsonObject, dependencies["build"])
     receipt = {
         "schemaVersion": VERIFICATION_SCHEMA_VERSION,
-        "status": "ready_to_import",
+        "status": _package_status(manifest),
         "buildId": build_id,
         "manifestId": manifest["id"],
         "reportId": report["id"],
@@ -5777,7 +5849,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     if (
         set(receipt) != receipt_keys
         or receipt.get("schemaVersion") != VERIFICATION_SCHEMA_VERSION
-        or receipt.get("status") != "ready_to_import"
+        or receipt.get("status") not in {"ready_to_import", AWAITING_RESOLVE_CHECK}
     ):
         raise _error("package verification receipt has an unsupported shape or status")
     _receipt_identity(receipt, {}, "buildId", build_id, "build id")
@@ -5828,6 +5900,8 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     if _canonical_json(view) != view_raw:
         raise _error("delivery view is not canonical JSON")
     _validate_inputs(document, dependencies, manifest, report)
+    if receipt["status"] != _package_status(manifest):
+        raise _error("package status differs from what the package can deliver")
     if (
         manifest.get("buildId") != build_id
         or receipt.get("manifestId") != manifest.get("id")
@@ -5955,6 +6029,14 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     }
     if any(files_hashes.get(path) != digest for path, digest in pdf_fills.items()):
         raise _error("packaged PDF boundary picture differs")
+    packaged_pages: dict[str, str] = {}
+    for event in filter(is_page_event, manifest["events"]):
+        picture, _ = page_paths(event)
+        composition = _page_composition_artifact(event, prepared, manifest["timeline"])
+        packaged_pages[picture] = page_digest(event)
+        packaged_pages[composition.relative_path] = composition.content_hash
+    if any(files_hashes.get(path) != digest for path, digest in packaged_pages.items()):
+        raise _error("packaged YouTube page or its composition differs")
     replaced = replaced_source_ids(manifest)
     manifest_sources = _unique_by_id(manifest.get("sources"), "manifest source")
     for source_id, source in manifest_sources.items():
@@ -6084,6 +6166,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     expected_inventory.update(source["path"] for source in sources.values())
     expected_inventory.update(packaged_pdf.values())
     expected_inventory.update(pdf_fills)
+    expected_inventory.update(packaged_pages)
     expected_inventory.update(
         item.relative_path
         for key, item in artifacts.items()

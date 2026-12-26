@@ -3194,7 +3194,7 @@ def test_clip_inside_a_youtube_page_is_never_packaged_as_plain_footage(
         payload = row["primaryVisualSequence"]["slots"][0]["payload"]
         payload["youtubePresentation"] = {"enabled": True}
 
-    with pytest.raises(V2PackageError, match="plays inside a YouTube page"):
+    with pytest.raises(V2PackageError, match="YouTube page refused"):
         _validate_manifest_semantics(
             inputs["document"], inputs["dependencies"], manifest
         )

@@ -479,6 +479,9 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     return value, root
 
 
+PAGE_REFUSAL = "a clip inside its YouTube page awaits the #165 check in Resolve"
+
+
 def load_verified_package_v2(
     path: Path, expected_sha256: str, *, allow_missing_media: bool = False
 ) -> VerifiedPackageV2:
@@ -533,6 +536,9 @@ def load_verified_package_v2(
     )
     view = _read_package_json(root, f"{build_relative}/delivery-view.json")
     receipt = _read_package_json(root, receipt_rel)
+    # Every reader comes through here, and each would show the clip without its page.
+    if any("youtubePageComposite" in event for event in manifest["events"]):
+        raise WorkflowV2Error(PAGE_REFUSAL)
     bars_enabled = (
         isinstance(dependencies.get("authoringDefaults"), Mapping)
         and dependencies["authoringDefaults"].get("hideEncodedBars") is True
