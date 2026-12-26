@@ -19,7 +19,7 @@ const capture = "@vera/public-page-capture";
 // Files where every test needs a real browser (including indirect support helpers).
 const browserFiles = {
   [host]: [
-    "script-preview-player.browser",
+    "script-preview-player.browser", "script-preview-panel.browser", "script-preview-graphics.browser",
     "account.browser", "capture-pdf-selection.browser", "saved-page-viewer.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "local-files.browser",
     "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
