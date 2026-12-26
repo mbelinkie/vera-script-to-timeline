@@ -22,6 +22,7 @@ import type { PreviewVoice } from "../src/preview-voice.js";
 import type { ResearchReaders } from "../src/research-readers.js";
 import type { LocalFilesConfig } from "../src/local-file-authoring.js";
 import type { ProblemReportConfig } from "../src/problem-reports.js";
+import type { PresenterImportConfig } from "../src/presenter-import.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /** Only the disposable runtime proof uses the legacy QA authoring mount. */
@@ -36,7 +37,8 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
   accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability">,
-  seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice) {
+  seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice,
+  presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void }) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   // A measurement may bring its own disposable database and real connection pool.
   const db = database?.db ?? new PGlite(); await db.waitReady;
@@ -108,6 +110,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(pageAuthoring && { pageAuthoring }),
       ...(countdownRoot && { countdownRoot }),
       ...(localFiles && { localFiles }),
+      ...(presenter && { presenterImport: presenter.imports }),
       ...accountResearch,
       ...(previewVoice && { previewVoice }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
@@ -130,6 +133,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     const document = seed ? structuredClone(seed) : (JSON.parse(readFileSync(new URL(
       "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 }).document;
     document.projectId = projectId; document.id = seed?.id ?? randomUUID(); document.title = "Synthetic account script";
+    presenter?.edit(document);
     await documents.createProject(actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
     await auth.changeMembership(projectId, actors.owner!, actors.editor!.principalId, "editor");
     await auth.changeMembership(projectId, actors.owner!, actors.viewer!.principalId, "viewer");

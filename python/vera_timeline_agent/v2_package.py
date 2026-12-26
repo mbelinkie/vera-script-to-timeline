@@ -1383,6 +1383,21 @@ def _validate_manifest_semantics(
                     f"visual event {event_id} selected Page identity differs "
                     "from frozen occurrence"
                 )
+            # A Page delivered as a single raster needs explicit still motion.
+            # The composite already carries the drawn framing and cues.
+            if (
+                selected_page is not None
+                and "ordinaryPdfComposite" not in event
+                and (
+                    payload is None
+                    or payload.get("pageCues")
+                    or "imageMotion" not in payload
+                )
+            ):
+                raise _error(
+                    f"visual event {event_id} has Page framing or cues that Prep "
+                    "Media did not resolve"
+                )
             expected_bars_intent: JsonObject | None = None
             if hide_encoded_bars and payload is not None:
                 picture_kind = payload.get("pictureKind")
