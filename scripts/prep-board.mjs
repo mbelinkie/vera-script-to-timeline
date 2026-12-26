@@ -67,7 +67,8 @@ export function notReadyReasons(item) {
   if (BUSY.has(item.status)) reasons.push(`Already ${item.status.toLowerCase()}`);
   if (item.status === "Blocked") reasons.push("Marked Blocked");
   if (item.status === "Deferred") reasons.push("Deferred");
-  if (!GROOM_TYPES.has(item.type)) reasons.push(`type:${item.type} isn't code work`);
+  if (item.labelProblem) reasons.push(`Fix its labels: ${item.labelProblem}`);
+  else if (!GROOM_TYPES.has(item.type)) reasons.push(`type:${item.type} isn't code work`);
   if (item.queueOrder === null) reasons.push("Not in Queue Order");
   else if (!item.dependenciesVerified) reasons.push("Dependencies not verified");
   const open = (item.dependencies ?? []).filter((dependency) => dependency.isOpen);
@@ -180,7 +181,9 @@ export function buildBoard(models, dependencies, pulls, templates = {}) {
       pr: prs.get(`${location.repo}#${location.number}`) ?? null,
       reasons: notReadyReasons({ ...item, labels }),
     };
-    row.stage = stageOf(row);
+    // A mislabelled issue must not start, even when it is already prepped. It stays on its own
+    // row, not in the board's errors, because Conductor stops feeding when a read has errors.
+    row.stage = item.labelProblem ? "blocked" : stageOf(row);
     row.zodexBlocked = isZodexBlocked(row);
     row.canGroom = row.reasons.length === 0 && (row.stage === "groom" || row.stage === "failed");
     const template = templates[row.path];
