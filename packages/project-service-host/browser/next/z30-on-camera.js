@@ -4,7 +4,7 @@ import * as wide from "./z30-oc-wide.generated.js";
 import * as tight from "./z30-oc-tight.generated.js";
 import * as viewerWide from "./z30-oc-viewer-wide.generated.js";
 import * as viewerTight from "./z30-oc-viewer-tight.generated.js";
-import { fullCameraCards } from "./z30-on-camera-data.js";
+import { captureCameraFraming, fullCameraCards } from "./z30-on-camera-data.js";
 import { z20Blocks } from "./z20-model.js";
 
 export const cameraViewer = savedProject => isAuthoringReadOnly(scriptPageRole(savedProject));
@@ -22,8 +22,8 @@ export const PRESENTER = {
     '<path d="M26 90c0-23 24-35 54-35s54 12 54 35z" fill="#626b78"/>'),
 };
 
-// The ⋯ menu and Wide/Tight look exactly as designed but are not wired yet. Each
-// says "Not available yet" on hover or keyboard focus (z30-on-camera.css) and does nothing.
+// The lifted controls retain the approved appearance. The mount wires framing
+// only when it has a current writable saved occurrence.
 export function renderCamera(document, viewport, card, viewer, rowId, rowName) {
   const tight = card.framing === "tight";
   const template = cameraTemplates(viewer)[tight ? 1 : 0];
@@ -55,7 +55,7 @@ export function renderCamera(document, viewport, card, viewer, rowId, rowName) {
   return root;
 }
 
-export function mountCamera(root, savedDocument, viewport, viewer) {
+export function mountCamera(root, savedDocument, viewport, viewer, edits) {
   if (root.id !== "z20-script" || root.querySelector("[data-z30-card]")) throw Error("Invalid or populated Z30 root");
   const expected = new Map();
   for (const row of savedDocument.activeDraft.blocks) {
@@ -82,10 +82,39 @@ export function mountCamera(root, savedDocument, viewport, viewer) {
   if (joined.size !== expected.size) throw Error("Missing Z30 row slot");
   const names = new Map(z20Blocks(savedDocument).map(block => [block.id, block.name]));
   const mounts = [...expected.values()].flatMap(row => fullCameraCards(row).map(card => ({
-    right: joined.get(row.id), card,
+    right: joined.get(row.id), card, rowId: row.id,
     element: renderCamera(root.ownerDocument, viewport, card, viewer, row.id, names.get(row.id)),
   })));
-  const dispose = () => { for (const { element } of mounts) element.remove(); };
+  for (const {element, card, rowId} of mounts) {
+    const slot = expected.get(rowId).primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === card.slotId);
+    if (slot?.payload?.kind === "on_camera") {
+      element.setAttribute("data-card-comment-id", slot.id);
+      element.setAttribute("data-z30-comment-slot", slot.id);
+      element.setAttribute("data-z30-comment-payload", "on_camera");
+    }
+  }
+  let disposed = false, pending = false;
+  const dispose = () => { disposed = true; for (const { element } of mounts) element.remove(); };
+  if (!viewer && edits?.writable) for (const { element, card, rowId } of mounts) {
+    const basis = captureCameraFraming(savedDocument, rowId, card);
+    if (!basis) continue;
+    for (const button of element.querySelectorAll("[data-frame]")) {
+      const framing = button.getAttribute("data-frame").endsWith(":wide") ? "wide" : "tight";
+      button.removeAttribute("data-z30-unwired");
+      button.addEventListener("click", async () => {
+        if (disposed || pending || !edits.writable) return;
+        pending = true;
+        const release = edits.holdBlurRefresh();
+        try {
+          await edits.visual(rowId, { kind: "camera_framing_intent", basis, framing },
+            "Set On Camera " + (framing === "wide" ? "Wide" : "Tight"),
+            { selector: '[data-rowid=' + JSON.stringify(rowId) + '] [data-z30-card=' +
+              JSON.stringify(card.slotId + ":" + card.startTokenIndex) + '] [data-frame=' +
+              JSON.stringify(button.getAttribute("data-frame")) + ']' });
+        } finally { pending = false; void release(); }
+      });
+    }
+  }
   try {
     for (const { right, card, element } of mounts) {
       insertCard(right, savedDocument, "z30", card.slotId, element);

@@ -10,7 +10,7 @@
 
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
-import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
+import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop, resolvePickerTarget, resolveStillCard, resolveMoveRow, captureNarratedCard } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
@@ -57,7 +57,10 @@ function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
-import { captureSelection, selectionAction } from "./z51-selection-model.js";
+import { cameraFramingFor } from "./z30-on-camera-data.js";
+import { stashInsertFor } from "./z57-placement-model.js";
+import { renameFor, stashFor } from "./z51-card-action-model.js";
+import { captureSelection, selectionAction, rowAddAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
 
@@ -220,6 +223,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
+  // Exact immutable document transitions made by this writer's own typing.
+  // A remote document, Undo, or another command cannot extend this chain.
+  let typingTransitions = new WeakMap();
+  const rememberTyping = (before, after, rowId) => {
+    if (before !== after) typingTransitions.set(after, { before, rowId, generation: nonTypingGeneration });
+  };
   let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
@@ -397,7 +406,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (live && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
-    if (!isEdit) nonTypingGeneration++;
+    if (!isEdit) {
+      nonTypingGeneration++;
+      typingTransitions = new WeakMap();
+    }
     // A command can still be applying after the preceding PUT finishes.
     // Do not announce a saved revision until the entire command queue drains.
     queued += 1;
@@ -424,6 +436,41 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       document.id === documentId && !blocked() && !restoreLock && !sortingOwner &&
       edit.generation === nonTypingGeneration && !queuedEdits.has(copy.rowId)
       ? capture(document, copy) : null, () => null);
+  }
+
+  function cardTypeBasis(mounted, basis, slotId, payloadId) {
+    const state = read(), current = state.document;
+    if (!state.writable || !state.settled || state.save !== "saved" ||
+        !resolveMoveRow(mounted, basis) || mounted.activeDraft.id !== current.activeDraft.id) return null;
+    // Only advance through exact documents produced by successful local typing.
+    // The final saved receipt is required above; equality of IDs alone does
+    // not prove that a collaborator's intervening change was ours.
+    const oldCard = captureNarratedCard(mounted, basis.rowId, slotId, payloadId);
+    const newCard = captureNarratedCard(current, basis.rowId, slotId, payloadId);
+    if (!oldCard || !newCard || oldCard.projectId !== newCard.projectId ||
+        oldCard.documentId !== newCard.documentId || oldCard.sequenceId !== newCard.sequenceId ||
+        oldCard.occurrence !== newCard.occurrence) return null;
+    const slot = (doc, card) => {
+      const row = doc.activeDraft.blocks.find(block => block.id === card.rowId);
+      return card.occurrence === "content" ? row.primaryVisualSequence.slots.find(item => item.id === slotId)
+        : row.unattachedVisuals.find(item => item.slotId === slotId);
+    };
+    const original = slot(mounted, oldCard);
+    if (original.payload.researchClip || original.payload.researchStill) return null;
+    const captured = Object.freeze({ ...newCard, draftId: current.activeDraft.id ?? null });
+    if (resolveMoveCard(current, oldCard)) return captured;
+    let cursor = current;
+    while (cursor !== mounted) {
+      const step = typingTransitions.get(cursor);
+      const card = captureNarratedCard(cursor, basis.rowId, slotId, payloadId);
+      if (!step || step.generation !== nonTypingGeneration || step.rowId !== basis.rowId ||
+          !card || card.sequenceId !== oldCard.sequenceId || card.occurrence !== oldCard.occurrence ||
+          cursor.activeDraft.id !== mounted.activeDraft.id ||
+          !same(slot(cursor, card).payload, original.payload) ||
+          !same(slot(cursor, card).relation ?? null, original.relation ?? null)) return null;
+      cursor = step.before;
+    }
+    return captured;
   }
 
   // A read-only barrier must not enqueue work or change the typing generation.
@@ -899,6 +946,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       rowId, caret: edit.startOffset + edit.insertedText.length,
       ...(exact && !cleared ? { draftEdit: { rowId, ...edit } } : {}), continueUndo: merge, groupTyping: !!kind,
       shown: !paint && !relocated && text === before && row?.text === after })) return refused("This text changed before the edit was saved.");
+    if (typing && exact && !cleared && !relocated && same(live.document(), result.document))
+      rememberTyping(basis, live.document(), rowId);
     historyChanged();
     if (!queued) document = live.document();
     group = kind && !cleared && row.type === "narration"
@@ -1257,6 +1306,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         const { kind, merge, label } = typingStep({ rowId, text: before, edit, typing, cleared,
           narration: next.activeDraft.blocks.find(item => item.id === rowId)?.type === "narration", at });
+        if (typing && !cleared && next.activeDraft.blocks.find(item => item.id === rowId)?.type === "narration")
+          rememberTyping(document, next, rowId);
         if (merge) { historyChanged(); document = next; dirty = true; void save(); }
         else commit({ document, label, focus: { rowId, offset: edit.startOffset } }, next);
         const row = blockOf(rowId);
@@ -1275,6 +1326,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * changes. Never form an actionable menu from uncommitted token identities.
      */
     captureSelection(target) { return captureQueuedTarget(target, captureSelection); },
+    cardTypeBasis,
+    resetCardTypeTyping() { typingTransitions = new WeakMap(); },
     captureReselect, previewReselect, cancelReselect,
     captureQuoteTarget(target) {
       if (target?.kind === "gap") {
@@ -1593,11 +1646,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     visual(rowId, command, label, focus) {
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
+      const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
+      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent"].includes(command?.kind)
+        ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
+      const typeChange = command?.kind === "card_type_intent" ? structuredClone(command) : null;
+      const rowAdd = command?.kind === "row_add_visual" ? structuredClone(command) : null;
       const selected = command?.kind === "selected_words_visual";
       const type = selected ? command.type : null;
       const snapshot = selected && command.snapshot ? { ...command.snapshot, selection: { ...command.snapshot.selection } } : null;
@@ -1605,6 +1663,52 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (cardIntent) {
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before editing this card.");
+          if (live && latest() !== document) throw scriptMoved;
+          const before = document;
+          let edit;
+          if (cardIntent.kind === "stash_card_intent" && cardIntent.basis?.rowId === rowId)
+            edit = stashFor(before, cardIntent.basis, newId);
+          else if (cardIntent.kind === "stash_insert_intent" && cardIntent.destination?.rowId === rowId)
+            edit = stashInsertFor(before, cardIntent, newId);
+          else if (cardIntent.kind === "camera_framing_intent" && cardIntent.basis?.rowId === rowId)
+            edit = cameraFramingFor(before, cardIntent.basis, cardIntent.framing);
+          if (!edit) return refuse("This card or destination changed. Choose it again.");
+          let next;
+          try {
+            next = await apply(before, edit, edit.blockId === undefined
+              ? { expectedRowEditRevision: before.rowEditRevision ?? 0 }
+              : { expectedSequenceVersion: cardIntent.basis.sequenceVersion });
+          } catch (error) { return refuse(error.message || "This card edit was refused."); }
+          if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          commit({ document: before, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
+        if (renameIntent) {
+          // Use one queue and the canonical row edit. A failed earlier save,
+          // a read-only role or a changed occurrence cannot be retargeted.
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before renaming this placement.");
+          if (live && latest() !== document) throw scriptMoved;
+          const edit = renameIntent.basis?.rowId === rowId
+            ? renameFor(document, renameIntent.basis, renameIntent.name) : null;
+          if (!edit) return refuse("This placement changed or already has that name. Reopen Rename.");
+          const before = document;
+          let next;
+          try {
+            next = await apply(before, edit, { expectedRowEditRevision: before.rowEditRevision ?? 0 });
+          } catch (error) {
+            return refuse(error.message || "This placement could not be renamed.");
+          }
+          if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          commit({ document: before, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
+        if (command?.kind === "rename_visual_placement") return refuse("Reopen Rename on the current placement.");
         if (tableIntent) {
           while (saving) await saving;
           if (failure || dirty || pending || trustedPending || placementPending || !read().writable)
@@ -1654,6 +1758,27 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           command = lowerThird?.basis?.rowId === rowId ? lowerThirdCommand(document, lowerThird, newId) : null;
           if (!command) return refuse("The lower third or selected words changed. Reopen its fields.");
         }
+        if (rowAdd || selected || typeChange) {
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before adding a visual.");
+          if (live && latest() !== document) throw scriptMoved;
+        }
+        if (typeChange) {
+          const basis = typeChange.basis;
+          const row = basis?.rowId === rowId && basis.slotId === typeChange.slotId &&
+            basis.payloadId === typeChange.payloadId && basis.draftId === (document.activeDraft.id ?? null)
+            ? resolveMoveCard(document, basis) : null;
+          const payload = row?.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === typeChange.slotId)?.payload
+            ?? row?.unattachedVisuals?.find(slot => slot.slotId === typeChange.slotId)?.payload;
+          if (!payload || payload.payloadId !== typeChange.payloadId || payload.researchClip || payload.researchStill)
+            return refuse("The card changed. Choose its type again.");
+          command = { kind: "change_visual_type", blockId: rowId, slotId: typeChange.slotId, to: typeChange.to };
+        }
+        if (rowAdd) {
+          const picked = rowAdd.basis?.rowId === rowId ? rowAddAction(rowAdd.type, document, rowAdd.basis, newId) : null;
+          if (!picked) return refuse("This row changed. Open Add visual again.");
+          ({ command, label } = picked);
+        }
         if (selected || command?.kind === "add_visual_on_selection") {
           const picked = selected && snapshot?.rowId === rowId ? selectionAction(type, document, snapshot, newId) : null;
           if (!picked) {
@@ -1678,9 +1803,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
           return { ok: false, message: refusal };
         }
+        if ((selected || rowAdd || typeChange) && (blocked() || !read().writable || next.id !== document.id || JSON.stringify(next) === JSON.stringify(document)))
+          return refuse("The script changed or the visual edit made no change.");
         commit({ document, label, focus }, next);
         changed();
-        if (lowerThirdAction && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        if ((lowerThirdAction || selected || rowAdd || typeChange) && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
         return { ok: true, focus, undoToken: undoEpoch };
       });
     },
@@ -1690,6 +1817,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * are copies; the host independently authorizes and pins the exact clip.
      */
     drag(intent, focus = null) {
+      // The pending picker owns a single immutable choice. A host response
+      // never changes the original range or the selected source identity.
+      const picker = intent?.kind === "library-picker" ? structuredClone(intent) : null;
       return run(async () => {
         group = null;
         refusal = "";
@@ -1702,10 +1832,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message };
         };
         if (failure === "conflict") return refuse(conflictSave);
+        if (picker && (!await acknowledged() || !read().writable || blocked()))
+          return refuse("Finish saving the script before choosing a visual.");
+        if (picker && live && latest() !== document) throw scriptMoved;
         const before = document;
         let next, label;
         try {
-          if (intent?.kind === "move") {
+          if (picker) {
+            const placement = resolvePickerTarget(before, picker.destination);
+            const identity = picker.media === "clip" ? resolveLibraryCard(before, libraryCatalog(), picker.source)
+              : picker.media === "still" ? resolveStillCard(before, picker.catalog, picker.source) : null;
+            if (!identity || !placement) return refuse("The source or selected words changed. Choose again.");
+            next = await applyDocument(picker.media === "clip" ? "/authoring/research-insert" : "/authoring/research-still-insert", {
+              timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
+              ...identity, placement,
+            });
+            if (!read().writable || blocked() || picker.media === "clip" && !resolveLibraryCard(before, libraryCatalog(), picker.source))
+              return refuse("The source or script access changed before saving.");
+            label = picker.media === "clip" ? "Add footage" : "Add still image";
+          } else if (intent?.kind === "move") {
             const command = planCardMove(before, intent.source, intent.target,
               { beforePayloadId: intent.beforePayloadId ?? null, newId });
             if (!command) return refuse("The card drop is no longer valid or would not change the script.");
@@ -1748,7 +1893,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document: before, label, focus }, next);
         changed();
-        return { ok: true, focus };
+        if (picker && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        return { ok: true, focus, ...(picker ? { undoToken: undoEpoch } : {}) };
       });
     },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */

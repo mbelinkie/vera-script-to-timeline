@@ -228,3 +228,55 @@ it("Researcher reads and comments without a lease, cannot change thread status, 
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
   } finally { await h.stop(); }
 }, 45_000);
+
+it("#2226 card discussion uses the acknowledged narrated slot and allows Viewer creation without a lease", async () => {
+  const h = await accountFixture();
+  const client = new CollaborationClient();
+  let socket: Awaited<ReturnType<typeof connectCollaborationSocket>> | undefined;
+  try {
+    const url = `/authoring/projects/${h.projectId}/comments`;
+    const submit = (input: unknown, who = "viewer") => h.request(url + "/operations", who, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
+    });
+    socket = await connectCollaborationSocket(client, h.origin.replace(/^http:/u, "ws:") +
+      `/v1/projects/${h.projectId}/collaboration`, { authorization: h.bearers.editor! });
+    await expect.poll(() => [client.state, client.status?.materialization], { timeout: 10_000 })
+      .toEqual(["synced", "current"]);
+    // The Editor collaboration socket holds a legitimate write session. Capture
+    // that baseline so creating a comment must not create or alter any session.
+    const readLeases = async () => (await h.db.query(
+      "SELECT id,actor_id FROM vera_project_write_sessions WHERE project_id=$1 ORDER BY id", [h.projectId])).rows;
+    const leases = await readLeases();
+    expect(leases).toEqual([{ id: expect.any(String), actor_id: h.actors.editor!.principalId }]);
+    const { document } = client.read() as unknown as { document: ScriptDocumentV2 };
+    const row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Expected a narration row");
+    const slot = row.primaryVisualSequence?.slots.find(s => s.kind === "content");
+    if (slot?.kind !== "content") throw new Error("Expected a content slot");
+    const anchor: CommentAnchorV2 = { kind: "card", blockId: row.id, cardId: slot.id };
+    const capture = await captureLiveCommentAnchor(client.doc, client.status!, anchor);
+    if (!capture) throw new Error("Missing acknowledged capture");
+    expect(capture).not.toHaveProperty("liveText");
+    const threadId = randomUUID();
+    const operation = { kind: "create", threadId, messageId: randomUUID(), body: "Review this visual",
+      mentionActorIds: [], anchor, anchorCapture: capture };
+    const input = { expectedCommentRevision: 0, clientMutationId: randomUUID(), operation };
+    expect((await submit(input, "outsider")).status).toBe(403);
+    const missing: CommentAnchorV2 = { ...anchor, cardId: randomUUID() };
+    expect((await submit({ ...input, operation: { ...operation, anchor: missing,
+      anchorCapture: { ...capture, anchor: missing } } })).status).toBe(400);
+    const stale = await submit({ ...input, operation: { ...operation,
+      anchorCapture: { ...capture, liveSequence: client.status!.liveSequence + 1 } } });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ commentAnchor: "selection_changed" });
+    const accepted = await submit(input);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({ commentRevision: 1, duplicateDelivery: false });
+    expect(await (await submit(input)).json()).toMatchObject({ commentRevision: 1, duplicateDelivery: true });
+    expect(await (await h.request(url, "viewer")).json()).toMatchObject({ commentRevision: 1, threads: [
+      { id: threadId, attachment: { status: "attached", anchor, quotedText: null },
+        messages: [{ actorId: h.actors.viewer!.principalId, body: "Review this visual" }] },
+    ] });
+    expect(await readLeases()).toEqual(leases);
+  } finally { socket?.close(); if (socket) await socket.closed; client.destroy(); await h.stop(); }
+}, 45_000);

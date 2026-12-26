@@ -153,3 +153,32 @@ export function resolveLibraryCard(doc, catalog, snapshot) {
   return same(captureLibraryCard(doc, catalog, snapshot), snapshot)
     ? { researchProjectId: snapshot.projectId, clipId: snapshot.clipId, clipVersion: snapshot.clipVersion } : null;
 }
+
+/** Selected menu uses the same frozen target shape as a physical Library drop. */
+export function capturePickerTarget(doc, rowId, selection = null) {
+  const row = captureMoveRow(doc, rowId);
+  if (row?.type !== "narration") return null;
+  if (!selection) return resolveUnattachedDrop(doc, row) ? { mode: "unattached", target: row } : null;
+  const target = { row, range: selection };
+  return resolveWordDrop(doc, target) ? { mode: "selected", target } : null;
+}
+
+export function resolvePickerTarget(doc, target) {
+  return target?.mode === "selected" ? resolveWordDrop(doc, target.target)
+    : target?.mode === "unattached" ? resolveUnattachedDrop(doc, target.target) : null;
+}
+
+export function captureStillCard(doc, catalog, identity) {
+  if (!id(doc?.projectId) || !id(doc?.id) || catalog?.status !== "available" ||
+      !uuid(catalog.projectId) || catalog.projectId !== identity?.researchProjectId ||
+      !uuid(identity.itemId) || !version(identity.itemVersion) || !Array.isArray(catalog.stills)) return null;
+  const found = catalog.stills.filter(item => item.itemId === identity.itemId);
+  if (found.length !== 1 || found[0].itemVersion !== identity.itemVersion) return null;
+  return Object.freeze({ timelineProjectId: doc.projectId, documentId: doc.id,
+    researchProjectId: identity.researchProjectId, itemId: identity.itemId, itemVersion: identity.itemVersion });
+}
+
+export function resolveStillCard(doc, catalog, snapshot) {
+  return same(captureStillCard(doc, catalog, snapshot), snapshot)
+    ? { researchProjectId: snapshot.researchProjectId, itemId: snapshot.itemId, itemVersion: snapshot.itemVersion } : null;
+}

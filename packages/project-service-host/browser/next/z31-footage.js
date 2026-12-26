@@ -25,7 +25,7 @@ const seconds = value => value.toFixed(1) + "s";
 // narrated card reads its title, the time its words need and its sound.
 function footageText(card) {
   const standalone = card.kind === "visual_only";
-  const headline = standalone ? quoted(card.transcript) : card.title;
+  const headline = standalone ? card.displayName || quoted(card.transcript) : card.title;
   const duration = standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";
@@ -60,7 +60,7 @@ function insertBeforeSpacer(element, spacerPath, chip) {
 function insertNarratedCommentMarker(document, element, card) {
   const marker = document.createElementNS("http://www.w3.org/1999/xhtml", "button");
   marker.setAttribute("type", "button");
-  marker.setAttribute("data-cmt-marker", card.placementId);
+  marker.setAttribute("data-cmt-marker", footageCommentAnchorId(card));
   marker.setAttribute("data-z31-narrated-comment", "");
   marker.setAttribute("aria-label", commentMarkerLabel(card));
   marker.append(document.createTextNode("❝ " + card.commentCount));
@@ -77,7 +77,7 @@ export function createFootageCard(document, card, viewport, role) {
     "0:aria-label": text.label,
     "0.0.0.0.0:text": standalone ? "Footage" : card.ordinal === null ? "—" : String(card.ordinal),
     "0.1.0:aria-label": text.headline,
-    "0.1.1.0.0.0:text": text.headline,
+    "0.1.1.0.0.0:text": standalone && card.displayName && card.sourceTitle ? quoted(card.transcript) : text.headline,
     "0.1.1.1.0.0:text": text.duration,
   };
   if (!standalone) {
@@ -85,7 +85,7 @@ export function createFootageCard(document, card, viewport, role) {
     values["0.1.1.2.0.0:text"] = text.sound;
   }
   if (comments) Object.assign(values, {
-    "0.0.1:data-cmt-marker": card.placementId,
+    "0.0.1:data-cmt-marker": footageCommentAnchorId(card),
     "0.0.1:aria-label": commentMarkerLabel(card),
     "0.0.1.0.0:text": "❝ " + card.commentCount,
   });
@@ -106,11 +106,23 @@ export function createFootageCard(document, card, viewport, role) {
   }
   // The card is a button, so its own name (footageText) says the sentence as well.
   if (card.approximateTimes) insertBeforeSpacer(element, standalone && !comments ? "0.0.1" : "0.0.2", approximateTimesMark(document));
+  if (card.displayName && card.sourceTitle) {
+    const body = [...element.children].find(node => node.getAttribute("data-df-node") === "0.1");
+    const name = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    const source = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    name.setAttribute("data-z51-renamed-title", "");
+    source.setAttribute("data-z51-source-name", "");
+    name.append(document.createTextNode(card.displayName));
+    source.append(document.createTextNode("Source: " + card.sourceTitle));
+    // Retain the source attribution; only standalone footage keeps the transcript beside the picture.
+    if (body) { element.insertBefore(name, body); element.insertBefore(source, body); }
+  }
   const attributes = {
     "data-z31-footage": card.key, "data-z31-row": card.rowId,
     "data-z31-placement": card.placementId, "data-z31-payload": card.payloadId,
     "data-z31-kind": card.kind, "data-z31-media": "unavailable",
   };
+  if (footageCommentAnchorId(card)) attributes["data-card-comment-id"] = footageCommentAnchorId(card);
   if (card.clipId) Object.assign(attributes, {
     "data-z31-clip": card.clipId, "data-z31-clip-version": String(card.clipVersion),
     "data-z31-repeat-count": String(card.repeatCount), "data-z31-repeat-index": String(card.repeatIndex),

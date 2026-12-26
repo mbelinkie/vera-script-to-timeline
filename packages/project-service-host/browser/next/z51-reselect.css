@@ -34,8 +34,15 @@
   background: #c49b50;
   color: #17120a;
 }
+[data-reselect][data-df-lift][data-df-node],
+[data-reselect][data-df-lift][data-df-node] > [data-df-node] {
+  color: #6d5316;
+  font: 600 11px/1.3 Inter, sans-serif;
+}
 [data-reselect][data-z51-reselect-control][data-df-lift][data-df-node] {
   background: #f4e6c7;
+  color: #6d5316;
+  font: 600 11px/1.3 Inter, sans-serif;
   border-color: #c49b50;
   white-space: normal;
   max-width: 100%;

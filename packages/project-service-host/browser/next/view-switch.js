@@ -1,3 +1,4 @@
+import { cancelVisualPicker } from "./z51-library-picker.js";
 // #1982: Library, Stash, Comments, History and Sort rows open in place. The next view is read and
 // styled while this one stays in use, and is then shown by one redraw of the page (app.js), so the
 // script, its writer, the live connection and presence are never started again.
@@ -55,6 +56,7 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
 
   async function show(destination, options, own) {
     const next = addressParams(destination);
+    if (sidebarPanel(next) !== "library" || sortingRequested(next)) cancelVisualPicker(edits, document);
     const project = page.project(), changed = project && changedViews(project, params, next);
     if (!changed || locked() || page.trial()?.read().abandoned) return load(destination, options);
     const sorting = canSort(project) && sortingRequested(next);

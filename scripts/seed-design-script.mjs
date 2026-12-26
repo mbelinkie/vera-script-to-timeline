@@ -1022,7 +1022,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false, editor
           if (row.words || visual?.kind !== "clip" || !visual.title) continue;
           const added = writer.row(placements.rows[row.id]);
           if (added.payload.displayName !== visual.title) {
-            await writer.command({ kind: "rename_visual_placement", rowId: added.id,
+            await writer.rowEdit({ kind: "rename_visual_placement", rowId: added.id,
               payloadId: added.payload.payloadId, name: visual.title });
           }
         }

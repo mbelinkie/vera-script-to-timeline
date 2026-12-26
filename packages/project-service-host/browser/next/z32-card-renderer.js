@@ -42,7 +42,7 @@ const actionLabel = "Visual actions: Trim, Change type, Stash, Comment, Delete";
 // A Still Image's ⋯ names exactly the items in its menu (z51-visual-menus.js cardMenu).
 // A standalone card opens no menu yet, so it keeps r36's label.
 const cardActionLabel = card => card.kind !== "still" || card.placement === "standalone" ? actionLabel :
-  "Visual actions: Rename, " + (card.canReselect ? "Reselect range, " : "") + "Change type, Stash, Comment, Delete";
+  "Visual actions: Rename, " + (card.canReselect ? "Reselect range, " : "") + "Change type, " + (card.canStash === false ? "" : "Stash, ") + "Comment, Delete";
 
 const notes = new Map([
   ["need-to-find", "Full-frame visual request. Narration is VO over this range; found footage replaces the request without changing its row-local ordinal or exact anchors."],
@@ -159,6 +159,7 @@ export function createZ32Card(document, card, viewport, role) {
   root.setAttribute("data-z32-occurrence", card.occurrenceId);
   root.setAttribute("data-z32-payload", card.payloadId);
   root.setAttribute("data-z32-kind", card.kind);
+  root.setAttribute("data-card-comment-id", card.placement === "standalone" ? card.payloadId : card.occurrenceId);
   root.setAttribute("data-z32-placement", card.placement);
   if (card.cutaway) root.setAttribute("data-z32-cutaway", "true");
   root.setAttribute("data-z32-order", String(card.ordinal));
@@ -172,9 +173,19 @@ export function createZ32Card(document, card, viewport, role) {
     control.setAttribute("data-z32-unwired", "");
     if (control.localName === "input") control.setAttribute("readonly", "");
     if (control.localName === "select") {
-      control.addEventListener("keydown", event => { if (event.key !== "Tab") event.preventDefault(); });
-      control.addEventListener("mousedown", event => event.preventDefault());
+      control.addEventListener("keydown", event => { if (control.hasAttribute("data-z32-unwired") && event.key !== "Tab") event.preventDefault(); });
+      control.addEventListener("mousedown", event => { if (control.hasAttribute("data-z32-unwired")) event.preventDefault(); });
     }
+  }
+  if (card.displayName && card.sourceTitle) {
+    const name = document.createElement("div");
+    const source = document.createElement("div");
+    name.setAttribute("data-z51-renamed-title", "");
+    source.setAttribute("data-z51-source-name", "");
+    name.textContent = card.displayName;
+    source.textContent = "Source: " + card.sourceTitle;
+    const body = root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]');
+    body?.before(name, source);
   }
   const mediaSlot = template.variants[viewport].slots.find(slot => slot.kind === "media");
   if (mediaSlot) {

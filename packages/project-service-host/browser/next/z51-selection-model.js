@@ -1,11 +1,14 @@
 // DF-51 (#1560): use the classic editor's UTF-16 spoken-word selection and
 // strict committed identity guard. The toolbar/menu owns no model mutations.
+import { captureMoveRow, resolveMoveRow } from "./z53-card-drag-model.js";
 import { captureSelectedDrop, selectedDropPlacement } from "../visual-selection.js";
 
 const types = Object.freeze({
   placeholder: ["onscreen_placeholder", "Placeholder"],
   needfind: ["need_to_find", "Need to Find"],
+  undefined: ["visual_undefined", "Undefined"],
   capture: ["web_capture", "Web Capture"],
+  oc: ["on_camera", "On Camera"],
 });
 
 /** Capture only a committed row matching the exact live prose and selection. */
@@ -36,7 +39,7 @@ export function selectionHeading(words) {
 }
 
 export function selectionTypeAvailable(kind) {
-  return Object.hasOwn(types, kind);
+  return typeof kind === "string" && Object.hasOwn(types, kind);
 }
 
 /** Resolve at the writer's queued turn; allocate IDs only for a valid pick. */
@@ -49,4 +52,17 @@ export function selectionAction(kind, model, snapshot, newId) {
     slotId: newId(), payloadId: newId(), startTokenId: words.startTokenId,
     endTokenId: words.endTokenId, visualType },
     label: "Add " + short + " on selected words" };
+}
+
+// Row-end choices are frozen before any picker or queued writer takes focus.
+export function rowAddAction(kind, model, basis, newId) {
+  const row = resolveMoveRow(model, basis);
+  if (!row || !["placeholder", "needfind", "capture"].includes(kind)) return null;
+  const [visualType, short] = types[kind];
+  const wordless = row.type === "visual_only" || !row.tokens.some(token => token.spoken !== false);
+  if (wordless && kind === "capture") return null;
+  return { command: wordless
+    ? { kind: "add_visual_to_wordless_row", rowId: row.id, payloadId: newId(), slotId: newId(), visualType }
+    : { kind: "add_waiting_visual", blockId: row.id, slotId: newId(), payloadId: newId(), visualType },
+    label: "Add " + short };
 }

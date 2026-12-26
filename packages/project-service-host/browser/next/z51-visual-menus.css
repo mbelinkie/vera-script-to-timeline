@@ -1,5 +1,10 @@
 /* DF-51: what r36's visual menu does that its lifted rest state cannot carry. */
 
+/* Lifted card buttons specify display explicitly, overriding the browser's
+   default [hidden] rule. An unavailable menu trigger must not be visible or
+   focusable, even when the card or row is hovered. */
+#z20-script [data-vmore][hidden] { display: none !important; }
+
 /* r36 gives a focused item the browser's own focus ring; the lifted rest
    state's outline-style: none would hide it. */
 [data-menu-pop][data-df-lift] [role="menuitem"]:focus-visible {
@@ -54,4 +59,132 @@
 }
 [data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"]::first-line {
   line-height: calc(1.35em + 2px);
+}
+
+/* The placement-name dialog is r36's data-r20ren state, which is not part of
+   the lifted menu rest state. Keep its geometry and colours from the archive. */
+[data-r20ren] {
+  position: fixed;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  z-index: 80;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #2a2f38;
+  border-radius: 8px;
+  background: #171a20;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+  box-sizing: border-box;
+}
+[data-r20ren] label {
+  display: grid;
+  gap: 4px;
+  font: 600 12px/1.3 Inter, sans-serif;
+  color: #f2efe8;
+}
+[data-r20renin] {
+  height: 30px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #0f1115;
+  color: #f2efe8;
+  font: 500 13px/1 Inter, sans-serif;
+}
+[data-r20ren] > span {
+  font: 400 11.5px/1.45 Inter, sans-serif;
+  color: #c9ced6;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+[data-r20ren] > div { display: flex; gap: 6px; }
+[data-r20ren] button {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+[data-r20ren] [data-r20rensave] {
+  border-color: #e0c58e;
+  background: #c49b50;
+  color: #17120a;
+}
+[data-r20renin]:focus { outline: 2px solid #c49b50; outline-offset: 1px; }
+[data-r20ren] button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+
+#z20-script [data-z51-comment-hidden] { display: none !important; }
+#z20-script [data-z51-card-comment-chip] {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  margin: 0 2px;
+  border: 1px solid #d1ad67;
+  border-radius: 999px;
+  background: #fbf4e3;
+  color: #6d5316;
+  font: 700 10.5px/1 Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#z20-script [data-z51-card-comment-create] { opacity: 0; }
+#z20-script [data-rowband]:hover [data-z51-card-comment-create],
+#z20-script [data-rowband]:focus-within [data-z51-card-comment-create] { opacity: 1; }
+
+[data-z51-range-pick] {
+  position: fixed;
+  z-index: 80;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 12px;
+  background: #171a20;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  color: #f2efe8;
+  font: 500 12px/1.4 Inter, sans-serif;
+}
+[data-z51-range-pick] button { margin-left: 8px; }
+
+/* An open popover owns its own help and focus; the underlying card must
+   not obscure its controls with a hover-only availability notice. */
+body:has([data-r20ren], [data-z51-library-picker], [data-menu-pop][data-df-lift="z51-menu"]) #z20-script :is([data-z31-unwired], [data-z32-unwired])::after {
+  display: none !important;
+}
+[data-menu-pop][data-df-lift="z51-menu"][data-df-node][data-df-node][data-df-node]:focus-visible {
+  outline: none;
+}
+#z20-script [data-z51-comment-open][data-df-node][data-df-lift] {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+/* r36 quiet comment marker: open discussion uses dark brown, draft is dashed. */
+#z20-script [data-z51-comment-open] :is([data-z51-new-comment], [data-cmt-marker]) {
+  background: #6d5316 !important;
+  color: #ffffff !important;
+}
+#z20-script [data-z51-new-comment] { cursor: default; border-style: dashed; }
+#z20-script [data-z51-source-name] {
+  display: block;
+  font: 400 11px/1.4 Inter, sans-serif;
+  color: #555d68;
+  overflow-wrap: anywhere;
+}
+#z20-script [data-z51-renamed-title] {
+  display: block;
+  font: 700 12px/1.4 Inter, sans-serif;
+  color: #22262c;
+  overflow-wrap: anywhere;
 }

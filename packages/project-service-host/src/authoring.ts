@@ -532,13 +532,14 @@ function researchStashRequest(value: unknown) {
 }
 
 const VISUAL_KINDS = new Set([
-  "add_visual_on_selection", "change_visual_type", "delete_visual",
+  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual",
   "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
+const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_visual"]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights", "edit_presenter_choices",
+  "edit_table_highlights", "edit_presenter_choices", "rename_visual_placement",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -569,7 +570,12 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "add_visual_on_selection":
       if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "startTokenId", "endTokenId", "visualType"]) ||
           !id(value.payloadId) || !id(value.startTokenId) || !id(value.endTokenId) ||
-          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"].includes(String(value.visualType))) return null;
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture", "on_camera"].includes(String(value.visualType))) return null;
+      break;
+    case "add_waiting_visual":
+      if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "visualType"]) ||
+          !uuid(value.blockId) || !uuid(value.slotId) || !uuid(value.payloadId) ||
+          !["onscreen_placeholder", "need_to_find", "web_capture"].includes(String(value.visualType))) return null;
       break;
     case "set_visual_range":
       if (!exact(value, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]) ||
@@ -605,7 +611,7 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
         const optional = to.type === "onscreen_placeholder" ? "text" : "description";
         if (!exact(to, Object.hasOwn(to, optional) ? ["type", optional] : ["type"]) ||
             (Object.hasOwn(to, optional) && (typeof to[optional] !== "string" || to[optional].length > 4096))) return null;
-      } else if (to.type === "still_image" || to.type === "web_capture") {
+      } else if (to.type === "still_image" || to.type === "web_capture" || to.type === "on_camera") {
         // A Still Image with no picture chosen yet (#1131): the model keeps it as an unresolved
         // visual that wants an image. Picking the image waits for the media-picker issues.
         if (!exact(to, ["type"])) return null;
@@ -625,8 +631,25 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 
 /** Strictly bounded revisioned Draft operations; the model still owns all state changes/refusals. */
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
-  if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
+  if (!record(value) || (!REVISIONED_ROW_KINDS.has(String(value.kind)) && !CARD_STASH_KINDS.has(String(value.kind)))) return null;
   switch (value.kind) {
+    case "stash_visual":
+      if (!exact(value, ["kind", "rowId", "slotId", "bundleId", "stashRowId", "sectionId", "parentRowId", "afterRowId"]) ||
+          ![value.rowId, value.slotId, value.bundleId, value.stashRowId].every(uuid) ||
+          ![value.sectionId, value.parentRowId, value.afterRowId].every(item => item === null || uuid(item))) return null;
+      break;
+    case "stash_rows":
+      if (!exact(value, ["kind", "rowIds", "bundleId"]) || !Array.isArray(value.rowIds) ||
+          value.rowIds.length !== 1 || !value.rowIds.every(uuid) || !uuid(value.bundleId)) return null;
+      break;
+    case "insert_stash_visual":
+      if (!exact(value, ["kind", "stashRowId", "destinationRowId", "destinationSlotId"]) ||
+          ![value.stashRowId, value.destinationRowId, value.destinationSlotId].every(uuid)) return null;
+      break;
+    case "rename_visual_placement":
+      if (!exact(value, ["kind", "rowId", "payloadId", "name"]) ||
+          !uuid(value.rowId) || !uuid(value.payloadId) || typeof value.name !== "string") return null;
+      break;
     case "edit_presenter_choices":
       if (!isPresenterChoicesCommandV2(value)) return null;
       break;
@@ -2502,6 +2525,13 @@ export function createAuthoringHandler(
               !validateScriptDocumentV2(document).valid) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
+          if (["set_on_camera_framing", "set_on_camera_framing_range", "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual"].includes(visual.kind)) {
+            try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+            catch (error) {
+              if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+              throw error;
+            }
+          }
           const projectHoldMs = visual.kind === "move_visual_to_row" &&
             usesProjectVisualHold(document.activeDraft.blocks.find((block) => block.id === visual.destinationBlockId))
             ? await projectVisualHoldMs(document.projectId) : undefined;
@@ -2509,7 +2539,8 @@ export function createAuthoringHandler(
           if (result.ok) lastSplit = null; // Any successful visual edit breaks immediate split restoration.
           return Response.json(result);
         }
-        if (record(command) && REVISIONED_ROW_KINDS.has(String(command.kind))) {
+        if (record(command) && (REVISIONED_ROW_KINDS.has(String(command.kind)) ||
+            CARD_STASH_KINDS.has(String(command.kind)) && Object.hasOwn(body, "expectedRowEditRevision"))) {
           const rowCommand = revisionedRowCommand(command);
           if (!rowCommand || !record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
               !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0) {
@@ -2523,8 +2554,8 @@ export function createAuthoringHandler(
               item.severity === "warning" || item.code === "MUSIC_MATCH_INVALID"))) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
-          if (rowCommand.kind === "edit_presenter_choices") {
-            // Saving is refused to a Viewer anyway; refuse the choice itself, before the page shows it.
+          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
+            // Refuse preparation as well as persistence for a Viewer.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
             catch (error) {
               if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
@@ -2692,6 +2723,13 @@ export function createAuthoringHandler(
           };
           return Response.json({ ...result, splitProof: proof });
         }
+        if (CARD_STASH_KINDS.has(command.kind)) {
+          try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+          catch (error) {
+            if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+            throw error;
+          }
+        }
         const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
         if (result.ok) lastSplit = null;
         return Response.json(result);
@@ -2710,9 +2748,16 @@ export function createAuthoringHandler(
         if (!record(body) || !exact(body, ["document", "command", "expectedSequenceVersion"]) ||
             !document || !validateScriptDocumentV2(document).valid || !record(command) ||
             !AUTHORING_VISUAL_KINDS.has(command.kind) ||
-            ((command.kind === "set_research_still_credit" || command.kind === "set_on_camera_framing_range") && !visualCommand(command)) ||
+            ((command.kind === "set_research_still_credit" || command.kind === "set_on_camera_framing" || command.kind === "set_on_camera_framing_range") && !visualCommand(command)) ||
             !Number.isSafeInteger(expectedSequenceVersion) || expectedSequenceVersion! < 0) {
           return Response.json({ error: "invalid_visual_command" }, { status: 400 });
+        }
+        if (isVisualCommand && (command.kind === "set_on_camera_framing" || command.kind === "set_on_camera_framing_range")) {
+          try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+          catch (error) {
+            if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+            throw error;
+          }
         }
         const result = applyVisualSequenceEditV2(document, expectedSequenceVersion!, command);
         // Read-only Reselect previews must not consume the one-time proof for

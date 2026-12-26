@@ -1,7 +1,7 @@
 // DF-58 (#1165): one saved discussion in r36's discussion view (S03 Comment
 // Discussion r32, `cmPanel`), from the saved comment view only.
 import { sameCommentAnchor } from "../comment-model.js";
-import { commentTargets, firstLast } from "./z45-comments-model.js";
+import { cardAnchorPayload, cardDiscussionTitle, commentTargets, firstLast } from "./z45-comments-model.js";
 import { textAttachmentRange } from "./z22-data.js";
 import { COMMENT_TYPES, TYPE_ORDER, commentTime, typeName, typeOf } from "./comment-types.js";
 import { footageOccurrences, footageFrameRequest } from "./z31-footage-model.js";
@@ -84,7 +84,6 @@ const explanations = {
   "Row in Stash": "Its row was stashed.",
   "Row deleted": "Its row was deleted.",
 };
-const visualTypes = {clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic", on_camera: "On Camera"};
 const locationKeys = {"Words edited": "edited", "Visual removed": "removed", "Rows moved apart": "moved",
   "Row in Stash": "stash", "Row deleted": "deleted"};
 
@@ -92,7 +91,7 @@ const activeText = ({thread, attached}) => attached && !thread.resolved && threa
 
 /** Types that already have an open thread on exactly these words: one per type (r2, decision 21). */
 export function takenTypes(view, head, anchor) {
-  const taken = new Set((commentTargets(view, head) ?? []).filter(facts => activeText(facts) &&
+  const taken = new Set((commentTargets(view, head) ?? []).filter(facts => facts.attached && !facts.thread.resolved &&
     sameCommentAnchor(facts.thread.attachment.anchor, anchor)).map(({thread}) => typeOf(thread)));
   return TYPE_ORDER.filter(type => taken.has(type));
 }
@@ -120,9 +119,7 @@ export function discussionView(view, head, threadId, actorId) {
   let context = "", contextLines;
   if (anchor.kind === "text" && typeof quotedText === "string") context = quote(quotedText);
   else if (attached && anchor.kind === "card") {
-    const type = visualTypes[card.pictureKind ?? card.kind] ?? "Visual";
-    const title = typeof card.displayName === "string" && card.displayName.trim();
-    context = title ? type + " · " + title : type;
+    context = target;
     contextLines = [{text: context, kind: "card"}];
   } else if (attached && anchor.kind === "between_blocks") {
     const following = words(next.row.text);
@@ -136,7 +133,8 @@ export function discussionView(view, head, threadId, actorId) {
   const result = {
     id: thread.id, aria: "Discussion · " + target, kindLabel: target,
     resolved: thread.resolved, statusLabel: thread.resolved ? "Resolved" : attached ? "" : "Orphaned", context,
-    entries: entries(thread, actorId), placeholder: thread.messages.length ? "Reply…" : "Start the discussion…",
+    entries: entries(thread, actorId).map(entry => anchor.kind === "card" && entry.message?.mine && !entry.authorLabel
+      ? {...entry, authorLabel: "You"} : entry), placeholder: thread.messages.length ? "Reply…" : "Start the discussion…",
     resolveLabel: thread.resolved ? "Reopen" : "Resolve",
   };
   const type = typeOf(thread);
@@ -212,9 +210,12 @@ export function createRequest(view, capture, draft, makeId = () => crypto.random
   if (!body || !TYPE_ORDER.includes(type) || new TextEncoder().encode(body).length > MAX_BODY_BYTES ||
       !Number.isSafeInteger(view?.commentRevision) || view.commentRevision < 0 || view.commentRevision >= Number.MAX_SAFE_INTEGER ||
       !view.projectId || capture?.projectId !== view.projectId || capture.documentRevision !== view.documentRevision ||
-      !Number.isSafeInteger(capture.liveSequence) || capture.liveSequence < 0 || a?.kind !== "text" ||
-      ![a.blockId,a.startTokenId,a.endTokenId,live?.startRelative,live?.endRelative,live?.quote].every(x=>typeof x==="string" && x.length) ||
-      !/^[a-f0-9]{64}$/u.test(live?.characterDigest)) return null;
+      !Number.isSafeInteger(capture.liveSequence) || capture.liveSequence < 0) return null;
+  const id = x => typeof x === "string" && x.length;
+  if (a?.kind === "text") {
+    if (![a.blockId,a.startTokenId,a.endTokenId,live?.startRelative,live?.endRelative,live?.quote].every(id) ||
+        !/^[a-f0-9]{64}$/u.test(live?.characterDigest)) return null;
+  } else if (a?.kind !== "card" || !id(a.blockId) || !id(a.cardId) || live !== undefined) return null;
   const anchorCapture = structuredClone(capture);
   Object.freeze(anchorCapture.anchor); Object.freeze(anchorCapture.liveText); Object.freeze(anchorCapture);
   return Object.freeze({expectedCommentRevision:view.commentRevision, clientMutationId:makeId(),
@@ -225,18 +226,20 @@ export function createRequest(view, capture, draft, makeId = () => crypto.random
 /** A new thread before its first post: its type is still a choice. `basis` is the script the other comments were read with. */
 export function newDiscussionView(capture, head, type = "ordinary", view = null, basis = head) {
   const row = head.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId);
-  const kindLabel = "Words in " + quote(firstLast(row?.text));
+  const card = cardAnchorPayload(head.document, capture.anchor);
+  const kindLabel = capture.anchor.kind === "card" ? "Visual · " + (cardDiscussionTitle(head.document, capture.anchor) ?? "Visual") :
+    "Words in " + quote(firstLast(row?.text));
   const taken = takenTypes(view, basis, capture.anchor);
   const tokens = basis.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId)?.tokens ?? [];
   const first = tokens.find(token => token.id === capture.anchor.startTokenId);
   const last = tokens.find(token => token.id === capture.anchor.endTokenId);
   const also = alsoOn(view, basis, first && last && {start: first.startOffset, end: last.endOffset}, capture.anchor.blockId);
   return {id:"new", aria:"New thread · " + kindLabel, kindLabel, resolved:false,
-    statusLabel:"", context:quote(capture.liveText.quote), entries:[], placeholder:COMMENT_TYPES[type].placeholder,
+    statusLabel:"", ...(card && {cardAnchor:{blockId:capture.anchor.blockId,cardId:capture.anchor.cardId}}), context:card ? kindLabel : capture.liveText ? quote(capture.liveText.quote) : "", entries:[], placeholder:COMMENT_TYPES[type].placeholder,
     resolveLabel:"Resolve", creating:true, ...(also.length && {also}),
     choice: {type, taken, options: TYPE_ORDER.map(key => ({type: key, label: typeName(key), on: key === type, taken: taken.includes(key)})),
       help: "You can’t change the type after posting. Citations don’t take replies." +
-        (taken.length ? " Already on these words: " + taken.map(typeName).join(", ") + "." : "")}};
+        (taken.length ? (card ? " Already on this visual: " : " Already on these words: ") + taken.map(typeName).join(", ") + "." : "")}};
 }
 
 // Only deliberate opening chooses a default; redraws restore the reader's place.

@@ -180,3 +180,94 @@ test("Library copy is exact authorized catalog identity, not DOM or previous pro
   item.clipVersion++;
   assert.equal(resolveLibraryCard(model, catalog, snapshot), null);
 });
+
+test("#2226 picker retains repeated words and refuses stale catalog, destination or access", async () => {
+  const { capturePickerTarget, resolvePickerTarget, captureStillCard, resolveStillCard } =
+    await import("../../packages/project-service-host/browser/next/z53-card-drag-model.js");
+  const { captureSelection } = await import("../../packages/project-service-host/browser/next/z51-selection-model.js");
+  const { beginVisualPicker, currentVisualPicker, cancelVisualPicker } =
+    await import("../../packages/project-service-host/browser/next/z51-library-picker.js");
+  const model = doc();
+  const snapshot = captureSelection(model, { rowId: "b", text: row(model, "b").text, selection: { start: 14, end: 19 } });
+  assert.ok(snapshot);
+  const destination = capturePickerTarget(model, "b", snapshot);
+  assert.deepEqual(resolvePickerTarget(model, destination), {
+    kind: "selected_words", rowId: "b", expectedRowVersion: 4, expectedSequenceVersion: 7,
+    startTokenId: "second", endTokenId: "second",
+  });
+  assert.deepEqual(resolvePickerTarget(model, capturePickerTarget(model, "b")), {
+    kind: "unattached", rowId: "b", expectedRowVersion: 4, expectedSequenceVersion: 7,
+  });
+  for (const mutate of [
+    m => { m.projectId = "other"; }, m => { m.id = "other"; },
+    m => { row(m, "b").version++; }, m => { row(m, "b").primaryVisualSequence.version++; },
+    m => { row(m, "b").primaryVisualSequence.id = "other"; },
+  ]) {
+    const changed = structuredClone(model); mutate(changed);
+    assert.equal(resolvePickerTarget(changed, destination), null);
+  }
+  const still = { itemId: fresh(1), itemVersion: 2 }, catalog = { status: "available", projectId: fresh(2), stills: [still] };
+  const source = captureStillCard(model, catalog, { researchProjectId: catalog.projectId, ...still });
+  assert.deepEqual(resolveStillCard(model, catalog, source), { researchProjectId: catalog.projectId, ...still });
+  for (const denied of [
+    { ...catalog, status: "unavailable" },
+    { ...catalog, projectId: fresh(3) },
+    { ...catalog, stills: [{ ...still, itemVersion: 3 }] },
+    { ...catalog, stills: [still, still] },
+  ]) assert.equal(resolveStillCard(model, denied, source), null);
+  const edits = { writable: true, state: () => ({ document: model }), drag() { assert.fail("opening or cancellation must not write"); } };
+  const document = { defaultView: { location: { href: "http://localhost/next/" }, CustomEvent: class {} }, dispatchEvent() {} };
+  const ctx = { edits, document, savedProject: {} };
+  assert.equal(beginVisualPicker(ctx, "clip", "b", snapshot), true);
+  assert.deepEqual(currentVisualPicker(edits).destination, destination);
+  cancelVisualPicker(edits, document);
+  assert.equal(currentVisualPicker(edits), null);
+  assert.equal(beginVisualPicker(ctx, "still", "b", snapshot), true);
+  edits.writable = false;
+  assert.equal(currentVisualPicker(edits), null);
+  edits.writable = true;
+  assert.equal(currentVisualPicker(edits), null, "revoked intent cannot resurrect when access returns");
+});
+
+test("#2226 Library picker sends exactly one authorized insert and one save; stale and refused choices never save", async () => {
+  const { capturePickerTarget, captureStillCard } = await import("../../packages/project-service-host/browser/next/z53-card-drag-model.js");
+  const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
+  for (const media of ["clip", "still"]) {
+    const model = doc(), destination = capturePickerTarget(model, "b");
+    const clip = { projectId: fresh(1), clipId: fresh(2), clipVersion: 3 };
+    const still = { itemId: fresh(3), itemVersion: 4 };
+    const catalog = { status: "available", projectId: clip.projectId, cards: [clip], stills: [still] };
+    const source = media === "clip" ? captureLibraryCard(model, catalog, clip) :
+      captureStillCard(model, catalog, { researchProjectId: catalog.projectId, ...still });
+    for (const scenario of ["success", "stale", "denied", "unchanged"]) {
+      const calls = [];
+      const initial = structuredClone(model);
+      if (scenario === "stale") row(initial, "b").version++;
+      const next = structuredClone(initial); row(next, "b").primaryVisualSequence.version++;
+      let count = 0;
+      const writer = createScriptWriter({ projectId: initial.projectId, head: { document: initial, revision: 1, digest: "digest" },
+        headers: {}, newId: () => fresh(++count + 100), libraryCatalog: () => catalog,
+        request: async (path, options) => {
+          calls.push({ path, body: JSON.parse(options.body) });
+          if (path === "/authoring/research-insert" || path === "/authoring/research-still-insert") {
+            return { ok: scenario !== "denied", status: scenario === "denied" ? 403 : 200,
+              json: async () => scenario === "denied" ? { error: "action_not_allowed" } :
+                { ok: true, document: scenario === "unchanged" ? initial : next } };
+          }
+          return { ok: true, status: 200, json: async () => ({ revision: 2, digest: "saved" }) };
+        },
+      });
+      const result = await writer.drag({ kind: "library-picker", media, destination, source, catalog });
+      await writer.settled();
+      assert.equal(result.ok, scenario === "success", media + " " + scenario);
+      assert.equal(calls.length, scenario === "success" ? 2 : scenario === "stale" ? 0 : 1);
+      assert.equal(writer.read().undo.length, scenario === "success" ? 1 : 0);
+      if (scenario === "success") {
+        assert.equal(calls[0].path, media === "clip" ? "/authoring/research-insert" : "/authoring/research-still-insert");
+        assert.deepEqual(calls[0].body.placement, { kind: "unattached", rowId: "b", expectedRowVersion: 4, expectedSequenceVersion: 7 });
+        assert.equal(calls[0].body.researchProjectId, catalog.projectId);
+        assert.equal(calls[0].body[media === "clip" ? "clipVersion" : "itemVersion"], media === "clip" ? 3 : 4);
+      }
+    }
+  }
+});

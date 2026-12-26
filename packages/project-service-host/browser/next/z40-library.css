@@ -118,3 +118,29 @@
   outline: 2px solid #c49b50;
   outline-offset: 1px;
 }
+
+[data-z51-library-picker] {
+  position: fixed; z-index: 80; display: flex; flex-direction: column;
+  gap: 8px; padding: 10px; box-sizing: border-box;
+  border: 1px solid #c9cdd3; border-radius: 8px; background: #fff;
+  color: #16181c; box-shadow: 0 14px 34px rgb(20 24 30 / 22%);
+  font: 400 12px/1.4 Inter, sans-serif;
+}
+[data-z51-picker-header] { display: flex; align-items: center; gap: 8px; }
+[data-z51-picker-header] strong { flex: 1; font: 600 13px/1.3 Inter, sans-serif; }
+[data-z51-picker-header] label { display: flex; align-items: center; gap: 5px; color: #2b2f36; font: 600 11.5px/1 Inter, sans-serif; white-space: nowrap; }
+[data-z51-picker-header] input { width: 13px; height: 13px; margin: 0; accent-color: #5b626c; }
+[data-z51-library-picker] input[type=search] { height: 32px; padding: 0 9px; border: 1px solid #b9bfc7; border-radius: 6px; background: #fff; color: #16181c; font: 500 13px/1 Inter, sans-serif; }
+[data-z51-library-picker] [role=status]:empty { display: none; }
+[data-z51-picker-list] { display: grid; gap: 2px; overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+[data-z51-library-picker] button { color: #2b2f36; background: #fff; border: 1px solid #c9cdd3; border-radius: 6px; padding: 4px 7px; font: 600 11.5px/1.3 Inter, sans-serif; cursor: pointer; }
+[data-z51-library-picker] [data-z51-picker-row] { display: grid; grid-template-columns: 64px minmax(0,1fr); gap: 9px; align-items: start; width: 100%; padding: 6px; border: none; background: transparent; text-align: left; }
+[data-z51-library-picker] [data-z51-picker-row]:hover { background: #f1f2f4; }
+[data-z51-library-picker] :focus-visible { outline: 2px solid #c49b50; outline-offset: 1px; }
+[data-z51-picker-thumb] { display: grid; place-items: center; width: 64px; aspect-ratio: 16/9; background: #e2e5e8 center / cover; color: #4b525d; font: 500 10px/1 Inter, sans-serif; border-radius: 4px; }
+[data-z51-picker-words] { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+[data-z51-picker-title] { color: #16181c; font: 600 12.5px/1.3 Inter, sans-serif; }
+[data-z51-picker-transcript] { color: #2b2f36; font: 400 11.5px/1.4 Inter, sans-serif; text-wrap: pretty; }
+[data-z51-picker-meta] { color: #4b525d; font: 500 11px/1.3 Inter, sans-serif; }
+[data-z51-picker-research] { display: grid; gap: 2px; padding: 7px 6px; border-top: 1px solid #e2e5e8; color: #6d5316; font: 600 12px/1.3 Inter, sans-serif; }
+[data-z51-picker-research] span { color: #3f4650; font: 400 11px/1.3 Inter, sans-serif; }

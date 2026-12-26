@@ -131,6 +131,123 @@ it("#1963 frames a run of words over both command routes and refuses anything bu
   }
 });
 
+it("#2226 placement rename requires exact payload identity and row edit revision", async () => {
+  const { document, source } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+  const command = { kind: "rename_visual_placement", rowId: source.id, payloadId: slot.payload.payloadId, name: "  My placement  " };
+  const revision = document.rowEditRevision ?? 0;
+  const body = { document, command, expectedRowEditRevision: revision };
+  const { authorized } = await authoringRequests();
+  const result = await (await authorized("command", body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(result.ok).toBe(true);
+  const changed = result.document.activeDraft.blocks[0];
+  if (changed?.type !== "narration") throw new Error("missing renamed row");
+  expect(changed.primaryVisualSequence!.slots[0]).toMatchObject({ payload: { ...slot.payload, displayName: "My placement" } });
+  expect(result.document.activeDraft.blocks.slice(1)).toEqual(document.activeDraft.blocks.slice(1));
+  expect(result.document.rowEditRevision).toBe(revision + 1);
+  expect((await authorized("command", { document, command })).status).toBe(400);
+  for (const bad of [{ name: 12 }, { extra: true }, { payloadId: "" }]) {
+    expect((await authorized("command", { ...body, command: { ...command, ...bad } })).status).toBe(400);
+  }
+  for (const rejected of [
+    { ...body, expectedRowEditRevision: revision + 1 },
+    { ...body, command: { ...command, payloadId: slot.id } },
+    { ...body, document: result.document, expectedRowEditRevision: revision + 1 },
+  ]) {
+    expect(await (await authorized("command", rejected)).json()).toMatchObject({ ok: false });
+  }
+  const cleared = await (await authorized("command", {
+    document: result.document, expectedRowEditRevision: revision + 1, command: { ...command, name: "" },
+  })).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(cleared.ok).toBe(true);
+  const clearedRow = cleared.document.activeDraft.blocks[0];
+  if (clearedRow?.type !== "narration") throw new Error("missing cleared row");
+  const clearedSlot = clearedRow.primaryVisualSequence!.slots[0]!;
+  if (clearedSlot.kind !== "content") throw new Error("missing cleared slot");
+  expect(clearedSlot.payload).toEqual(slot.payload);
+});
+
+it("#2226 card Stash transfer and return preserve the exact payload, trim and neighboring row", async () => {
+  const { document, source, narrated } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.pictureKind !== "clip") throw new Error("missing clip");
+  slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
+  slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+  slot.payload.displayName = "This occurrence";
+  const revision = document.rowEditRevision ?? 0;
+  const command = { kind: "stash_visual", rowId: source.id, slotId: slot.id, bundleId: randomUUID(),
+    stashRowId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedRowEditRevision: revision };
+  expect(await (await authorized("command", { ...body, expectedRowEditRevision: revision + 1 })).json()).toMatchObject({ ok: false });
+  expect((await authorized("command", { ...body, command: { ...command, extra: true } })).status).toBe(400);
+  expect(await (await authorized("command", { ...body, command: { ...command, slotId: slot.payload.payloadId } })).json()).toMatchObject({ ok: false });
+  const moved = await (await authorized("command", body)).json() as CommandResult;
+  expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+  expect(moved.document.activeDraft.blocks.slice(1)).toEqual(document.activeDraft.blocks.slice(1));
+  const parked = moved.document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === command.stashRowId);
+  expect(parked).toMatchObject({ type: "visual_only", payload: {
+    payloadId: slot.payload.payloadId, displayName: slot.payload.displayName, source: slot.payload.source,
+    pictureKind: "clip", audioPolicy: slot.payload.audioPolicy,
+  }, visualOnlyTiming: { selectedSourceRange: slot.payload.selectedSourceRange } });
+  const insertion = { kind: "insert_stash_visual", stashRowId: command.stashRowId,
+    destinationRowId: narrated.id, destinationSlotId: randomUUID() };
+  const returnedBody = { document: moved.document, expectedRowEditRevision: revision + 1, command: insertion };
+  expect(await (await authorized("command", { ...returnedBody, expectedRowEditRevision: revision })).json()).toMatchObject({ ok: false });
+  const returned = await (await authorized("command", returnedBody)).json() as CommandResult;
+  expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+  expect(returned.document.stash?.flatMap(bundle => bundle.rows).some(row => row.id === command.stashRowId)).not.toBe(true);
+  expect(returned.document.activeDraft.blocks.find(row => row.id === narrated.id)).toMatchObject({
+    text: narrated.text, unattachedVisuals: [{ slotId: insertion.destinationSlotId, version: 1, payload: slot.payload }],
+  });
+  expect(returned.document.activeDraft.blocks[0]).toEqual(moved.document.activeDraft.blocks[0]);
+});
+
+it("#2226 camera framing applies only the named passage and refuses stale or repeated edits", async () => {
+  const { document, narrated, blank } = pictureMoveFixture();
+  const sequence = narrated.primaryVisualSequence!;
+  const command = { kind: "set_on_camera_framing", blockId: narrated.id, slotId: sequence.slots[0]!.id, framing: "tight" };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedSequenceVersion: sequence.version };
+  expect(await (await authorized("command", { ...body, expectedSequenceVersion: sequence.version + 1 })).json()).toMatchObject({ ok: false });
+  expect(await (await authorized("command", { ...body, command: { ...command, slotId: blank.primaryVisualSequence!.slots[0]!.id } })).json()).toMatchObject({ ok: false });
+  const framed = await (await authorized("command", body)).json() as CommandResult;
+  expect(framed.ok, JSON.stringify(framed.diagnostics)).toBe(true);
+  expect(framed.document.activeDraft.blocks.find(row => row.id === narrated.id)).toMatchObject({
+    primaryVisualSequence: { slots: [{ payload: { kind: "on_camera", framing: "tight" } }] },
+  });
+  expect(framed.document.activeDraft.blocks.filter(row => row.id !== narrated.id)).toEqual(document.activeDraft.blocks.filter(row => row.id !== narrated.id));
+  const current = framed.document.activeDraft.blocks.find(row => row.id === narrated.id);
+  if (current?.type !== "narration") throw new Error("missing framed row");
+  expect(await (await authorized("command", { ...body, document: framed.document,
+    expectedSequenceVersion: current.primaryVisualSequence!.version })).json()).toMatchObject({ ok: false });
+  const blankResult = await (await authorized("command", { document, expectedSequenceVersion: blank.primaryVisualSequence!.version,
+    command: { ...command, blockId: blank.id, slotId: blank.primaryVisualSequence!.slots[0]!.id } })).json() as CommandResult;
+  expect(blankResult.ok, JSON.stringify(blankResult.diagnostics)).toBe(true);
+  expect(blankResult.document.activeDraft.blocks.find(row => row.id === blank.id)).toMatchObject({
+    primaryVisualSequence: { slots: [{ payload: { framing: "tight" } }] },
+  });
+});
+
+it("#2226 placement rename checks edit authorization before preparing the command", async () => {
+  const { document, source } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+  const command = { kind: "rename_visual_placement", rowId: source.id, payloadId: slot.payload.payloadId, name: "Denied" };
+  const authorize = vi.fn(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  const origin = "http://127.0.0.1:38429";
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, authorize);
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await host.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
+  expect((await post("command", { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 },
+    { "X-VERA-Session": sessionProof })).status).toBe(403);
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
+});
+
 it("#1965 saves take choices through the command route, for editors only", async () => {
   const { document, narrated } = pictureMoveFixture();
   const token = narrated.tokens[0]!.id;
