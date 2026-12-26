@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { collectUnavailable } from "./unavailable-runtime.mjs";
 import { fileURLToPath } from "node:url";
 
 export const REQUIRED_AREAS = Object.freeze([
@@ -170,7 +171,7 @@ export function assertComposition(snapshot) {
 }
 
 export async function measureComposition(page, mode) {
-  return page.evaluate(mode => {
+  const snapshot = await page.evaluate(mode => {
     const rect = element => {
       if (!element || getComputedStyle(element).display === "none") return null;
       const { x, y, width, height } = element.getBoundingClientRect();
@@ -188,11 +189,10 @@ export async function measureComposition(page, mode) {
       sortToolbar: rect(one("#next-sort-toolbar")),
       footer: rect(one(mode === "script" ? "#next-footer" : "#next-sort-status")),
       scroller: rect(one("#next-page-scroller")), side: rect(one("#next-side-panel")),
-      unwired: [...document.querySelectorAll("[data-next-unwired], [data-z11-unwired], [data-z56-unwired], [data-z40-unwired], [aria-disabled=true]")]
-        .filter(element => element.getClientRects().length).map(element => element.getAttribute("aria-label") || element.textContent.trim() || element.tagName),
       controls: { top: controls("[data-topline1]"), toolbar: controls("[data-topline2]") },
     };
   }, mode);
+  return { ...snapshot, unwired: await page.evaluate(collectUnavailable) };
 }
 
 export async function captureComposition(page, mode, viewport, evidence) {

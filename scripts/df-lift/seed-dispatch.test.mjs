@@ -190,3 +190,16 @@ test("the YouTube load-time assertion precedes the Z31 footage interactions", as
   assert.ok(entry >= 0 && footage >= 0 && entry < footage,
     "the fresh-load panel absence assertion must run before Z31 opens and hides a panel");
 });
+
+test("unavailable control walk is a required supplemental owner, with its own selected seed hook", async () => {
+  const directory = new URL(".", import.meta.url);
+  const browser = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
+  const names = await readdir(directory);
+  const regions = await readdir(browser);
+  assertSeedOwners(names, regions);
+  assert.throws(() => assertSeedOwners(names.filter(name => name !== "99-unavailable-controls.seed-check.mjs"), regions),
+    /Supplemental seed check and primary owner must coexist: 99-unavailable-controls/);
+  const checks = await loadSeedChecks(directory, browser, { only: ["unavailable-controls"] });
+  assert.equal(checks.length, 1);
+  assert.equal(typeof checks[0].afterStates, "function");
+});
