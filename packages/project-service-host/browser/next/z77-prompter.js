@@ -2,8 +2,8 @@ import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWa
   prompterRows, samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
 import { entryRange } from "./z75-recording.js";
 
-// #2010 owns the toolbar opener. Its destination is the normal rebuilt project
-// address with float=prompter; this region owns the full script page itself.
+// The toolbar's Prompter button (#2010) opens the project's own address with
+// float=prompter; this region owns the page itself.
 const preferences = new WeakMap();
 export function mountPrompter(ctx) {
   const { document, frame } = ctx, view = document.defaultView;
@@ -71,6 +71,9 @@ export function mountPrompter(ctx) {
   column.append(intro, group, warnings, paper);
   scroller.append(column);
   root.append(bar, scroller, footer, live);
+  // The script under this page keeps the height it was read at, so it keeps its place too.
+  const height = document.getElementById("next-body-row")?.offsetHeight;
+  if (height) frame.style.setProperty("--z77-script-height", height + "px");
   frame.append(root);
   const ready = [created, spacer, download, copy, details];
   const setCreate = on => create.setAttribute("aria-disabled", String(!on));

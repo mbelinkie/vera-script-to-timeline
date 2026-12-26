@@ -3,7 +3,7 @@ import * as producer from "./z11-row2-role-producer.generated.js";
 import * as viewer from "./z11-row2-role-viewer.generated.js";
 import * as stash from "./z11-row2-stash.generated.js";
 import * as comments from "./z11-row2-comments.generated.js";
-import { recordingBindings, row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-data.js";
+import { prompterBindings, recordingBindings, row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-data.js";
 
 const templates = new Map([
   ["default", editor], ["role-producer", producer], ["role-viewer", viewer],
@@ -20,11 +20,12 @@ export function row2StyleStates(state) { return [templates.get(row2State(state))
 // and say "Not available yet" on hover or focus (z11-row2.css), doing nothing.
 export function renderRow2(document, viewport, state, counts) {
   const selected = row2State(state);
-  const root = templates.get(selected).instantiate(document, viewport, row2Bindings(selected, counts));
+  const root = templates.get(selected).instantiate(document, viewport, row2Bindings(selected, counts, viewport));
   for (const marker of row2OmittedBadges(counts)) {
     for (const badge of root.querySelectorAll("[" + marker + "]")) badge.remove();
   }
   addRecordingTab(root, document, viewport, selected, counts);
+  addPrompterButton(root, document, viewport, selected, counts);
   const open = row2Tab(selected);
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
@@ -32,7 +33,7 @@ export function renderRow2(document, viewport, state, counts) {
     if (tab && (viewerPanels.includes(selected) || selected === "closed" || selected === "recording" || tab === "data-rec-btn")) button.setAttribute("aria-pressed", String(tabMarkers[tab] === open));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
     if (tab && tabMarkers[tab] !== open && (tab === "data-rec-btn" || selected !== "role-viewer" && (!viewerPanels.includes(selected) || tabMarkers[tab] === "library"))) button.setAttribute("data-z11-tab", tabMarkers[tab]);
-    else if (!button.hasAttribute("data-r32hist-btn")) button.setAttribute("data-z11-unwired", "");
+    else if (!button.hasAttribute("data-r32hist-btn") && !button.hasAttribute("data-prompter-btn")) button.setAttribute("data-z11-unwired", "");
   }
   if (viewerPanels.includes(selected)) root.setAttribute("data-z11-" + selected, "");
   if (selected === "closed") root.setAttribute("data-z11-sidebar-closed", "");
@@ -52,9 +53,18 @@ function addRecordingTab(root, document, viewport, state, counts) {
   root.querySelectorAll("[data-r33side]")[0].append(button);
 }
 
+// #2010: Prompter is drawn as the Build button beside it, at both sizes.
+function addPrompterButton(root, document, viewport, state, counts) {
+  const button = templates.get(state).instantiate(document, viewport, prompterBindings(state, counts)).querySelectorAll("[data-r32build-btn]")[0];
+  button.removeAttribute("data-r32build-btn");
+  button.removeAttribute("aria-controls");
+  button.setAttribute("data-prompter-btn", "1");
+  root.querySelectorAll("[data-r32build-btn]")[0].before(button);
+}
+
 // One row per breakpoint; counts may arrive later. A tab click asks the caller
 // to open that tab; History has its own action. No writes, no network.
-export function mountRow2(host, state, counts, media, openTab, openHistory, decorate = () => {}) {
+export function mountRow2(host, state, counts, media, openTab, openHistory, decorate = () => {}, openPrompter = () => {}) {
   let renderedViewport, current = counts;
   const render = () => {
     const viewport = media.matches ? "1024x768" : "1280x800";
@@ -69,7 +79,9 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
     const tab = event.target.closest?.("button[data-z11-tab]");
     if (tab && host.contains(tab)) { openTab(tab.getAttribute("data-z11-tab"), event); return; }
     const history = event.target.closest?.("button[data-r32hist-btn]");
-    if (history && host.contains(history)) openHistory(event);
+    if (history && host.contains(history)) { openHistory(event); return; }
+    const prompter = event.target.closest?.("button[data-prompter-btn]");
+    if (prompter && host.contains(prompter)) openPrompter(event);
   };
   render();
   media.addEventListener("change", resize);

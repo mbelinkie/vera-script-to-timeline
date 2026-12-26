@@ -30,6 +30,7 @@ const fakeDocument = {
     hasAttribute(name) { return Object.hasOwn(this.attrs, name); },
     getAttribute(name) { return this.attrs[name] ?? null; },
     append(child) { child.parent = this; this.children.push(child); },
+    before(child) { child.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this), 0, child); },
     remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
     focus() { fakeDocument.focusedNode = this; },
     querySelectorAll(selector) {
@@ -215,6 +216,11 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
       assert.equal(content(marker(root, "data-cmt-view-btn")), "Comments8");
       assert.equal(content(marker(root, "data-cxpend")), "6");
       assert.equal(content(marker(root, "data-r32build-btn")), state === "role-viewer" ? "Build results" : "Build");
+      // #2010: Prompter stands just before Build, for every role, with no count until #2014.
+      const buttons = root.querySelectorAll("button");
+      assert.deepEqual(buttons.slice(-2).map(content), ["Prompter", state === "role-viewer" ? "Build results" : "Build"]);
+      assert.equal(content(marker(root, "data-cxbtn").children[0]), viewport === "1024x768" ? "Contributions" : "Show contributions");
+      assert.match(marker(root, "data-cxbtn").attrs["aria-label"], /^Show contributions, /u);
       assert.equal(Boolean(marker(root, "data-otosort")), state !== "role-viewer");
       assert.equal(Boolean(marker(root, "data-undo")), state !== "role-viewer");
       const open = row2Tab(state);
@@ -230,7 +236,7 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
       for (const button of root.querySelectorAll("button")) {
         assert.equal(button.attrs.type, "button");
         assert.equal(button.attrs.tabindex, undefined, "every control is reachable by keyboard");
-        assert.equal(["data-z11-tab", "data-z11-unwired", "data-r32hist-btn"].filter(key => Object.hasOwn(button.attrs, key)).length, 1);
+        assert.equal(["data-z11-tab", "data-z11-unwired", "data-r32hist-btn", "data-prompter-btn"].filter(key => Object.hasOwn(button.attrs, key)).length, 1);
         if (button.attrs["data-r32hist-btn"]) assert.equal(button.attrs["aria-controls"], "r32-history");
         // Only r36's own disabled Undo carries aria-disabled.
         assert.equal(button.attrs["aria-disabled"], button.attrs["data-undo"] ? "true" : undefined);

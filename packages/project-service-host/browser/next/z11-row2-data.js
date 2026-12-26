@@ -69,7 +69,7 @@ const plural = (count, one, many = one + "s") => count + " " + (count === 1 ? on
 // Paths come from the settled r36 slot inventory, identical at both sizes.
 // Viewer has fewer controls, so its History, Contributions and tab paths differ.
 // Labels are r36's own wording (fpBtnAria, stashBtnAria, cmViewBtnAria, cxBtnAria).
-export function row2Bindings(state, counts) {
+export function row2Bindings(state, counts, viewport) {
   const viewer = state === "role-viewer" || state === "viewer-comments" || state === "viewer-recording";
   const tab = row2Tab(state);
   const history = viewer ? "0.1" : "0.3";
@@ -91,7 +91,8 @@ export function row2Bindings(state, counts) {
     [contributions + ":data-cxbtn"]: "1",
     [contributions + ":aria-label"]: "Show contributions" + (pending === null ? ", count unavailable" :
       pending ? ", " + pending + " unreviewed changes by others" : "") + ". Shows the contributions bar.",
-    [contributions + ".0.0:text"]: "Show contributions",
+    // Shorter in a small window, so every button fits (Prompter r3, picture 1b). The spoken name stays whole.
+    [contributions + ".0.0:text"]: viewport === "1024x768" ? "Contributions" : "Show contributions",
     [contributions + ".1:data-cxpend"]: "1",
     [contributions + ".1.0.0:text"]: pending === null ? unknown : String(pending),
     [tabs + ":data-r33side"]: "1",
@@ -142,6 +143,12 @@ export function recordingBindings(state, counts) {
     [tab + ".0.0:text"]: "Recording",
     [tab + ".1.0.0:text"]: count === null ? "—" : String(count),
   };
+}
+
+// The Prompter button (r3, #2010) is not in r36: these fill a second Build button.
+export function prompterBindings(state, counts) {
+  const build = state === "role-viewer" || state.startsWith("viewer-") ? "0.6" : "0.8";
+  return { ...row2Bindings(state, counts), [build + ".0.0:text"]: "Prompter" };
 }
 
 // Badges r36 leaves out: the Library count it cannot read (fpCountOn), and the

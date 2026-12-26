@@ -41,7 +41,15 @@ export function row2Selected(role, requested) {
 // Row 2's controls, by the marker each keeps when a redraw replaces the row.
 export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn", recording: "data-rec-btn" });
 export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-undo", "data-undomenu", "data-r32hist-btn",
-  "data-cxbtn", ...Object.values(row2TabMarkers), "data-r32build-btn"]);
+  "data-cxbtn", ...Object.values(row2TabMarkers), "data-prompter-btn", "data-r32build-btn"]);
+
+/** The Prompter page of the same project (#2010). The panel stays in the address, for the way back. */
+export const showsPrompter = params => params?.get("float") === "prompter";
+export function prompterAddress(href) {
+  const url = new URL(href);
+  url.searchParams.set("float", "prompter");
+  return url.href;
+}
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
