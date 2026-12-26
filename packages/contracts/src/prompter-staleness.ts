@@ -52,6 +52,21 @@ function indexWords({ document, recording }: SavedPrompterSourceV2) {
 const wording = (words: readonly PresenterWord[]) =>
   words.map(({ text, joinsNext }) => text + (joinsNext ? "" : " ")).join("");
 
+/** Runs of words absent from the other snapshot, bounded by surviving IDs or row edges. */
+function wordGaps(words: readonly PresenterWord[], other: ReadonlyMap<string, number>) {
+  const gaps = new Map<string, PresenterWord[]>();
+  let start = 0;
+  for (let end = 0; end <= words.length; end += 1) {
+    const next = words[end];
+    if (next && !other.has(next.wordId)) continue;
+    if (start < end) {
+      gaps.set(JSON.stringify([words[start - 1]?.wordId, next?.wordId]), words.slice(start, end));
+    }
+    start = end + 1;
+  }
+  return gaps;
+}
+
 /**
  * Compare snapshots only. The export is evidence of the words handed to the
  * presenter. Current Recording decides which extant words still need a take.
@@ -75,14 +90,47 @@ export function compareLastPrompterExportV2(
     words.forEach(({ wordId }) => owners.set(wordId, range.startTokenId));
   }
 
+  const restored = new Map<string, string>();
+  const replacements = new Map<string, string>();
+  const sentenceEnds = (source: SavedPrompterSourceV2) => new Map(
+    source.recording.sentences.map(({ startTokenId, endTokenId }) => [startTokenId, endTokenId]),
+  );
+  const oldEnds = sentenceEnds(last);
+  const newEnds = sentenceEnds(current);
+  // Compare edits in the same gap of the same row, including edits to omitted
+  // lines whose old recording need still applies. A changed gap can stand for
+  // a replacement only when it contains exactly one whole sentence on each side.
+  for (const [rowId, oldRow] of before.rows) {
+    const newRow = now.rows.get(rowId);
+    if (!newRow) continue;
+    const oldGaps = wordGaps(oldRow, now.positions);
+    for (const [gap, words] of wordGaps(newRow, before.positions)) {
+      const oldWords = oldGaps.get(gap);
+      if (!oldWords) continue;
+      const oldStart = oldWords[0]!.wordId;
+      const newStart = words[0]!.wordId;
+      if (words.length === oldWords.length && sameSpokenWords(wording(oldWords), wording(words))) {
+        words.forEach(({ wordId }, index) => restored.set(wordId, oldWords[index]!.wordId));
+      } else if (oldEnds.get(oldStart) === oldWords.at(-1)!.wordId && newEnds.get(newStart) === words.at(-1)!.wordId
+        && exported.get(oldStart)?.length === oldWords.length) {
+        replacements.set(newStart, oldStart);
+      }
+    }
+  }
+
   // Follow surviving words through row moves and sentence splits/joins. An
   // unexported old word is also an anchor: it keeps context separate if it
   // now shares a sentence with words that were read.
   const descendants = new Map<string, PresenterWord[]>();
+  const identity = ({ wordId }: PresenterWord) => restored.get(wordId) ?? wordId;
   const assignWords = (words: PresenterWord[]) => {
-    let anchor = words.find(({ wordId }) => before.positions.has(wordId))?.wordId;
+    const first = words[0];
+    if (!first) return;
+    const firstAnchor = words.find((word) => before.positions.has(identity(word)));
+    let anchor = firstAnchor ? identity(firstAnchor) : replacements.get(first.wordId);
     for (const word of words) {
-      if (before.positions.has(word.wordId)) anchor = word.wordId;
+      const id = identity(word);
+      if (before.positions.has(id)) anchor = id;
       const owner = anchor === undefined ? undefined : owners.get(anchor);
       if (owner === undefined) continue;
       const line = descendants.get(owner);
@@ -112,16 +160,15 @@ export function compareLastPrompterExportV2(
   }
 
   const passages = buildPickupScriptV2(current.document, current.recording).passages;
-  const passageByWord = new Map<string, string>();
+  const lineByWord = new Map<string, string>();
   for (const passage of passages) {
     for (const line of passage.lines) {
-      now.range({ ...line, startTokenId: line.id }).forEach(({ wordId }) => passageByWord.set(wordId, passage.id));
+      now.range({ ...line, startTokenId: line.id }).forEach(({ wordId }) => lineByWord.set(wordId, line.id));
     }
   }
 
   const covered = new Set<string>();
   const alreadyCounted = new Set<string>();
-  const restored = new Map<string, string>();
   let count = 0;
   for (const [id, oldWords] of exported) {
     const words = descendants.get(id) ?? [];
@@ -129,13 +176,13 @@ export function compareLastPrompterExportV2(
       words.forEach(({ wordId }, index) => {
         covered.add(wordId);
         const oldId = oldWords[index]?.wordId;
-        if (oldWords.length === words.length && oldId && !before.positions.has(wordId) && !now.positions.has(oldId)) {
+        if (oldWords.length === words.length && oldId && !restored.has(wordId) && !before.positions.has(wordId) && !now.positions.has(oldId)) {
           restored.set(wordId, oldId);
         }
       });
       continue;
     }
-    const affected = words.flatMap(({ wordId }) => passageByWord.get(wordId) ?? []);
+    const affected = words.flatMap(({ wordId }) => lineByWord.get(wordId) ?? []);
     // A deleted line still counts. A surviving line clears once Recording
     // says it no longer needs reading, even if its words differ from Create.
     if (words.length === 0 || affected.length > 0 || words.some(({ wordId }) => !recorded.has(wordId))) count += 1;
@@ -150,7 +197,7 @@ export function compareLastPrompterExportV2(
     before.range(entry).flatMap(({ wordId }) => needKeys(entry, wordId))));
   for (const entry of current.recording.entries) {
     for (const { wordId } of now.range(entry)) {
-      const id = passageByWord.get(wordId);
+      const id = lineByWord.get(wordId);
       if (id === undefined || alreadyCounted.has(id)) continue;
       if (needKeys(entry, restored.get(wordId) ?? wordId).some((key) => !oldNeeds.has(key))) {
         alreadyCounted.add(id);

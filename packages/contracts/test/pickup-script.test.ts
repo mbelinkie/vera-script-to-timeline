@@ -235,6 +235,46 @@ describe("last Prompter export (TL#2014)", () => {
     });
   });
 
+  it.each([
+    ["Read that.", 0],
+    ["Try something else.", 1],
+  ] as const)("counts %s after deleting and retyping a whole sentence", (text, count) => {
+    const a = row(1, "Keep this. Read that.");
+    const last = create(saved(docOf(a)));
+    const shorter = retype(a, " Read that.", "", 13);
+    expect(compareLastPrompterExportV2(last, saved(docOf(shorter))).count).toBe(1);
+
+    const edited = retype(shorter, "this.", `this. ${text}`, 14);
+    expect(wordIds(edited).slice(0, 2)).toEqual(wordIds(a).slice(0, 2));
+    expect(wordIds(edited).slice(2).some((id) => wordIds(a).includes(id))).toBe(false);
+    expect(compareLastPrompterExportV2(last, saved(docOf(edited)))).toEqual({
+      count, passageIdsNotInLastExport: count ? [wordIds(a)[0]] : [],
+    });
+  });
+
+  it("counts a changed line and a new sentence separately within one pickup passage", () => {
+    const a = row(1, "Keep this. Read that.");
+    const last = create(saved(docOf(a)));
+    const edited = retype(a, "that.", "this. Add a line.", 16);
+    const current = saved(docOf(edited));
+    expect(buildPickupScriptV2(current.document, current.recording).passages).toHaveLength(1);
+    expect(compareLastPrompterExportV2(last, current)).toEqual({
+      count: 2, passageIdsNotInLastExport: [wordIds(a)[0]],
+    });
+  });
+
+  it("keeps a restored omitted line out of the count and out of the export", () => {
+    const a = row(1, "Keep this. Read that.");
+    const before = saved(docOf(a));
+    const last = create(before, before.recording.sentences.slice(0, 1));
+    const shorter = retype(a, " that", "", 17);
+    const edited = retype(shorter, "Read.", "Read that.", 18);
+    expect(wordIds(edited)[3]).not.toBe(wordIds(a)[3]);
+    expect(compareLastPrompterExportV2(last, saved(docOf(edited)))).toEqual({
+      count: 0, passageIdsNotInLastExport: [wordIds(a)[0]],
+    });
+  });
+
   it("keeps repeated sentences distinct within a row", () => {
     const a = row(1, "Same words. Same words.");
     const before = saved(docOf(a));
@@ -243,6 +283,16 @@ describe("last Prompter export (TL#2014)", () => {
     expect(wordIds(edited)).toEqual(wordIds(a).slice(2));
     expect(compareLastPrompterExportV2(last, saved(docOf(edited)))).toEqual({
       count: 1, passageIdsNotInLastExport: [wordIds(edited)[0]],
+    });
+  });
+
+  it("distinguishes a new copy in a different slot of the same row", () => {
+    const a = row(1, "Read that. Keep this.");
+    const last = create(saved(docOf(a)));
+    const shorter = retype(a, "Read that. ", "", 19);
+    const edited = retype(shorter, "this.", "this. Read that.", 21);
+    expect(compareLastPrompterExportV2(last, saved(docOf(edited)))).toEqual({
+      count: 2, passageIdsNotInLastExport: [wordIds(edited)[0]],
     });
   });
 
