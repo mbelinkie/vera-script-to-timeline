@@ -23,7 +23,7 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   expect(shell?.headers.get("content-type")).toBe("text/html; charset=utf-8");
   expect(shell?.headers.get("content-security-policy")).toContain("default-src 'none'; script-src 'self'");
   expect(shell?.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
-  expect(shell?.headers.get("content-security-policy")).toContain("media-src blob:;");
+  expect(shell?.headers.get("content-security-policy")).toContain("media-src 'self' blob:;");
   expect(shell?.headers.get("x-content-type-options")).toBe("nosniff");
   expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");

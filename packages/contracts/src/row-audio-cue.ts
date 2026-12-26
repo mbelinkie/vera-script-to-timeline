@@ -120,7 +120,6 @@ function rowAudioOverlapProblemsV2(span: Pick<RowAudioSpanIntentV2, "role" | "se
   if (policy !== undefined && policy !== "allow_overlap") problems.push("overlapPolicy must be allow_overlap.");
   if (ack === true && policy !== undefined) problems.push("An overlap policy cannot carry a writer acknowledgment it did not receive.");
   if ((ack !== undefined || policy !== undefined) && rowAudioRoleV2(span) !== "dialogue") problems.push("Only Dialogue routing carries narration overlap.");
-  if (policy !== undefined && span.source.researchClipAudio === undefined) problems.push("An overlap policy is only defined for logged clip audio.");
   return problems;
 }
 
@@ -164,13 +163,11 @@ export type DirectClipAudioPlanV2 =
 const refuse = (code: "ROW_COMMAND_INVALID" | "SPEECH_NARRATION_OVERLAP", message: string): DirectClipAudioPlanV2 => ({ ok: false, code, message });
 
 /**
- * Plan a new audio-only use of a logged clip. The source is the trusted
- * host's verified pin and must be a logged clip's cut audio. The span is the
- * record a save writes. The four-pin writer-acknowledged window retains
+ * Plan a new use of a logged clip's sound, or of a speech file (#1194). The
+ * source is the trusted host's verified pin. The span is the record a save writes. The four-pin writer-acknowledged window retains
  * the existing `place_row_audio` command.
  */
 export function planDirectClipAudioV2(trusted: RowAudioSourceV2, request: PlaceDirectClipAudioV2): DirectClipAudioPlanV2 {
-  if (!trusted.researchClipAudio) return refuse("ROW_COMMAND_INVALID", "A direct audio-only use needs a verified logged clip source.");
   const overlap = request.overlap?.kind;
   if (overlap !== "refuse" && overlap !== "writer_acknowledged" && overlap !== "allow_overlap") {
     return refuse("ROW_COMMAND_INVALID", "Choose how this audio overlaps the narration.");

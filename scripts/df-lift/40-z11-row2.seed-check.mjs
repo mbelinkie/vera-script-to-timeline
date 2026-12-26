@@ -76,7 +76,7 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     type: button.type, tabIndex: button.tabIndex, tab: button.hasAttribute("data-z11-tab"),
     unwired: button.hasAttribute("data-z11-unwired"),
     disabled: button.getAttribute("aria-disabled"), undo: button.hasAttribute("data-undo"),
-    menu: button.hasAttribute("data-undomenu"), history: button.hasAttribute("data-r32hist-btn"), sort: button.hasAttribute("data-z56-sort"),
+    menu: button.hasAttribute("data-undomenu"), history: button.hasAttribute("data-r32hist-btn"), prompter: button.hasAttribute("data-prompter-btn"), sort: button.hasAttribute("data-z56-sort"),
   })));
   assert.ok(controls.length > 0);
   for (const control of controls) {
@@ -84,8 +84,8 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     assert.equal(control.tabIndex, 0);
     // DF-50: a writable session's Undo and its ▾ menu are wired (neither a tab nor unwired); z50-typing checks them.
     // DF-56: Sort rows is wired too; z56-sorting checks it.
-    assert.notEqual(control.tab, control.unwired || control.undo || control.menu || control.sort || control.history);
-    if (control.history) assert.equal(control.unwired, false);
+    assert.notEqual(control.tab, control.unwired || control.undo || control.menu || control.sort || control.history || control.prompter);
+    if (control.history || control.prompter) assert.equal(control.unwired, false);
     assert.equal(control.disabled, control.undo ? "true" : null);
   }
   const history = row.locator("button[data-r32hist-btn]");

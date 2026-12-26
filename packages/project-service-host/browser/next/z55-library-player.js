@@ -5,6 +5,8 @@ import { APPROXIMATE_TIMES } from "./approximate-times.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
 
+const untrimmedHint = "Plays the logged range. Opening and closing changes nothing.";
+
 export function previewTarget(target, root, keyboard = false) {
   if (keyboard) return target === root;
   if (target.closest("[data-fthumb], [data-ftitle]")) return true;
@@ -241,7 +243,7 @@ export function mountLibraryPlayer(ctx) {
     status.setAttribute("role", "status");
     const controls = node("div", "z55-controls");
     controls.id = "trim-controls";
-    const tools = node("div", "z55-actions", undefined, controls);
+    const tools = node("div", "z55-actions z55-tools", undefined, controls);
     const setIn = button("Set in", tools, () => { if (presented !== null) change("start", presented); });
     const setOut = button("Set out", tools, () => { if (presented !== null) change("end", presented + 1); });
     const clearOut = button("Clear out", tools, () => change("end", description.totalFrames));
@@ -253,11 +255,12 @@ export function mountLibraryPlayer(ctx) {
     inHandle.className = "z55-handle"; outHandle.className = "z55-handle";
     const head = node("span", "z55-head", undefined, track);
     const readout = node("span", "z55-readout", "", controls);
-    const caption = node("span", "z55-muted", "Source transcript", controls);
-    const transcript = node("div", "z55-transcript", "", controls);
+    const source = node("div", "z55-source", undefined, controls);
+    const caption = node("span", "z55-muted", "Source transcript", source);
+    const transcript = node("div", "z55-transcript", "", source);
     transcript.dataset.trbox = "1";
-    const note = node("span", "z55-muted", "Timing unavailable; showing saved transcript.", controls);
-    const hint = node("span", "z55-muted", "Opening and closing changes nothing.");
+    const note = node("span", "z55-muted", "Timing unavailable; showing saved transcript.", source);
+    const hint = node("span", "z55-muted", untrimmedHint);
     const resize = button("⤡", panel, () => {}, "Resize the clip player; arrow keys adjust width");
     resize.className = "z55-resize";
     let description, position = 0, presented = null, expanded = canTrim, pending = false, gesture;
@@ -301,10 +304,11 @@ export function mountLibraryPlayer(ctx) {
       head.style.left = percent(position); bar.style.width = percent(position);
       stamp.textContent = presented === null ? "—" : seconds(presented);
       setIn.disabled = setOut.disabled = pending || !canTrim || presented === null;
-      readout.textContent = "In " + seconds(r.start) + " · Out " + seconds(r.end) + " · " + seconds(r.end - r.start);
-      rangeLabel.textContent = expanded ? "Auditioning 0.0s – " + seconds(total) +
-        " (whole logged clip) · trim " + seconds(r.start) + " – " + seconds(r.end) :
-        "Playing " + seconds(r.start) + " – " + seconds(r.end) + " of " + seconds(total) + " logged";
+      readout.textContent = seconds(total) + " logged · in " + seconds(r.start) + " · out " + seconds(r.end) +
+        " · " + seconds(r.end - r.start) + " selected";
+      rangeLabel.textContent = expanded ? "auditioning 0.0s – " + seconds(total) +
+        " (whole logged clip) · trim " + seconds(r.start).slice(0, -1) + "–" + seconds(r.end) :
+        "playing " + seconds(r.start) + " – " + seconds(r.end) + " of " + seconds(total) + " logged";
       for (const [handle, edge] of [[inHandle,"start"], [outHandle,"end"]]) {
         handle.setAttribute("role", "slider");
         handle.setAttribute("aria-label", "Trim " + (edge === "start" ? "in" : "out"));
@@ -353,7 +357,7 @@ export function mountLibraryPlayer(ctx) {
         const retained = model.committed();
         hint.textContent = retained.start || retained.end !== description.totalFrames ? (persistent ?
           "Plays your latest trim for this clip. Opening and closing changes nothing." :
-          "Trim retained for this page only; browser storage unavailable.") : "Opening and closing changes nothing.";
+          "Trim retained for this page only; browser storage unavailable.") : untrimmedHint;
         draw();
       } catch { fail(); }
       finally {
@@ -368,7 +372,7 @@ export function mountLibraryPlayer(ctx) {
     }
     const trackFrame = event => {
       const box = track.getBoundingClientRect();
-      return Math.round((event.clientX - box.left) / box.width * description.totalFrames);
+      return Math.round((event.clientX - box.left - track.clientLeft) / track.clientWidth * description.totalFrames);
     };
     for (const [handle, edge] of [[inHandle,"start"], [outHandle,"end"]]) {
       handle.addEventListener("pointerdown", event => {
