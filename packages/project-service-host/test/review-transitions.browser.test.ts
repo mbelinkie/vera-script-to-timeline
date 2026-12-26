@@ -261,6 +261,47 @@ describe("transitions beside other changes", () => {
     expect(wording("outbound", { base: start, script, resolve: dissolved(), transitions: { unreadable: [between(3, 4)] } }).blocked!.reason).toBe(UNKNOWN);
     expect(wording("outbound", { base: start, script, resolve: dissolved() }).blocked).toBeUndefined();
   });
+  // The editor joined r3 and r4 in Resolve, and the script never had that transition.
+  const without4 = ORDER.filter(n => n !== 4), fresh = { 40: () => narration(40, "A new line.", () => [base(401, clip(401, "New clip"))]) };
+  const after = (row: number, added: number, order = ORDER) => order.flatMap(n => n === row ? [n, added] : [n]);
+  const editor = (script: ScriptDocumentV2, resolve = dissolved([pair(3, 4)])) => ({ id: "editor", name: "Beside the editor’s transition", base: dissolved(), script, resolve });
+  const BESIDE = "Changing a row next to a transition is not proved yet.";
+  it.concurrent.each([
+    ["removed one of its rows", dissolved([], without4)],
+    ["moved one of its rows", dissolved([], after(6, 4, without4))],
+    ["put a new row between them", dissolved([], after(3, 40), fresh)],
+  ])("blocks an update beside the editor's own transition when the script %s", async (_name, script) => {
+    const page = await mount("outbound", editor(script)), box = page.getByRole("checkbox");
+    expect([await box.isChecked(), await box.isDisabled()]).toEqual([false, true]);
+    expect(await page.getByText("Include this update").count()).toBe(0);
+    expect(await page.locator(".review-reason").innerText()).toBe(BESIDE);
+    expect(await page.locator("#review-after").innerText()).toContain("Resolve stays unchanged — blocked. Difference stays outstanding.");
+    await page.close();
+  }, 60_000);
+  it.concurrent("still offers a row change that leaves the editor's transition alone", async () => {
+    const page = await mount("outbound", editor(dissolved([], after(4, 40), fresh))), box = page.getByRole("checkbox");
+    expect([await box.isChecked(), await box.isDisabled()]).toEqual([true, false]);
+    expect(await page.getByText("Include this update").count()).toBe(1);
+    await page.close();
+    for (const script of [
+      dissolved([], after(2, 40), fresh), dissolved([], ORDER.filter(n => n !== 5)), dissolved([], ORDER.filter(n => n !== 12)),
+      dissolved([], after(9, 6, ORDER.filter(n => n !== 6))), dissolved([], ORDER, { 5: () => five("which changes") }),
+    ]) expect(wording("outbound", editor(script)).blocked).toBeUndefined();
+  }, 60_000);
+  it("follows the editor's transition to where Resolve plays its rows now", () => {
+    // Resolve moved r9 up beside r3 and joined them. In the script they are still far apart.
+    const resolve = dissolved([pair(3, 9)], after(3, 9, ORDER.filter(n => n !== 9)));
+    expect(wording("outbound", editor(dissolved([], after(6, 40), fresh), resolve)).blocked).toBeUndefined();
+    expect(wording("outbound", editor(dissolved([], after(3, 40), fresh), resolve)).blocked!.reason).toBe(BESIDE);
+    expect(wording("outbound", editor(dissolved([pair(3, 4)]), resolve)).blocked!.reason).toBe(BESIDE); // Both start from r3.
+    // Resolve moved r5 away and joined the rows it was between, so a row put after r5 lands between them.
+    const joined = dissolved([pair(4, 6)], after(9, 5, ORDER.filter(n => n !== 5)));
+    expect(wording("outbound", editor(dissolved([], after(5, 40), fresh), joined)).blocked!.reason).toBe(BESIDE);
+    // One VERA can't read says so instead.
+    expect(wording("outbound", { ...editor(dissolved([], after(3, 40), fresh), dissolved()), transitions: { unreadable: [between(3, 4)] } }).blocked!.reason).toBe(UNKNOWN);
+    expect(wording("outbound", editor(dissolved([], after(3, 40), fresh), dissolved([pair(null, 1, { frames: 24, alignment: "right" })]))).blocked).toBeUndefined();
+    expect(wording("outbound", editor(dissolved([], [3000, 40, ...ORDER.slice(1)], fresh), dissolved([pair(null, 1, { frames: 24, alignment: "right" })]))).blocked!.reason).toBe(BESIDE);
+  });
   it("says what the script keeps, not what both sides started from", () => {
     const keep = (base: object[], script: object[], resolve: object[]) => wording("inbound", { base: dissolved(base), script: dissolved(script), resolve: dissolved(resolve) }).outcomes!["Keep current script"];
     expect(keep([pair(3, 4)], [pair(3, 4, { frames: 6 })], [pair(3, 4, { frames: 24 })])).toBe("Script keeps Cross Dissolve · 6 f · centered. Resolve can’t be corrected yet: replacing a transition there is not proved.");

@@ -604,7 +604,10 @@ export function reviewSides(change, direction) {
     const sides = { SCRIPT: change.script, RESOLVE: change.resolve };
     const marked = Object.fromEntries(Object.entries(sides).map(([surface, document]) => [surface, { ...reviewChange(change.base, document, surface === "RESOLVE" ? { unreadable: { newer: unreadable } } : {}), older: change.base }]));
     const focus = Object.values(marked).flatMap(side => side.marks);
-    if (direction === "outbound") marked.RESOLVE = plain(change.resolve);
+    if (direction === "outbound") {
+      const { kind, rowIds } = marked.RESOLVE.structure ?? {};
+      marked.RESOLVE = { ...plain(change.resolve), moved: kind === "moved" ? rowIds : [] };
+    }
     return divided({ ...marked, ...(change.combined ? { RESULT: plain(change.combined) } : {}) }, focus);
   }
   if (!change.older || !change.newer) return divided({ [first]: plain(change.newer ?? null), [second]: plain(change.older ?? null) }, []);

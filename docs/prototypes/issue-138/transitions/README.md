@@ -35,6 +35,9 @@ update [left out a newer script change](o03-built-1280.webp).
 | T6 | Doesn't apply | Blocked, with the frames needed and available |
 | T8, Edge Wipe, odd lengths, opening fades | Keep or Defer only | T8: Blocked |
 
+T5 also blocks an update when only Resolve has the transition: the editor added it, and the script then removed or moved one
+of its rows, or put a new row between them.
+
 These follow the backend's rules (`python/vera_timeline_agent/review_transitions.py`, rule T24). The backend must say
 which transitions Resolve won't describe and which don't fit. A saved script can't hold either fact.
 

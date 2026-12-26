@@ -172,7 +172,32 @@ function whyBlocked(change, sides, mine) {
   for (const [boundary, value] of current) {
     if (boundary.split("|").some(id => id && changed.has(id))) reasons.add(value.known ? BESIDE : UNKNOWN);
   }
+  if (change.base) for (const value of besideEditors(change.base, current, sides, mine)) reasons.add(value.known ? BESIDE : UNKNOWN);
   return [...reasons];
+}
+
+// The transitions the editor added or changed in Resolve that this script change would disturb (rule T5), as
+// `beside_resolve_transitions` in the backend decides it. The script never had them, so none of its marks say so.
+function besideEditors(base, current, { SCRIPT, RESOLVE }, mine) {
+  const ids = document => document.activeDraft.blocks.filter(block => block.type !== "section").map(block => block.id);
+  const agreed = transitionsOf(base), order = ids(SCRIPT.document), inResolve = new Set(ids(RESOLVE.document));
+  const { kind, rowIds = [] } = SCRIPT.structure ?? {};
+  const placed = new Set(kind === "added" || kind === "moved" ? rowIds : []);
+  // Rows that hold no place between the two joined ones, because Resolve has none there.
+  const loose = new Set([...placed, ...RESOLVE.moved ?? [], ...order.filter(id => !inResolve.has(id))]);
+  const parts = (id, step) => {
+    let at = order.indexOf(id);
+    if (at < 0) return false;
+    for (at += step; loose.has(order[at]); at += step) if (placed.has(order[at])) return true;
+    return false;
+  };
+  return [...current].filter(([boundary, value]) => {
+    if (agreed.get(boundary)?.same === value.same) return false;
+    const [from, to] = boundary.split("|");
+    return rowIds.includes(from) || rowIds.includes(to) || parts(from, 1) || parts(to, -1)
+      // A transition the script adds on the same side of one of these rows.
+      || mine.some(mark => mark.after && mark.boundary !== boundary && (from && mark.from === from || mark.to === to));
+  }).map(([, value]) => value);
 }
 
 // The labels, drawn between the rows of one side. `side` comes from reviewSides, and `oldPlace` is the sealed copy of
