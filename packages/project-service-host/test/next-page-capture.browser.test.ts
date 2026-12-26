@@ -167,11 +167,11 @@ it("a refused page offers no Retry, a page that didn’t load does, and a viewer
     await addCard(page, s.rows[0]!);
     await page$(page, "toggle").click();
     const getJob = service.getJob.bind(service);
-    let known: string[] | undefined;
+    const known: string[] = [];
     let recovery: "supplied_picture" | "retry" = "supplied_picture";
     const outcome = vi.spyOn(service, "getJob").mockImplementation(async (...args) => {
       const view = await getJob(...args);
-      if (known && !known.includes(args[1])) return view;
+      if (known.length && !known.includes(args[1])) return view;
       return { ...view, job: { ...view.job, state: "failed", failureRecovery: recovery, terminalAt: "2026-09-08T16:00:05.000Z" } };
     });
     await page$(page, "url").fill("https://capture.example.org/refused");
@@ -194,7 +194,7 @@ it("a refused page offers no Retry, a page that didn’t load does, and a viewer
 
     await page$(page, "capture").click();
     await page$(page, "retry").waitFor();
-    known = (await jobs(s)).map(job => job.job_id);
+    known.push(...(await jobs(s)).map(job => job.job_id));
     await page$(page, "retry").click();
     await page.getByText("Capturing page…").waitFor();
     await expect.poll(async () => (await jobs(s)).length, patient).toBe(known.length + 1);
