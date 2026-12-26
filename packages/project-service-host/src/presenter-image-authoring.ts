@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, realpath, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { AuthoringProjectSettingsV2 } from "@vera/contracts/v2";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { ProjectDocumentError, type ProjectDocumentService } from "@vera/project-documents";
@@ -26,6 +26,8 @@ const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosnif
 const errorReply = (status: number, error: string) => Response.json({ error }, { status, headers });
 const hash = (bytes: Buffer) => "sha256:" + createHash("sha256").update(bytes).digest("hex");
 const imageType = { png: "image/png", jpg: "image/jpeg" } as const;
+const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
+const jpegSignature = Buffer.from("ffd8ff", "hex");
 const locator = (id: string, ext: keyof typeof imageType) => "presenter-images/" + id + "." + ext;
 
 function jpegSwapsAxes(exif: unknown): boolean {
@@ -54,18 +56,24 @@ function jpegSwapsAxes(exif: unknown): boolean {
 
 async function preview(root: string, projectId: string, artifactId: string, still: Still | undefined) {
   if (still?.artifactId !== artifactId) return errorReply(404, "image_unavailable");
-  const ext = still.projectRelativeLocator === locator(artifactId, "png") ? "png" : "jpg";
-  const file = join(root, projectId, locator(artifactId, ext));
-  if (still.projectRelativeLocator !== locator(artifactId, ext) || await realpath(file).catch(() => null) !== file) {
+  const savedPath = still.projectRelativeLocator;
+  if (isAbsolute(savedPath) || savedPath.includes("\\") ||
+      savedPath.split("/").some(part => part === "" || part === "." || part === "..")) {
     return errorReply(404, "image_unavailable");
   }
+  const file = join(root, projectId, savedPath);
+  if (await realpath(file).catch(() => null) !== file) return errorReply(404, "image_unavailable");
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.size > MAX_PRESENTER_IMAGE_BYTES) return errorReply(404, "image_unavailable");
     const bytes = await handle.readFile();
-    if (hash(bytes) !== still.contentHash) return errorReply(404, "image_unavailable");
-    return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": imageType[ext] } });
+    const mime = bytes.subarray(0, 8).equals(pngSignature) ? imageType.png :
+      bytes.subarray(0, 3).equals(jpegSignature) ? imageType.jpg : undefined;
+    if (!mime || bytes.length > MAX_PRESENTER_IMAGE_BYTES || hash(bytes) !== still.contentHash) {
+      return errorReply(404, "image_unavailable");
+    }
+    return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": mime } });
   } finally {
     await handle.close();
   }
@@ -138,7 +146,7 @@ export function createPresenterImageHandler(auth: ProjectAuthorizationService, i
       try {
         const receipt = await documents.patchSetting(projectId, principal, {
           clientMutationId: id, baseSettingsRevision, setting: "presenterImage", value: { presenterStill },
-        });
+        }, { retainPresenterFraming: true });
         return Response.json(receipt, { headers });
       } catch (error) {
         // An uncertain commit may already point here. Only remove this upload on a definite refusal.

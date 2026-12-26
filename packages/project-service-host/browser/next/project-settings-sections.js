@@ -168,11 +168,11 @@ function script({ h, add, settings, readOnly, drafts }) {
     return h("div", "ps-crop", null, h("span", "ps-label", null, name), picture);
   };
   const crops = h("div", "ps-crops", null, frame("Wide"), frame("Tight"));
-  const photo = note(h, "Until there’s a photo, On Camera cards and the built video show these silhouettes.");
+  const photo = note(h, "The previews show neutral silhouettes until you add a photo.");
   crops.style.visibility = photo.style.visibility = "hidden";
   const presenter = add(card(h, "presenter", cardTitle(h, "Presenter image"),
-    note(h, "One photo of the presenter, used for On Camera rows until real presenter footage exists."),
-    when(h, "Updates On Camera cards when it’s saved. Appears in the video from the next build."),
+    note(h, "One photo of the presenter."),
+    when(h, "Updates the Wide and Tight previews when saved."),
     crops, photo));
   const releasePresenter = mountPresenterImage({ h, row: presenter, settings, readOnly, crops, emptyNote: photo });
 

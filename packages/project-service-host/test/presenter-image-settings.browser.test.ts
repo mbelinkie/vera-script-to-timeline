@@ -1,9 +1,50 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SettingsView } from "@vera/project-documents";
 import jpeg from "jpeg-js";
 import { chromium, type Browser, type Page } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+
+const launch = () => chromium.launch({ headless: true, ...(process.platform === "darwin" ? { channel: "chrome" } : {}) });
+
+type Fixture = Awaited<ReturnType<typeof accountFixture>>;
+
+async function signInPage(browser: Browser, h: Fixture, who: string, errors?: string[]) {
+  const context = await browser.newContext();
+  await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  if (errors) page.on("pageerror", error => errors.push(error.message));
+  return page;
+}
+
+async function open(h: Fixture, page: Page) {
+  await page.goto(h.origin + "/next/?project=" + h.projectId);
+  await page.locator('#next-frame[data-state="ready"]').waitFor();
+  await page.locator("[data-gear]").click();
+  await page.locator('[data-set-nav="script"]').click();
+  return page.locator('[data-sub="presenter"]');
+}
+
+const pickerButton = (onPage: Page, name: string | RegExp = /^(Upload|Replace) image…$/u) =>
+  onPage.locator('[data-sub="presenter"]').getByRole("button", { name });
+const pick = async (onPage: Page, file: { name: string; mimeType: string; buffer: Buffer }) => {
+  const chooser = onPage.waitForEvent("filechooser");
+  await pickerButton(onPage).click();
+  await (await chooser).setFiles(file);
+};
+
+const photo = (color: number, type = "image/png") => {
+  const image = new PNG({ width: 160, height: 90 });
+  image.data.fill(color);
+  for (let alpha = 3; alpha < image.data.length; alpha += 4) image.data[alpha] = 255;
+  return { name: type === "image/png" ? "sample.png" : "sample.jpg", mimeType: type,
+    buffer: type === "image/png" ? PNG.sync.write(image) : jpeg.encode(image).data };
+};
 
 it.each([
   { label: "accepts a 4032×3024 phone-sized JPEG", width: 4032, height: 3024, status: 200 },
@@ -46,13 +87,6 @@ it("saves and replaces the project presenter image, with two read-only retained 
   const h = await accountFixture();
   let browser: Browser | undefined;
   const path = "/authoring/projects/" + h.projectId;
-  const photo = (color: number, type = "image/png") => {
-    const image = new PNG({ width: 160, height: 90 });
-    image.data.fill(color);
-    for (let alpha = 3; alpha < image.data.length; alpha += 4) image.data[alpha] = 255;
-    return { name: type === "image/png" ? "sample.png" : "sample.jpg", mimeType: type,
-      buffer: type === "image/png" ? PNG.sync.write(image) : jpeg.encode(image).data };
-  };
   const first = photo(100);
   const second = photo(200, "image/jpeg");
   const read = async (): Promise<SettingsView> => {
@@ -64,35 +98,13 @@ it("saves and replaces the project presenter image, with two read-only retained 
     method: "POST", body: new Uint8Array(file.buffer),
     headers: { "Content-Type": file.mimeType, "X-VERA-Image-Name": file.name, "X-VERA-Settings-Revision": String(base) },
   });
-  const open = async (page: Page) => {
-    await page.goto(h.origin + "/next/?project=" + h.projectId);
-    await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
-    await page.locator("[data-gear]").click();
-    await page.locator('[data-set-nav="script"]').click();
-    return page.locator('[data-sub="presenter"]');
-  };
-
+  const errors: string[] = [];
   try {
-    browser = await chromium.launch({ headless: true, ...(process.platform === "darwin" ? { channel: "chrome" } : {}) });
-    const errors: string[] = [];
-    const signIn = async (who: string) => {
-      const context = await browser!.newContext();
-      await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      const page = await context.newPage();
-      page.setDefaultTimeout(8_000);
-      page.on("pageerror", error => errors.push(error.message));
-      return page;
-    };
+    browser = await launch();
+    const signIn = (who: string) => signInPage(browser!, h, who, errors);
     let page = await signIn("owner");
-    let card = await open(page);
-    const pickerButton = (onPage: Page, name: string | RegExp = /^(Upload|Replace) image…$/u) =>
-      onPage.locator('[data-sub="presenter"]').getByRole("button", { name });
+    let card = await open(h, page);
     expect(await pickerButton(page, "Upload image…").getAttribute("data-ps-na")).toBeNull();
-    const pick = async (onPage: Page, file: typeof first) => {
-      const chooser = onPage.waitForEvent("filechooser");
-      await pickerButton(onPage).click();
-      await (await chooser).setFiles(file);
-    };
     const previews = async (onPage: Page, expected: typeof first) => {
       const images = onPage.locator('[data-sub="presenter"] img');
       await expect.poll(() => images.evaluateAll(elements => elements.map(el => (el as HTMLImageElement).naturalWidth))).toEqual([160, 160]);
@@ -123,8 +135,15 @@ it("saves and replaces the project presenter image, with two read-only retained 
     expect(saved).toMatchObject({ width: 160, height: 90, provenance: { origin: "local_import", originalFilename: first.name } });
     await page.context().close();
     await h.restart();
+    const framing = { wide: { zoomPercent: 110, centerX: 0.51, centerY: 0.53 },
+      tight: { zoomPercent: 200, centerX: 0.42, centerY: 0.28 } };
+    const beforeFraming = await read();
+    await h.documents.patchSetting(h.projectId, h.actors.owner!, {
+      clientMutationId: randomUUID(), baseSettingsRevision: beforeFraming.settingsRevision,
+      setting: "presenterImage", value: { presenterStill: saved, framingProfile: { ...framing, stillContentHash: saved.contentHash } },
+    });
     page = await signIn("owner");
-    card = await open(page);
+    card = await open(h, page);
     expect(await previews(page, first)).toEqual(saved);
     await pickerButton(page, "Replace image…").waitFor();
 
@@ -149,8 +168,13 @@ it("saves and replaces the project presenter image, with two read-only retained 
     expect((await upload("owner", revision, oversized)).status).toBe(413);
     expect((await read()).settingsRevision).toBe(revision);
 
-    const otherPage = await signIn("owner");
-    const otherCard = await open(otherPage);
+    await h.addResearcher();
+    for (const who of ["editor", "researcher", "viewer", "outsider"]) {
+      expect((await upload(who, revision)).status).toBe(403);
+    }
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.outsider!.principalId, "producer");
+    const otherPage = await signIn("outsider");
+    const otherCard = await open(h, otherPage);
     await pick(otherPage, second);
     await otherCard.getByText("Saved.", { exact: true }).waitFor();
     await otherPage.context().close();
@@ -160,12 +184,10 @@ it("saves and replaces the project presenter image, with two read-only retained 
     expect(replacement.contentHash).not.toBe(saved.contentHash);
     expect((await read()).settingsRevision).toBe(revision + 1);
 
-    await h.addResearcher();
-    for (const who of ["editor", "researcher", "viewer", "outsider"]) {
-      expect((await upload(who, revision + 1)).status).toBe(403);
-    }
+    expect((await read()).settings?.framingProfile).toEqual({ ...framing, stillContentHash: replacement.contentHash });
+
     const viewer = await signIn("viewer");
-    const viewerCard = await open(viewer);
+    const viewerCard = await open(h, viewer);
     await previews(viewer, second);
     expect(await viewerCard.locator("button, input").count()).toBe(0);
     expect(errors).toEqual([]);
@@ -174,3 +196,141 @@ it("saves and replaces the project presenter image, with two read-only retained 
     await h.stop();
   }
 }, 60_000);
+
+it("shows both Viewer previews from a retained project-relative presenter image", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-presenter-media-"));
+  let h: Fixture | undefined, browser: Browser | undefined;
+  try {
+    h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, root);
+    const stillDirectory = join(root, h.projectId, "media");
+    await mkdir(stillDirectory, { recursive: true });
+    const imagePath = join(stillDirectory, "still.png");
+    const { buffer } = photo(100);
+    await writeFile(imagePath, buffer);
+    const id = randomUUID();
+    await h.documents.patchSetting(h.projectId, h.actors.owner!, {
+      clientMutationId: randomUUID(), baseSettingsRevision: 0, setting: "presenterImage",
+      value: { presenterStill: { artifactId: id, mediaReferenceId: id, artifactVersion: 1,
+        projectRelativeLocator: "media/still.png", width: 160, height: 90,
+        contentHash: "sha256:" + createHash("sha256").update(buffer).digest("hex"),
+        provenance: { origin: "local_import", originalFilename: "still.png" } } },
+    });
+    browser = await launch();
+    const page = await signInPage(browser, h, "viewer");
+    const card = await open(h, page);
+    const previewPath = "/authoring/projects/" + h.projectId + "/presenter-image/" + id;
+    const response = await h.request(previewPath, "viewer");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    for (const label of ["Wide", "Tight"]) {
+      const preview = card.getByRole("img", { name: label + " presenter preview" });
+      await preview.waitFor();
+      expect(await preview.evaluate(async (image: HTMLImageElement) => {
+        await image.decode();
+        return image.naturalWidth;
+      })).toBe(160);
+    }
+    await writeFile(imagePath, photo(200).buffer);
+    expect((await h.request(previewPath, "viewer")).status).toBe(404);
+  } finally {
+    await browser?.close();
+    await h?.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("frames Tight using the full patterned portrait", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    const image = new PNG({ width: 120, height: 240 });
+    for (let i = 0; i < image.data.length; i += 4) {
+      const upper = i / 4 / image.width < 72;
+      image.data[i] = upper ? 0 : 255;
+      image.data[i + 1] = upper ? 255 : 0;
+      image.data[i + 3] = 255;
+    }
+    browser = await launch();
+    const page = await signInPage(browser, h, "owner");
+    const card = await open(h, page);
+    await pick(page, { name: "portrait.png", mimeType: "image/png", buffer: PNG.sync.write(image) });
+    await card.getByText("Saved.", { exact: true }).waitFor();
+    const tight = card.getByRole("img", { name: "Tight presenter preview" });
+    await tight.evaluate((img: HTMLImageElement) => img.decode());
+    const clip = PNG.sync.read(await tight.locator("..").screenshot());
+    const center = 4 * (Math.floor(clip.height / 2) * clip.width + Math.floor(clip.width / 2));
+    expect([...clip.data.subarray(center, center + 3)]).toEqual([0, 255, 0]);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 30_000);
+
+it.each([true, false])("rereads after a 503 (replacement committed: %s)", async committed => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await launch();
+    const page = await signInPage(browser, h, "owner");
+    const card = await open(h, page);
+    const first = photo(100);
+    await pick(page, first);
+    await card.getByText("Saved.", { exact: true }).waitFor();
+    const path = "/authoring/projects/" + h.projectId;
+    const read = async () => await (await h.request(path + "/settings")).json() as SettingsView;
+    const before = await read();
+    const preview = card.getByRole("img", { name: "Wide presenter preview" });
+    const beforeSrc = await preview.getAttribute("src");
+    let upstreamStatus: number | undefined;
+    let settingsReads = 0;
+    page.on("response", response => {
+      if (response.url() === h.origin + path + "/settings") settingsReads++;
+    });
+    await page.route(h.origin + path + "/presenter-image", async route => {
+      if (committed) {
+        const request = route.request();
+        const response = await h.request(path + "/presenter-image", "owner", {
+          method: "POST", body: new Uint8Array(request.postDataBuffer()!), headers: {
+            "Content-Type": request.headers()["content-type"]!,
+            "X-VERA-Image-Name": request.headers()["x-vera-image-name"]!,
+            "X-VERA-Settings-Revision": request.headers()["x-vera-settings-revision"]!,
+          },
+        });
+        upstreamStatus = response.status;
+      }
+      await route.fulfill({ status: 503, json: { error: "image_unavailable" } });
+    });
+    const second = photo(200);
+    await pick(page, second);
+    if (committed) {
+      await card.getByText("Saved.", { exact: true }).waitFor();
+      expect(upstreamStatus).toBe(200);
+      expect(await preview.getAttribute("src")).not.toBe(beforeSrc);
+      expect(await card.getByRole("alert").count()).toBe(0);
+      expect((await read()).settings?.presenterStill?.contentHash)
+        .toBe("sha256:" + createHash("sha256").update(second.buffer).digest("hex"));
+    } else {
+      await card.getByRole("alert").getByText(/Choose the image again/u).waitFor();
+      expect(await preview.getAttribute("src")).toBe(beforeSrc);
+      expect((await read()).settings?.presenterStill).toEqual(before.settings?.presenterStill);
+    }
+    expect(settingsReads).toBe(1);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 30_000);
+
+it("describes the effect of saving on the two settings previews", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    browser = await launch();
+    const card = await open(h, await signInPage(browser, h, "owner"));
+    await card.getByText("Updates the Wide and Tight previews when saved.", { exact: true }).waitFor();
+    expect(await card.getByText(/On Camera|next build/u).count()).toBe(0);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 30_000);

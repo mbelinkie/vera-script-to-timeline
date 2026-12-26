@@ -20,7 +20,7 @@ const refusals = {
 
 // Match the r7 framing: keep the requested centre where possible without
 // exposing the edges of the zoomed frame.
-function origin(center, zoom) {
+function position(center, zoom) {
   return zoom <= 1 ? 50 : Math.max(0, Math.min(100, (center - 0.5 / zoom) / (1 - 1 / zoom) * 100));
 }
 
@@ -36,8 +36,8 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
   const error = h("div", "ps-failed", { role: "alert", hidden: true }, errorText);
   row.append(...(upload ? [upload, picker] : []), status, error);
   const frames = Array.from(crops.querySelectorAll(".ps-silhouette"), frame =>
-    ({ frame, label: frame.getAttribute("aria-label") }));
-  let revision, previewUrl, currentId;
+    ({ frame, label: frame.getAttribute("aria-label"), silhouette: frame.style.backgroundImage }));
+  let revision, savedId, previewUrl, previewKey;
 
   function report(message) {
     errorText.textContent = message;
@@ -48,14 +48,15 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     status.hidden = !message;
   }
   function clearPreview() {
-    for (const { frame, label } of frames) {
+    for (const { frame, label, silhouette } of frames) {
       frame.replaceChildren();
+      frame.style.backgroundImage = silhouette;
       frame.setAttribute("role", "img");
       frame.setAttribute("aria-label", label);
     }
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = undefined;
-    currentId = undefined;
+    previewKey = undefined;
   }
   async function read() {
     const response = await request("/settings");
@@ -64,6 +65,7 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     if (signal.aborted) return;
     revision = view.settingsRevision;
     const still = view.settings?.presenterStill;
+    savedId = still?.artifactId;
     if (upload) {
       upload.textContent = still ? "Replace image…" : "Upload image…";
       upload.classList.toggle("ps-btn-gold", !still);
@@ -74,32 +76,44 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
       crops.style.visibility = emptyNote.style.visibility = "";
       return;
     }
-    if (currentId === still.artifactId) return;
-    clearPreview();
-    crops.style.visibility = "hidden";
+    const imageKey = still.artifactId + ":" + still.contentHash;
     try {
-      const image = await request("/presenter-image/" + encodeURIComponent(still.artifactId));
-      if (!image.ok) throw new Error("Image unavailable");
-      const blob = await image.blob();
-      if (signal.aborted) return;
-      previewUrl = URL.createObjectURL(blob);
+      if (previewKey !== imageKey) {
+        clearPreview();
+        crops.style.visibility = "hidden";
+        const image = await request("/presenter-image/" + encodeURIComponent(still.artifactId));
+        if (!image.ok) throw new Error("Image unavailable");
+        const blob = await image.blob();
+        if (signal.aborted) return;
+        previewUrl = URL.createObjectURL(blob);
+        previewKey = imageKey;
+      }
       for (const [index, key] of ["wide", "tight"].entries()) {
         const name = index === 0 ? "Wide" : "Tight";
         const crop = view.effective.framingProfile[key];
         const zoom = crop.zoomPercent / 100;
-        const img = h("img", "ps-presenter-preview", { alt: name + " presenter preview", src: previewUrl });
-        img.style.transformOrigin = origin(crop.centerX, zoom) + "% " + origin(crop.centerY, zoom) + "%";
-        img.style.transform = "scale(" + zoom + ")";
         const { frame } = frames[index];
-        frame.removeAttribute("role");
-        frame.removeAttribute("aria-label");
-        frame.append(img);
+        const img = frame.firstElementChild ??
+          h("img", "ps-presenter-preview", { alt: name + " presenter preview", src: previewUrl });
+        // Match r7's scaled background positioning using the full image with its natural aspect ratio.
+        const x = position(crop.centerX, zoom);
+        const y = position(crop.centerY, zoom);
+        img.style.width = crop.zoomPercent + "%";
+        img.style.left = x + "%";
+        img.style.top = y + "%";
+        img.style.transform = "translate(" + -x + "%, " + -y + "%)";
+        if (!img.parentElement) {
+          frame.removeAttribute("role");
+          frame.removeAttribute("aria-label");
+          frame.style.backgroundImage = "none";
+          frame.append(img);
+        }
       }
-      currentId = still.artifactId;
       crops.style.visibility = "";
     } catch {
       if (!signal.aborted) report("The saved presenter image couldn’t be shown.");
     }
+    return still;
   }
 
   async function choose(file) {
@@ -113,13 +127,29 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     upload.disabled = true;
     report("");
     showStatus("Uploading…");
+    const previousId = savedId;
     try {
       const response = await request("/presenter-image", { method: "POST", body: file, headers: {
         "Content-Type": file.type || "application/octet-stream",
         "X-VERA-Image-Name": encodeURIComponent(file.name),
         "X-VERA-Settings-Revision": String(revision),
-      } });
+      } }).catch(() => null);
       if (signal.aborted) return;
+      if (!response || response.status >= 500) {
+        const saved = await read();
+        if (signal.aborted) return;
+        if (saved && saved.artifactId !== previousId && saved.provenance.originalFilename === file.name) {
+          const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
+          const hex = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+          if (signal.aborted) return;
+          if (saved.contentHash === "sha256:" + hex) {
+            showStatus("Saved.");
+            return;
+          }
+        }
+        report("The upload couldn’t be confirmed. Choose the image again to retry.");
+        return;
+      }
       const conflict = response.status === 409 && (await response.json()).error === "setting_conflict";
       if (response.ok || conflict) {
         await read();
