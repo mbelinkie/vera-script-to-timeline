@@ -516,3 +516,55 @@ it.each([
   }, suffix, "PUT", { policy: "everyone_except_viewers", expectedVersion: 2 });
   expect(policy.current()).toEqual({ service, policy: "off", version: 2 });
 }, 15_000);
+
+it("#2260 saves and reloads both captions preferences and refuses stale or non-Producer writes", async () => {
+  const captions = projectSettingFake({ preferred: true, version: 1 });
+  const suffix = "/settings/source-captions";
+  const fake = catalog("shared", async (page, root, role) => {
+    await page.route(origin + root + suffix, route => {
+      if (route.request().method() === "GET") return route.fulfill({ json: captions.current() });
+      return captions.write(route, role, "PATCH", ["preferred", "idempotencyKey"], (saved, body) => {
+        expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+        expect(typeof body.preferred).toBe("boolean");
+        return { ...saved, preferred: body.preferred as boolean };
+      });
+    });
+  });
+  const checkbox = (page: Page) => page.getByRole("checkbox", { name: "Prefer captions that come with the source" });
+  const row = (page: Page) => page.locator('[data-sub="transcripts"]');
+  const page = await fake.open("owner");
+  try {
+    await section(page, "paid");
+    expect(await checkbox(page).getAttribute("data-ps-na")).toBeNull();
+    await expect.poll(() => checkbox(page).isEnabled()).toBe(true);
+    expect(await checkbox(page).isChecked()).toBe(true);
+
+    for (const preferred of [false, true]) {
+      await checkbox(page).click();
+      await expect.poll(() => row(page).getByRole("status").textContent()).toBe("Saved");
+      expect(captions.current().preferred).toBe(preferred);
+      await page.reload();
+      await section(page, "paid");
+      await expect.poll(() => checkbox(page).isEnabled()).toBe(true);
+      expect(await checkbox(page).isChecked()).toBe(preferred);
+      expect(await row(page).locator(".ps-order").innerText()).toBe(preferred ?
+        "Captions that come with the source → free transcription on this computer → paid online (if allowed above)" :
+        "Free transcription on this computer → paid online (if allowed above)");
+    }
+    expect(captions.writes).toEqual([
+      { preferred: false, expectedVersion: 1, idempotencyKey: expect.any(String) },
+      { preferred: true, expectedVersion: 2, idempotencyKey: expect.any(String) },
+    ]);
+    captions.compete({ preferred: true, version: 4 });
+    await checkbox(page).click();
+    await expect.poll(() => row(page).getByRole("status").textContent()).toContain("changed");
+    expect(await checkbox(page).isChecked()).toBe(true);
+    expect(captions.current()).toEqual({ preferred: true, version: 4 });
+  } finally { await page.context().close(); }
+
+  await checkPaidReadOnly(fake, async page => {
+    await expect.poll(() => checkbox(page).isChecked()).toBe(true);
+    expect(await checkbox(page).isDisabled()).toBe(true);
+  }, suffix, "PATCH", { preferred: false, expectedVersion: 4, idempotencyKey: randomUUID() });
+  expect(captions.current()).toEqual({ preferred: true, version: 4 });
+}, 15_000);

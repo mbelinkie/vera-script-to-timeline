@@ -181,3 +181,33 @@ export function mountCatalogServicePolicy(context, row, { service, field, meanin
   });
   return control.release;
 }
+
+const captionsPath = "/settings/source-captions";
+const transcriptionOrder = "Free transcription on this computer → paid online (if allowed above)";
+export const captionsOrder = "Captions that come with the source → free transcription on this computer → paid online (if allowed above)";
+
+export function mountCatalogSourceCaptions(context, row, { field, order, meaning }) {
+  function check(value) {
+    if (typeof value?.preferred !== "boolean" || !paidVersion(value.version) || value.version === 0) {
+      throw new Error("Invalid source captions preference");
+    }
+    // The host's Producer flag comes from the shared catalog. Research checks it again on PATCH.
+    return { preferred: value.preferred, version: value.version, canEdit: true };
+  }
+  const control = mountCatalogControl(context, row, {
+    valueKey: "preferred",
+    async read(request) { return check(await request(captionsPath)); },
+    async write(request, expectedVersion, preferred) {
+      return check(await request(captionsPath, "PATCH", { preferred, expectedVersion, idempotencyKey: crypto.randomUUID() }));
+    },
+    draw(current, editable) {
+      field.checked = current?.preferred === true;
+      field.disabled = !editable;
+      order.textContent = !current ? "" : current.preferred ? captionsOrder : transcriptionOrder;
+      meaning.textContent = !current ? "" : current.preferred ? "When a source comes with captions, VERA reads them first." :
+        "New sources use transcription by default.";
+    },
+  });
+  field.addEventListener("change", () => void control.save(field.checked));
+  return control.release;
+}
