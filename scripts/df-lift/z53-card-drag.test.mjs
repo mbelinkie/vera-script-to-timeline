@@ -216,10 +216,18 @@ test("#2226 picker retains repeated words and refuses stale catalog, destination
     { ...catalog, stills: [still, still] },
   ]) assert.equal(resolveStillCard(model, denied, source), null);
   const edits = { writable: true, state: () => ({ document: model }), drag() { assert.fail("opening or cancellation must not write"); } };
-  const document = { defaultView: { location: { href: "http://localhost/next/" }, CustomEvent: class {} }, dispatchEvent() {} };
+  const document = {
+    defaultView: { location: { href: "http://localhost/next/" }, CustomEvent: class {} },
+    dispatchEvent() {},
+    querySelector(selector) {
+      assert.equal(selector, "[data-menu-pop]");
+      return { getBoundingClientRect: () => ({ left: 120, top: 240 }) };
+    },
+  };
   const ctx = { edits, document, savedProject: {} };
   assert.equal(beginVisualPicker(ctx, "clip", "b", snapshot), true);
   assert.deepEqual(currentVisualPicker(edits).destination, destination);
+  assert.deepEqual(currentVisualPicker(edits).point, { x: 120, y: 240 });
   cancelVisualPicker(edits, document);
   assert.equal(currentVisualPicker(edits), null);
   assert.equal(beginVisualPicker(ctx, "still", "b", snapshot), true);
