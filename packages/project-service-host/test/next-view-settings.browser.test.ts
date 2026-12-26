@@ -108,6 +108,25 @@ it("changes real authoring, thumbnails and shared Stash size locally, with nativ
       await keyRange(authoring, "End", 150);
       expect(await glyphHeight(words)).toBeGreaterThan(baseWords * 1.35);
       await assertConnector(owner, 1.5);
+      // Real card borders must remain inside the row at both physical widths.
+      // Check the card column as well as each actual card, so an overflowing
+      // column cannot conceal a matching overflow of its own children.
+      const edges = await owner.locator("[data-rowband] [data-next-card-slot]").evaluateAll(cards =>
+        cards.map(card => {
+          const row = card.closest("[data-rowband]")!.getBoundingClientRect();
+          const column = card.closest("[data-rowid]")!.getBoundingClientRect();
+          const box = card.getBoundingClientRect();
+          return { kind: card.getAttribute("data-next-card-slot"), width: box.width,
+            overflow: Math.max(column.right - row.right, box.right - column.right, box.right - row.right) };
+        }));
+      expect(edges.length).toBeGreaterThanOrEqual(3);
+      for (const edge of edges) {
+        expect(edge.width, `${viewport.width}: ${edge.kind} visible width`).toBeGreaterThan(0);
+        expect(edge.overflow, `${viewport.width}: ${edge.kind} right edge`).toBeLessThanOrEqual(1);
+      }
+      for (const slider of [authoring, thumbs]) {
+        expect(await slider.evaluate(node => getComputedStyle(node).accentColor)).toBe("rgb(196, 155, 80)");
+      }
       expect(Math.abs(await width(panel) - basePanel)).toBeLessThan(3);
       await reset(authoring, 100);
       const baseMedia = await width(media);

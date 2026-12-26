@@ -15,6 +15,25 @@
   flex-basis: calc(var(--view-side-width) / var(--view-authoring-scale));
 }
 
+/* At large Authoring zoom the available CSS width shrinks. Give the card
+   column and its grid tracks a zero minimum, not the min-content width of a
+   chip or framing control, so the outer card border stays inside its row. */
+#next-doc-body #z20-script [data-rowid] {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+#next-doc-body #z20-script [data-rowid] > [data-next-card-slot] {
+  min-width: 0;
+  max-width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The return chip can shrink rather than forcing the whole card track wider. */
+#next-doc-body #z20-script [data-z35-return] [data-df-node="0.1.2"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Only renderer-owned picture slots participate; no generic lifted path
    selector can accidentally resize a hold input, menu, or Library picture.
    The connector scheduler measures the real r36 lane before measuring cards. */

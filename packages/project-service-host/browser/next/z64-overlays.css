@@ -3,4 +3,12 @@
   border-color: #c49b50;
   box-shadow: inset 0 0 0 1px #c49b50;
 }
-[data-r33view-pop] input[type="range"] { cursor: pointer; }
+[data-r33view-pop] input[type="range"] {
+  cursor: pointer;
+  accent-color: #c49b50;
+  color-scheme: dark;
+}
+/* Override the lifted input's opaque white background, not its geometry. */
+[data-r33view-pop][data-df-variant] input[type="range"] {
+  background: transparent;
+}
