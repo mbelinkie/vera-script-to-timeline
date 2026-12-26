@@ -24,6 +24,7 @@ import {
 import {
   assertFrozenQuotePinsOnPut,
   assertFrozenYouTubePresentationsOnPut,
+  assertTransitionDefaultsRetained,
   youtubePresentationOwnerFingerprint,
   assertNoNewYouTubePresentations,
   checkedDocument,
@@ -559,6 +560,10 @@ function verifiedSettingsRow(projectId: string, row: SettingsRow): ProjectSettin
     throw unavailable();
   }
 }
+function sameLegacyTransitionMenu(before: ScriptDocumentV2, after: ScriptDocumentV2): boolean {
+  return JSON.stringify(before.scriptSettings?.transitionMenu) === JSON.stringify(after.scriptSettings?.transitionMenu);
+}
+
 function viewSettings(projectId: string, row?: SettingsRow): SettingsView {
   const settings = row ? upgradeSettingsV1(verifiedSettingsRow(projectId, row)) : null;
   return { projectId, settingsRevision: row ? int(row.settings_revision) : 0,
@@ -1482,6 +1487,9 @@ export class ProjectDocumentService {
       const frozen = snapshot.rows[0];
       if (!frozen || sha256(frozen.document_json) !== checkpoint.sourceDigest ||
           frozen.source_digest !== checkpoint.sourceDigest) throw unavailable();
+      if (!sameLegacyTransitionMenu(previousDocument, checkpoint.document)) {
+        await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
+      }
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest,
         { document: checkpoint.document, documentJson: frozen.document_json, digest: checkpoint.sourceDigest },
@@ -2247,6 +2255,9 @@ export class ProjectDocumentService {
       // or remove the frozen Research pin of an existing visual occurrence.
       // Historical checkpoint restoration and the explicit authorized Research
       // choice have separate paths and are intentionally not subject to PUT.
+      if (!sameLegacyTransitionMenu(previousDocument, document.document)) {
+        await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
+      }
       assertFrozenResearchPinsOnPut(previousDocument, document.document);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest, document);
@@ -2569,6 +2580,9 @@ export class ProjectDocumentService {
       previousDocument = checkedDocument(JSON.parse(current.document_json) as unknown,
         projectId, current.document_id).document;
     } catch { throw unavailable(); }
+    if (!sameLegacyTransitionMenu(previousDocument, next.document)) {
+      throw new ProjectDocumentInputError("Save project transitions through project settings.");
+    }
     return await this.appendDocumentHead(db, projectId, current, previousDocument, expected, actor,
       randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next);
   }
@@ -2885,8 +2899,10 @@ export class ProjectDocumentService {
         throw conflict({ currentSettingsRevision: currentRevision,
           ...(current ? { currentDigest: current.content_digest } : {}) });
       }
+      const previous = current ? verifiedSettingsRow(projectId, current) : null;
+      assertTransitionDefaultsRetained(previous, settings.settings);
       await this.assertQuoteDefault(projectId, actor, settings.settings);
-      await this.assertCountdown(projectId, actor, settings.settings, current ? verifiedSettingsRow(projectId, current) : null);
+      await this.assertCountdown(projectId, actor, settings.settings, previous);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = expected + 1;
       await this.appendSettings(db, projectId, current, revision, expected, actor, mutationId, requestDigest, settings);
@@ -2937,6 +2953,7 @@ export class ProjectDocumentService {
       if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = headRevision + 1;
       const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      assertTransitionDefaultsRetained(headDoc, next.settings);
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,

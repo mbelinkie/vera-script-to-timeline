@@ -2219,6 +2219,10 @@ export interface CompilerDependenciesV2 {
   roles: TrackRolesV2;
   narrationTimingMaps: NarrationTokenTimingMapV2[];
   /**
+   * Build computer's frozen inventory evidence for previously seen transition effects now missing.
+   */
+  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe")[];
+  /**
    * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
    */
   rowAudioLowAttenuationDb?: number;
@@ -3337,6 +3341,7 @@ export interface BuildDiagnosticV2 {
     | "GRAPHIC_PROVENANCE_UNAUTHORIZED"
     | "GRAPHIC_PROVENANCE_UNEXPECTED"
     | "ROW_TRANSITION_CUT_SHORT_HANDLES"
+    | "ROW_TRANSITION_CUT_MISSING_EFFECT"
     | "MUSIC_FILE_MISSING"
     | "MUSIC_SOURCE_SHORTER"
     | "MUSIC_SPAN_INVALID"
@@ -3521,6 +3526,7 @@ export interface AuthoringProjectSettingsV2 {
     dimPercent: number;
     featherPageUnits: number;
   };
+  transitions?: ProjectTransitionsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
 export interface PresenterStillReference2 {
@@ -3581,6 +3587,17 @@ export interface SettingsStillCropV2 {
   zoomPercent: number;
   centerX: number;
   centerY: number;
+}
+export interface ProjectTransitionsV2 {
+  entries: {
+    id: string;
+    startingDurationFrames: number;
+  }[];
+  defaults: {
+    presenterToBroll: string | null;
+    brollToPresenter: string | null;
+    brollToBroll: string | null;
+  };
 }
 /**
  * Immutable project-owned PNG sequence; absent means no countdown.

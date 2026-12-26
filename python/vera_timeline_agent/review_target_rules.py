@@ -114,8 +114,9 @@ def _trades(
 
 
 def _is_bed(event: Mapping[str, Any]) -> bool:
+    """A placed sound (A5-A8), which can span rows and never sets a row's length."""
     return bool(
-        event["kind"] == "music"
+        event["kind"] in {"music", "row_audio"}
         or (event["kind"] == "resolve_clip" and event["trackRole"] == "music")
     )
 
