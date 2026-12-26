@@ -280,10 +280,50 @@ export async function postReattach(saved, intent, capture, {makeId, retry} = {})
   const next = discussions(fresh, saved.head);
   if (!cap.active || !next || fresh.waiting ||
       fresh.commentRevision < Math.max(current.view.commentRevision, minimum, committed ? receipt.commentRevision : 0))
-    return {changed:committed, refreshRequired:true};
+    return {changed:committed, refreshRequired:true, receipt:committed ? receipt : undefined};
   if (committed && fresh.commentRevision === receipt.commentRevision &&
       !commentTargets(fresh, saved.head)?.some(({thread, attached}) => attached &&
         thread.id === intent.threadId && sameCommentAnchor(thread.attachment.anchor, body.operation.anchor)))
-    return {changed:true, refreshRequired:true};
+    return {changed:true, refreshRequired:true, receipt};
   return {changed:committed, view:fresh, discussions:next, panelView:commentPanelView(fresh,saved.head), receipt:committed ? receipt : undefined};
+}
+
+/** One external writer step. A fresh authenticated read supplies CAS, never a
+ * client attachment preimage. Unknown delivery retains the exact inverse request. */
+export function reattachReplay(cap, threadId, refresh, makeId = () => crypto.randomUUID()) {
+  let pending = null;
+  return async (originalOperationId, direction) => {
+    if (!cap?.canStatus) return {ok:false, incompatible:true};
+    const fresh = async minimum => {
+      const view = await cap.read().catch(() => null);
+      if (view?.projectId !== cap.projectId || !Number.isSafeInteger(view.commentRevision) ||
+          view.commentRevision < minimum || !Array.isArray(view.threads)) return null;
+      refresh(view);
+      return view;
+    };
+    if (!pending) {
+      const view = await fresh(0);
+      if (!view || !cap.canStatus) return {ok:false, message:"Couldn’t read the saved discussion. Try again."};
+      if (!view.threads.some(thread => thread.id === threadId && !thread.resolved)) return {ok:false, incompatible:true};
+      pending = {expectedCommentRevision:view.commentRevision, clientMutationId:makeId(),
+        operation:{kind:"reattach_history", threadId, originalOperationId, direction}};
+    }
+    if (pending.operation.direction !== direction || pending.operation.originalOperationId !== originalOperationId)
+      return {ok:false, incompatible:true};
+    let receipt;
+    try { receipt = await cap.status(pending); }
+    catch (error) {
+      if ([400,401,403,404,409,422].includes(error?.status) || !cap.active) {
+        pending = null;
+        await fresh(0);
+        return {ok:false, incompatible:true};
+      }
+      return {ok:false, message:"Couldn’t confirm discussion history. Try the same action again."};
+    }
+    if (!acceptsMutationReceipt(receipt, cap.projectId, pending))
+      return {ok:false, message:"Couldn’t confirm discussion history. Try the same action again."};
+    pending = null;
+    const view = await fresh(receipt.commentRevision);
+    return {ok:true, ...(!view && {notice:"Discussion history saved. Reload to see the latest comments."})};
+  };
 }

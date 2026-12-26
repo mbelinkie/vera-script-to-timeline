@@ -11,6 +11,8 @@ import {
   deserializeCommentStateV2,
   isRedactedCommentOperationV2,
   redactCommentOperationV2,
+  reattachmentProofV2,
+  reattachmentHistoryProofV2,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
   type CommentAttachmentV2,
@@ -535,7 +537,7 @@ export class ProjectCommentService {
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
         try {
           const anchored = operation.kind === "create" || operation.kind === "reattach";
-          const live = anchored ? await this.resolveAnchors?.(db, projectId) ?? null : null;
+          const live = anchored || operation.kind === "reattach_history" ? await this.resolveAnchors?.(db, projectId) ?? null : null;
           // The already-existing document row is the deterministic first-writer
           // lock even when there is no comment head yet.
           const doc = await checkedDocumentHead(db, projectId, "FOR UPDATE");
@@ -552,9 +554,12 @@ export class ProjectCommentService {
             const revision = safeInt(event.comment_revision);
             const folded = state.compacted?.operations.find(entry => entry.revision === revision);
             const original = folded?.operation ?? state.history[revision - (state.compacted?.revision ?? 0) - 1];
+            // The event holds the public operation; the locked replay state retains the server preimage.
+            const publicOriginal = original?.kind === "reattach"
+              ? Object.fromEntries(Object.entries(original).filter(([key]) => key !== "reattachHistory")) : original;
             if (revision === 0 || safeInt(event.expected_comment_revision) !== expected ||
                 safeInt(event.document_revision) > doc.revision ||
-                JSON.stringify(original) !== event.operation_json || JSON.stringify(original) !== JSON.stringify(
+                JSON.stringify(publicOriginal) !== event.operation_json || JSON.stringify(publicOriginal) !== JSON.stringify(
                 original && isRedactedCommentOperationV2(original) && "body" in operation
                   ? redactCommentOperationV2(operation) : operation)) throw unavailable();
             // Reconstitute the exact original saved-state digest, not the
@@ -618,7 +623,20 @@ export class ProjectCommentService {
             // The catalog locks everyone involved in one step, before the saved message can be read.
             else if (added.some(id => !checkedMentions.includes(id))) throw new UncheckedMentions(added);
           }
-          const result = applyCommentOperationV2(state, expected, operation);
+          let savedOperation: CommentOperationV2 = operation;
+          if (operation.kind === "reattach") {
+            const proof = reattachmentProofV2(state, operation);
+            if (!proof) throw new ProjectDocumentInputError("Missing reattachment evidence.");
+            savedOperation = { ...operation, reattachHistory: proof };
+          } else if (operation.kind === "reattach_history") {
+            const proof = reattachmentHistoryProofV2(state, operation);
+            if (!proof || this.resolveAnchors && (!live?.materialized || live.documentRevision !== doc.revision) ||
+                await currentStatus(proof.before, live, doc.document.id, doc.revision) !== "stale" ||
+                await currentStatus(proof.after, live, doc.document.id, doc.revision) !== "attached") {
+              throw anchorConflict();
+            }
+          }
+          const result = applyCommentOperationV2(state, expected, savedOperation);
           if (!result.ok) throw new ProjectDocumentInputError(result.error);
           const stored = await persistCommentState(
             db, projectId, doc.document.id, doc.revision, row, result.state, actor,

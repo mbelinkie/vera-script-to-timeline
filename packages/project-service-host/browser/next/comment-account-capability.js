@@ -94,7 +94,7 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       } finally { busy = false; }
     },
     async status(input) {
-      if (busy || readOnly || !canEditAuthoring(basis.role) || !["resolve", "reopen", "reattach"].includes(input?.operation?.kind)) throw denied();
+      if (busy || readOnly || !canEditAuthoring(basis.role) || !["resolve", "reopen", "reattach", "reattach_history"].includes(input?.operation?.kind)) throw denied();
       busy = true;
       try {
         await verify();

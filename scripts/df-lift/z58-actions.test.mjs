@@ -361,3 +361,30 @@ test("card capture is explicitly reattach-only and never available to a Viewer",
     assert.deepEqual(result,role==="editor"?{anchor}:null);
   }
 });
+
+test("inverse history retries identical delivery, obtains fresh CAS for Redo, and refuses known conflicts", async () => {
+  const {reattachReplay} = await import("../../packages/project-service-host/browser/next/z58-discussion-state.js");
+  let revision = 9, attempts = 0, ids = 0;
+  const original = "55555555-5555-4555-8555-555555555555", seen = [];
+  const f = fixture({read:()=>response(view(revision)),submit:input=>{
+    if (++attempts === 1) { revision++; throw Error("receipt lost"); }
+    if (attempts === 4) return response({error:"version_conflict"},409);
+    if (attempts === 3) revision++;
+    return response({projectId,clientMutationId:input.clientMutationId,
+      commentRevision:input.expectedCommentRevision+1,digest:"sha256:"+"a".repeat(64),duplicateDelivery:attempts===2});
+  }});
+  const replay = reattachReplay(f.capability,"thread",v=>seen.push(v.commentRevision),()=>mutation.slice(0,-1)+ ++ids);
+  assert.equal((await replay(original,"undo")).ok,false);
+  assert.equal((await replay(original,"undo")).ok,true);
+  assert.equal((await replay(original,"redo")).ok,true);
+  assert.deepEqual(await replay(original,"undo"),{ok:false,incompatible:true});
+  const writes = f.calls.filter(c=>c.path.endsWith("/operations")).map(c=>JSON.parse(c.options.body));
+  assert.deepEqual(writes[0],writes[1]);
+  assert.equal(writes[0].expectedCommentRevision,9);
+  assert.equal(writes[2].expectedCommentRevision,10);
+  assert.equal(writes[2].operation.direction,"redo");
+  assert.equal(writes[2].operation.originalOperationId,original);
+  assert.notEqual(writes[2].clientMutationId,writes[0].clientMutationId);
+  assert.equal(writes.length,4);
+  assert.deepEqual(seen,[9,10,10,11,11,11]);
+});

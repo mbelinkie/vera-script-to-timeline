@@ -285,5 +285,23 @@ it("reattaches an unresolved orphan to one exact materialized card, not a payloa
     expect(attached?.messages).toEqual(old?.messages);
     expect(attached?.history.at(-1)?.kind).toBe("reattach");
     expect(after.threads.find(t=>t.id===resolvedId)).toEqual(before.threads.find(t=>t.id===resolvedId));
+    const undo = {expectedCommentRevision:after.commentRevision,clientMutationId:randomUUID(),
+      operation:{kind:"reattach_history",threadId,originalOperationId:body.clientMutationId,direction:"undo"}};
+    expect((await submit(undo,"viewer")).status).toBe(403);
+    expect((await submit({...undo,operation:{...undo.operation,reattachHistory:{}}})).status).toBe(400);
+    expect((await submit({...undo,expectedCommentRevision:after.commentRevision-1})).status).toBe(409);
+    expect((await submit(undo)).status).toBe(200);
+    expect(await (await submit(undo)).json()).toMatchObject({commentRevision:after.commentRevision+1,duplicateDelivery:true});
+    const undone = await read();
+    expect(undone.threads.find(t=>t.id===threadId)?.attachment).toEqual(old?.attachment);
+    expect(undone.threads.find(t=>t.id===threadId)?.messages).toEqual(old?.messages);
+    const redo = {expectedCommentRevision:undone.commentRevision,clientMutationId:randomUUID(),operation:{...undo.operation,direction:"redo"}};
+    expect((await submit(redo)).status).toBe(200);
+    expect(await (await submit(redo)).json()).toMatchObject({commentRevision:undone.commentRevision+1,duplicateDelivery:true});
+    const redone = await read();
+    expect(redone.threads.find(t=>t.id===threadId)?.attachment).toEqual(attached?.attachment);
+    expect(redone.threads.find(t=>t.id===resolvedId)).toEqual(before.threads.find(t=>t.id===resolvedId));
+    expect(redone.documentRevision).toBe(before.documentRevision);
+
   } finally { socket?.close(); if (socket) await socket.closed; client.destroy(); await h.stop(); }
 }, 90_000);

@@ -131,7 +131,7 @@ function mountDiscussion(ctx) {
   const navigation = () => !!saved.commentAccount?.active && !!saved.showCommentDestination &&
     !!commentDestination(saved.commentDiscussions.view, saved.head, openId, saved.headerContext?.role);
   const canReattach = () => statusAvailable() && canEditAuthoring(saved.headerContext?.role) && !refreshRequired && !statusRetry && !createRetry &&
-    !saved.commentDiscussions.confirmed?.length && !!saved.captureReattachment;
+    !saved.commentDiscussions.confirmed?.length && !!saved.captureReattachment && !!saved.submitReattachment;
   const cancelReattach = () => { if (!work.reattach?.retry && !work.sending) work.reattach = null; };
   const validReattach = () => {
     const intent = work.reattach;
@@ -603,7 +603,7 @@ function mountDiscussion(ctx) {
     statusNotice = "";
     redraw('data-cmt-act="attach"');
     try {
-      const result = await postReattach(page, intent, intent.capture, {retry:intent.retry});
+      const result = await saved.submitReattachment(intent, () => postReattach(page, intent, intent.capture, {retry:intent.retry}));
       work.reattach = result.retry ? {...intent, retry:result.retry} : null;
       if (!alive) {
         if (result.refreshRequired || result.denied) work.reattachRefreshRequired = true;

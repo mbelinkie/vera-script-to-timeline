@@ -223,3 +223,34 @@ test("a Restore whose request was lost lets go once the host says it was never s
   await submit();
   assert.deepEqual([locked, session.snapshot().pending], [false, null]);
 });
+
+test("a proven comment receipt records exactly one external history step, even before readback", async () => {
+  const document = script(row("a", "unchanged"));
+  const at = { document, revision: 1, digest: sha("a") };
+  const stacks = {undo:[],redo:[]}, replays = [];
+  const live = { document: () => document, state: () => ({revision:1,digest:sha("a"),settled:true,save:"saved",message:"",writable:true}),
+    labels: direction => stacks[direction].map(entry=>({label:entry.label})),
+    recordSaved: (label, entry) => { stacks.undo.push({label,...entry}); stacks.redo.length=0; },
+    step: async direction => {
+      const source=stacks[direction], entry=source.at(-1);
+      if (!entry) return {ok:false};
+      const result=await entry.replay(direction);
+      if (result.ok) stacks[direction==="undo"?"redo":"undo"].push(source.pop());
+      return result;
+    } };
+  const writer = createScriptWriter({projectId,head:{projectId,...at},headers:account,live,request:assert.fail});
+  const receipt={projectId,clientMutationId:"reattach-1",commentRevision:8,digest:sha("b"),duplicateDelivery:false};
+  const replay=async (id,direction)=>{replays.push([id,direction]);return {ok:true};};
+  await writer.reattachDiscussion(async()=>({changed:false}),replay);
+  assert.equal(writer.read().undo.length,0);
+  await writer.reattachDiscussion(async()=>({changed:true,receipt,refreshRequired:true}),replay);
+  await writer.reattachDiscussion(async()=>({changed:true,receipt:{...receipt,duplicateDelivery:true}}),replay);
+  assert.deepEqual(writer.read().undo,[{label:"Reattach discussion"}]);
+  assert.equal((await writer.undo()).ok,true);
+  assert.equal(writer.read().undo.length,0);
+  assert.equal(writer.read().redo.length,1);
+  assert.equal((await writer.redo()).ok,true);
+  assert.deepEqual(replays,[["reattach-1","undo"],["reattach-1","redo"]]);
+  assert.deepEqual(writer.read().document,document);
+  assert.equal(writer.read().revision,1);
+});

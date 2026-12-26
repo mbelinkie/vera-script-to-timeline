@@ -113,8 +113,20 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       await panel.getByRole("button",{name:"Attach to selected card"}).click();
       await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toMatchObject({
         status:"attached",anchor:{kind:"card",blockId:row.id,cardId:slot.id}});
+      const attachedCard = await f.read();
+      expect(attachedCard.commentRevision).toBe(before.commentRevision+1);
+      expect(attachedCard.threads.find(t=>t.id===id)?.messages).toEqual(original?.messages);
+      const undo = page.locator("[data-undo]");
+      await expect.poll(()=>undo.getAttribute("aria-label")).toContain("Reattach discussion");
+      await undo.click();
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toEqual(original?.attachment);
+      expect((await f.read()).commentRevision).toBe(attachedCard.commentRevision+1);
+      await undo.focus();
+      await page.keyboard.press("ControlOrMeta+Shift+z");
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toEqual(attachedCard.threads.find(t=>t.id===id)?.attachment);
       const after = await f.read();
-      expect(after.commentRevision).toBe(before.commentRevision+1);
+      expect(after.commentRevision).toBe(attachedCard.commentRevision+2);
+      expect(after.documentRevision).toBe(before.documentRevision);
       expect(after.threads.find(t=>t.id===id)?.messages).toEqual(original?.messages);
       await page.reload(); await ready(page);
       panel = await openThread(page,id);

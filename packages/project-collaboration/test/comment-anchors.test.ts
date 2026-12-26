@@ -155,7 +155,7 @@ it("detects concurrent deletion and replacement before save, and reattaches only
     .primaryVisualSequence!.slots[0]!.id;
   const card = await capture(owner.client, { kind: "card", blockId: rowId, cardId });
   await expect(comments.applyOperation(h.projectId, h.editor, request(snapshot.commentRevision,
-    { ...reattach, anchor: card.anchor, anchorCapture: card }, lease))).rejects.toMatchObject({ status: 400 });
+    { ...reattach, anchor: card.anchor, anchorCapture: card }, lease))).rejects.toMatchObject({ status: 409 });
   const reattached = await comments.applyOperation(h.projectId, h.editor, input);
   expect((await service(h).getComments(h.projectId, h.viewer)).threads[0]?.attachment)
     .toMatchObject({ status: "attached", anchor: current.anchor, quotedText: "red" });

@@ -1,6 +1,8 @@
 import { canEditAuthoring } from "./authoring-role.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, stashItemAddress, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
+import { adoptComments } from "./comment-refresh.js";
+import { reattachReplay } from "./z58-discussion-state.js";
 import { commentDestination } from "./z58-discussion-model.js";
 import { revealCommentTarget } from "./comment-navigation.js";
 import { mountSpelling } from "./spelling.js";
@@ -172,7 +174,7 @@ async function explainEnd() {
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment, captureReattachment, openView: views.open, showCommentDestination,
+    projectSettings, sortTrial, commentAccount, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {
@@ -286,6 +288,22 @@ const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.
 // Comments redraws the script under it, so from another tab such a click only places the caret.
 const openCommentThread = (threadId, { keepCaret = false } = {}) =>
   keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
+// The canonical writer orders the confirmed attachment with ordinary script
+// history. Each replay uses this same account capability and a new editing lease.
+function submitReattachment(intent, submit) {
+  const cap = commentAccount;
+  if (!cap?.canStatus || !scriptWriter?.live || intent.projectId !== cap.projectId)
+    return Promise.resolve({changed:false, denied:true});
+  const replay = reattachReplay(cap, intent.threadId, fresh => {
+    if (cap !== commentAccount || !cap.active) return;
+    const current = mountedReceipt;
+    if (current?.head.projectId === cap.projectId && adoptComments(current, fresh))
+      frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+  });
+  return scriptWriter.reattachDiscussion(() => cap === commentAccount && cap.canStatus ? submit() :
+    {changed:false, denied:true}, replay);
+}
+
 // Only the tab address enters browser history. Capture, proof and draft never do.
 async function captureReattachment(anchor, intent) {
   const cap = commentAccount;

@@ -619,7 +619,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (!first || !writable()) return { ok: false };
       const count = undoing ? steps : batches.get(first) ?? 1;
       const start = binding.readDocument();
-      let focus = null, done = 0, message;
+      let focus = null, done = 0, message, notice;
       for (const action of binding.history(direction).slice(-count).reverse()) {
         const entry = entries.get(action), before = binding.readDocument();
         const refused = `${name} ${action.label} could not be applied because the affected edit changed.`;
@@ -636,6 +636,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
             break;
           }
           binding.completeExtrasHistory(direction, action);
+          notice = result.notice ?? notice;
         } else {
           applying = true;
           try {
@@ -660,7 +661,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       }
       if (undoing && done > 1) batches.set(binding.history("redo").at(-1), done);
       lastCommit = null;
-      return { ok: done > 0 && message === undefined, partial: done > 0 && message !== undefined, message,
+      return { ok: done > 0 && message === undefined, partial: done > 0 && message !== undefined, message, notice,
         document: start && binding.readDocument(), focus };
     },
     async acknowledged() {
