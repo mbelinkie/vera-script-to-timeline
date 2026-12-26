@@ -1136,8 +1136,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     pagePlace(occurrenceId, command, focus, expectedPayload) {
       return run(async () => {
-        const result = await pageWrite(occurrenceId, command, expectedPayload);
-        if (!result.ok) return result;
+        let result;
+        // Someone else's words, saved while the host checks the picture, do not change this
+        // placement. Choose it again on the newest script, and stop if the placement did change.
+        for (let attempt = 1; ; attempt++) {
+          result = await pageWrite(occurrenceId, command, expectedPayload);
+          if (result.ok) break;
+          const basis = digest;
+          if (result.status !== 409 || attempt === savedAttempts || !await pageHead() || digest === basis ||
+              pageMoved(occurrenceId, expectedPayload)) return result;
+          const preview = await pageRequest("preview", occurrenceId, { kind: "preview", jobId: command.jobId }, undefined, expectedPayload);
+          if (!preview.ok || preview.value.identity?.revisionId !== command.revisionId ||
+              preview.value.identity?.rasterDigest !== command.rasterDigest) return result;
+          command = { ...command, expectedPreviousSelectionId: preview.value.expectedPreviousSelectionId };
+        }
         const entry = { focus, label: "Use page capture", page: { occurrenceId, command, ...result } };
         if (live) live.recordSaved(entry.label, { ...entry, replay: direction => replayPage(entry, direction) });
         else { undo.push(entry); redo.length = 0; }

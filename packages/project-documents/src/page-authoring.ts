@@ -222,12 +222,16 @@ function protectedPages(visualsById: Map<string, Visual[]>): Map<string, unknown
 }
 const pageCommandRequired = () => new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
 
-/** Undefined means absent. Null means present but not an unambiguous active
- * protected owner; in history this is a tombstone, not permission to skip back. */
+/** A visual whose type was changed keeps its ID, for its comments, but holds no page. */
+const holdsNoPage = (copies: readonly Visual[] | undefined) => !copies?.length || copies.length === 1 && !selected(copies[0]!);
+
+/** Undefined means no page is there: the visual is absent, or its type was changed. Undo of
+ * either brings back the last saved page, exactly and in the same place. Null means a page or
+ * copies that are not one unambiguous active owner; history stops there and never skips back. */
 export function pageRestorationState(document: unknown, id: string): unknown {
   const copies = visualsById(document).get(id.toLowerCase());
-  if (!copies?.length) return undefined;
-  if (copies.length !== 1 || !selected(copies[0]!)) return null;
+  if (!copies || holdsNoPage(copies)) return undefined;
+  if (copies.length !== 1) return null;
   try {
     const occurrence = pageOccurrence(document as ScriptDocumentV2, copies[0]!.payloadId);
     if (occurrence.owners.some(owner => typeof owner.id !== "string")) return null;
@@ -371,7 +375,7 @@ export function pageWriteRestorations(previous: unknown, next: unknown): PageWri
     for (const value of values) {
       const index = candidates.findIndex(candidate => isDeepStrictEqual(candidate, value));
       if (index === -1) {
-        if (oldVisuals.has(id) || values.length !== 1) throw pageCommandRequired();
+        if (!holdsNoPage(oldVisuals.get(id)) || values.length !== 1) throw pageCommandRequired();
         const state = pageRestorationState(next, id);
         if (state == null) throw pageCommandRequired();
         restorations.set(id, { state, kind: "deleted" });

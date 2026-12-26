@@ -2281,6 +2281,38 @@ test("S15 placement, exact receipt adoption, Undo and Redo use Page transactions
   assert.deepEqual(writer.read().document, chosen);
 });
 
+test("S15 placement is tried again on a newer script, and stops when the placement itself changed", async () => {
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "unresolved_visual",
+    source: { kind: "unresolved_visual", wantedPictureKind: "capture" } };
+  const digestFor = r => "sha256:" + String(r).repeat(64);
+  const command = { kind: "insert_local", jobId: "job", revisionId: "rev", rasterDigest: "raster", expectedPreviousSelectionId: null };
+  for (const moved of [false, true]) {
+    const at = (revision, picture) => ({ revision, digest: digestFor(revision),
+      document: { ...doc({ id: "r", type: "visual_only", payload: picture }), id: "document" } });
+    let shared = at(4, payload);
+    const writes = [];
+    const live = { state: () => ({ writable: true, save: "saved", settled: true, revision: shared.revision, digest: shared.digest }),
+      document: () => shared.document, labels: () => [], settledHead: async () => shared, acknowledged: async () => true,
+      arrived: async () => {}, recordSaved() {} };
+    const request = async (path, init) => {
+      const body = JSON.parse(init.body);
+      if (path.endsWith("/preview")) return { ok: true, json: async () => ({ identity: { revisionId: "rev", rasterDigest: "raster" },
+        expectedPreviousSelectionId: "selection-" + body.expectedRevision }) };
+      writes.push(body);
+      if (writes.length === 1) {
+        shared = at(5, moved ? { ...payload, pictureKind: "image" } : payload);
+        return { ok: false, status: 409, json: async () => ({}) };
+      }
+      return { ok: true, json: async () => ({ revision: 6, digest: digestFor(6) }) };
+    };
+    const writer = createScriptWriter({ projectId, head: shared, request, headers: {}, live });
+    assert.equal((await writer.pagePlace("p", command, null, payload)).ok, !moved);
+    assert.deepEqual(writes.map(body => [body.expectedRevision, body.command.expectedPreviousSelectionId]),
+      moved ? [[4, null]] : [[4, null], [5, "selection-5"]]);
+    if (!moved) assert.notEqual(writes[0].clientMutationId, writes[1].clientMutationId);
+  }
+});
+
 test("spelling correction uses the normal queued edit and exactly one isolated undo entry", async () => {
   const { w, fake } = writer({}, doc(row("r1", "hel")));
   globalThis.CSS ??= { escape: String };

@@ -137,12 +137,26 @@ it("a page is captured, previewed, placed, reloaded, refreshed, compared, switch
     await expect.poll(async () => (await identities(s))[0]?.revisionId, patient).toBe(placed!.revisionId);
     await expect.poll(() => page$(page, "toggle").innerText(), patient).toMatch(/^Capture 1 · /u);
 
+    // Undo of a type change brings the exact page back, and what is typed next is saved.
+    const card = page.locator('[data-z32-kind="web-capture"]');
+    await card.hover();
+    await card.locator("[data-vmore]").click();
+    await page.locator('[data-z51-action="type"]').click();
+    await page.locator('[data-z51-action="change:placeholder"]').click();
+    await expect.poll(async () => (await identities(s)).length, patient).toBe(0);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await identities(s))[0], patient).toEqual(placed);
+    await caret(page, s.rows[1]!, 28);
+    await page.keyboard.type(" and after");
+    await expect.poll(async () => (await savedTexts(s.h))[1], patient).toBe("A second row typed meanwhile and after");
+    await page$(page, "toggle").waitFor();
+
     // A second refresh starts from what the host has now, not from what this page last read.
     if (await page$(page, "toggle").getAttribute("aria-expanded") === "false") await page$(page, "toggle").click();
     await page$(page, "refresh").click();
     await seed.complete(await queuedJob(s));
     await page$(page, "compare").waitFor();
-    expect((await savedTexts(s.h))[1]).toBe("A second row typed meanwhile");
+    expect((await savedTexts(s.h))[1]).toBe("A second row typed meanwhile and after");
   });
 }, 120_000);
 
@@ -153,9 +167,11 @@ it("a refused page offers no Retry, a page that didn’t load does, and a viewer
     await addCard(page, s.rows[0]!);
     await page$(page, "toggle").click();
     const getJob = service.getJob.bind(service);
+    let known: string[] | undefined;
     let recovery: "supplied_picture" | "retry" = "supplied_picture";
     const outcome = vi.spyOn(service, "getJob").mockImplementation(async (...args) => {
       const view = await getJob(...args);
+      if (known && !known.includes(args[1])) return view;
       return { ...view, job: { ...view.job, state: "failed", failureRecovery: recovery, terminalAt: "2026-09-08T16:00:05.000Z" } };
     });
     await page$(page, "url").fill("https://capture.example.org/refused");
@@ -168,7 +184,6 @@ it("a refused page offers no Retry, a page that didn’t load does, and a viewer
     await page$(page, "retry").waitFor();
     expect(await page.locator(".z32-page-failed").innerText()).toContain("didn’t finish loading");
     await shot(page, "failed");
-    outcome.mockRestore();
     expect(await identities(s)).toEqual([]);
 
     // With no capture service the script is untouched and the card says so.
@@ -176,6 +191,14 @@ it("a refused page offers no Retry, a page that didn’t load does, and a viewer
     await page$(page, "capture").click();
     await expect.poll(() => page.locator(".z32-page-failed").innerText()).toContain("isn’t set up here");
     off.mockRestore();
+
+    await page$(page, "capture").click();
+    await page$(page, "retry").waitFor();
+    known = (await jobs(s)).map(job => job.job_id);
+    await page$(page, "retry").click();
+    await page.getByText("Capturing page…").waitFor();
+    await expect.poll(async () => (await jobs(s)).length, patient).toBe(known.length + 1);
+    outcome.mockRestore();
 
     const viewer = await s.open("viewer");
     await viewer.locator('[data-z32-kind="web-capture"]').waitFor();
