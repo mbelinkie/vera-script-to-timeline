@@ -697,6 +697,18 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve(musicFixture.wav);
         },
         audioSelections: (projectId, offset) => {
+          const fixture = musicFixture;
+          if (fixture && projectId === fixture.selection.researchProjectId) {
+            if (offset === 0) return Promise.resolve({ audio: [], nextOffset: 1 });
+            const { researchProjectId, sourceId, itemVersion, startMs, endMs } = fixture.selection;
+            const audio: ResearchAudioChoice[] = [
+              { status: "candidate", selection: { ...fixture.selection, role: "music" } },
+              { status: "relink_required", selection: { researchProjectId, sourceId, itemVersion, startMs, endMs,
+                itemId: researchId(711091), title: "File preview" } },
+              ...audioFixtures,
+            ];
+            return Promise.resolve({ audio, nextOffset: null });
+          }
           if (!audioEnabled || projectId !== loggedClip.projectId) return Promise.resolve({ audio: [], nextOffset: null });
           audioOffsets.push(offset);
           return Promise.resolve(offset === 0 ? { audio: [], nextOffset: 12 } :
@@ -718,16 +730,24 @@ describe("browser authoring over the local project service", () => {
           return Promise.resolve(structuredClone(choice));
         },
         audioPreparationSelection: (projectId, itemId, expectedVersion) => {
+          const fixture = musicFixture;
+          if (fixture && projectId === fixture.selection.researchProjectId && itemId === fixture.selection.itemId) {
+            if (fixture.stale || expectedVersion !== fixture.selection.itemVersion) {
+              return Promise.reject(new ResearchReadError(409, "The saved audio selection changed."));
+            }
+            return Promise.resolve({ role: "music" as const, mimeType: "audio/wav", selection: structuredClone(fixture.selection) });
+          }
           const choice = audioFixtures.find(({ selection }) => selection.researchProjectId === projectId &&
             selection.itemId === itemId && selection.itemVersion === expectedVersion);
-          if (audioStale || !choice || !audioPlacementWav ||
+          const wav = audioPlacementWav ?? fixture?.wav;
+          if (audioStale || !choice || !wav ||
               !["candidate", "unassigned"].includes(choice.status)) {
             return Promise.reject(new ResearchReadError(409, "Saved audio changed."));
           }
           const { researchProjectId, sourceId, itemVersion, title, startMs, endMs, role } = choice.selection;
           return Promise.resolve({ role, mimeType: "audio/wav", selection: {
             researchProjectId, sourceId, itemId, itemVersion, title, startMs, endMs, sourceVersion: 2,
-            playbackHash: "sha256:" + createHash("sha256").update(audioPlacementWav).digest("hex"),
+            playbackHash: "sha256:" + createHash("sha256").update(wav).digest("hex"),
           } });
         },
         matchedCutTranscript: (pin, clock) => Promise.resolve(matchingResearchCutTranscript(transcriptWorkspace, pin, clock)),
@@ -4701,7 +4721,7 @@ describe("browser authoring over the local project service", () => {
         expect(await page.locator(".footage-item--audio").count()).toBe(1);
         await card("Named interview").focus();
         await page.keyboard.press("Enter");
-        await expect.poll(() => details.textContent()).toContain("Speech · 0.100s – 2.450s · Available");
+        await expect.poll(() => details.textContent()).toContain("Audio · 0.100s – 2.450s · Available");
         expect(await details.textContent()).toContain("The saved harbor interview");
         expect(await details.textContent()).toContain("Place on current spoken words.");
         await page.keyboard.press("Escape");
@@ -4710,9 +4730,8 @@ describe("browser authoring over the local project service", () => {
         await search.fill("");
         await expect.poll(() => page.locator(".footage-item--audio").count()).toBe(7);
         const list = page.locator("[data-footage-results]");
-        for (const text of ["Sound effect", "Ambience", "Music", "Speech", "Unassigned", "Relink required", "Unavailable"]) {
-          expect(await list.textContent()).toContain(text);
-        }
+        for (const text of ["Relink required", "Unavailable"]) expect(await list.textContent()).toContain(text);
+        expect(await list.textContent()).not.toMatch(/Sound effect ·|Ambience ·|Music ·|Speech ·|[Uu]nassigned/u);
         await card("Local original").click();
         await expect.poll(() => details.textContent()).toContain("Relink the original in Research before use.");
         await page.getByRole("button", { name: "Close audio details" }).click();
@@ -4765,6 +4784,450 @@ describe("browser authoring over the local project service", () => {
   }
 
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#1124 rebuilt Library places the saved audio roles and logs clip overlap at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        audioEnabled = true;
+        await page.setViewportSize(viewport);
+        // Keep a copy of the audio the page receives: a played body may be gone before the test can ask for it.
+        await page.addInitScript(() => {
+          const kept: Record<string, { status: number; base64: string }> = {}, original = globalThis.fetch;
+          Object.assign(globalThis, { heardAudio: kept });
+          globalThis.fetch = async (input, init) => {
+            const response = await original(input, init);
+            const kind = typeof init?.body === "string" ? /"kind":"(preview_row_audio_\w+)"/u.exec(init.body)?.[1] : undefined;
+            if (kind) {
+              const bytes = new Uint8Array(await response.clone().arrayBuffer());
+              let text = "";
+              for (const byte of bytes) text += String.fromCharCode(byte);
+              kept[kind] = { status: response.status, base64: btoa(text) };
+            }
+            return response;
+          };
+        });
+        const projectId = await createProject(page, origin, "Rebuilt S17 audio placement");
+        const seeded = editableDocumentFixture(projectId, "alpha beta gamma delta");
+        // The appended generic visual-only fixture has no source-rate descriptor.
+        // Use a single real narration row and exact contiguous word evidence instead.
+        seeded.document.activeDraft.blocks = seeded.document.activeDraft.blocks.filter(block => block.id === seeded.rowId);
+        await saveDocumentFixture(page, projectId, seeded.document);
+        const mediaRoot = await realpath(await mkdtemp(join(directory, "audio-placement-")));
+        const preparedInputs = join(mediaRoot, "prepared");
+        await mkdir(preparedInputs);
+        const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+        wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(96000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+        // Nonzero PCM lets the preview prove compiler gain, not just a WAV header.
+        for (let offset = 44; offset < wav.length; offset += 2) {
+          wav.writeInt16LE(((offset - 44) / 2) % 100 < 50 ? 10000 : -10000, offset);
+        }
+        audioPlacementWav = wav;
+        const narration = seeded.document.activeDraft.blocks[0];
+        if (narration?.type !== "narration") throw new Error("Missing saved narration");
+        const narrationPath = join(preparedInputs, "narration.wav");
+        await execFile("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+          "-t", "1", "-c:a", "pcm_s16le", narrationPath]);
+        const digest = (value: string | Buffer) => "sha256:" + createHash("sha256").update(value).digest("hex");
+        const audioHash = digest(await readFile(narrationPath));
+        const { dependencies } = JSON.parse(readFileSync(DOCUMENT_FIXTURE, "utf8")) as { dependencies: CompilerDependenciesV2 };
+        const timing = dependencies.narrationTimingMaps[0]!;
+        dependencies.document = { ...dependencies.document, projectId, documentId: seeded.document.id };
+        const [firstTiming, ...remainingTimings] = narration.tokens.map((token, index) => ({
+          tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
+          startTime: index ? { ...{ ...sourceDurationV2(index, { numerator: 4, denominator: 1 }) } } : { numerator: 0, denominator: 1 },
+          audibleEnd: { ...{ ...sourceDurationV2(index + 1, { numerator: 4, denominator: 1 }) } },
+          endBasis: "evidenced_audible_end" as const,
+        }));
+        if (!firstTiming) throw new Error("Prepared narration requires at least one token");
+        dependencies.narrationTimingMaps = [{ ...timing, blockId: narration.id, blockRevision: narration.version,
+          textHash: digest(narration.text), audioHash,
+          audio: { ...timing.audio!, audioHash, durationSamples: 48000 },
+          tokens: [firstTiming, ...remainingTimings],
+        }];
+        await writeFile(join(preparedInputs, "script.json"), JSON.stringify(seeded.document));
+        await writeFile(join(preparedInputs, "compiler-dependencies.json"), JSON.stringify(dependencies));
+        await writeFile(join(preparedInputs, "media-paths.json"), JSON.stringify({ [`source:${timing.narrationAssetId}`]: narrationPath }));
+        researchMedia = { projectId, mediaRoot, preparedInputs, cwd: REPOSITORY_ROOT,
+          python: process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python") };
+        await restartHostAndDatabase();
+        await page.goto(origin + "/?project=" + projectId);
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        const editor = page.locator('[data-prose="' + seeded.rowId + '"]');
+        const read = async () => (await appRequest(page, "/authoring/projects/" + projectId + "/document")).body as SavedDocument;
+        const before = await read();
+        const openPanel = page.locator("[data-z70-audio-editable]");
+        const shot = async (name: string) => { if (process.env.VERA_S17_SHOTS) await page.screenshot({ path: join(process.env.VERA_S17_SHOTS, `${viewport.width}-${name}.png`) }); };
+        // One word is enough, and nothing asks what kind of sound it is (#1194).
+        page.on("dialog", dialog => { throw new Error("Placing a sound asked: " + dialog.message()); });
+        for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"],
+          ["Named interview", "dialogue"], ["Theme music", "music"]] as const) {
+          const count = (await read()).document.rowAudioSpans?.length ?? 0;
+          const place = page.getByRole("button", { name: "Place " + title + " on selected words", exact: true });
+          await place.waitFor();
+          if (count === 0) { await place.scrollIntoViewIfNeeded(); await shot("library"); }
+          await selectText(editor, 0, role === "effects" ? 5 : role === "music" ? 22 : 10);
+          await place.click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
+          const saved = await read();
+          const cue = saved.document.rowAudioSpans?.at(-1);
+          expect(cue?.role ?? "music").toBe(role);
+          if (role === "dialogue") {
+            expect(cue?.settings.overlapPolicy).toBe("allow_overlap");
+            expect(cue?.settings.narrationOverlapAcknowledged).toBeUndefined();
+          }
+          expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
+          // S17 r11: placing a sound opens Trim and timing for it.
+          await expect.poll(() => openPanel.getAttribute("data-z70-dark-panel")).toBe(cue!.id);
+          await openPanel.locator('[data-f="fclose"]').click();
+          await openPanel.waitFor({ state: "detached" });
+        }
+        const labelled = await page.locator("[data-z71-library-audio]").innerText();
+        expect(labelled).not.toMatch(/Sound effect|Ambience|Speech|Dialogue|Music\b(?<!Theme music)|Unassigned/u);
+        const saved = await read();
+        for (const cue of saved.document.rowAudioSpans ?? []) {
+          const face = page.locator('[data-bed-face="' + cue.id + '"]');
+          await face.click();
+          const panel = page.locator('[data-z70-audio-editable][data-z70-dark-panel="' + cue.id + '"]');
+          await panel.waitFor();
+          await expect.poll(() => face.getAttribute("aria-expanded")).toBe("true");
+          // Keyboard focus follows into the panel each time it opens; Escape closes it.
+          await expect.poll(() => panel.locator("h3").evaluate(node => node === document.activeElement)).toBe(true);
+          await page.keyboard.press("Escape");
+          await panel.waitFor({ state: "detached" });
+          await face.press("Enter");
+          await expect.poll(() => panel.locator("h3").evaluate(node => node === document.activeElement)).toBe(true);
+          // Nothing of the status bar can be hit anywhere under the open panel.
+          expect(await panel.evaluate(el => {
+            const box = el.getBoundingClientRect(), misses: string[] = [];
+            for (let x = box.left + 3; x < box.right - 3; x += 12) for (let y = box.top + 3; y < box.bottom - 3; y += 6) {
+              const hit = document.elementFromPoint(x, y);
+              if (hit && !el.contains(hit)) misses.push(`${x},${y} ${hit.id || hit.tagName}`);
+            }
+            return misses;
+          })).toEqual([]);
+          const beforeLevel = (await read()).document.rowAudioSpans;
+          const expectedLow = structuredClone(beforeLevel);
+          const changed = expectedLow?.find(item => item.id === cue.id);
+          if (!changed) throw new Error("Missing saved cue");
+          changed.settings.level = "low";
+          await panel.locator('[data-f="lvl-low"]').click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(expectedLow);
+          await expect.poll(() => panel.locator('[data-f="lvl-low"]').getAttribute("aria-checked")).toBe("true");
+          await panel.locator('[data-f="lvl-full"]').click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(beforeLevel);
+          await page.locator("[data-undo]").click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(expectedLow);
+          await page.locator("[data-undo]").click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(beforeLevel);
+          // Remove, whatever the sound's label, and get it back exactly.
+          await panel.locator('[data-f="tremove"]').click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans?.some(item => item.id === cue.id)).toBe(false);
+          await panel.waitFor({ state: "detached" });
+          await page.locator("[data-undo]").click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(beforeLevel);
+        }
+        const music = saved.document.rowAudioSpans?.find(cue => (cue.role ?? "music") === "music");
+        if (!music) throw new Error("Missing legacy Music cue");
+        const readCues = async () => (await read()).document.rowAudioSpans;
+        const readMusic = async () => (await readCues())?.find(cue => cue.id === music.id);
+        const musicFace = page.locator('[data-bed-face="' + music.id + '"]');
+        const musicPanel = page.locator('[data-z70-audio-editable][data-z70-dark-panel="' + music.id + '"]');
+        const field = (name: string) => musicPanel.locator('[data-f="' + name + '"]');
+        const slow = { timeout: 30_000 };
+        const enabled = (name: string) => expect.poll(() => field(name).isEnabled(), slow).toBe(true);
+        const says = (name: string, words: string | RegExp) => expect.poll(() => field(name).innerText(), slow).toMatch(words);
+        const undo = async (expected: Awaited<ReturnType<typeof readCues>>) => {
+          await page.locator("[data-undo]").click();
+          await expect.poll(readCues, slow).toEqual(expected);
+        };
+        const pins = async () => Object.keys((await readMusic())?.timing ?? {}).sort();
+        await musicFace.click();
+        const legacy = await readCues();
+        expect((await readMusic())?.timing).toBeUndefined();
+        // The fixture speaks four words in exactly one second at 24 fps, from a saved selection of 56 frames.
+        await says("tsentence", "Plays from “alpha” to End of video, 1 s of audio from 0:00:00.");
+        await says("tsrcid", /^Audio file · 0:02:08$/u);
+        await shot("range");
+        await enabled("modelink");
+        await field("modelink").click();
+        await expect.poll(pins, slow).toEqual(["sourceInFrame", "sourceOutFrame", "timelineIn"]);
+        const fixed = await readCues();
+        await says("fixedtag", "FIXED LENGTH");
+        await says("tsentence", "Plays 0:00:00–0:01:00 (1 s) starting on “alpha”.");
+        await shot("fixed");
+        // Pin the end instead: VERA now works out where the sound starts.
+        await enabled("sw-tOut");
+        await field("sw-tOut").click();
+        await expect.poll(pins, slow).toEqual(["sourceInFrame", "sourceOutFrame", "timelineOut"]);
+        await undo(fixed);
+        await enabled("modelink");
+        await field("modelink").click();
+        await expect.poll(pins, slow).toEqual(["sourceInFrame", "timelineIn", "timelineOut"]);
+        const range = await readCues();
+        await undo(fixed);
+        await undo(legacy);
+        await enabled("modelink");
+        await field("modelink").click();
+        await expect.poll(readCues, slow).toEqual(fixed);
+        await enabled("modelink");
+        await field("modelink").click();
+        await expect.poll(readCues, slow).toEqual(range);
+        // Set In at the playhead.
+        await enabled("step-fwd");
+        await field("goto-sIn").click();
+        await field("step-fwd").click();
+        await says("phlabel", "0:00:01");
+        await field("set-in").click();
+        await expect.poll(async () => (await readMusic())?.timing?.sourceInFrame, slow).toBe(1);
+        const setIn = await readCues();
+        // The other pin moves here; both ends are now set, so the panel offers to keep both.
+        await enabled("hOut");
+        await expect.poll(() => field("hOut").getAttribute("aria-label"), slow).toContain("0:01:01");
+        await field("hOut").press("ArrowRight");
+        await expect.poll(async () => (await readMusic())?.timing?.sourceOutFrame, slow).toBe(26);
+        expect((await readMusic())?.timing?.sourceInFrame).toBeUndefined();
+        await says("offer", /You set both source points, 0:00:01–0:01:02 \(1 s 1 f\)/u);
+        const setOut = await readCues();
+        await enabled("offer-fixed");
+        await field("offer-fixed").click();
+        await expect.poll(async () => { const t = (await readMusic())?.timing; return [t?.sourceInFrame, t?.sourceOutFrame, !!t?.timelineIn, !!t?.timelineOut]; }, slow)
+          .toEqual([1, 26, true, false]);
+        await says("tshort", "1 f is cut off after the video ends");
+        await undo(setOut);
+        await undo(setIn);
+        await undo(range);
+        // Drag the Source In handle: one drag is one save and one Undo.
+        await enabled("hIn");
+        const wave = (await field("wf").boundingBox())!, grip = (await field("hIn").boundingBox())!;
+        await page.mouse.move(grip.x + 1, grip.y + grip.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(wave.x + wave.width / 2, grip.y + grip.height / 2, { steps: 5 });
+        await page.mouse.up();
+        await expect.poll(async () => (await readMusic())?.timing?.sourceInFrame, slow).toBe(28);
+        await undo(range);
+        // Pick another word for Script Out, first with the keyboard and then with the mouse.
+        await enabled("pick-tOut");
+        await field("pick-tOut").click();
+        const bar = page.locator('[data-f="wpickbar"]');
+        await bar.waitFor();
+        await expect.poll(() => bar.innerText()).toContain("End of video");
+        await page.keyboard.press("Escape");
+        await bar.waitFor({ state: "detached" });
+        expect(await musicPanel.count()).toBe(1);
+        await field("pick-tOut").click();
+        await bar.press("ArrowLeft");
+        await expect.poll(() => bar.innerText()).toContain("“gamma”");
+        // Both of the bar's buttons stay clear of the panel.
+        for (const name of ["wpcancel", "wpok"]) await bar.locator(`[data-f="${name}"]`).click({ trial: true });
+        await shot("pick");
+        await bar.press("Enter");
+        await says("tsentence", "Plays from “alpha” to after “gamma”, 18 f of audio from 0:00:00.");
+        const toGamma = await readCues();
+        expect((await readMusic())?.timing?.timelineOut).toMatchObject({ kind: "word", anchor: { quotedWord: "gamma", affinity: "after" } });
+        await undo(range);
+        // A late Source In runs out of file: the gap is named, and half of what plays limits the fades.
+        await enabled("hIn");
+        await field("fd-fade").fill("12");
+        await field("fd-fade").press("Tab");
+        await expect.poll(async () => (await readMusic())?.settings.fadeOutMs, slow).toBe(500);
+        const longFade = await readCues();
+        await enabled("zfit");
+        await field("wf").click({ position: { x: wave.width * 0.9, y: 40 } });
+        await field("set-in").click();
+        await expect.poll(() => page.locator("body").innerText(), slow).toContain("Shorten the fades first");
+        expect(await readCues()).toEqual(longFade);
+        await undo(range);
+        await enabled("zfit");
+        await field("wf").click({ position: { x: wave.width * 0.9, y: 40 } });
+        await field("set-in").click();
+        await says("tshort", /19 f at the end has no audio/u);
+        await shot("shortfall");
+        await enabled("fd-fadeIn");
+        await field("fd-fadeIn").fill("0");
+        await field("fd-fadeIn").press("Tab");
+        await expect.poll(async () => (await readMusic())?.settings.fadeInMs, slow).toBe(0);
+        const short = await readCues();
+        await enabled("fd-fadeIn");
+        await field("fd-fadeIn").fill("3 s");
+        await field("fd-fadeIn").press("Tab");
+        // Held to half of the 5 frames that actually play.
+        await expect.poll(async () => (await readMusic())?.settings.fadeInMs, slow).toBe(83);
+        await undo(short);
+        await page.locator("[data-undo]").click();
+        await undo(range);
+        // Independent fades, each its own Undo, typed in frames, seconds or both.
+        await enabled("fd-fadeIn");
+        await field("fd-fadeIn").fill("0.1 s");
+        await field("fd-fadeIn").press("Tab");
+        await expect.poll(async () => (await readMusic())?.settings.fadeInMs, slow).toBe(83);
+        const withFade = await readCues();
+        await expect.poll(() => field("fd-fadeIn").inputValue(), slow).toBe("2 f");
+        await enabled("fd-fade");
+        await field("fd-fade").fill("5 f");
+        await field("fd-fade").press("Tab");
+        await expect.poll(async () => (await readMusic())?.settings.fadeOutMs, slow).toBe(208);
+        expect((await readMusic())?.settings.fadeInMs).toBe(83);
+        await shot("fades");
+        await undo(withFade);
+        await undo(range);
+        // The waveform is really drawn from the file, and zooms to single frames.
+        await enabled("zin");
+        const inked = () => field("wf").locator("canvas").evaluate(node => {
+          const canvas = node as HTMLCanvasElement, data = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+          let count = 0;
+          for (let i = 0; i < data.length; i += 4) if (data[i]! > 60) count++;
+          return count / (data.length / 4);
+        });
+        await expect.poll(inked, slow).toBeGreaterThan(0.1);
+        for (let i = 0; i < 3; i++) await field("zin").click();
+        await says("zoomnote", "1 s shown · frame level");
+        await field("zfit").click();
+        await says("zoomnote", "Whole file");
+        expect(toGamma).not.toEqual(range);
+        await field("lvl-low").click();
+        await expect.poll(async () => (await readMusic())?.settings.level).toBe("low");
+        const lowCues = await readCues();
+        await field("fclose").click();
+        await expect.poll(() => musicFace.evaluate(node => node === document.activeElement)).toBe(true);
+        await page.locator("[data-gear]").click();
+        await page.locator('[data-set-sub="audio-low"]').click();
+        const lowInput = page.getByRole("spinbutton", { name: "Low audio attenuation in dB" });
+        await expect.poll(() => lowInput.isEnabled()).toBe(true);
+        await lowInput.fill("-6");
+        await lowInput.press("Enter");
+        const settingsPath = "/authoring/projects/" + projectId + "/settings";
+        await expect.poll(async () => {
+          const result = await appRequest(page, settingsPath);
+          return (result.body as { settings?: { rowAudioLowAttenuationDb?: number } }).settings?.rowAudioLowAttenuationDb;
+        }).toBe(-6);
+        await page.locator("[data-set-close]").click();
+        await page.reload();
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        expect(await readCues()).toEqual(lowCues);
+        await musicFace.click();
+        await expect.poll(() => field("play").isEnabled(), { timeout: 30_000 }).toBe(true);
+        const heard = async (kind: string, press: () => Promise<void>) => {
+          await press();
+          const read = () => page.evaluate(name => (globalThis as unknown as { heardAudio: Record<string, { status: number; base64: string }> }).heardAudio[name], kind);
+          await expect.poll(async () => !!await read(), slow).toBe(true);
+          const { status, base64 } = (await read())!;
+          return { status, bytes: Buffer.from(base64, "base64") };
+        };
+        await field("goto-sIn").click();
+        await field("step-fwd").click();
+        const source = await heard("preview_row_audio_source", () => field("play").click());
+        expect(source.status).toBe(200);
+        const sourceBytes = source.bytes;
+        expect(sourceBytes.toString("ascii", 0, 4)).toBe("RIFF");
+        // Full source bypasses cue fades but uses the saved compiler level.
+        expect((await readMusic())?.settings.gainDb).toBe(-12);
+        const expectedGain = Math.round(10000 * 10 ** (-18 / 20));
+        expect(Math.abs(sourceBytes.readInt16LE(44 + 2000))).toBeCloseTo(expectedGain, -1);
+        await expect.poll(() => field("play").textContent()).toContain("Pause");
+        // It plays on from the playhead at frame 1.
+        await expect.poll(() => field("phlabel").innerText()).toMatch(/^0:0[0-4]:(?!00|01)\d\d$/u);
+        await field("play").click();
+        await field("loop").click();
+        const played = await heard("preview_row_audio_range", () => field("prange").click());
+        expect(played.status).toBe(200);
+        expect(played.bytes.toString("ascii", 0, 4)).toBe("RIFF");
+        expect(played.bytes.length).toBeLessThan(sourceBytes.length);
+        await expect.poll(() => field("prange").textContent()).toContain("Stop");
+        await field("prange").click();
+        expect(await readCues()).toEqual(lowCues);
+        await field("fclose").click();
+        await page.locator("[data-gear]").click();
+        await page.locator('[data-set-sub="audio-low"]').click();
+        await expect.poll(() => lowInput.inputValue()).toBe("-6");
+        await page.locator("[data-set-close]").click();
+        const edited = await read();
+        await page.reload();
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        expect((await read()).document).toEqual(edited.document);
+        // An earlier speech sound whose overlap the writer confirmed, and a sound waiting in Stash.
+        const earlier = structuredClone(edited.document);
+        const speech = earlier.rowAudioSpans!.find(cue => cue.role === "dialogue")!;
+        const harbor = earlier.rowAudioSpans!.find(cue => cue.role === "ambience")!;
+        speech.settings = { gainDb: -6, narrationOverlapAcknowledged: true };
+        earlier.rowAudioSpans = earlier.rowAudioSpans!.filter(cue => cue !== harbor);
+        const stashed = { id: randomUUID(), kind: "audio" as const, role: "ambience" as const, source: harbor.source,
+          sectionId: null, noteRowId: null };
+        earlier.stashResearchItems = [stashed];
+        await saveDocumentFixture(page, projectId, earlier);
+        await page.reload();
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        const readSpeech = async () => (await readCues())?.find(cue => cue.id === speech.id);
+        const speechPanel = page.locator('[data-z70-audio-editable][data-z70-dark-panel="' + speech.id + '"]');
+        const part = (name: string) => speechPanel.locator('[data-f="' + name + '"]');
+        const confirmedCues = await readCues();
+        await page.locator('[data-bed-face="' + speech.id + '"]').click();
+        await part("lvl-low").click();
+        await expect.poll(async () => (await readSpeech())?.settings, slow).toEqual({ gainDb: -6, narrationOverlapAcknowledged: true, level: "low" });
+        const quietCues = await readCues();
+        await expect.poll(() => part("fd-fade").isEnabled(), slow).toBe(true);
+        await part("fd-fade").fill("1");
+        await part("fd-fade").press("Tab");
+        await expect.poll(async () => (await readSpeech())?.settings.fadeOutMs, slow).toBe(41);
+        const fadedCues = await readCues();
+        await expect.poll(() => part("hIn").isEnabled(), slow).toBe(true);
+        await part("hIn").press("ArrowRight");
+        await expect.poll(async () => (await readSpeech())?.timing?.sourceInFrame, slow).toBe(1);
+        // Every edit kept the writer's own confirmation and the saved label, and added no policy of its own.
+        const kept = await readSpeech();
+        expect([kept?.role, kept?.settings.narrationOverlapAcknowledged, kept?.settings.overlapPolicy, kept?.source])
+          .toEqual(["dialogue", true, undefined, speech.source]);
+        for (const expected of [fadedCues, quietCues, confirmedCues]) await undo(expected);
+        await part("fclose").click();
+        // Stash uses the same button and the same rules, and gives the item back on Undo.
+        await page.getByRole("button", { name: /^Stash/u }).first().click();
+        const card = page.locator('[data-z44-research-id="' + stashed.id + '"]');
+        await card.waitFor();
+        await shot("stash");
+        await selectText(editor, 0, 10);
+        await card.getByRole("button", { name: "Place on selected words", exact: true }).click();
+        await expect.poll(async () => (await read()).document.stashResearchItems?.length ?? 0, slow).toBe(0);
+        const fromStash = (await readCues())?.at(-1);
+        expect(fromStash).toMatchObject({ role: "ambience", source: harbor.source });
+        await expect.poll(() => openPanel.getAttribute("data-z70-dark-panel")).toBe(fromStash!.id);
+        await undo(confirmedCues);
+        expect((await read()).document.stashResearchItems).toEqual([stashed]);
+        await saveDocumentFixture(page, projectId, edited.document);
+        const worker = join(mediaRoot, "clip-audio-worker");
+        await writeLoggedClipAudioWorker(worker);
+        researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
+        await restartHostAndDatabase();
+        await page.reload();
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        await page.getByRole("button", { name: /^Library/u }).first().click();
+        const clip = page.getByRole("button", { name: "Place audio only", exact: true }).first();
+        await clip.waitFor();
+        await selectText(editor, 11, 22);
+        // Only the right to use a logged clip is asked about.
+        page.removeAllListeners("dialog");
+        let asked = "";
+        page.once("dialog", dialog => { asked = dialog.message(); void dialog.accept(); });
+        await clip.click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
+        expect(asked).toContain("rights");
+        const cue = (await read()).document.rowAudioSpans?.at(-1);
+        expect(cue?.role).toBe("dialogue");
+        expect(cue?.settings.overlapPolicy).toBe("allow_overlap");
+        expect(cue?.settings.narrationOverlapAcknowledged).toBeUndefined();
+        expect(cue?.timing?.sourceOutFrame).toBeUndefined();
+        await page.locator("[data-undo]").click();
+        await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
+      } finally {
+        audioEnabled = false; audioStale = false; audioPlacementWav = undefined; researchMedia = undefined;
+        await restartHostAndDatabase();
+        await page.close();
+      }
+    }, 240_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#804 places named and per-use audio with keyboard and selection, and undoes one use at $width x $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
       const page = await context.newPage();
@@ -4795,14 +5258,12 @@ describe("browser authoring over the local project service", () => {
         for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"], ["Named interview", "dialogue"]] as const) {
           const count = (await read()).document.rowAudioSpans?.length ?? 0;
           const place = await open(title);
-          if (role === "dialogue") page.once("dialog", dialog => void dialog.accept());
           await place.press("Enter");
           await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
           const saved = await read();
           const occurrence = saved.document.rowAudioSpans!.at(-1)!;
           expect(occurrence.role).toBe(role);
-          const roleLabel = { effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" }[role];
-          const label = `${roleLabel}: ${title} at “alpha”${role === "effects" ? "" : " to “beta”"}`;
+          const label = `Sound: ${title} at “alpha”${role === "effects" ? "" : " to “beta”"}`;
           const panel = page.locator(`[data-audio-occurrence="${occurrence.id}"]`);
           await expect.poll(() => panel.locator("strong").textContent()).toBe(label);
           const startMarker = page.locator(`[data-audio-cue="${occurrence.id}"][data-audio-endpoint="timelineIn"]`);
@@ -4830,6 +5291,8 @@ describe("browser authoring over the local project service", () => {
         const prior = await read();
         const stale = await open("Unsorted audio");
         await stale.waitFor();
+        expect(await page.locator("#footage-panel").textContent()).toContain("Place on current spoken words.");
+        expect(await page.locator("#footage-panel").textContent()).not.toContain("Choose a role");
         audioStale = true;
         // The stale request must reach the host and be refused there; a Place
         // that exits before enqueueing cannot satisfy this.
@@ -4863,37 +5326,30 @@ describe("browser authoring over the local project service", () => {
           startRowId: removed.startRowId, endRowId: removed.endRowId });
         expect(Object.hasOwn(restored, "role")).toBe(false);
         expect(await page.getByRole("dialog", { name: "Choose audio role for this use" }).count()).toBe(0);
-        // #1100: the same role-less file on a row that now has a Music bed is
-        // an Effects cue on that row (no refusal); the file itself stays role-less.
+        // #1194: the same file again, over the sound already there, is placed the same way.
         await (await open("Unsorted audio", true)).press("Enter");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
-        const onBed = (await read()).document.rowAudioSpans!.at(-1)!;
-        expect(onBed).toMatchObject({ role: "effects", startRowId: restored.startRowId });
-        expect(onBed.source).toMatchObject({ researchSelection: { title: "Unsorted audio" } });
+        const over = (await read()).document.rowAudioSpans!.at(-1)!;
+        expect({ ...over, id: restored.id }).toEqual(restored);
         await page.getByRole("button", { name: "Undo Place Research audio" }).click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(4);
-        // A freshly placed NAMED Effects cue keeps its gain edit after reload.
+        // Full is the default level. Low is saved, survives reload, and Full clears it.
         await (await open("Door closing", true)).press("Enter");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
-        const effects = (await read()).document.rowAudioSpans!.at(-1)!;
-        expect(effects.role).toBe("effects");
-        await page.locator(`[data-audio-cue="${effects.id}"][data-audio-endpoint="timelineIn"]`).focus();
-        const gain = page.locator(`[data-audio-occurrence="${effects.id}"]`).getByRole("form", { name: "Sound effect gain" });
-        await gain.getByRole("spinbutton").fill("-24");
-        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
-        await expect.poll(async () => (await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-24);
+        const placed = (await read()).document.rowAudioSpans!.at(-1)!;
+        const level = page.locator(`[data-audio-occurrence="${placed.id}"]`).getByRole("group", { name: "Audio level" });
+        const savedLevel = async () => (await read()).document.rowAudioSpans?.find(span => span.id === placed.id)?.settings;
+        await expect.poll(() => level.getByRole("radio").evaluateAll(all => all.map(radio => (radio as HTMLInputElement).value))).toEqual(["full", "low"]);
+        expect(await level.getByRole("radio", { name: "Full" }).isChecked()).toBe(true);
+        await level.getByRole("radio", { name: "Low" }).check();
+        await expect.poll(savedLevel).toEqual({ ...placed.settings, level: "low" });
         await page.reload();
         await editor.waitFor();
-        expect((await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-24);
-        // #1100 review: edit the named cue AFTER the reload, then reload again.
-        await page.locator(`[data-audio-cue="${effects.id}"][data-audio-endpoint="timelineIn"]`).focus();
-        const reGain = page.locator(`[data-audio-occurrence="${effects.id}"]`).getByRole("form", { name: "Sound effect gain" });
-        await reGain.getByRole("spinbutton").fill("-9");
-        await reGain.getByRole("button", { name: "Save Sound effect gain" }).click();
-        await expect.poll(async () => (await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-9);
-        await page.reload();
-        await editor.waitFor();
-        expect((await read()).document.rowAudioSpans?.find(span => span.id === effects.id)?.settings.gainDb).toBe(-9);
+        await expect.poll(() => level.getByRole("radio", { name: "Low" }).isChecked()).toBe(true);
+        await level.getByRole("radio", { name: "Full" }).check();
+        await expect.poll(savedLevel).toEqual(placed.settings);
+        // No screen names a type of sound.
+        expect(await page.locator("#script-rows").textContent()).not.toMatch(/Sound effect|Ambience|Dialogue|Speech|Music/u);
         const worker = join(mediaRoot, "clip-audio-worker");
         await writeLoggedClipAudioWorker(worker);
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
@@ -4940,7 +5396,7 @@ describe("browser authoring over the local project service", () => {
     { width: 1024, height: 768, endpoint: "word" },
     { width: 1280, height: 800, endpoint: "visual edge" },
     { width: 1024, height: 768, endpoint: "visual edge" },
-  ])("#1188 places role-less audio inside a moved Music bed ($endpoint, $width x $height)", async ({ width, height, endpoint }) => {
+  ])("#1188/#1194 places unlabelled audio inside a moved bed ($endpoint, $width x $height)", async ({ width, height, endpoint }) => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     try {
@@ -4972,6 +5428,11 @@ describe("browser authoring over the local project service", () => {
       const pin = (row: typeof first, index: number, affinity: "before" | "after") => ({
         kind: "word" as const, anchor: { blockId: row.id, tokenId: row.tokens[index]!.id,
           quotedWord: row.tokens[index]!.value, affinity, anchorVersion: row.version },
+      });
+      const selectedTiming = (row: typeof first) => ({
+        sourceInFrame: 0,
+        timelineIn: { kind: "row_edge" as const, blockId: row.id, edge: "start" as const },
+        timelineOut: pin(row, 1, "after"),
       });
       // Count even a chooser that opens and closes before saving, including after reload.
       await page.addInitScript(() => {
@@ -5014,6 +5475,7 @@ describe("browser authoring over the local project service", () => {
       expect(Object.hasOwn(original, "role")).toBe(false);
       expect(original).toMatchObject({ startRowId: first.id, endRowId: first.id,
         source: { researchSelection: { title: "Unsorted audio", startMs: 100, endMs: 2450 } } });
+      expect(original.timing).toEqual(selectedTiming(first));
       const point = endpoint === "word" ? pin(wordEnd, 0, "after")
         : { kind: "row_edge" as const, blockId: hold.id, edge: "start" as const };
       const beforeMove = await read();
@@ -5025,35 +5487,31 @@ describe("browser authoring over the local project service", () => {
       expect(response.status, JSON.stringify(response.body)).toBe(200);
       const moved = response.body as { ok: boolean; document: ScriptDocumentV2 };
       expect(moved.ok, JSON.stringify(moved)).toBe(true);
-      const extended = { ...original, timing: { sourceInFrame: 0,
-        timelineIn: { kind: "row_edge", blockId: first.id, edge: "start" }, timelineOut: point } };
+      const extended = { ...original, timing: { ...selectedTiming(first), timelineOut: point } };
       expect(moved.document.rowAudioSpans).toEqual([extended]);
       await saveDocumentFixture(page, projectId, moved.document);
       await page.reload();
       await editor(first).waitFor();
       expect((await read()).document.rowAudioSpans).toEqual([extended]);
 
-      const effect = await place(middle);
-      // Same immutable source, per-use Effects at the selected first word:
-      // 2.35 seconds of generated audio is 56 whole frames at 24fps.
-      expect(effect).toEqual({ id: effect.id, role: "effects", startRowId: middle.id, endRowId: middle.id,
-        source: original.source, settings: { gainDb: -12 },
-        timing: { sourceInFrame: 0, sourceOutFrame: 56, timelineIn: pin(middle, 0, "before") } });
-      expect((await read()).document.rowAudioSpans).toEqual([extended, effect]);
+      const overlapping = await place(middle);
+      expect(overlapping).toEqual({ id: overlapping.id, startRowId: middle.id, endRowId: middle.id,
+        source: original.source, settings: { gainDb: -12 }, timing: selectedTiming(middle) });
+      expect((await read()).document.rowAudioSpans).toEqual([extended, overlapping]);
       await page.getByRole("button", { name: "Undo Place Research audio" }).click();
       await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual([extended]);
       await page.reload();
       await editor(middle).waitFor();
       expect((await read()).document.rowAudioSpans).toEqual([extended]);
       const again = await place(middle);
-      expect(again).toEqual({ ...effect, id: again.id });
+      expect(again).toEqual({ ...overlapping, id: again.id });
       await page.reload();
       await editor(middle).waitFor();
       expect((await read()).document.rowAudioSpans).toEqual([extended, again]);
 
       const freeCue = await place(free);
       expect(freeCue).toEqual({ id: freeCue.id, startRowId: free.id, endRowId: free.id,
-        source: original.source, settings: { gainDb: -12 } });
+        source: original.source, settings: { gainDb: -12 }, timing: selectedTiming(free) });
       expect((await read()).document.rowAudioSpans).toEqual([extended, again, freeCue]);
       await page.getByRole("button", { name: "Undo Place Research audio" }).click();
       await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual([extended, again]);
@@ -5122,14 +5580,7 @@ describe("browser authoring over the local project service", () => {
           return item;
         };
         const before = (await read()).document;
-        // A cancelled unassigned-role capture is not an edit.
-        await (await openAudio("Unsorted audio")).click();
-        await page.getByRole("button", { name: "Add audio to Stash", exact: true }).press("Enter");
-        await page.getByRole("dialog", { name: "Choose audio role for this use" }).getByRole("button", { name: "Cancel" }).click();
-        expect(await savedItems()).toEqual([]);
-        expect((await read()).document).toEqual(before);
-        await closeLibrary();
-        for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"], ["Named interview", "dialogue"], ["Theme music", "music"], ["Unsorted audio", "effects"]] as const) {
+        for (const [title, role] of [["Door closing", "effects"], ["Quiet harbor", "ambience"], ["Named interview", "dialogue"], ["Theme music", "music"], ["Unsorted audio", "music"]] as const) {
           const prior = await savedItems();
           const undoBefore = await history();
           const item = await openAudio(title);
@@ -5138,8 +5589,6 @@ describe("browser authoring over the local project service", () => {
           } else {
             await item.click();
             await page.getByRole("button", { name: "Add audio to Stash", exact: true }).press("Enter");
-            if (title === "Unsorted audio") await page.getByRole("dialog", { name: "Choose audio role for this use" })
-              .getByRole("button", { name: "Sound effect" }).press("Enter");
           }
           await expect.poll(async () => (await savedItems()).length).toBe(prior.length + 1);
           const captured = (await savedItems()).at(-1)!;
@@ -5221,7 +5670,7 @@ describe("browser authoring over the local project service", () => {
         const place = async (item: NonNullable<ScriptDocumentV2["stashResearchItems"]>[number], drag = false) => {
           if (item.kind !== "audio") throw new Error("Missing saved audio");
           await selectText(editor, 0, 10);
-          if (item.role === "dialogue") page.once("dialog", dialog => void dialog.accept());
+          if (item.source.researchClipAudio) page.once("dialog", dialog => void dialog.accept());
           if (drag) await card(item.id).locator("strong").dragTo(editor, { targetPosition: await textCharacterPosition(editor, 2) });
           else await card(item.id).getByRole("button", { name: "Place at selected words or caret" }).click();
           await expect.poll(async () => (await savedItems()).some(saved => saved.id === item.id)).toBe(false);
@@ -5254,7 +5703,7 @@ describe("browser authoring over the local project service", () => {
         }
         const placed = (await read()).document;
         expect(placed.stashResearchItems ?? []).toEqual([]);
-        expect(placed.rowAudioSpans?.map(span => span.role ?? "music").sort()).toEqual(["ambience", "dialogue", "dialogue", "effects", "effects", "music"]);
+        expect(placed.rowAudioSpans?.map(span => span.role ?? "music").sort()).toEqual(["ambience", "dialogue", "dialogue", "effects", "music", "music"]);
         await page.reload();
         await editor.waitFor();
         expect((await read()).document).toEqual(placed);
@@ -6609,7 +7058,7 @@ describe("browser authoring over the local project service", () => {
     await expect.poll(async () => await page.locator("#music-warning-status").textContent())
       .toContain(firstBuild.slice(0, 8));
     await expect.poll(async () => await page.locator("#music-warning-list").textContent())
-      .toContain("Music ends early");
+      .toContain("Sound ends early");
     await expect.poll(async () => await page.locator("#music-warning-list").textContent())
       .toContain("ambient.wav ends before the selected rows");
     await expect.poll(async () => await page.locator("#music-warning-list").textContent())
@@ -6621,7 +7070,7 @@ describe("browser authoring over the local project service", () => {
     await expect.poll(async () => await page.locator("#music-warning-status").textContent())
       .toContain(latestBuild.slice(0, 8));
     await expect.poll(async () => await page.locator("#music-warning-status").textContent())
-      .toContain("no music warnings");
+      .toContain("no sound warnings");
     expect(await page.locator("#music-warning-list li").count()).toBe(0);
     await page.close();
   }, 90_000);
@@ -9000,6 +9449,55 @@ describe("browser authoring over the local project service", () => {
   }, 90_000);
 
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#1194 draws overlapping sounds on r11 rails and names a fifth one before the Build at $width × $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(viewport);
+        const projectId = await createProject(page, origin, `Overlapping sounds ${viewport.width}`);
+        const seeded = multiNarrationDocumentFixture(projectId, ["one two three four", "five six seven eight"]);
+        const [first, second] = seeded.rowIds as [string, string];
+        const edge = (blockId: string, side: "start" | "end") => ({ kind: "row_edge" as const, blockId, edge: side });
+        const sound = (n: number, from: string, through: string) => ({ id: randomUUID(), startRowId: from, endRowId: through,
+          source: { mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+            researchSelection: { researchProjectId: randomUUID(), sourceId: randomUUID(), sourceVersion: 1, itemId: randomUUID(),
+              itemVersion: 1, title: `Take ${n}`, startMs: 0, endMs: 60_000, playbackHash: "sha256:" + "1".repeat(64) },
+            contentHash: `sha256:${createHash("sha256").update(`take ${n}`).digest("hex")}` },
+          settings: { gainDb: -12 },
+          timing: { sourceInFrame: 0, timelineIn: edge(from, "start"), timelineOut: edge(through, "end") } });
+        const long = sound(1, first, second), over = sound(2, second, second);
+        seeded.document.rowAudioSpans = [long, over];
+        await saveDocumentFixture(page, projectId, seeded.document);
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        const spine = (id: string) => page.locator(`[data-z23-part="spine"][data-z23-bed="${id}"]`);
+        await expect.poll(() => spine(over.id).count()).toBe(1);
+        // r11: `right: 2 + rail * 12`, a 2 px rail with 5 px of padding on each side.
+        // The first rail is S03 r36's locked region, which sits at 0 px at 1024.
+        const rail = (id: string) => spine(id).evaluateAll(nodes => nodes.map(node => {
+          const css = getComputedStyle(node);
+          return [css.right, css.width, css.paddingLeft, css.paddingRight, css.backgroundColor];
+        }));
+        expect(await rail(long.id)).toEqual(Array(2).fill([viewport.width === 1280 ? "2px" : "0px", "2px", "5px", "5px", "rgb(110, 75, 143)"]));
+        expect(await rail(over.id)).toEqual([["14px", "2px", "5px", "5px", "rgb(110, 75, 143)"]]);
+        expect(await page.locator(".z23-sound-crowd").count()).toBe(0);
+        if (process.env.VERA_SOUND_SHOTS) await page.screenshot({ path: `${process.env.VERA_SOUND_SHOTS}/rails-${viewport.width}.png` });
+
+        const crowd = [1, 2, 3, 4, 5].map(n => sound(n, first, first));
+        const crowdProject = await createProject(page, origin, `Five sounds ${viewport.width}`);
+        const crowded = multiNarrationDocumentFixture(crowdProject, ["one two three four", "five six seven eight"]);
+        crowded.document.rowAudioSpans = crowd.map(span => ({ ...span, startRowId: crowded.rowIds[0]!, endRowId: crowded.rowIds[0]!,
+          timing: { ...span.timing, timelineIn: edge(crowded.rowIds[0]!, "start"), timelineOut: edge(crowded.rowIds[0]!, "end") } }));
+        await saveDocumentFixture(page, crowdProject, crowded.document);
+        const told = "About 5 sounds play at once here: Take 1, Take 2, Take 3, Take 4, Take 5. VERA can build 4 at a time. Move, trim or remove one before you build.";
+        await page.goto(`${origin}/classic?project=${crowdProject}`);
+        await expect.poll(() => page.locator("[data-sound-crowd]").allTextContents()).toEqual([told]);
+        await page.goto(`${origin}/next/?project=${crowdProject}`);
+        await expect.poll(() => page.locator(".z23-sound-crowd").allTextContents()).toEqual([told]);
+        if (process.env.VERA_SOUND_SHOTS) await page.screenshot({ path: `${process.env.VERA_SOUND_SHOTS}/crowd-${viewport.width}.png` });
+      } finally { await page.close(); }
+    }, 90_000);
+
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#802 edits and undoes an exact saved Effects occurrence at $width × $height", async (viewport) => {
       const origin = `http://127.0.0.1:${config.port}`;
       const page = await context.newPage();
@@ -9029,8 +9527,8 @@ describe("browser authoring over the local project service", () => {
         const spans = async () => (await load()).document.rowAudioSpans;
         const marker = page.locator(`[data-audio-cue="${cueId}"][data-audio-endpoint="timelineIn"]`);
         const panel = page.locator(`[data-audio-occurrence="${cueId}"]`);
-        const echoLabel = `Sound effect: ${selection.title} at “echo”`;
-        const fourLabel = `Sound effect: ${selection.title} at “four”`;
+        const echoLabel = `Sound: ${selection.title} at “echo”`;
+        const fourLabel = `Sound: ${selection.title} at “four”`;
         const panels = page.locator(".row-audio-control");
         const panelByLabel = (label: string) => panels.filter({ has: page.getByText(label, { exact: true }) });
         await expect.poll(() => panels.locator("strong").allTextContents()).toEqual([echoLabel, echoLabel + " (2)", fourLabel]);
@@ -9068,26 +9566,21 @@ describe("browser authoring over the local project service", () => {
         await marker.press("Enter");
         const moved = { ...original, timing: { ...original.timing, timelineIn: point(2) } };
         await expect.poll(spans).toEqual([neighbour, moved, duplicate]);
-        const gain = panel.getByRole("form", { name: "Sound effect gain" });
-        await gain.getByRole("spinbutton").fill("-24");
-        await gain.getByRole("button", { name: "Cancel" }).click();
-        expect(await gain.getByRole("spinbutton").inputValue()).toBe("-12");
-        await gain.getByRole("spinbutton").fill("-24");
-        await gain.getByRole("button", { name: "Save Sound effect gain" }).click();
-        const gained = { ...moved, settings: { gainDb: -24 } };
+        await panel.getByRole("radio", { name: "Low" }).check();
+        const gained = { ...moved, settings: { gainDb: -12, level: "low" as const } };
         await expect.poll(spans).toEqual([neighbour, gained, duplicate]);
-        const trim = panel.getByRole("form", { name: "Sound effect trim" });
+        const trim = panel.getByRole("form", { name: "Sound trim" });
         await trim.getByRole("spinbutton").nth(0).fill("4");
         await trim.getByRole("spinbutton").nth(1).fill("17");
-        await trim.getByRole("button", { name: "Save Sound effect trim" }).click();
+        await trim.getByRole("button", { name: "Save Sound trim" }).click();
         const trimmed = { ...gained, timing: { ...gained.timing, sourceInFrame: 4, sourceOutFrame: 17 } };
         await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
         expect((await load()).revision).toBe(baseline.revision + 3);
         // The moved occurrence is now the second visible "echo" label in script order.
         await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(cueId);
-        await panelByLabel(echoLabel + " (2)").getByRole("button", { name: "Remove Sound effect" }).click();
+        await panelByLabel(echoLabel + " (2)").getByRole("button", { name: "Remove Sound" }).click();
         await expect.poll(spans).toEqual([neighbour, duplicate]);
-        await page.getByRole("button", { name: "Undo Remove Sound effect" }).click();
+        await page.getByRole("button", { name: "Undo Remove Sound" }).click();
         await expect.poll(spans).toEqual([neighbour, trimmed, duplicate]);
         await expect.poll(() => panels.locator("strong").allTextContents()).toEqual([echoLabel, echoLabel + " (2)", fourLabel]);
         await expect.poll(() => panelByLabel(echoLabel + " (2)").getAttribute("data-audio-occurrence")).toBe(cueId);
@@ -9286,8 +9779,8 @@ describe("browser authoring over the local project service", () => {
             return { x, y, hit: document.elementFromPoint(x, y)?.closest(".music-bracket") === node };
           });
         };
-        for (const [handle, name, key] of [[leftEnd, "Music cue 1 ends at the start of", "ArrowLeft"],
-          [rightStart, "Music cue 2 starts at the start of", "ArrowRight"]] as const) {
+        for (const [handle, name, key] of [[leftEnd, "Sound 1 ends at the start of", "ArrowLeft"],
+          [rightStart, "Sound 2 starts at the start of", "ArrowRight"]] as const) {
           expect(await handle.getAttribute("aria-label")).toContain(name);
           expect(await handle.getAttribute("aria-keyshortcuts")).toBe("ArrowLeft ArrowRight Home End Enter Escape");
           expect(await handle.getAttribute("data-music-row")).toBe(hold.id);
@@ -10460,9 +10953,22 @@ describe("browser authoring over the local project service", () => {
         const { dialog } = await open(visualOnly.id);
         musicFixture.stale = true;
         await dialog.getByRole("button", { name: /Harbor score/u }).click();
-        await expect.poll(() => page.locator("body").textContent()).toContain("The saved Music selection changed");
+        await expect.poll(() => page.locator("body").textContent()).toContain("The saved audio selection changed");
         expect(await read()).toEqual(final);
         expect(puts).toBe(12);
+        musicFixture.stale = false;
+        for (const [title, gainDb] of [["Unsorted audio", -12], ["Quiet harbor", -18]] as const) {
+          const head = await read();
+          const picker = (await open(visualOnly.id)).dialog;
+          expect(await picker.textContent()).toContain("Choose saved audio.");
+          await picker.getByRole("button", { name: new RegExp(title, "u") }).click();
+          await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 1);
+          expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
+            startRowId: visualOnly.id, endRowId: visualOnly.id, settings: { gainDb },
+            source: { researchSelection: { title } },
+          });
+        }
+        expect((await read()).document.rowAudioSpans).toHaveLength(3);
       } finally {
         musicFixture = undefined;
         researchMedia = undefined;
@@ -10531,10 +11037,10 @@ describe("browser authoring over the local project service", () => {
           await expect.poll(async () => (await read()).revision, { timeout: 20_000 }).toBe(head.revision + 1);
           const cue = (await read()).document.rowAudioSpans?.[0];
           if (!cue) throw new Error("Missing created cue");
-          await page.locator(`[data-music-cue-id="${cue.id}"]`).getByRole("button", { name: "Edit music cue" }).click();
+          await page.locator(`[data-music-cue-id="${cue.id}"]`).getByRole("button", { name: "Edit sound" }).click();
           return cue;
         };
-        const panel = page.getByRole("group", { name: "Music cue M1 settings" });
+        const panel = page.getByRole("group", { name: "Sound 1 settings" });
         const trim = panel.getByRole("spinbutton", { name: "Source trim (frames)" });
         const fade = panel.getByRole("spinbutton", { name: "Fade out (ms)" });
         const trimSlider = panel.getByRole("slider", { name: "Source trim slider (frames)" });
@@ -10633,7 +11139,7 @@ describe("browser authoring over the local project service", () => {
         await set(fade, 3000);
         const retained = await waitSave(before.revision + 13);
         await page.reload();
-        await page.locator(`[data-music-cue-id="${recreated.id}"]`).getByRole("button", { name: "Edit music cue" }).click();
+        await page.locator(`[data-music-cue-id="${recreated.id}"]`).getByRole("button", { name: "Edit sound" }).click();
         await waitValue(trim, 25);
         await waitValue(fade, 3000);
         expect(await read()).toEqual(retained);

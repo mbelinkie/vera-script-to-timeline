@@ -38,6 +38,10 @@ export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: fals
 export const jumpCutsKind = settingKind({ key: "allowJumpCuts", effective: true, defaultValue: false, label: onOffLabel,
   valid: value => typeof value === "boolean" });
 
+export const lowAudioLabel = value => (value ?? -15) + " dB";
+export const lowAudioKind = settingKind({ key: "rowAudioLowAttenuationDb", effective: true, defaultValue: -15,
+  valid: value => Number.isFinite(value) && value >= -60 && value <= 0, label: lowAudioLabel, note: nextBuild });
+
 const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
 /** The project's own name has its own address and version, not a key in the settings document. */
@@ -110,6 +114,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     motion: createSettingController(motionKind, access),
     bars: createSettingController(barsKind, access),
     jumpCuts: createSettingController(jumpCutsKind, access),
+    lowAudio: createSettingController(lowAudioKind, access),
   };
   const lifetime = new AbortController();
   const follow = (controller, hear) => {
@@ -138,6 +143,9 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     if (!response.ok) throw new Error("Unavailable");
     return response.json();
   };
+  // The name is explicitly saved, unlike fields that save on blur. Keep the raw input
+  // with the project lifetime so the navigation guard can see it even after a role redraw.
+  let nameDraft;
   let view = { open: false, section: "general", sub: null };
   const listeners = new Set();
   const emit = patch => {
@@ -150,6 +158,9 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     get writable() { return access.role === "producer"; },
     get archived() { return access.archived === true; },
     sharedCatalog,
+    get nameDraft() { return nameDraft; },
+    setNameDraft(value) { nameDraft = value; },
+    hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,
     /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
     closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
     onClosed: left => onClosed?.(left),

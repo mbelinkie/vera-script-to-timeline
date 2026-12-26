@@ -28,6 +28,7 @@ try {
     timing: d.narrationTimingMaps,
     boundaryEvidence: d.narrationBoundaryEvidence ?? [],
     compilerVersion: d.compiler.version,
+    ...(d.missingResolveTransitions ? { missingResolveTransitions: d.missingResolveTransitions } : {}),
     quietGapEvidence: d.narrationQuietGapEvidence ?? [],
     defaults: d.authoringDefaults,
     sourceDescriptors: d.occurrenceResolutions,
