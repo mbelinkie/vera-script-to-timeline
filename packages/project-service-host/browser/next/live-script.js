@@ -271,7 +271,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   let drawnLocked = false, takenRefusals = 0, takenWords = 0, lockedOutOf = false;
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
   const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unproven = new Map();
-  // Rows changed here that the host has not stored yet: what each read before, and its shared text.
+  // Rows changed here that the host has not stored yet: what each read before, its shared text,
+  // and which of this person's changes was the last in it.
   const unsentRows = new Map();
   let lastCommit = null;
 
@@ -531,33 +532,45 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const rowOf = (doc, id) => doc?.activeDraft.blocks.find(row => row.id === id);
   const allRows = doc => [...doc.activeDraft.blocks, ...(doc.stash ?? []).flatMap(bundle => bundle.rows)];
 
-  // Watch the text a row has now. This person's own Undo can bring a row back with a new one.
-  function watchUnsent(rowId, before) {
-    const held = unsentRows.get(rowId);
-    held?.watch?.close();
-    unsentRows.set(rowId, { before: held ? held.before : before,
-      watch: binding.watchRowText(rowId, rowOf(binding.readDocument(), rowId)?.text) });
+  // Hold the rows whose words this person's change altered, with the text each has now: their
+  // own Undo can bring a row back with a new one.
+  function holdUnsent(before, after, onlyRow) {
+    const rows = onlyRow === undefined ? before.activeDraft.blocks : [rowOf(before, onlyRow)].filter(Boolean);
+    const now = onlyRow === undefined ? new Map(after.activeDraft.blocks.map(row => [row.id, row]))
+      : new Map([[onlyRow, rowOf(after, onlyRow)]]);
+    const change = binding.readState().changeCount;
+    for (const { id, text } of rows) {
+      const held = unsentRows.get(id), next = now.get(id);
+      if (!next || !held && next.text === text) continue;
+      held?.watch?.close();
+      unsentRows.set(id, { before: held ? held.before : text, watch: binding.watchRowText(id, next.text),
+        change: held && next.text === text ? held.change : change });
+    }
   }
-  function forgetUnsent() {
-    for (const { watch } of unsentRows.values()) watch?.close();
-    unsentRows.clear();
+  /** Forget the rows the host has stored: all of them, or up to one of this person's changes. */
+  function forgetUnsent(stored = Infinity) {
+    for (const [id, { watch, change }] of unsentRows) if (change <= stored) { watch?.close(); unsentRows.delete(id); }
   }
   // #2273: someone else joined or deleted a row whose words the host had not stored yet. Edits to a
   // removed row land nowhere, even if the row has since come back, so its words are offered to copy.
   function keepLostWords(next) {
-    const times = (doc, words) => allRows(doc).reduce((sum, row) => sum + (row.text ?? "").split(words).length - 1, 0);
-    const lost = [];
-    for (const [rowId, { before, watch }] of unsentRows) {
+    // As whole lines, which a join keeps: "yes" has not arrived because somebody wrote "yesterday".
+    const times = (doc, words) => allRows(doc).reduce((sum, row) => {
+      const lines = "\n" + (row.text ?? "") + "\n";
+      for (let at = lines.indexOf("\n" + words + "\n"); at >= 0; at = lines.indexOf("\n" + words + "\n", at + 1)) sum++;
+      return sum;
+    }, 0);
+    const lost = new Map();
+    for (const [id, { before, watch }] of unsentRows) {
       if (!watch?.gone) continue;
       watch.close();
-      unsentRows.delete(rowId);
-      const words = allRows(known).find(row => row.id === rowId)?.text;
-      // The same words can stand in another row too: they arrived only if none of them went missing.
-      if (words && words !== before && times(next, words) < times(known, words)) lost.push({ rowId, words });
+      unsentRows.delete(id);
+      const words = allRows(known).find(row => row.id === id)?.text;
+      // The same line can stand in another row too: it arrived only if none of them went missing.
+      if (words && words !== before && times(next, words) < times(known, words)) lost.set(id, words);
     }
-    const order = allRows(known).map(row => row.id);
-    lost.sort((a, b) => order.indexOf(a.rowId) - order.indexOf(b.rowId));
-    for (const { rowId, words } of lost) { typedRows.delete(rowId); edits.retain(words); }
+    // In script order, as other held words are.
+    if (lost.size) for (const { id } of allRows(known)) if (lost.has(id)) { typedRows.delete(id); edits.retain(lost.get(id)); }
   }
 
   // Follow the exact words of a row from what it reads now.
@@ -636,11 +649,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       }
       const rowId = typing.rowId;
       // A join or a paste also puts words into a row that was already there.
-      if (rowId !== undefined) watchUnsent(rowId, rowOf(basis, rowId)?.text);
-      else {
-        const had = new Map(basis.activeDraft.blocks.map(row => [row.id, row.text]));
-        for (const { id, text } of next.activeDraft.blocks) if (had.has(id) && had.get(id) !== text) watchUnsent(id, had.get(id));
-      }
+      holdUnsent(basis, known, rowId);
       if (rowId !== undefined) {
         typedRows.add(rowId);
         // A page still missing someone else's row must not count as shown because of this key.
@@ -687,7 +696,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         done++;
         batches.delete(action);
         const after = known = binding.readDocument();
-        for (const id of [...unsentRows.keys()]) watchUnsent(id);
+        holdUnsent(before, after);
         focus = (undoing ? entry?.focus : entry?.reverseFocus ?? entry?.focus) ?? null;
         if (focus?.rowId !== undefined) {
           const row = rowOf(after, focus.rowId);
@@ -955,7 +964,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     keepUnproven();
     const next = binding.readDocument();
     if (next !== known) keepLostWords(next);
-    if (!binding.readState().hasUnsyncedChanges) forgetUnsent();
+    const { hasUnsyncedChanges, storedChangeCount } = binding.readState();
+    forgetUnsent(hasUnsyncedChanges ? storedChangeCount : Infinity);
     takeSavedHead();
     if (next !== known) {
       const was = new Map(known.activeDraft.blocks.map(row => [row.id, JSON.stringify(row, followsText)]));

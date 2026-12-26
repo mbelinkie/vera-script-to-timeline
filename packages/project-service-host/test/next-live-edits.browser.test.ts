@@ -294,7 +294,7 @@ it("offers every lost row on its own line, and none that was saved", async () =>
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     a.on("dialog", dialog => { void dialog.accept(); });
     await cutOff(b);
-    // Not in script order. "yes" also stands inside another row, which must not pass for it.
+    // Not in script order. "yes" also stands inside other words, which must not pass for it.
     await caret(b, rows[2]!, 1);
     await b.keyboard.type("es");
     await caret(b, rows[1]!, 3);
@@ -303,12 +303,14 @@ it("offers every lost row on its own line, and none that was saved", async () =>
     await b.keyboard.type(" kept");
     await expect.poll(() => status(b)).toBe(unsaved);
     expect(await warnsOnLeaving(b)).toBe(true);
+    await caret(a, rows[0]!, 14);
+    await a.keyboard.type(" yesterday");
     await joinUp(a, rows[1]!);
-    await shows(a, ["zero yesterday\none", "y", "three"]);
+    await shows(a, ["zero yesterday yesterday\none", "y", "three"]);
     await rowMenu(a, rows[2]!, "delete");
-    await shows(a, ["zero yesterday\none", "three"]);
+    await shows(a, ["zero yesterday yesterday\none", "three"]);
     await reconnect(b);
-    const left = ["zero yesterday\none", "three kept"];
+    const left = ["zero yesterday yesterday\none", "three kept"];
     await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(left);
     await shows(a, left);
     await expect.poll(() => status(b)).toBe(offered("one offline\nyes"));
@@ -337,21 +339,32 @@ it("offers words typed while disconnected when the other person joins the row an
   });
 }, 90_000);
 
-it("offers words this person joined into another row while disconnected, when the other person deletes that row", async () => {
-  await studio(["zero", "one", "two", "three"], async ({ h, rows, open }) => {
+it("offers words this person joined into another row or redid while disconnected, when the other person deletes that row", async () => {
+  await studio(["zero", "one", "two", "three", "four"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     a.on("dialog", dialog => { void dialog.accept(); });
+    await caret(b, rows[4]!, 4);
+    await b.keyboard.type(" again");
+    await shows(a, ["zero", "one", "two", "three", "four again"]);
+    await b.keyboard.press("ControlOrMeta+z");
+    await shows(a, ["zero", "one", "two", "three", "four"]);
+    await expect.poll(() => status(b)).toBe("");
     await cutOff(b);
+    await b.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(async () => (await texts(b))[4]).toBe("four again");
     await caret(b, rows[2]!, 3);
     await b.keyboard.type(" offline");
     await joinUp(b, rows[2]!);
-    await expect.poll(() => texts(b)).toEqual(["zero", "one\ntwo offline", "three"]);
+    await expect.poll(() => texts(b)).toEqual(["zero", "one\ntwo offline", "three", "four again"]);
     await caret(b, rows[3]!, 5);
     await rowMenu(a, rows[1]!, "delete");
+    await shows(a, ["zero", "two", "three", "four"]);
+    await undoFocused(a);
+    await rowMenu(a, rows[4]!, "delete");
     await shows(a, ["zero", "two", "three"]);
     await reconnect(b);
     await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(["zero", "three"]);
-    await expect.poll(() => status(b)).toBe(offered("one\ntwo offline"));
+    await expect.poll(() => status(b)).toBe(offered("one\ntwo offline\nfour again"));
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["zero", "three"]);
   });
 }, 90_000);
@@ -391,6 +404,40 @@ it("says nothing when words typed while disconnected reached the script or Stash
     expect((document.stash ?? []).flatMap(bundle => bundle.rows).map(row => row.type === "narration" ? row.text : row.type))
       .toEqual(["three and four stashed"]);
     await b.waitForTimeout(500);
+    expect(await status(b)).toBe("");
+  });
+}, 90_000);
+
+it("says nothing when a saved row is deleted while words in another row are still on their way", async () => {
+  await studio(["zero", "one", "two"], async ({ h, rows, open }) => {
+    // A slow link: B's messages wait here until the test lets them go.
+    type Slow = Window & { slow?: (() => void)[] };
+    const slowLink = async (page: Page) => {
+      await page.addInitScript(() => {
+        window.WebSocket = class extends window.WebSocket {
+          override send(data: string | Blob | BufferSource) {
+            const { slow } = window as Slow;
+            if (slow) slow.push(() => { super.send(data); });
+            else super.send(data);
+          }
+        };
+      });
+    };
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", slowLink)]);
+    a.on("dialog", dialog => { void dialog.accept(); });
+    await b.evaluate(() => { (window as Slow).slow = []; });
+    await caret(b, rows[1]!, 3);
+    await b.keyboard.type(" saved");
+    const first = await b.evaluate(() => (window as Slow).slow!.length);
+    await caret(b, rows[2]!, 3);
+    await b.keyboard.type(" waiting");
+    await b.evaluate(count => { for (const go of (window as Slow).slow!.splice(0, count)) go(); }, first);
+    await shows(a, ["zero", "one saved", "two"]);
+    await rowMenu(a, rows[1]!, "delete");
+    await shows(b, ["zero", "two waiting"]);
+    await b.evaluate(() => { const { slow } = window as Slow; delete (window as Slow).slow; for (const go of slow!) go(); });
+    await shows(a, ["zero", "two waiting"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["zero", "two waiting"]);
     expect(await status(b)).toBe("");
   });
 }, 90_000);
