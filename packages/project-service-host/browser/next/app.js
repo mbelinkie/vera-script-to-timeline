@@ -161,7 +161,11 @@ async function explainEnd() {
     try {
       const now = await closure.read();
       if (now === "gone") leaveProject({ kind: "gone", name, interrupted: true });
-      else if (now.state === "archived") leaveProject({ kind: "archived", name: now.name, interrupted: true });
+      else if (now.state === "archived") {
+        leaveProject({ kind: "archived", name: now.name, interrupted: true });
+        // A terminal presence response can reach this path without a fresh role receipt.
+        projectSettings?.setAccess({ headers: requestHeaders, role: "viewer", archived: true });
+      }
       return;
     } catch { await new Promise(resolve => { setTimeout(resolve, wait); }); }
   }
@@ -371,7 +375,7 @@ async function start() {
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
       warnForUnsentComments(event, commentAccount, savedProject?.commentDiscussions?.view);
-      if ((writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      if (projectSettings?.hasUnsavedName() || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }
