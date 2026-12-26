@@ -746,8 +746,9 @@ def test_audio_private_copy_requires_producer_revision(tmp_path: Path) -> None:
     assert not output.exists()
 
 
+@pytest.mark.parametrize("bearer", [None, "person-test-token"])
 def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bearer: str | None
 ) -> None:
     snapshot = _snapshot()
     root = tmp_path / "research"
@@ -761,7 +762,7 @@ def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
 
     with _serve(state) as origin:
         result = adapter.acquire_research_cut(
-            snapshot, root, research_origin=origin, catalog_origin=origin
+            snapshot, root, research_origin=origin, catalog_origin=origin, bearer=bearer
         )
 
     assert result == root / f"{CLIP_ID}-v7"
@@ -772,7 +773,7 @@ def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
         f"/api/projects/{PROJECT_ID}/clips/{CLIP_ID}",
     ]
     assert all(
-        request["authorization"] == "Bearer fake-test-token"
+        request["authorization"] == f"Bearer {bearer or 'fake-test-token'}"
         for request in state.requests
     )
     assert state.requests[1]["body"] == {

@@ -118,6 +118,33 @@ describe("direct account authoring gateway", () => {
     expect(seenIdentity).toEqual([bearer("outsider"), bearer("outsider")]);
   });
 
+  it("loads signed-in Library counts through the plain saved-head port", async () => {
+    const saved = await h.service.getDocument(project.projectId, h.owner);
+    const catalog = {
+      projects: () => Promise.resolve([{ id: project.projectId, name: "Synthetic catalog" }]),
+      clips: () => Promise.resolve([]),
+      clip: () => Promise.reject(new Error("Unexpected clip read")),
+      quotes: () => Promise.resolve({ quotes: [], nextOffset: null }),
+      quotePicture: () => Promise.resolve(null),
+      quoteThumbnail: () => Promise.resolve(null),
+      retainedQuotePicture: () => Promise.resolve(null),
+    };
+    const authorizeTimelineProject = async (projectId: string) => {
+      await h.auth.authorizeRequest(projectId, h.viewer, "view_document");
+    };
+    const savedHead = vi.fn((req: Request) => api(req));
+    gateway = createAccountAuthoringHandler(origin, mode, h.auth, forward, undefined,
+      () => ({ authorizeTimelineProject, research: { catalog, authorizeTimelineProject } }),
+      undefined, undefined, savedHead);
+    const counts = await response(request(`/authoring/research/${project.projectId}/library-counts`, "viewer"));
+    expect(counts.status).toBe(200);
+    expect(await counts.json()).toEqual({ clips: 0, quotes: 0 });
+    expect(savedHead).toHaveBeenCalledTimes(2);
+    expect(savedHead.mock.calls[0]![0].headers.get("authorization")).toBe(bearer("viewer"));
+    expect(forwarded).toEqual([]);
+    expect(await h.service.getDocument(project.projectId, h.owner)).toEqual(saved);
+  });
+
   it("fails closed for malformed trusted session and absent provider", async () => {
     for (const change of [{ sessionId: "" }, { authorization: "invalid" }, { csrfToken: "short" }]) {
       sessions.set("session=owner", { sessionId: "id-owner", authorization: bearer("owner"), csrfToken: csrf, ...change });

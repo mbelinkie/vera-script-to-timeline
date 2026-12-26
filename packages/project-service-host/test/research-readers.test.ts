@@ -1,18 +1,25 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import { loadResearchReaders, ResearchReadersRefusal } from "../src/research-readers.js";
+import { resolveResearchClipAudioSource } from "../src/research-media-authoring.js";
+import { sharedResearchSettings } from "../src/serve-shared.js";
+import { createSharedResearchAccess, RESEARCH_CREDENTIAL_PATH } from "../src/shared-research.js";
 import { accountFixture } from "./account-fixture.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 const cleanups: Array<() => Promise<unknown>> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
 
 const issuer = "https://account.synthetic.test";
 const latest = { ...researchCandidate(), version: 4, englishText: "Private revised Research words" };
@@ -127,5 +134,123 @@ describe("per-person Research reads", () => {
     await expect(save({ version: 1, readers: [editor] }, 0o644)).rejects.toBeInstanceOf(ResearchReadersRefusal);
     await save({ version: 1, readers: [editor] });
     await expect(loadResearchReaders(path, root)).rejects.toBeInstanceOf(ResearchReadersRefusal);
+  });
+});
+
+describe("shared Research loopback", () => {
+  it("defaults off and selects settings by Timeline project", () => {
+    expect(sharedResearchSettings({ VERA_RESEARCH_URL: "http://127.0.0.1:43111" }, "/release")).toEqual({});
+    const env = { VERA_STT_SHARED_RESEARCH_ORIGIN: "http://127.0.0.1:40180",
+      VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: "/media", VERA_STT_SHARED_RESEARCH_PYTHON: "/python",
+      VERA_STT_SHARED_RESEARCH_PREPARED_ROOT: "/prepared" };
+    expect(() => sharedResearchSettings({ ...env, VERA_STT_SHARED_RESEARCH_ORIGIN: "http://127.0.0.1:40180/public" }, "/release"))
+      .toThrow();
+    const { accountResearchMedia } = sharedResearchSettings(env, "/release");
+    expect(accountResearchMedia!("one")).toMatchObject({ projectId: "one", preparedInputs: "/prepared/one" });
+    expect(accountResearchMedia!("two")).toMatchObject({ projectId: "two", preparedInputs: "/prepared/two" });
+    expect(accountResearchMedia!("one")).toBe(accountResearchMedia!("one"));
+  });
+
+  it("shares a generation-bound catalog and uses the person's credential even in the cut worker", async () => {
+    vi.stubEnv("VERA_RESEARCH_BEARER", "ambient-host-bearer");
+    const editor = { principalKind: "user" as const, principalId: randomUUID() };
+    const other = { principalKind: "user" as const, principalId: randomUUID() };
+    const outsider = { principalKind: "user" as const, principalId: randomUUID() };
+    const db = new PGlite();
+    cleanups.push(() => db.close());
+    await db.exec("CREATE TABLE users (id uuid PRIMARY KEY, admission_disabled boolean DEFAULT false, admission_generation bigint DEFAULT 0); " +
+      "CREATE TABLE project_members (user_id uuid REFERENCES users(id));");
+    await db.query("INSERT INTO users(id) VALUES ($1), ($2), ($3)", [editor.principalId, other.principalId, outsider.principalId]);
+    await db.query("INSERT INTO project_members VALUES ($1), ($2)", [editor.principalId, other.principalId]);
+    const generation = new Map<string, string>([[editor.principalId, "0"], [other.principalId, "0"]]);
+    const issued = new Map<string, { personId: string; admissionGeneration: string }>();
+    const seen: Array<{ target: string; bearer: string }> = [];
+    const secret = "synthetic-front-door-secret";
+    const server = createServer((req, res) => {
+      const target = req.url!;
+      const bearer = req.headers.authorization?.replace(/^Bearer /u, "") ?? "";
+      seen.push({ target, bearer });
+      if (target === RESEARCH_CREDENTIAL_PATH && req.method === "POST") {
+        let body = "";
+        req.setEncoding("utf8").on("data", (part: string) => { body += part; }).on("end", () => {
+          const claims = JSON.parse(body) as { personId: string; admissionGeneration: string; issuedAt: number };
+          const proof = createHmac("sha256", secret).update("vera-authoring-research/v1\n").update(body).digest("base64url");
+          if (bearer || proof !== req.headers["x-vera-authoring-proof"] ||
+              Math.abs(Date.now() - claims.issuedAt) > 5_000 || generation.get(claims.personId) !== claims.admissionGeneration) {
+            res.writeHead(403).end();
+            return;
+          }
+          const token = randomUUID();
+          issued.set(token, claims);
+          res.writeHead(204, { "X-Vera-Research-Credential": token }).end();
+        });
+        return;
+      }
+      const claims = issued.get(bearer);
+      if (!claims || generation.get(claims.personId) !== claims.admissionGeneration) {
+        res.writeHead(403).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(target === "/api/projects"
+        ? [{ id: latest.projectId, name: "Synthetic Research" }] : latest));
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise(resolve => server.close(resolve)));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const access = createSharedResearchAccess({ connect: () => Promise.resolve(db) }, url, secret);
+    expect(await access.accountResearchCatalog(outsider)).toBeUndefined();
+    await expect(access.researchFor(outsider)).rejects.toMatchObject({ status: 403 });
+    expect(seen).toEqual([]);
+
+    const catalog = await access.researchFor(editor);
+    expect(await access.accountResearchCatalog(editor)).toBe(catalog);
+    expect(await access.researchFor(other)).not.toBe(catalog);
+    await catalog.projects();
+    await expect(access.researchChoiceReadPort.readCurrentClip(editor, latest.projectId, latest.id)).resolves.toMatchObject({ id: latest.id });
+    await (await access.researchFor(other)).projects();
+    const reads = seen.filter(({ bearer }) => bearer);
+    expect(reads.map(({ bearer }) => issued.get(bearer)?.personId)).toEqual([editor.principalId, editor.principalId, other.principalId]);
+    expect(new Set(reads.map(({ bearer }) => bearer)).size).toBe(3);
+    expect(await access.accountResearchCatalog(editor)).toBe(catalog);
+
+    const dir = await mkdtemp(join(tmpdir(), "vera-shared-research-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const worker = join(dir, "worker");
+    // Verify the actual spawned process boundary without acquiring or decoding media.
+    await writeFile(worker, `#!/usr/bin/env node
+let body = "";
+process.stdin.setEncoding("utf8").on("data", part => body += part).on("end", async () => {
+  const { action, researchCredential, pin } = JSON.parse(body);
+  if (action !== "prepare_clip_audio" || !researchCredential ||
+      "VERA_RESEARCH_BEARER" in process.env || process.argv.includes(researchCredential.bearer)) process.exit(2);
+  const result = await fetch(researchCredential.origin + "/api/projects/" + pin.researchProjectId + "/clips/" + pin.clipId,
+    { headers: { Authorization: "Bearer " + researchCredential.bearer } });
+  process.exit(result.ok ? 5 : 2);
+});
+`, { mode: 0o700 });
+    const projectId = randomUUID();
+    await expect(resolveResearchClipAudioSource({ catalog, authorizeTimelineProject: () => Promise.resolve() },
+      { projectId, python: worker, cwd: dir, mediaRoot: dir, exportRoot: dir }, projectId, latest.projectId, latest.id, latest.version))
+      .rejects.toMatchObject({ status: 403, message: "Research cut authorization was refused." });
+    expect(issued.get(seen.at(-1)!.bearer)?.personId).toBe(editor.principalId);
+    expect(seen.some(({ bearer }) => bearer === "ambient-host-bearer")).toBe(false);
+
+    const oldToken = reads[0]!.bearer;
+    const replay = () => fetch(url + "/api/projects", { headers: { Authorization: `Bearer ${oldToken}` } });
+    generation.delete(editor.principalId);
+    await db.query("UPDATE users SET admission_disabled=true, admission_generation=1 WHERE id=$1", [editor.principalId]);
+    const count = seen.length;
+    await expect(catalog.projects()).rejects.toMatchObject({ status: 403 });
+    expect(seen).toHaveLength(count);
+    expect((await replay()).status).toBe(403);
+
+    generation.set(editor.principalId, "1");
+    await db.query("UPDATE users SET admission_disabled=false WHERE id=$1", [editor.principalId]);
+    expect((await replay()).status).toBe(403);
+    await expect(catalog.projects()).rejects.toMatchObject({ status: 403 });
+    const reenrolled = await access.researchFor(editor);
+    expect(reenrolled).not.toBe(catalog);
+    await expect(reenrolled.projects()).resolves.toHaveLength(1);
+    expect(issued.get(seen.at(-1)!.bearer)).toMatchObject({ personId: editor.principalId, admissionGeneration: "1" });
   });
 });
