@@ -77,11 +77,12 @@ it("changes real authoring, thumbnails and shared Stash size locally, with nativ
     await expect.poll(() => savedTexts(h)).toEqual(["alpha one two three four five six seven eight nine ten"]);
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const unexpected: string[] = [];
-    const owner = await open("owner", "&panel=stash", async page => {
+    const owner = await open("owner", "&panel=stash", page => {
       page.on("request", request => {
         if (request.method() !== "GET" && !["owner", "editor", "viewer"].some(actor =>
           isPresenceTicket(request, h, actor as "owner" | "editor" | "viewer"))) unexpected.push(request.method() + " " + request.url());
       });
+      return Promise.resolve();
     });
     const stash = range(owner, "data-strel");
     const authoring = range(owner, "data-topaa"), thumbs = range(owner, "data-topthumb");
