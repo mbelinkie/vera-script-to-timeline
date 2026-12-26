@@ -83,3 +83,90 @@ it.each(Object.keys(SIZES) as Size[])("Show in Stash reveals the exact parked it
     } finally { await viewer.context().close(); }
   });
 }, 120_000);
+
+it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without a mutation, confirms explicitly and survives reload at %s", async size => {
+  await inFixture(async (f,browser)=>{
+    const {selectText} = await import(new URL("../../../scripts/df-lift/select-text.mjs",import.meta.url).href) as {
+      selectText:(page:Page,locator:Locator,start:number,end:number)=>Promise<void>};
+    const before = await f.read(), page = await f.open(browser,"editor",size);
+    const id = f.threads.t10!, row = f.rows.s01!, slot = row.primaryVisualSequence!.slots[0]!;
+    const original = before.threads.find(thread=>thread.id===id);
+    try {
+      let panel = await openThread(page,id);
+      await panel.getByRole("button",{name:"Reattach…"}).click();
+      expect(await panel.getByRole("button",{name:"Attach to selected words"}).getAttribute("aria-disabled")).toBe("true");
+      const word = row.tokens[0]!;
+      await selectText(page,page.locator(`[data-prose="${row.id}"]`),word.startOffset,word.endOffset);
+      await page.getByRole("button",{name:"Select words for reattachment"}).click();
+      await expect.poll(()=>panel.locator("[data-cmt-reat]").innerText()).toContain("Selected: “"+word.value+"”");
+      expect(await f.read()).toEqual(before);
+      await panel.getByRole("button",{name:"Cancel",exact:true}).click();
+      expect(await panel.locator("[data-cmt-reat]").count()).toBe(0);
+      expect(await f.read()).toEqual(before);
+      await panel.getByRole("button",{name:"Reattach…"}).click();
+      await panel.getByRole("button",{name:"Choose a card"}).click();
+      const card = page.locator(`[data-rowband="${row.id}"] [data-slot="${slot.id}"]`);
+      await card.focus();
+      await card.press("Enter");
+      await expect.poll(()=>panel.locator("[data-cmt-reat]").innerText()).toContain("Selected:");
+      expect(await f.read()).toEqual(before);
+      await panel.getByRole("button",{name:"Attach to selected card"}).click();
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toMatchObject({
+        status:"attached",anchor:{kind:"card",blockId:row.id,cardId:slot.id}});
+      const after = await f.read();
+      expect(after.commentRevision).toBe(before.commentRevision+1);
+      expect(after.threads.find(t=>t.id===id)?.messages).toEqual(original?.messages);
+      await page.reload(); await ready(page);
+      panel = await openThread(page,id);
+      expect(await panel.locator("[data-cmt-loc]").count()).toBe(0);
+      expect(await f.read()).toEqual(after);
+      const wordsId = f.threads.t11!;
+      panel = await openThread(page,wordsId);
+      await panel.getByRole("button",{name:"Reattach…"}).click();
+      await selectText(page,page.locator(`[data-prose="${row.id}"]`),word.startOffset,word.endOffset);
+      await page.getByRole("button",{name:"Select words for reattachment"}).click();
+      await expect.poll(()=>panel.locator("[data-cmt-reat]").innerText()).toContain("Selected: “"+word.value+"”");
+      expect(await f.read()).toEqual(after);
+      await panel.getByRole("button",{name:"Attach to selected words"}).click();
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===wordsId)?.attachment).toMatchObject({
+        status:"attached",anchor:{kind:"text",blockId:row.id,startTokenId:word.id,endTokenId:word.id}});
+      const wordsAfter = await f.read();
+      expect(wordsAfter.commentRevision).toBe(after.commentRevision+1);
+      expect(wordsAfter.threads.find(t=>t.id===wordsId)?.messages).toEqual(after.threads.find(t=>t.id===wordsId)?.messages);
+      await page.reload(); await ready(page);
+      panel = await openThread(page,wordsId);
+      expect(await panel.locator("[data-cmt-loc]").count()).toBe(0);
+      expect(await f.read()).toEqual(wordsAfter);
+    } finally { await page.context().close(); }
+    const viewer = await f.open(browser,"viewer",size);
+    try {
+      const panel = await openThread(viewer,f.threads.t12!);
+      expect(await panel.getByRole("button",{name:"Reattach…"}).count()).toBe(0);
+    } finally { await viewer.context().close(); }
+  });
+}, 120_000);
+
+it("refuses a confirmation when another actor resolves the orphan while the target is staged", async()=>{
+  await inFixture(async(f,browser)=>{
+    const page = await f.open(browser,"editor","1280x800");
+    const id = f.threads.t10!, before = await f.read();
+    try {
+      const panel = await openThread(page,id);
+      await panel.getByRole("button",{name:"Reattach…"}).click();
+      await panel.getByRole("button",{name:"Choose a card"}).click();
+      await panel.locator("[data-cmt-reat-opt]").first().click();
+      await expect.poll(()=>panel.locator("[data-cmt-reat]").innerText()).toContain("Selected:");
+      await f.service.applyOperation(f.h.projectId,f.h.actors.owner!,{
+        expectedCommentRevision:before.commentRevision,clientMutationId:randomUUID(),operation:{kind:"resolve",threadId:id}});
+      // Either the live read invalidates the chooser, or the immutable CAS rejects the confirmation.
+      const attach = panel.getByRole("button",{name:"Attach to selected card"});
+      if (await attach.count()) await attach.click({force:true,timeout:2000}).catch(async error=>{
+        if (await attach.count()) throw error;
+      });
+      await expect.poll(()=>panel.locator("[data-cmt-status]").innerText(),{timeout:10000}).toBe("Resolved");
+      const after = await f.read();
+      expect(after.commentRevision).toBe(before.commentRevision+1);
+      expect(after.threads.find(t=>t.id===id)?.attachment).toEqual(before.threads.find(t=>t.id===id)?.attachment);
+    } finally { await page.context().close(); }
+  });
+},120_000);

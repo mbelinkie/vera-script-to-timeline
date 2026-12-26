@@ -1,3 +1,4 @@
+import { canEditAuthoring } from "./authoring-role.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, stashItemAddress, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { commentDestination } from "./z58-discussion-model.js";
@@ -7,7 +8,7 @@ import { createCommentAccountCapability } from "./comment-account-capability.js"
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
-import { warnForUnsentComments } from "./comment-work.js";
+import { discussionWork, warnForUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -171,7 +172,7 @@ async function explainEnd() {
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment, openView: views.open, showCommentDestination,
+    projectSettings, sortTrial, commentAccount, openComment, captureReattachment, openView: views.open, showCommentDestination,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {
@@ -286,6 +287,18 @@ const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.
 const openCommentThread = (threadId, { keepCaret = false } = {}) =>
   keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // Only the tab address enters browser history. Capture, proof and draft never do.
+async function captureReattachment(anchor, intent) {
+  const cap = commentAccount;
+  if (!cap?.canStatus || !canEditAuthoring(savedProject?.headerContext?.role) || !showingComments() || discussionWork(cap).reattach !== intent) return null;
+  if (liveScript) await liveScript.current();
+  const project = savedProject;
+  if (!project || project.head.projectId !== intent.projectId || project.head.revision !== intent.documentRevision ||
+      cap !== commentAccount || discussionWork(cap).reattach !== intent) return null;
+  const evidence = await cap.capture(project.head, anchor, {reattach:true});
+  return cap === commentAccount && cap.canStatus && discussionWork(cap).reattach === intent &&
+    savedProject?.head.revision === intent.documentRevision && showingComments() ? evidence : null;
+}
+
 function openComment(anchor, threadId, keepCaret = false) {
   if (openingComment || !commentAccount?.active || !savedProject || !threadId && !commentAccount.canComment) return false;
   if (threadId && showingComments()) {

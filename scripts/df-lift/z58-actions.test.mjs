@@ -301,3 +301,63 @@ test("Researcher comment authority rechecks the exact actor, role and generation
     assert.equal(fixture({initialAccess:{...researcher,membershipVersion}}).capability,null);
   }
 });
+
+test("reattach uses editing lease, frozen card proof, exact duplicate retry and never rebases a refusal", async () => {
+  const {beginReattach} = await import("../../packages/project-service-host/browser/next/z58-discussion-model.js");
+  const {postReattach} = await import("../../packages/project-service-host/browser/next/z58-discussion-state.js");
+  const anchor = {kind:"card",blockId:"row",cardId:"placement"};
+  const capture = {projectId,documentRevision:4,liveSequence:7,anchor};
+  const stale = view();
+  stale.threads[0].attachment.status = "stale";
+  const currentHead = structuredClone(head);
+  currentHead.document.activeDraft.blocks[0].primaryVisualSequence = {slots:[{id:"placement",kind:"content",payload:{kind:"on_camera"}}]};
+  const intent = {...beginReattach(stale,currentHead,"thread"),mode:"card"};
+  const attached = structuredClone(stale);
+  attached.commentRevision = 10;
+  attached.threads[0].attachment = {anchor,status:"attached",tokens:[],quotedText:null};
+  const prepare = f => Object.assign(f.saved,{head:currentHead,commentDiscussions:{view:stale,openable:new Set(["thread"])}});
+  let attempts = 0;
+  const f = fixture({submit: input => {
+    if (++attempts === 1) throw Error("lost");
+    return response({projectId,clientMutationId:input.clientMutationId,commentRevision:10,
+      digest:"sha256:"+"b".repeat(64),duplicateDelivery:true});
+  },read:()=>response(attached)});
+  const page = prepare(f);
+  const lost = await postReattach(page,intent,capture,{makeId});
+  assert.equal(lost.changed,false);
+  assert.ok(lost.retry);
+  const duplicate = await postReattach(page,intent,capture,{retry:lost.retry});
+  assert.equal(duplicate.changed,true);
+  assert.equal(duplicate.receipt.duplicateDelivery,true);
+  const writes = f.calls.filter(c=>c.path.endsWith("/operations"));
+  assert.deepEqual(writes.map(c=>JSON.parse(c.options.body)),[lost.retry,lost.retry]);
+  assert.ok(writes.every(c=>c.options.headers["X-VERA-Write-Session"]===lease));
+  const refusal = fixture({submit:()=>response({error:"version_conflict",currentCommentRevision:10},409),read:()=>response(attached)});
+  const result = await postReattach(prepare(refusal),intent,capture,{makeId});
+  assert.equal(result.changed,false);
+  assert.equal(result.retry,undefined);
+  assert.equal(result.view.commentRevision,10);
+  assert.equal(refusal.calls.filter(c=>c.path.endsWith("/operations")).length,1);
+  const denied = fixture({initialAccess:{...access,role:"viewer"}});
+  assert.equal((await postReattach(prepare(denied),intent,capture,{makeId})).changed,false);
+  assert.equal(denied.calls.length,0);
+  const cancelled = fixture();
+  assert.equal((await postReattach(prepare(cancelled),null,capture,{makeId})).changed,false);
+  assert.equal(cancelled.calls.length,0);
+});
+
+test("card capture is explicitly reattach-only and never available to a Viewer", async () => {
+  const anchor = {kind:"card",blockId:"row",cardId:"placement"};
+  for (const role of ["editor","viewer","researcher"]) {
+    const basis = {...access,role};
+    let captures = 0;
+    const cap = createCommentAccountCapability({mode:"account",projectId,access:basis,
+      headers:{"X-VERA-CSRF":"synthetic"},request:async()=>response(basis),
+      capture:async()=>{captures++;return {anchor};}});
+    assert.equal(await cap.capture(head,anchor),null);
+    assert.equal(captures,0);
+    const result = await cap.capture(head,anchor,{reattach:true});
+    assert.equal(captures,role==="editor"?1:0);
+    assert.deepEqual(result,role==="editor"?{anchor}:null);
+  }
+});

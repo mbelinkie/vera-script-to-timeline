@@ -581,10 +581,28 @@ export class ProjectCommentService {
             }
           }
           if (operation.kind === "reattach") {
-            if (this.resolveAnchors && operation.anchor.kind !== "text") {
-              throw new ProjectDocumentInputError("Reattachment requires a word selection.");
+            if (this.resolveAnchors && !["text", "card"].includes(operation.anchor.kind)) {
+              throw new ProjectDocumentInputError("Reattachment requires words or a card.");
             }
-            const priorCapture = state.threads.find(({ id }) => id === operation.threadId)?.attachment.anchorCapture;
+            if (this.resolveAnchors && (!live || !operation.anchorCapture ||
+                operation.anchorCapture.liveSequence === undefined ||
+                operation.anchor.kind === "text" && !operation.anchorCapture.liveText)) throw anchorConflict();
+            const thread = state.threads.find(({ id }) => id === operation.threadId);
+            if (!thread || thread.resolved) throw new ProjectDocumentInputError("Only unresolved stale threads can be reattached.");
+            // The saved head is locked and the capture names the same materialized live sequence.
+            // Card targets must be one exact occurrence, not a source or payload shared by narrated slots.
+            if (operation.anchor.kind === "card") {
+              const { blockId, cardId } = operation.anchor;
+              const rows = doc.document.activeDraft.blocks.filter(block => block.id === blockId);
+              const row = rows[0];
+              const ids = row?.type === "narration" ? [
+                ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => slot.id),
+                ...(row.unattachedVisuals ?? []).map(item => item.slotId),
+              ] : row?.type === "visual_only" ? [row.payload.payloadId,
+                ...(row.additionalVisuals ?? []).map(item => item.payload.payloadId)] : [];
+              if (rows.length !== 1 || ids.filter(id => id === cardId).length !== 1) throw anchorConflict();
+            }
+            const priorCapture = thread.attachment.anchorCapture;
             if (priorCapture && (!this.resolveAnchors || !operation.anchorCapture ||
                 await isLiveAttachmentCurrent(priorCapture, live, doc.document.id, doc.revision))) {
               throw new ProjectDocumentInputError("Only stale threads can be reattached.");

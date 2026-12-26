@@ -236,7 +236,7 @@ function locationPart(document, view, actions) {
     element(document, "span", {}, location.explanation),
     element(document, "span", {"data-cmt-locrow": "1"}, location.row));
   const action = (key, label, extra = {}) => element(document, "button", {
-    type: "button", "data-cmt-act": key, ...(key === "reattach" && {"data-z58-unwired": ""}), ...extra,
+    type: "button", "data-cmt-act": key, ...extra,
   }, label);
   if (location.destination && actions.navigation !== false &&
       (location.destination.kind !== "stash" || actions.stashNavigation !== false)) {
@@ -244,7 +244,32 @@ function locationPart(document, view, actions) {
     links.append(location.destination.kind === "stash" ? action("show-stash", "Show in Stash") : action("show-row", "Show original row"));
     root.append(links);
   }
-  if (!view.resolved && !actions.hideStatus) root.append(action("reattach", "Reattach…", {"aria-expanded": "false"}));
+  if (!view.resolved && actions.canReattach) {
+    const intent = actions.reattach;
+    root.append(action("reattach", intent ? "Reattach · choose a target" : "Reattach…",
+      {"aria-expanded": String(!!intent), "aria-disabled": String(!!intent?.retry || !!actions.reattachBusy)}));
+    if (intent) {
+      const chooser = element(document, "div", {"data-cmt-reat": "1"});
+      const options = element(document, "div", {"data-z58-location-actions": ""});
+      for (const [kind, label] of [["text", "Choose words"], ["card", "Choose a card"]])
+        options.append(action("choose-" + kind, label, {"aria-pressed": String(intent.mode === kind),
+          "aria-disabled": String(!!intent.retry || !!actions.reattachBusy)}));
+      chooser.append(options, element(document, "span", {"aria-live":"polite"}, intent.preview ? "Selected: " + intent.preview :
+        intent.mode === "text" ? "Select words within one row, then attach. Escape cancels." : "Choose the visual this discussion is about."));
+      if (intent.mode === "card" && !intent.retry) {
+        for (const [index, card] of (actions.cards ?? []).entries()) {
+          chooser.append(element(document, "button", {type:"button", "data-cmt-reat-opt":String(index),
+            "aria-disabled":String(!!actions.reattachBusy)}, card.label));
+        }
+      }
+      const buttons = element(document, "div", {"data-z58-location-actions": ""});
+      buttons.append(action("attach", intent.mode === "text" ? "Attach to selected words" : "Attach to selected card",
+        {"aria-disabled":String(!intent.capture || !!actions.reattachBusy)}),
+        action("cancel", "Cancel", {"aria-disabled":String(!!intent.retry || !!actions.reattachBusy)}));
+      chooser.append(buttons);
+      root.append(chooser);
+    }
+  }
   return root;
 }
 

@@ -64,8 +64,9 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       return true;
     },
     dispose,
-    async capture(head, anchor) {
-      if (busy || head?.projectId !== projectId || anchor?.kind !== "text") return null;
+    async capture(head, anchor, {reattach = false} = {}) {
+      if (busy || readOnly || head?.projectId !== projectId ||
+          (reattach ? !canEditAuthoring(basis.role) || !["text", "card"].includes(anchor?.kind) : anchor?.kind !== "text")) return null;
       busy = true;
       try {
         await verify();
@@ -93,7 +94,7 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       } finally { busy = false; }
     },
     async status(input) {
-      if (busy || readOnly || !canEditAuthoring(basis.role) || !["resolve", "reopen"].includes(input?.operation?.kind)) throw denied();
+      if (busy || readOnly || !canEditAuthoring(basis.role) || !["resolve", "reopen", "reattach"].includes(input?.operation?.kind)) throw denied();
       busy = true;
       try {
         await verify();
