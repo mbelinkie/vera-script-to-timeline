@@ -668,6 +668,55 @@ it("#2226 Add a visual saves each source-free type on the selected words and fro
   });
 }, 180_000);
 
+it("#2330 On Camera on words in the middle of a visual: the footage resumes, with reload, one Undo and Delete", async () => {
+  await withClip(async ({ h, open }) => {
+    const before = await saved(h), document = structuredClone(before.document), first = document.activeDraft.blocks[0];
+    if (first?.type !== "narration") throw new Error("Missing row");
+    const own = first.primaryVisualSequence!.slots[0]!, text = "One two three four five six seven eight";
+    const line = narration(text);
+    line.primaryVisualSequence!.slots = [own];
+    document.activeDraft.blocks[0] = line;
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: before.revision, clientMutationId: randomUUID(), document });
+    const page = await openCard(open, "editor"), rowId = line.id;
+    const slots = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === rowId);
+      return row?.type === "narration" ? row.primaryVisualSequence!.slots : [];
+    };
+    const kinds = async () => (await slots()).map(slot => [slot.kind === "content" ? slot.payload.kind : slot.kind,
+      slot.kind === "return" ? slot.inpoint?.quotedWord : slot.boundaryBefore.kind === "spoken_word" ? slot.boundaryBefore.anchor.quotedWord : null]);
+    const middle = [["visual", null], ["on_camera", "four"], ["return", "six"]];
+    const camera = page.locator(`[data-rowid="${rowId}"] [data-z30-card]`);
+    const chooseCamera = async () => {
+      await caret(page, rowId, "One two three ".length, "One two three four five".length);
+      await prose(page, rowId).dispatchEvent("mouseup");
+      await page.locator('[data-cmt-selbtn="visual"]').click();
+      await page.locator('[data-menu-pop] [data-z51-action="select:oc"]').click();
+      await expect.poll(kinds, poll).toEqual(middle);
+    };
+    expect(await camera.count()).toBe(0);
+    await chooseCamera();
+    // The same source, trim and timing: the footage's own slot is untouched.
+    expect((await slots())[0]).toEqual(own);
+    await expect.poll(() => camera.count(), poll).toBe(1);
+    await expect.poll(() => page.locator(`[data-rowid="${rowId}"] [data-z35-return]`).count(), poll).toBe(1);
+    await capture(page, "12-on-camera-mid-visual");
+    await undo(page);
+    await expect.poll(slots, poll).toEqual([own]);
+    await expect.poll(() => camera.count(), poll).toBe(0);
+    await chooseCamera();
+    await reload(page);
+    expect(await kinds()).toEqual(middle);
+    expect(await camera.count()).toBe(1);
+    await camera.getByRole("button", { name: "Tight", exact: true }).click();
+    await expect.poll(async () => (await slots())[1], poll).toMatchObject({ payload: { kind: "on_camera", framing: "tight" } });
+    await camera.hover();
+    await camera.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="delete"]').click();
+    await expect.poll(slots, poll).toEqual([own]);
+    await expect.poll(() => camera.count(), poll).toBe(0);
+  });
+}, 120_000);
+
 it("#2226 a visuals-only card can be renamed, commented on and stashed, each saved and undone in one step", async () => {
   const root = await mkdtemp(join(tmpdir(), "vera-card-wordless-"));
   try {

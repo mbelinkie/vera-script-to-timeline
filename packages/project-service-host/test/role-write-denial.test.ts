@@ -135,6 +135,12 @@ it("#2226 card Stash and camera commands require an Editor's current write sessi
     if (target?.type !== "narration") throw new Error("missing target");
     const camera = target.primaryVisualSequence?.slots.find(s => s.kind === "content" && s.payload.kind === "on_camera");
     if (!camera) throw new Error("missing camera");
+    const longDocument = structuredClone(document), longRow = longDocument.activeDraft.blocks[0];
+    if (longRow?.type !== "narration") throw new Error("missing long row");
+    longRow.text = "one two three";
+    longRow.tokens = [{ id: randomUUID(), value: "one", startOffset: 0, endOffset: 3 },
+      { id: randomUUID(), value: "two", startOffset: 4, endOffset: 7 }, { id: randomUUID(), value: "three", startOffset: 8, endOffset: 13 }];
+    const middle = longRow.tokens[1]!;
     const bodies = [
       { document, expectedRowEditRevision: revision, command: stash },
       { document, command: stash },
@@ -142,6 +148,9 @@ it("#2226 card Stash and camera commands require an Editor's current write sessi
         stashRowId: stash.stashRowId, destinationRowId: row.id, destinationSlotId: randomUUID() } },
       { document: stashed.document, expectedSequenceVersion: target.primaryVisualSequence!.version,
         command: { kind: "set_on_camera_framing", blockId: row.id, slotId: camera.id, framing: "tight" } },
+      // #2330: On Camera on words in the middle of the visual.
+      { document: longDocument, expectedSequenceVersion: row.primaryVisualSequence!.version, command: { kind: "add_visual_on_selection",
+        blockId: row.id, slotId: randomUUID(), payloadId: randomUUID(), startTokenId: middle.id, endTokenId: middle.id, visualType: "on_camera" } },
       // #2343: the same two moves for a Research still.
       { document: stillDocument, expectedRowEditRevision: revision, command: stash },
       { document: stashedStill.document, expectedRowEditRevision: revision + 1, command: { kind: "insert_stash_visual",
