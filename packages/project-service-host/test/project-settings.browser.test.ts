@@ -862,7 +862,7 @@ describe("recorded speech samples in Project settings", () => {
   }, 60_000);
   afterAll(async () => { await fixture?.stop(); });
 
-  async function patch(setting: string, value: unknown, who = "owner") {
+  async function patch(setting: "narrationPace" | "allowJumpCuts", value: unknown, who = "owner") {
     const actor = fixture.actors[who]!;
     const { settingsRevision } = await fixture.documents.getSettings(fixture.projectId, actor);
     return await fixture.documents.patchSetting(fixture.projectId, actor, {
