@@ -1,4 +1,5 @@
 import { resolveScriptUse } from "./saved-research-uses.js";
+import { markThumbnail } from "./view-thumbnails.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 import { isAuthoringReadOnly } from "./authoring-role.js";
 import { APPROXIMATE_TIMES, approximateTimesMark } from "./approximate-times.js";
@@ -141,6 +142,7 @@ export function createFootageCard(document, card, viewport, role) {
   // look as designed, say "Not available yet" only on hover or focus (z31-footage.css),
   // and do nothing.
   for (const control of [element, ...element.querySelectorAll("button")]) control.setAttribute("data-z31-unwired", "");
+  markThumbnail(element, element.children[1], mediaSlot(element));
   return element;
 }
 
@@ -163,6 +165,10 @@ export function paintFootageFrame(element, card, url) {
   // r36 thumbAria: a shown picture is named by its clip's words.
   slot.setAttribute("aria-label", quoted(card.transcript));
   element.setAttribute("data-z31-media", "frame");
+  slot.setAttribute("data-view-thumbnail", "frame");
+  if (element.ownerDocument?.defaultView?.CustomEvent) {
+    element.dispatchEvent(new element.ownerDocument.defaultView.CustomEvent("vera-thumbnail-painted", { bubbles: true }));
+  }
   return true;
 }
 

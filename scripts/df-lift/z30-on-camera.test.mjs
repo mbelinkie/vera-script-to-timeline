@@ -203,6 +203,9 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
   // The presenter silhouette is r36's own picture for the saved framing, not sample media.
   const picture = n => n.querySelectorAll("span").find(s => s.getAttribute("role") === "img");
   assert.equal(picture(a).getAttribute("aria-label"),"On Camera");
+  assert.equal(a.getAttribute("data-view-thumbnail-card"), "");
+  assert.equal(a.children[1].getAttribute("data-view-thumbnail-body"), "");
+  assert.equal(picture(a).getAttribute("data-view-thumbnail"), "design");
   assert.equal(picture(a).style.backgroundImage,'url("' + PRESENTER.tight + '")');
   assert.equal(picture(b).style.backgroundImage,'url("' + PRESENTER.wide + '")');
   assert.match(PRESENTER.tight,/^data:image\/svg\+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22/);

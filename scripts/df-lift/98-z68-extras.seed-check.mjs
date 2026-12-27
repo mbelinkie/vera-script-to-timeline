@@ -90,17 +90,21 @@ async function verify(next, viewport, saved, exactCount) {
   assert.equal(await root.locator("[data-breakdown]").innerText(), "Nothing here");
   assert.equal(await root.locator("[data-empty]").innerText(), "Nothing from the script is in Stash\n" +
     "Rows, visuals and quotes you stash from the script show here, grouped by the section they came from, so you can put them back.");
-  // The size slider is not wired yet: hidden note at rest, shown on keyboard focus.
+  // Personal size is live; the other actions remain independently guarded.
   const slider = root.locator("[data-strel]");
-  assert.equal(await slider.getAttribute("data-z68-unwired"), "");
+  assert.equal(await slider.getAttribute("data-z68-unwired"), null);
   assert.equal(await slider.getAttribute("disabled"), null);
   const label = root.locator("label:has(> [data-strel])");
   await slider.evaluate(element => element.blur());
   await next.mouse.move(0, 0);
-  assert.equal(await label.evaluate(element => getComputedStyle(element, "::after").display), "none");
+  assert.notEqual(await label.evaluate(element => getComputedStyle(element, "::after").content), '"Not available yet"');
   await slider.focus();
-  assert.equal(await label.evaluate(element => getComputedStyle(element, "::after").content), '"Not available yet"');
+  assert.notEqual(await label.evaluate(element => getComputedStyle(element, "::after").content), '"Not available yet"');
   await next.keyboard.press("ArrowRight");
+  assert.equal(await slider.inputValue(), "105");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "105% of the Authoring size");
+  assert.equal(await root.locator("[data-tree]").evaluate(node => Number(getComputedStyle(node).zoom)), 1.05);
+  await slider.dblclick();
   assert.equal(await slider.inputValue(), "100");
   await slider.evaluate(element => element.blur());
 }
@@ -197,9 +201,13 @@ export default {
           assert.deepEqual(await ids(), expectedIds);
         }
         const slider = root.locator("[data-strel]");
-        assert.equal(await slider.getAttribute("data-z68-unwired"), "");
+        assert.equal(await slider.getAttribute("data-z68-unwired"), null);
         await slider.focus();
         await next.keyboard.press("ArrowRight");
+        assert.equal(await slider.inputValue(), "105");
+        assert.equal(await slider.getAttribute("aria-valuetext"), "105% of the Authoring size");
+        assert.equal(await root.locator("[data-tree]").evaluate(node => Number(getComputedStyle(node).zoom)), 1.05);
+        await slider.dblclick();
         assert.equal(await slider.inputValue(), "100");
         await assertReceipt(next, fixture.projectId, fixture.saved);
         await root.locator('[data-xshow-opt="script"]').focus();

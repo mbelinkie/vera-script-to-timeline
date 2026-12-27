@@ -65,7 +65,7 @@ async function assertInert(root, page) {
   assert.ok(triggers.every(([unwired, expanded]) => !unwired && expanded === "false"));
   assert.ok(inputs.length >= 2);
   assert.ok(inputs.every(input => !input.disabled));
-  const controls = await root.locator("button[data-z44-unwired], input").evaluateAll(nodes => nodes.map(node => ({
+  const controls = await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.map(node => ({
     unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
     tabIndex: node.tabIndex, type: node.getAttribute("type") })));
   assert.ok(controls.length);
@@ -75,7 +75,7 @@ async function assertInert(root, page) {
     assert.equal(control.tabIndex, 0);
   }
   await page.mouse.move(0, 0);
-  for (const control of await root.locator("button[data-z44-unwired], input").all()) assert.equal(await note(control), null, "note hidden at rest");
+  for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
   assert.equal(await note(root.locator("[data-addsec]")), '"Not available yet"');
   await root.locator("[data-hidedone]").hover();
@@ -85,8 +85,8 @@ async function assertInert(root, page) {
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
   assert.equal(await note(root.locator("[data-addnotemenu]")), '"Not available yet"');
-  await root.locator("button[data-z44-unwired], input").evaluateAll(nodes => nodes.forEach(node => node.click()));
-  for (const control of await root.locator("button[data-z44-unwired], input").all()) {
+  await root.locator("button[data-z44-unwired], input:not([data-strel])").evaluateAll(nodes => nodes.forEach(node => node.click()));
+  for (const control of await root.locator("button[data-z44-unwired], input:not([data-strel])").all()) {
     await control.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
@@ -127,6 +127,23 @@ async function assertClose(next, saved) {
   await next.waitForURL(url => url.searchParams.get("panel") === "closed");
   await next.locator(selector).waitFor({ state: "detached" });
   assert.deepEqual(await receipt(next), saved, "Close does not change the saved document");
+}
+
+async function assertLiveSize(root, next) {
+  const slider = root.locator("[data-strel]");
+  const tree = root.locator("[data-tree]");
+  assert.equal(await slider.getAttribute("data-z44-unwired"), null);
+  assert.equal(await slider.isEnabled(), true);
+  assert.equal(await slider.inputValue(), "100");
+  await slider.focus();
+  assert.equal(await note(slider), null, "live size has no unavailable note");
+  await next.keyboard.press("ArrowRight");
+  assert.equal(await slider.inputValue(), "105");
+  assert.equal(await slider.getAttribute("aria-valuetext"), "105% of the Authoring size");
+  assert.equal(await tree.evaluate(node => Number(getComputedStyle(node).zoom)), 1.05);
+  await slider.dblclick();
+  assert.equal(await slider.inputValue(), "100");
+  assert.equal(await tree.evaluate(node => Number(getComputedStyle(node).zoom)), 1);
 }
 
 async function assertPopulated(next, saved, viewport) {
@@ -182,6 +199,7 @@ async function assertPopulated(next, saved, viewport) {
   assert.equal(await next.locator("[data-stash-btn]").getAttribute("aria-pressed"), "true");
   await assertHeader(next, viewport);
   await assertInert(root, next);
+  await assertLiveSize(root, next);
   assert.deepEqual(await receipt(next), saved);
 }
 
@@ -236,6 +254,7 @@ export default {
       assert.equal(await root.locator("[data-sitem]").count(), 0);
       await assertHeader(next, viewport);
       await assertInert(root, next);
+      await assertLiveSize(root, next);
       assert.deepEqual(await receipt(next), emptySaved);
       await assertClose(next, emptySaved);
     } finally {

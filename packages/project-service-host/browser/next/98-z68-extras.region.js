@@ -1,3 +1,4 @@
+import { syncStashSize } from "./view-preferences.js";
 import { renderZ68, viewAddress, z68Template } from "./z68-extras.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
@@ -22,7 +23,9 @@ export default {
     // The section filter is view state only; it survives a resize and a script redraw, not a reload.
     let title, root, viewport, section = "all", focusFilter = false;
     section = ctx.carry?.(() => section) ?? section;
-    ctx.defer(() => { title?.remove(); root?.remove(); });
+    const preferences = ctx.viewPreferences;
+    const unsubscribe = preferences?.subscribe(values => { if (root) syncStashSize(root, values); });
+    ctx.defer(() => { unsubscribe?.(); title?.remove(); root?.remove(); });
     const close = () => {
       const go = () => closeSidebar(ctx, "stash");
       if (sortingRequested(ctx.params)) requestSortExit(view, ctx.savedProject, go);
@@ -30,8 +33,10 @@ export default {
     };
     const render = () => {
       const size = ctx.viewport();
+      const sliderFocused = Boolean(root) && root.querySelectorAll("[data-strel]")[0] === ctx.document.activeElement;
+      const scrollTop = root?.scrollTop;
       const next = renderZ68(ctx.document, size, ctx.savedProject, {
-        section,
+        section, preferences,
         pick: picked => { if (picked !== "script") openAddress(ctx.savedProject, view, viewAddress(view.location.href, picked)); },
         filter: key => { section = key; focusFilter = true; render(); },
       });
@@ -47,6 +52,8 @@ export default {
       root?.remove();
       slot.append(next);
       root = next;
+      if (scrollTop !== undefined && !focusFilter) root.scrollTop = scrollTop;
+      if (sliderFocused) root.querySelectorAll("[data-strel]")[0].focus({ preventScroll: true });
       if (focusFilter) { focusFilter = false; next.querySelector("[data-xsec]")?.focus(); }
     };
     render();
