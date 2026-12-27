@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { buildTimezonePlan } from "./test-timezones-plan.mjs";
-import { parseTap, parseVitest, runTimezones, TIMEZONES } from "./test-timezones.mjs";
+import { parseTap, parseVitest, requestedZones, runTimezones, TIMEZONES } from "./test-timezones.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const summary = ({ passed = 1, failed = 0, skipped = 0, cancelled = 0, todo = 0 } = {}) =>
@@ -67,13 +67,14 @@ test("Vitest JSON verifies actual names, files, selected count and failures inst
 });
 
 test("all zones and later suites run despite bad exits, signal, missing or malformed reports, wrong probe and named red", () => {
-  const env = { TZ: "parent", VERA_SENTINEL: "preserve", NODE_TEST_CONTEXT: "child-v8" };
+  const env = { TZ: "parent", VERA_SENTINEL: "preserve", NODE_TEST_CONTEXT: "child-v8", VERA_TIMEZONE: "UTC" };
   const calls = [], lines = [], reportPaths = [];
   const plan = { skipped: [{ file: "browser.test.ts", test: "real browser", reason: "Chromium" }],
     suites: [nodeSuite("red"), nodeSuite("signal"), nodeSuite("absent"), vitestSuite, nodeSuite("later")] };
   const result = runTimezones({ root, plan, env, write: line => lines.push(line), spawn: (command, args, options) => {
     assert.equal(options.env.VERA_SENTINEL, "preserve");
     assert.equal(options.env.NODE_TEST_CONTEXT, undefined);
+    assert.equal(options.env.VERA_TIMEZONE, undefined);
     assert.notEqual(options.env, env);
     assert.equal(options.cwd, root);
     const zone = options.env.TZ;
@@ -95,7 +96,7 @@ test("all zones and later suites run despite bad exits, signal, missing or malfo
     return { status: 0, stdout: tap };
   } });
   assert.deepEqual(calls, TIMEZONES.flatMap(zone => plan.suites.map(suite => [zone, suite.id])));
-  assert.deepEqual(env, { TZ: "parent", VERA_SENTINEL: "preserve", NODE_TEST_CONTEXT: "child-v8" });
+  assert.deepEqual(env, { TZ: "parent", VERA_SENTINEL: "preserve", NODE_TEST_CONTEXT: "child-v8", VERA_TIMEZONE: "UTC" });
   assert.equal(new Set(reportPaths).size, 3);
   assert.equal(result.ok, false);
   assert.ok(result.results.every(zone => !zone.ok && zone.suites.at(-1).ok));
@@ -105,6 +106,37 @@ test("all zones and later suites run despite bad exits, signal, missing or malfo
     /Pacific\/Chatham \/ absent \/ report\/runner/u, /America\/New_York \/ mixed \/ report\/runner/u,
     /Pacific\/Chatham \/ mixed \/ .*mixed\.test\.ts :: pure case/u,
     /Pacific\/Chatham \| FAIL/u]) assert.match(output, pattern);
+});
+
+test("VERA_TIMEZONE runs exactly one zone; unset runs all three; unknown or empty names run nothing and fail", () => {
+  const plan = { skipped: [], suites: [nodeSuite("one"), nodeSuite("two")] };
+  const run = zones => {
+    const calls = [];
+    const result = runTimezones({ root, plan, zones, write: () => {}, spawn: (_command, args, options) => {
+      if (args[0] === "-e") return { status: 0, stdout: JSON.stringify({ zone: options.env.TZ, offset: 0 }) };
+      calls.push(options.env.TZ + " " + args.at(-1));
+      return { status: 0, stdout: tap };
+    } });
+    assert.equal(result.ok, true);
+    return calls;
+  };
+  const expected = zones => zones.flatMap(zone => ["one", "two"].map(id => zone + " " + id + ".test.mjs"));
+  assert.deepEqual(TIMEZONES, ["UTC", "America/New_York", "Pacific/Chatham"]);
+  assert.deepEqual(run(undefined), expected(TIMEZONES));
+  assert.deepEqual(run(requestedZones({})), expected(TIMEZONES));
+  for (const zone of TIMEZONES) assert.deepEqual(run(requestedZones({ VERA_TIMEZONE: zone })), expected([zone]));
+  const spawn = () => assert.fail("a refused zone must not run anything");
+  for (const zones of [[], ["UTC", "Mars/Olympus"], ...["", " ", "utc", "UTC ", "Europe/London", "UTC,Pacific/Chatham"].map(name => requestedZones({ VERA_TIMEZONE: name }))]) {
+    assert.throws(() => runTimezones({ root, plan, zones, write: () => {}, spawn }), /Unknown or empty time zone/u);
+  }
+  // The real command, as the workflow calls it.
+  for (const name of ["", "America/New_Yrok"]) {
+    const child = spawnSync(process.execPath, [join(root, "scripts/test-timezones.mjs")],
+      { env: { ...process.env, VERA_TIMEZONE: name }, encoding: "utf8", timeout: 60000 });
+    assert.equal(child.status, 1, child.stdout + child.stderr);
+    assert.match(child.stderr, /Unknown or empty time zone/u);
+    assert.doesNotMatch(child.stdout, /===/u);
+  }
 });
 
 test("bad or unavailable exit status, signal and spawn error independently cannot pass with a good-looking report", () => {

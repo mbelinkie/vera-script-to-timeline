@@ -50,7 +50,7 @@ describe("authorized per-setting storage", () => {
         ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: presenterStill.contentHash,
       } }],
       ["visualOnlyStillDurationMs", 3000], ["imageMotionDefault", { mode: "none" }], ["hideEncodedBars", false],
-      ["highlightAppearance", { dimPercent: 0, featherPageUnits: 40 }], ["allowJumpCuts", true],
+      ["highlightAppearance", { dimPercent: 0, featherPageUnits: 40 }], ["allowJumpCuts", true], ["rowAudioLowAttenuationDb", -7.5],
     ];
     let revision = 0;
     let settingsId: string | undefined;
@@ -259,6 +259,7 @@ describe("authorized per-setting storage", () => {
       ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, wide: { ...framingProfile.wide, zoomPercent: 301 } } }],
       ["hideEncodedBars", undefined],
       ["allowJumpCuts", "yes"],
+      ["rowAudioLowAttenuationDb", -60.1], ["rowAudioLowAttenuationDb", 0.1], ["rowAudioLowAttenuationDb", "-15"],
       ["highlightAppearance", { dimPercent: 101, featherPageUnits: 5 }],
       ["highlightAppearance", { dimPercent: 55, featherPageUnits: 41 }],
       ["highlightAppearance", { dimPercent: 55 }],

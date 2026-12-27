@@ -378,6 +378,7 @@ describe("per-setting project settings model", () => {
         entries: [{ id: "resolve/native/simple/cross-dissolve", startingDurationFrames: 12 }],
         defaults: { presenterToBroll: null, brollToPresenter: null, brollToBroll: null },
       },
+      rowAudioLowAttenuationDb: -7.5,
     };
     expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));
     let head: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 = old;

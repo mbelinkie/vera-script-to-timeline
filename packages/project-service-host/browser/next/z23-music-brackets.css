@@ -33,6 +33,9 @@
   background-image: linear-gradient(to bottom, #6e4b8f 0%, #6e4b8f 35%, rgb(110 75 143 / 0%) 100%);
   background-origin: content-box;
 }
+[data-z23-part][data-z23-calculated="start"][data-df-lift][data-df-variant][data-df-node] {
+  background-image: linear-gradient(to top, #6e4b8f 0%, #6e4b8f 35%, rgb(110 75 143 / 0%) 100%);
+}
 
 /* Not in S17 r11: shown only when more sounds overlap than a build has tracks for (#1194). */
 .z23-sound-crowd {
