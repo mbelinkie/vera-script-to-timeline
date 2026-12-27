@@ -63,6 +63,10 @@ MERGE_MOVED = (
     "A new visual joins rows that were also moved in Resolve. Accepting both at "
     "once is not supported yet."
 )
+RESTORE_DUPLICATE = (
+    "This row or some of its words already exist elsewhere in the script. "
+    "Accepting Resolve would bring them back a second time."
+)
 UNBOUNDED = (
     "VERA can't bound the conflict. Review the affected Resolve changes before "
     "reconciling the script."
@@ -357,6 +361,32 @@ def script_changes(fixture: Mapping[str, Any]) -> Json:
         "baselineRows": b_rows,
         "currentRows": c_rows,
     }
+
+
+def _unsafe_restorations(
+    fixture: Mapping[str, Any], changes: Mapping[str, Any]
+) -> set[str]:
+    """Removed rows that are still owned by the active draft or Stash."""
+    current = fixture["currentDocument"]
+    saved_rows = [row for bundle in current.get("stash", []) for row in bundle["rows"]]
+    saved_ids = {row["id"] for row in saved_rows}
+    live_tokens = {
+        token["id"]
+        for row in [*_blocks(current), *saved_rows]
+        for token in row.get("tokens", [])
+        if token.get("id")
+    }
+    # T5 also covers old/synthetic documents without word identities. Keep its
+    # conservative join signal; token IDs additionally catch edited/moved words.
+    unsafe = set(changes["merged"])
+    removed = set(changes["removed"])
+    for row in _blocks(fixture["baselineDocument"]):
+        if row["id"] in removed and (
+            row["id"] in saved_ids
+            or any(token.get("id") in live_tokens for token in row.get("tokens", []))
+        ):
+            unsafe.add(row["id"])
+    return unsafe
 
 
 def _script_rows(changes: Mapping[str, Any]) -> dict[str, set[str]]:
@@ -1176,7 +1206,9 @@ def inbound_review(
 def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list[Json]:
     """The #123 review: one card per editor change (T1-T17)."""
     resolve = resolve_changes(fixture, future)
-    script = _script_rows(script_changes(fixture))
+    script_delta = script_changes(fixture)
+    script = _script_rows(script_delta)
+    unsafe_restorations = _unsafe_restorations(fixture, script_delta)
     order = resolve["order"]
     raw: list[Json] = []
     for run in _runs(resolve["removed"], order):
@@ -1277,6 +1309,15 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             card.update(state="resolve_changed", blocked=False, choices=DECIDE)
         if not card["blocked"] and fixture["observation"].get("enabledUnread"):
             card.update(choices=KEEP_OR_DEFER, cannotAccept=ENABLED_UNREAD)
+        # The writer handles a native removal by deleting, not restoring. A
+        # merge takes precedence over that route and can restore covered rows.
+        # Check every covered row before reducing a merge to its decision key.
+        if (
+            not card["blocked"]
+            and ("merge" in card["kinds"] or "rows-removed" not in card["kinds"])
+            and unsafe_restorations.intersection(rows)
+        ):
+            card.update(choices=KEEP_OR_DEFER, cannotAccept=RESTORE_DUPLICATE)
         card["carriedOver"] = bool(deferred & set(rows))
         if card["carriedOver"]:
             card["badge"] = "Deferred last review"

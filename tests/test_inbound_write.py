@@ -928,6 +928,49 @@ def test_remove_row_with_its_music_bed() -> None:
     assert "r19" not in ids
 
 
+@pytest.mark.parametrize("join", ["exact", "edited", "partial"])
+def test_joined_away_row_cannot_be_restored(join: str) -> None:
+    case, history = example("C02")
+    expand(case, history)
+    quiet_edges(case)
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    survivor = next(b for b in blocks if b["id"] == uid("r7"))
+    removed = next(b for b in blocks if b["id"] == uid("r8"))
+    tokens = deepcopy(removed["tokens"])
+    if join == "edited":
+        tokens[0]["value"] = tokens[0]["value"].upper()
+    elif join == "partial":
+        tokens = tokens[:2]
+    offset = len(survivor["text"]) + 1
+    for token in tokens:
+        token["startOffset"] = offset
+        offset += len(token["value"])
+        token["endOffset"] = offset
+        offset += 1
+    survivor["text"] += " " + " ".join(t["value"] for t in tokens)
+    survivor["tokens"].extend(tokens)
+    blocks.remove(removed)
+    case["currentManifest"]["events"] = [
+        e
+        for e in case["currentManifest"]["events"]
+        if e["provenance"].get("blockId") != uid("r8")
+    ]
+    original = json.dumps(case["currentDocument"], indent=3).encode() + b"\n"
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == [uid("r8")]
+    assert card["state"] == "both_conflict"
+    assert not card["blocked"]
+    assert card["choices"] == ["Keep current script", "Defer"]
+    assert card["cannotAccept"]
+    for choice in card["choices"]:
+        assert (
+            reconcile_script(original, case, {uid("r8"): choice}, history) == original
+        )
+    for choice in ("Accept Resolve", "Combine both changes"):
+        with pytest.raises(ValueError, match="Invalid choice"):
+            reconcile_script(original, case, {uid("r8"): choice}, history)
+
+
 def test_accept_resolve_restores_row_the_script_deleted() -> None:
     case, history, _ = _raw("C02")
     quiet_edges(case)
@@ -936,6 +979,7 @@ def test_accept_resolve_restores_row_the_script_deleted() -> None:
     original = json.dumps(case["currentDocument"]).encode()
     card = inbound_review(case, history)["cards"][0]
     assert card["state"] == "both_conflict"
+    assert "Accept Resolve" in card["choices"]
     script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
     ids = [b["id"] for b in json.loads(script)["activeDraft"]["blocks"]]
     assert ids.index("r8") == ids.index("r7") + 1
