@@ -630,7 +630,17 @@ def update_once(
                     kept_notes = new_notes
                 problems += lost
                 blockers += problems + planning.global_gaps_for_group(chosen_comparison)
-                blockers += misplaced_hand_moves(observation, chosen_comparison, saved)
+                blockers += misplaced_hand_moves(
+                    observation,
+                    chosen_comparison,
+                    saved,
+                    preserved_trims={
+                        edit["resolveItemId"]
+                        for plan in chosen_plans
+                        for edit in plan["edits"]
+                        if edit.get("preserveTrim")
+                    },
+                )
                 for plan in chosen_plans:
                     # A row that was not chosen and has no clip to change cannot
                     # stand in the way of the rows that were.

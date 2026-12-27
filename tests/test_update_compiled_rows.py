@@ -176,11 +176,12 @@ def test_a_song_that_runs_out_early_keeps_its_end_and_a_usable_baseline(
     _assert_reads_back(case)
 
 
+@pytest.mark.parametrize(("row", "length"), [(1, 14), (2, 14), (2, 2)])
 def test_a_hand_trimmed_music_bed_keeps_its_end_and_the_report_says_to_check_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    row: int, length: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    after = [(1, 10), (2, 14), (3, 10)]
-    case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, 60))
+    after = [(number, length if number == row else 10) for number, _ in FOUR]
+    case = _finished(tmp_path, monkeypatch, FOUR, after, bed=(1, 3, 60))
     bed = case.timeline.tracks["audio", 5][0]
     assert bed.SetRightOffset(bed.GetRightOffset() + 5)
     assert bed.GetEnd() == 25
@@ -189,6 +190,7 @@ def test_a_hand_trimmed_music_bed_keeps_its_end_and_the_report_says_to_check_it(
     assert report["baselineComplete"]
     assert bed.GetEnd() == 25
     assert "music may need a look" in " ".join(report["warnings"]).lower()
+    assert "music may need a look" in case.said[-1].lower()
     saved = timeline_baseline.load_baseline(case.output)
     changes = [
         item

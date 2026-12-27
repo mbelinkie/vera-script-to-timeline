@@ -918,7 +918,16 @@ def plan_rows(
                     for edit in edits
                 )
                 or (
-                    resolve_first(row, observation) is None
+                    resolve_first(
+                        row,
+                        observation,
+                        preserved_trims={
+                            edit["resolveItemId"]
+                            for edit in edits
+                            if edit.get("preserveTrim")
+                        },
+                    )
+                    is None
                     and all(
                         impact["kind"] == "music" for impact in row["dependencyImpacts"]
                     )
