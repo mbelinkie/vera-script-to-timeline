@@ -48,3 +48,8 @@ test("Z21 prose state selection preserves lifted identities and small precedence
     assert.deepEqual(Object.keys(template.variants), ["1280x800", "1024x768"]);
   }
 });
+
+test("ordinary live size never selects the compensated endpoint template", async () => {
+  const { narrationTemplate } = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  assert.equal(narrationTemplate(new URLSearchParams("text=small&thumbs=0"), false).name, "z21-prose-default");
+});
