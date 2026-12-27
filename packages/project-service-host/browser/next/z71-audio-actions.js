@@ -1,4 +1,4 @@
-import { audioChoice } from "./z71-audio-placement.js";
+import { audioChoice, audioPlacementTarget } from "./z71-audio-placement.js";
 import { readSelection } from "./z51-selection-toolbar.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
 
@@ -22,13 +22,7 @@ export function mountAudioActions(ctx) {
   const current = () => !abort.signal.aborted && edits.writable;
   const remember = () => {
     const raw = readSelection(root, document.getSelection(), { caret: true })?.target;
-    if (!raw) return null;
-    if (raw.selection.start !== raw.selection.end) return raw;
-    const row = edits.state()?.document.activeDraft.blocks.find(b => b.id === raw.rowId);
-    // One word starts the sound there and lets it play to the end of its row (#1194).
-    const words = row?.tokens?.filter(t => t.spoken !== false) ?? [];
-    const token = words.find(t => t.startOffset <= raw.selection.start && t.endOffset > raw.selection.start);
-    return token && { ...raw, selection: { start: token.startOffset, end: words.at(-1).endOffset } };
+    return audioPlacementTarget(edits.state()?.document, raw);
   };
   function button(parent, text, source) {
     const b = document.createElement("button");

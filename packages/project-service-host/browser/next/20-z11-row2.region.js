@@ -110,6 +110,7 @@ export default {
       ctx.defer(() => host.removeEventListener("click", undo));
     }
     const recording = recordingRead(saved);
+    ctx.defer(saved.catchUp?.subscribe(({ pendingCount }) => row.updateContributions(pendingCount)) ?? (() => {}));
     ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count)) ?? (() => {}));
     // Hidden Stash/Comments subscribe to the page-owned count, without returning
     // its promise to the runtime (which also awaits mounts on script redraw).
