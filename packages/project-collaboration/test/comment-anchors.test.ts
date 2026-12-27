@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, commentOperationCountV2, compactCommentStateV2, deserializeCommentStateV2, serializeCommentStateV2, type CommentOperationV2, type CommentAnchorCaptureV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, commentOperationCountV2, compactCommentStateV2, deserializeCommentStateV2, serializeCommentStateV2, type CommentThreadOperationV2, type CommentAnchorCaptureV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { ProjectCommentService, sha256 } from "@vera/project-documents";
 import { afterEach, expect, it, vi } from "vitest";
@@ -298,7 +298,7 @@ it.each([
       { revision: 1, digest: created.digest, operation: createOperation },
     ];
     for (let revision = 2; revision <= 5_000; revision++) {
-      const operation: CommentOperationV2 = { id: randomUUID(), actorId: h.viewer.principalId,
+      const operation: CommentThreadOperationV2 = { id: randomUUID(), actorId: h.viewer.principalId,
         kind: revision % 2 === 0 ? "resolve" : "reopen", threadId: original.threadId };
       operations.push({ revision, digest: sha256(String(revision)), operation });
     }
