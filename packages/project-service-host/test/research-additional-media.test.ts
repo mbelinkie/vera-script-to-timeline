@@ -60,9 +60,9 @@ process.stdin.on("end", () => {
     row.additionalVisuals.push(structuredClone(first));
     await refusal({}, 404, "research_occurrence_unavailable");
     row.additionalVisuals.pop();
-    row.additionalVisuals[0]!.researchClip = plainLibraryClip();
+    row.additionalVisuals[0].researchClip = plainLibraryClip();
     await refusal({}, 404, "research_occurrence_unavailable");
-    row.additionalVisuals[0]!.researchClip = row.researchClip!;
+    row.additionalVisuals[0].researchClip = row.researchClip!;
     vi.mocked(catalog.clip).mockResolvedValueOnce({ ...researchCandidate(), version: 4 });
     await refusal({}, 409, "research_pin_changed");
     await refusal({ action: "bind" }, 422, "research_binding_unsupported");
@@ -78,7 +78,7 @@ process.stdin.on("end", () => {
       expect(playback.status).toBe(200);
       expect(await playback.text()).toBe("synthetic-preview");
     }
-    const commands = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    const commands = (await readFile(trace, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { action: string; rowId: string; payloadId: string; startFrame?: number; endFrame?: number; pin: unknown });
     expect(commands.map(({ action, rowId, payloadId, startFrame, endFrame }) => [action, rowId, payloadId, startFrame, endFrame])).toEqual([
       ["resolve", row.id, first.payload.payloadId, undefined, undefined],
       ["resolve", row.id, first.payload.payloadId, undefined, undefined],
