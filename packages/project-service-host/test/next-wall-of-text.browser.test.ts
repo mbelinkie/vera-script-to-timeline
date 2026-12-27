@@ -222,7 +222,7 @@ it.each([false, true])("reads back a cancelled Wall of Text save whose reply was
     await page.addInitScript(deliver => {
       const fetchNormally = window.fetch.bind(window);
       window.fetch = async (input, init) => {
-        if (init?.method === "PUT" && String(input).endsWith("/document")) {
+        if (init?.method === "PUT" && typeof input === "string" && input.endsWith("/document")) {
           if (sessionStorage.getItem("loseNextWallReply") === "yes") {
             sessionStorage.removeItem("loseNextWallReply");
             if (deliver) await fetchNormally(input, init);
