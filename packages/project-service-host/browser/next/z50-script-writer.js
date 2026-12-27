@@ -130,7 +130,7 @@ export function blankRow(id, newId) {
       playoutPolicy: "match_structural_interval", version: 1 }] },
     overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 };
 }
-function gapBeside(blocks, rowId, after) {
+export function gapBeside(blocks, rowId, after) {
   let sectionId = null, rows = [];
   for (const block of [...blocks, { type: "section" }]) {
     if (block.type !== "section") { rows.push(block); continue; }
@@ -221,6 +221,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
+  const unacknowledgedWallCopies = new WeakMap();
+  let pendingWallCopy = null;
   let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
   let audioPending = false;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
@@ -335,6 +337,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!disposed && pending === mutation && failure === "failed") void save();
     });
   }
+  function discardRefusedWallCopy(rowId) {
+    if (!pendingWallCopy || !saveRefused || saving || rowId && pendingWallCopy.command.rowId !== rowId) return;
+    pending = undefined;
+    pendingWallCopy = null;
+    failure = null;
+    saveRefused = false;
+    refusal = "";
+    changed();
+  }
   function save(explicitRetry = false) {
     if (live) return Promise.resolve();
     if (blocked()) return saving ?? Promise.resolve();
@@ -373,6 +384,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return;
         }
         acknowledgedMutation = pending;
+        if (pendingWallCopy) {
+          undo.push(pendingWallCopy.entry);
+          redo.length = 0;
+          historyChanged();
+          document = pending.document;
+          pendingWallCopy = null;
+        }
         revision = receipt.revision;
         digest = receipt.digest;
         pending = undefined;
@@ -383,6 +401,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         saveRefused = false;
         retryable = true;
       } finally {
+        if (pendingWallCopy && failure === "conflict") {
+          pending = undefined;
+          pendingWallCopy = null;
+        }
         saving = null;
         if (retryable) retryLater();
         changed();
@@ -411,7 +433,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     }
     return refuse(movedMessage);
   }
-  const run = (task, isEdit = false, besideScript = false) => {
+  const run = (task, isEdit = false, wallCopy = null, besideScript = false) => {
     if (disposed || live && !besideScript && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
@@ -419,7 +441,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // A command can still be applying after the preceding PUT finishes.
     // Do not announce a saved revision until the entire command queue drains.
     queued += 1;
-    const result = queue.then(live ? () => onLatestScript(task) : task).finally(() => {
+    const result = queue.then(live ? () => onLatestScript(task) : async () => {
+      if (pendingWallCopy) {
+        if (saving) await saving;
+        if (pendingWallCopy && same(wallCopy, pendingWallCopy.command)) {
+          const mutation = pending;
+          await save(true);
+          return pending || document !== mutation.document ? { ok: false, message: read().message }
+            : { ok: true, undoToken: undoEpoch };
+        }
+        discardRefusedWallCopy();
+        if (pendingWallCopy) return refuse("Confirm the Wall of Text save before editing the script.");
+      }
+      return task();
+    }).finally(() => {
       queued -= 1;
       if (live) document = latest();
       changed();
@@ -1226,7 +1261,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           historyChanged();
         }
         return result;
-      }, false, true);
+      }, false, null, true);
     },
     pageCapture(occurrenceId, command, expectedPayload) {
       const route = ["job", "preview", "current"].includes(command.kind) ? command.kind : "acquire";
@@ -1826,7 +1861,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * checks a visual command against its row's sequence version and a row command
      * (no blockId) against the script's row-edit revision (classic applyBrowserCommand).
      */
-    visual(rowId, command, label, focus) {
+    visual(rowId, command, label, focus, expectedCopy) {
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
@@ -1837,6 +1872,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const selected = command?.kind === "selected_words_visual";
       const type = selected ? command.type : null;
       const snapshot = selected && command.snapshot ? { ...command.snapshot, selection: { ...command.snapshot.selection } } : null;
+      const wallCopy = command.kind === "set_wall_of_text_copy";
       return run(async () => {
         group = null;
         refusal = "";
@@ -1903,6 +1939,26 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!row || (!rowCommand && (row.type !== "narration" || !Number.isSafeInteger(row.primaryVisualSequence?.version)))) {
           return { ok: false, message: "This row changed before the edit was saved." };
         }
+        if (wallCopy) {
+          if (!live && !await acknowledged()) return refuse("Finish saving the script before editing Wall of Text copy.");
+          const source = row.type === "visual_only" && row.payload.payloadId === command.payloadId && row.payload.source;
+          const retry = unacknowledgedWallCopies.get(row);
+          // The first Save already applied this edit. Retry its write without
+          // sending a second edit or creating another Undo entry.
+          if (source?.kind === "wall_of_text" && source.text === command.text &&
+              retry && retry.base === expectedCopy) {
+            if (live && read().save === "failed") live.retry();
+            if (!await acknowledged()) return { ok: false, committed: true, message: read().message };
+            unacknowledgedWallCopies.delete(row);
+            return { ok: true, focus, undoToken: undoEpoch };
+          }
+          if (source?.kind === "wall_of_text" && source.text === command.text && !live) {
+            return { ok: true, focus };
+          }
+          if (source?.kind !== "wall_of_text" || source.text !== expectedCopy) {
+            return { ok: false, message: "The Wall of Text changed. Open the current copy before editing again." };
+          }
+        }
         let next;
         try {
           // As the classic editor sends it: the version the edit was made on.
@@ -1914,11 +1970,26 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
           return { ok: false, message: refusal };
         }
+        if (wallCopy && !live) {
+          // A document PUT can be refused. Only install the candidate and its
+          // Undo entry once its immutable mutation has a receipt.
+          pendingWallCopy = { command, entry: { document, label, focus } };
+          pending = { expectedRevision: revision, clientMutationId: newId(), document: next };
+          retryUsed = false;
+          await save();
+          return document === next ? { ok: true, focus, undoToken: undoEpoch }
+            : { ok: false, message: read().message };
+        }
         commit({ document, label, focus }, next);
         changed();
+        const editedWall = wallCopy && blockOf(rowId);
+        if (editedWall && !await acknowledged()) {
+          unacknowledgedWallCopies.set(editedWall, { base: expectedCopy });
+          return { ok: false, committed: true, message: read().message };
+        }
         if (lowerThirdAction && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
         return { ok: true, focus, undoToken: undoEpoch };
-      });
+      }, false, wallCopy ? command : null);
     },
     /**
      * DF-53: a released card gesture, not a renderer command. Resolve the frozen
@@ -2009,7 +2080,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
         }
         return result;
-      }, false, steps === 1 && read().commentUndo === true);
+      }, false, null, steps === 1 && read().commentUndo === true);
     },
     // A receipt targets only the action that was newest when it was issued.
     undoAction(token) {
@@ -2038,7 +2109,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (remaining > 1) redo.push({ label, batch: redo.splice(start) });
         changed();
         return { ...result, partial: !result.ok && remaining < batch.length };
-      }, false, read().commentRedo === true);
+      }, false, null, read().commentRedo === true);
     },
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
@@ -2050,6 +2121,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
       return save(true);
     },
+    discardRefusedWallCopy,
     dispose() { disposed = true; pendingTrim = null; clearRetry(); live?.close(); },
     /** The shared script or its save state changed without a command here. */
     refresh() { if (!queued) document = latest(); changed(); },

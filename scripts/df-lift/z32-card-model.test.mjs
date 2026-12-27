@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { URL } from "node:url";
 import { z32Rows, z32Kind, z32CardData, sameOriginImageURL } from "../../packages/project-service-host/browser/next/z32-card-model.js";
 
 const visual = (id, pictureKind, source, extra = {}) =>
@@ -84,6 +85,16 @@ test("standalone base and additions use payload identity and actual saved hold, 
     ] }));
   assert.deepEqual(result[0].cards.map(c => [c.occurrenceId, c.ordinal, c.holdSeconds, c.placement]),
     [["p1", 0, "1.25", "standalone"], ["p3", 2, "2.5", "standalone"], ["p4", 3, null, "standalone"], ["p5", 4, null, "standalone"]]);
+});
+
+test("a saved Wall of Text card retains its exact copy and hold", () => {
+  for (const text of ["", "First paragraph.\n\nSecond paragraph. "]) {
+    const [row] = z32Rows(doc({ type: "visual_only", id: "wall",
+      payload: visual("copy", "wall_of_text", { kind: "wall_of_text", text }),
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } }));
+    assert.deepEqual(row.cards.map(({ kind, copy, holdSeconds }) => [kind, copy, holdSeconds]),
+      [["wall-of-text", text, "4"]]);
+  }
 });
 
 test("rejects duplicate identities including sibling return collisions and missing owned payload IDs", () => {

@@ -642,13 +642,47 @@ def _append_presenter_choices(owner: Json, source: Json) -> None:
             owner.setdefault(field, []).extend(deepcopy(added))
 
 
-def _baseline_row(baseline: Json, current: Json) -> Json:
+def _baseline_row(baseline: Json, current: Json, document: Json) -> Json:
     """The frozen row Resolve was built from, with the take choices of today."""
+    _assert_restore_words_available(baseline, document)
     row: Json = deepcopy(baseline)
     for field in _PRESENTER_FIELDS:
         row.pop(field, None)
     _append_presenter_choices(row, current)
     return row
+
+
+def _stashed_rows(document: Json) -> list[Json]:
+    return [row for bundle in document.get("stash", []) for row in bundle["rows"]]
+
+
+def _token_ids(row: Json) -> set[str]:
+    return {token["id"] for token in row.get("tokens", [])}
+
+
+def _assert_restore_words_available(baseline: Json, document: Json) -> None:
+    """A frozen row may replace itself, but not reclaim another row's words."""
+    words = _token_ids(baseline)
+    for row in document["activeDraft"]["blocks"]:
+        if row["id"] != baseline["id"] and words & _token_ids(row):
+            raise ValueError(
+                "Cannot restore this row: its words are already in another script row"
+            )
+    for row in _stashed_rows(document):
+        if row["id"] == baseline["id"] or words & _token_ids(row):
+            raise ValueError("Cannot restore this row: it or its words are in Stash")
+
+
+def _assert_unique_row_words(document: Json) -> None:
+    """Check owned identities, not historical presenter anchors or references."""
+    seen: set[str] = set()
+    for row in document["activeDraft"]["blocks"] + _stashed_rows(document):
+        for identity in [row["id"], *(token["id"] for token in row.get("tokens", []))]:
+            if identity in seen:
+                raise ValueError(
+                    f"Cannot reconcile duplicate row/token identity: {identity}"
+                )
+            seen.add(identity)
 
 
 def _restored_row(case: Json, document: Json, key: str) -> Json:
@@ -662,6 +696,7 @@ def _restored_row(case: Json, document: Json, key: str) -> Json:
     baseline = next(
         b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == key
     )
+    _assert_restore_words_available(baseline, document)
     row: Json = deepcopy(baseline)
     if not any(
         b.get("type") == "narration"
@@ -1035,7 +1070,7 @@ def reconcile_script(
             source_blocks = [
                 restored[row]
                 if row in restored
-                else _baseline_row(baseline[row], current[row])
+                else _baseline_row(baseline[row], current[row], document)
                 if use_baseline
                 else deepcopy(current[row])
                 for row in covered
@@ -1138,7 +1173,7 @@ def reconcile_script(
                 "both_"
             ):
                 blocks[index] = (
-                    _baseline_row(baseline[key], blocks[index])
+                    _baseline_row(baseline[key], blocks[index], document)
                     if blocks[index].get("type") == "narration"
                     else _restored_row(case, document, key)
                 )
@@ -1201,6 +1236,7 @@ def reconcile_script(
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"
     document = _cut_words(document, writes)
+    _assert_unique_row_words(document)
     if "liveContentHash" in document:
         del document["liveContentHash"]
         document["liveContentHash"] = _compiler_hash(document)
