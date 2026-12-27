@@ -355,12 +355,12 @@ it.each(["after the edit is drawn", "while the edit is being drawn"])("follows a
     await page.route(/presenter-recordings\/status$/u, async route => { await shot; await route.continue(); });
     // The list drawn for the edit is worked out before the shoot, and arrives after that answer.
     if (drawing) await page.evaluate(() => {
-      const real = window.fetch, hold = window as unknown as { held: number; answer: () => void };
+      const real = window.fetch.bind(window), hold = window as unknown as { held: number; answer: () => void };
       const answered = new Promise<void>(resolve => { hold.answer = resolve; });
       hold.held = 0;
       window.fetch = async (...asked) => {
         const response = await real(...asked);
-        if (String(asked[0]).endsWith("/prompter-export") && response.ok) { hold.held++; await answered; }
+        if (typeof asked[0] === "string" && asked[0].endsWith("/prompter-export") && response.ok) { hold.held++; await answered; }
         return response;
       };
     });
