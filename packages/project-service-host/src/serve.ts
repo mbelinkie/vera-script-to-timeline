@@ -402,9 +402,11 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     });
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
+    const live = hub = new CollaborationHub(collaboration);
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       requests: new ProjectBuildRequestService(auth, documents,
         (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
+      withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
         infrastructure.acceptedSources, undefined,
@@ -422,7 +424,6 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
-    const live = hub = new CollaborationHub(collaboration);
     if (shared) await collaboration.resumePending();
     else await collaboration.recover();
     const researchChoicePort = infrastructure.researchChoiceReadPort ??
@@ -484,7 +485,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         return pairing(request);
       }
       if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|build-requests(?:\/|$)|music-warnings$|resolve-inventory$)/u.test(path) ||
-          /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) return builds(request);
+          /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) {
+        const response = await builds(request);
+        const project = /^\/v1\/projects\/([^/]+)\/build-requests(?:$|\/[^/]+\/(?:edit|review|take-back)$)/u.exec(path);
+        if (project && request.method === "POST" && response.ok) {
+          await collaboration.refreshScriptLock(project[1]!).catch(() => undefined);
+        }
+        return response;
+      }
       return projects(request);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
