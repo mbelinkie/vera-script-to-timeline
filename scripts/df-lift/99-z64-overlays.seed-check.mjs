@@ -37,6 +37,11 @@ export default {
       await next.setViewportSize(size);
       await next.goto(origin + "/next/?project=" + copyId);
       await next.locator(frame).waitFor({ timeout: 30_000 });
+      // The previous viewport's real Stash/Undo exercises restore the document
+      // but advance its revision. Compare preferences against this viewport's
+      // starting revision, not the revision when the project was created.
+      const beforeView = await fixture(page, path);
+      assert.deepEqual(beforeView.document, original.document);
       const view = next.locator("[data-vs-btn]");
       const panel = next.locator("#r33-view");
       async function expectViewClosed() {
@@ -48,18 +53,28 @@ export default {
       await next.keyboard.press("Enter");
       await panel.waitFor();
       assert.equal(await panel.and(next.getByRole("dialog", { name: "View settings", exact: true })).count(), 1);
-      const sizeStop = { locator: panel.locator("[data-topaa]"), role: "slider", name: "Authoring size, percent of default", disabled: true };
-      const thumbsStop = { locator: panel.locator("[data-topthumb]"), role: "slider", name: "Thumbnail size. 0% shows words only", disabled: true };
+      const sizeStop = { locator: panel.locator("[data-topaa]"), role: "slider", name: "Authoring size, percent of default", disabled: false };
+      const thumbsStop = { locator: panel.locator("[data-topthumb]"), role: "slider", name: "Thumbnail size. 0% shows words only", disabled: false };
       await assertNamedFocus(next, sizeStop, "View settings initial");
       const values = await panel.locator("input").evaluateAll(nodes => nodes.map(node => node.value));
+      assert.deepEqual(values, ["100", "22"]);
       await next.keyboard.press("ArrowRight");
+      assert.equal(await sizeStop.locator.inputValue(), "105");
+      assert.equal(await sizeStop.locator.getAttribute("aria-valuetext"), "105%");
       await next.keyboard.press("Tab");
       await assertNamedFocus(next, thumbsStop, "View settings forward");
       await next.keyboard.press("End");
       await next.keyboard.press("Shift+Tab");
       await assertNamedFocus(next, sizeStop, "View settings reverse");
+      assert.deepEqual(await panel.locator("input").evaluateAll(nodes => nodes.map(node => node.value)), ["105", "100"]);
+      assert.equal(await thumbsStop.locator.getAttribute("aria-valuetext"), "100%");
+      await sizeStop.locator.dblclick();
+      await thumbsStop.locator.dblclick();
       assert.deepEqual(await panel.locator("input").evaluateAll(nodes => nodes.map(node => node.value)), values);
-      assert.deepEqual((await fixture(page, path)).document, original.document);
+      await sizeStop.locator.focus();
+      const afterView = await fixture(page, path);
+      assert.deepEqual(afterView.document, original.document);
+      assert.equal(afterView.revision, beforeView.revision, `View settings must not write at ${size.width}x${size.height}`);
       await next.keyboard.press("Escape");
       await expectViewClosed();
 

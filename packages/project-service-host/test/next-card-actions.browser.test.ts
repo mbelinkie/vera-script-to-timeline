@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -462,7 +463,7 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     const original = seed.document.activeDraft.blocks[1];
     if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !original.researchClip || !original.frameBinding ||
         !original.visualOnlyTiming.selectedSourceRange || !("video" in original.researchClip)) throw Error("Missing verified clip");
-    const sourceTitle = original.researchClip.video.title;
+    const sourceTitle = researchClipTitleV2(original.researchClip);
     const row = { ...narration("Here is the verified footage"), id: original.id };
     const slot = row.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw Error("Missing base slot");
