@@ -570,6 +570,121 @@ def _block(script: bytes, key: str) -> Json:
     )
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["unchanged", "trimmed", "slipped", "removed", "script-combine", "script-accept"],
+)
+def test_c12_merge_keeps_one_music_representation(change: str) -> None:
+    case, history, _ = _raw("C12")
+    span = {
+        "id": "M1",
+        "startRowId": "r8",
+        "endRowId": "r9",
+        "source": {
+            "mediaReferenceId": "media-harbor-tide-bed",
+            "artifactId": uid("c12-music-artifact"),
+            "artifactVersion": 1,
+            "contentHash": digest("c12-music"),
+        },
+        "settings": {"gainDb": -14},
+        "role": "music",
+    }
+    # The same source can be used in a different authored occurrence.
+    other = dict(deepcopy(span), id="M2", startRowId="r19", endRowId="r20")
+    other["settings"] = {"gainDb": -10}
+    for side in ("baselineDocument", "currentDocument"):
+        case[side]["rowAudioSpans"] = [deepcopy(span), deepcopy(other)]
+    for side in ("baselineManifest", "currentManifest"):
+        bed = next(e for e in case[side]["events"] if e["eventId"] == "music-M1")
+        bed["music"].update(endRowId="r9", requestedEndFrame=2700)
+        bed["recordRange"]["endFrame"] = 2700
+        bed["sourceRange"]["endFrame"] = 600
+        second = next(e for e in case[side]["events"] if e["eventId"] == "music-M2")
+        second["provenance"]["deliveredSourceHash"] = bed["provenance"][
+            "deliveredSourceHash"
+        ]
+    saved = next(
+        i
+        for r in case["baselineMap"]["rows"]
+        for i in r["items"]
+        if i["eventId"] == "music-M1"
+    )
+    saved.update(durationFrames=600, sourceEndFrame=600)
+    second_saved = next(
+        i
+        for r in case["baselineMap"]["rows"]
+        for i in r["items"]
+        if i["eventId"] == "music-M2"
+    )
+    second_saved.update(mediaId=saved["mediaId"], name=saved["name"])
+    delta = next(i for i in _row(case, "r8")["items"] if i.get("eventId") == "music-M1")
+    if change == "trimmed":
+        delta.update(
+            status=["trimmed"],
+            changes={
+                "durationFrames": {"before": 600, "after": 540},
+                "sourceEndFrame": {"before": 600, "after": 540},
+            },
+        )
+    elif change == "slipped":
+        delta.update(
+            status=["trimmed"],
+            changes={
+                "sourceStartFrame": {"before": 0, "after": 30},
+                "sourceEndFrame": {"before": 600, "after": 630},
+            },
+        )
+    elif change == "removed":
+        delta.update(status=["removed"], before=deepcopy(saved))
+    elif change.startswith("script-"):
+        case["currentDocument"]["rowAudioSpans"][0]["settings"]["gainDb"] = -8
+        bed = next(
+            e for e in case["currentManifest"]["events"] if e["eventId"] == "music-M1"
+        )
+        bed["music"]["gainDb"] = -8
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == ["r8"]
+    assert card["coveredRows"] == ["r8", "r9"]
+    assert "merge" in card["kinds"]
+    assert ("music" in card["kinds"]) == (change in {"trimmed", "slipped", "removed"})
+    for choice in ("Keep current script", "Defer"):
+        assert reconcile_script(original, case, {"r8": choice}, history) == original
+    choice = "Combine both changes" if change == "script-combine" else "Accept Resolve"
+    assert choice in card["choices"]
+    accepted = reconcile_script(original, case, {"r8": choice}, history)
+    document = json.loads(accepted)
+    assert len(document["activeDraft"]["blocks"]) == 24
+    native = [
+        c
+        for c in _block(accepted, "r8")["resolveCut"]["clips"]
+        if c["mediaId"] == saved["mediaId"]
+    ]
+    authored = [s for s in document["rowAudioSpans"] if s["id"] == "M1"]
+    assert [s for s in document["rowAudioSpans"] if s["id"] != "M1"] == [other]
+    if change in {"unchanged", "script-combine"}:
+        expected = deepcopy(case["currentDocument"]["rowAudioSpans"][0])
+        expected["endRowId"] = "r8"
+        assert authored == [expected]
+        assert not native
+    elif change == "removed":
+        assert not authored and not native
+    else:
+        assert not authored
+        (clip,) = native
+        expected_range = {
+            "trimmed": (0, 540, 0, 540),
+            "slipped": (0, 600, 30, 630),
+            "script-accept": (0, 600, 0, 600),
+        }
+        assert (
+            clip["offset"],
+            clip["durationFrames"],
+            clip["sourceStartFrame"],
+            clip["sourceEndFrame"],
+        ) == expected_range[change]
+
+
 def test_c12_accept_merges_rows_and_preserves_live_references() -> None:
     case, history = example("C12")
     expand(case, history)
