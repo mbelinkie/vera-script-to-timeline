@@ -41,16 +41,23 @@ it("#2296 persists shot replacement evidence when the same revision edits narrat
     const combined = applyRowEditV2(replacement.document, replacement.document.rowEditRevision ?? 0, textEdit);
     expect(combined.ok).toBe(true);
     const save = (document: ScriptDocumentV2, expectedRevision: number, shotReplacement?: unknown) =>
-      h.documents.putDocument(h.projectId, h.actors.editor!, { document, expectedRevision, shotReplacement,
-        clientMutationId: randomUUID(), writeSessionId: lease });
-    await expect(save(combined.document, before.revision, { ...command, payloadId: randomUUID() }))
-      .rejects.toMatchObject({ code: "invalid_request" });
-    await save(combined.document, before.revision, command);
+      h.request(`/authoring/projects/${h.projectId}/document`, "editor", { method: "PUT",
+        headers: { "content-type": "application/json", "x-vera-write-session": lease },
+        body: text({ document, expectedRevision, shotReplacement, clientMutationId: randomUUID() }),
+      });
+    const forged = await save(combined.document, before.revision, { ...command, payloadId: randomUUID() });
+    expect(forged.status).toBe(400);
+    expect(await forged.json()).toMatchObject({ error: "invalid_request" });
+    const saved = await save(combined.document, before.revision, command);
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    expect(await saved.json()).toMatchObject({ revision: before.revision + 1 });
     const comments = async (): Promise<unknown> => (await h.request(path, "editor")).json();
     expect(await comments()).toMatchObject({ threads: [{ attachment: { status: "stale", replacedShotPayloadId: slot.payload.payloadId } }] });
     const restored = applyRowEditV2(before.document, before.document.rowEditRevision ?? 0, textEdit);
     expect(restored.ok).toBe(true);
-    await save(restored.document, before.revision + 1);
+    const undone = await save(restored.document, before.revision + 1);
+    expect(undone.status, await undone.clone().text()).toBe(200);
+    expect(await undone.json()).toMatchObject({ revision: before.revision + 2 });
     expect(await comments()).toMatchObject({ threads: [{ attachment: { status: "attached", anchor: { cardId: slot.id } } }] });
     expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks[0])
       .toMatchObject({ text: row.text + " today", primaryVisualSequence: { slots: [slot] } });

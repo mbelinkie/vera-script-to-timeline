@@ -74,8 +74,19 @@ async function confirmShotType(page: Page, type: string, accept = true) {
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
   "#2296 Editor replaces exactly one pinned shot and can undo and redo it at $width x $height", async viewport => {
     const { doc, row, slot } = boundPrimaryFixture();
-    if (slot.payload.kind !== "visual") throw new Error("Missing pinned shot");
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing pinned shot");
     const originalPayloadId = slot.payload.payloadId;
+    const coveredWord = row.tokens[1]!;
+    const leading = { ...slot, id: randomUUID(), payload: {
+      kind: "visual", payloadId: randomUUID(), pictureKind: "intentional_placeholder",
+      source: { kind: "intentional_placeholder", text: "Opening visual" },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain",
+    } } as const;
+    slot.relation = { kind: "sequential" };
+    slot.boundaryBefore = { kind: "spoken_word", anchor: { blockId: row.id, tokenId: coveredWord.id,
+      affinity: "before", quotedWord: coveredWord.value, anchorVersion: 1 } };
+    const originalSlots = [leading, slot];
+    row.primaryVisualSequence!.slots = originalSlots;
     await opened(await pinnedFixture(doc), async ({ h, open }) => {
       const page = await open("editor", "&panel=comments", page => page.setViewportSize(viewport));
       const trigger = page.locator(`[data-vmore="${slot.id}"]`);
@@ -123,7 +134,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         await confirmShotType(page, type);
         await expect.poll(async () => (await saved(h)).revision, poll).toBe(before.revision + 1);
         const changed = await documentRow();
-        const replacement = changed.primaryVisualSequence?.slots[0];
+        const replacement = changed.primaryVisualSequence?.slots[1];
         expect(replacement).toMatchObject({ kind: "content", boundaryBefore: slot.boundaryBefore, payload });
         if (replacement?.kind !== "content") throw new Error("Missing replacement interval");
         expect(replacement.id).not.toBe(slot.id);
@@ -133,42 +144,47 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         await isOrphaned();
         const cardSelector = `[data-z32-kind="${drawn}"][data-z32-occurrence="${replacement.id}"]`;
         if (type !== "oc") await page.locator(cardSelector).waitFor({ state: "visible" });
-        if (type === "needfind" || type === "oc") {
-          const reopened = await page.context().newPage();
-          try {
-            await reopened.setViewportSize(viewport);
-            await reopened.goto(page.url());
-            await reopened.locator('#next-frame[data-state="ready"]').waitFor();
-            if (type === "oc") {
-              const camera = reopened.locator(`[data-z30-card="${replacement.id}:0"]`);
-              await expect.poll(() => camera.getAttribute("data-z30-end"), poll).toBe(String(row.tokens.length));
-            } else {
-              await reopened.locator(cardSelector).waitFor({ state: "visible" });
-              const caps = prose(reopened, row.id).locator(`[data-z22-slot="${replacement.id}"]`);
-              await expect.poll(() => caps.evaluateAll(nodes => nodes.map(node => [
-                node.getAttribute("data-z22-cap"), node.getAttribute("data-z22-token"),
-              ])), poll).toEqual([["start", row.tokens[0]!.id], ["end", row.tokens.at(-1)!.id]]);
-            }
-            expect(await reopened.locator(`[data-vmore="${slot.id}"]`).count()).toBe(0);
-            const reopenedOrphans = reopened.locator('[data-cmt-grp="orph"]');
-            await reopenedOrphans.waitFor();
-            if (await reopenedOrphans.getAttribute("aria-expanded") === "false") await reopenedOrphans.click();
-            await expect.poll(() => shotComment(reopened).getAttribute("aria-label"), poll).toContain("Shot replaced");
-          } finally {
-            await reopened.close();
-            await page.bringToFront();
+        const reopened = await page.context().newPage();
+        try {
+          await reopened.setViewportSize(viewport);
+          await reopened.goto(page.url());
+          await reopened.locator('#next-frame[data-state="ready"]').waitFor();
+          if (type === "oc") {
+            const camera = reopened.locator(`[data-z30-card="${replacement.id}:1"]`);
+            await camera.waitFor({ state: "visible" });
+            expect(await camera.getAttribute("data-z30-end")).toBe(String(row.tokens.length));
+          } else {
+            await reopened.locator(cardSelector).waitFor({ state: "visible" });
+            const caps = prose(reopened, row.id).locator(`[data-z22-slot="${replacement.id}"]`);
+            await expect.poll(() => caps.evaluateAll(nodes => nodes.map(cap => {
+              const edge = cap.getAttribute("data-z22-cap");
+              const step = edge === "start" ? "nextElementSibling" : "previousElementSibling";
+              for (let node = cap[step]; node; node = node[step]) {
+                const word = node.matches("[data-w]") ? node : node.querySelector("[data-w]");
+                if (word) return [edge, word.getAttribute("data-w")];
+              }
+              return [edge, null];
+            })), poll).toEqual([["start", coveredWord.id], ["end", coveredWord.id]]);
           }
+          expect(await reopened.locator(`[data-vmore="${slot.id}"]`).count()).toBe(0);
+          const reopenedOrphans = reopened.locator('[data-cmt-grp="orph"]');
+          await reopenedOrphans.waitFor();
+          if (await reopenedOrphans.getAttribute("aria-expanded") === "false") await reopenedOrphans.click();
+          await expect.poll(() => shotComment(reopened).getAttribute("aria-label"), poll).toContain("Shot replaced");
+        } finally {
+          await reopened.close();
+          await page.bringToFront();
         }
         await undo(page);
-        await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([slot]);
+        await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual(originalSlots);
         await expect.poll(() => orphans.count(), poll).toBe(0);
         await comments.waitFor();
         await page.keyboard.press("ControlOrMeta+Shift+z");
-        await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([replacement]);
+        await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([leading, replacement]);
         await isOrphaned();
         if (type !== "oc") {
           await undo(page);
-          await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([slot]);
+          await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual(originalSlots);
         }
       }
     });
