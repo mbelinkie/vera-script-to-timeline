@@ -591,6 +591,16 @@ test("Extras menu separates idle, held and placed commands; group identity is ex
   const gap = { sectionId: "h3", afterRowId: null, beforeRowId: null };
   assert.deepEqual(extraTransferOperations(doc, group, { gap }, () => "unused"),
     { kind: "command", command: { kind: "place_stash_group", groupId: "g", destination: gap } });
+  // Keep the representative and order resolvable: a change inside the second
+  // member must independently invalidate the captured group's saved snapshot.
+  const edited = structuredClone(doc);
+  edited.stash.flatMap(bundle => bundle.rows).find(row => row.id === "m2").text += " Peer edit.";
+  const currentGroup = captureExtraSource(edited, "m1");
+  assert.deepEqual(currentGroup.ids, group.ids);
+  assert.equal(currentGroup.groupId, group.groupId);
+  assert.notEqual(currentGroup.snapshot, group.snapshot);
+  assert.equal(sameExtraSource(edited, group), false, "changed member invalidates a still-resolvable group");
+  assert.equal(extraTransferOperations(edited, group, { gap }, () => "unused"), null);
   doc.stashGroups[0].rowIds.reverse();
   assert.equal(sameExtraSource(doc, group), false);
   assert.equal(extraTransferOperations(doc, group, { gap }, () => "unused"), null);
