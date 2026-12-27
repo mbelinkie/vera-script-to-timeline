@@ -40,6 +40,8 @@ test("strict exact single receipt maps skipped and imported copies, never source
   assert.deepEqual(importedPlacementIdentity(request,{...receipt, imported:1,skipped:0,items:[{...mapping,status:"imported"}]}),identity);
   for (const invalid of [null,{...receipt,originProjectId:id(90)},{...receipt,operationId:id(90)},
     {...receipt,items:[]},{...receipt,items:[mapping,mapping]},{...receipt,imported:1},
+    {...receipt,skipped:0},{...receipt,skipped:2},
+    {...receipt,imported:1,skipped:1,items:[{...mapping,status:"imported"}]},
     ...[{originVersion:8},{targetVersion:0},{targetItemId:id(5)},{status:"deleted"}].map(p=>({...receipt,items:[{...mapping,...p}]}))])
     assert.equal(importedPlacementIdentity(request,invalid),null);
   assert.equal(importedPlacementIdentity({...request,targetProjectId:id(3)},receipt),null);
@@ -74,7 +76,8 @@ test("unknown can only be explicitly checked with the same operation and destina
 test("cancel, changed role/project/actor/row and unavailable target leave the confirmed copy unplaced", async () => {
   for (const change of [h=>h.controller.cancel(),h=>h.close(),h=>h.changeScope(s=>({...s,role:"researcher"})),
     h=>h.changeScope(s=>({...s,targetProjectId:id(90)})),h=>h.changeScope(s=>({...s,actorId:id(90)})),
-    h=>h.changeScope(s=>({...s,membershipVersion:2})),h=>h.changeDoc(m=>m.activeDraft.blocks[0].version++),h=>{h.edits.writable=false;},h=>{h.edits.sessionIdentity={};}]) {
+    h=>h.changeScope(s=>({...s,membershipVersion:2})),h=>h.changeScope(s=>({...s,admissionGeneration:2})),
+    h=>h.changeDoc(m=>m.activeDraft.blocks[0].version++),h=>{h.edits.writable=false;},h=>{h.edits.sessionIdentity={};}]) {
     const h=harness();
     const result=await h.controller.confirm(input,async()=>{change(h);return confirmed;});
     assert.equal(result.status,"imported-not-placed");
@@ -90,6 +93,15 @@ test("cancel, changed role/project/actor/row and unavailable target leave the co
 test("read-only role or stale destination cannot submit; failed writer keeps import", async () => {
   const h=harness(); h.edits.writable=false;
   assert.equal((await h.controller.confirm(input,()=>assert.fail("readonly submit"))).status,"refused");
+  for (const [role, archived] of [["viewer",false],["researcher",false],["editor",true]]) {
+    const blocked=harness({scope:()=>({timelineProjectId:id(1),targetProjectId:id(2),actorId:id(14),
+      role,membershipVersion:1,admissionGeneration:1,archived})});
+    assert.equal((await blocked.controller.confirm(input,()=>assert.fail("read-only scope submit"))).status,"refused");
+    assert.deepEqual(blocked.calls,[]);
+  }
+  const stale=harness(); stale.changeDoc(m=>m.activeDraft.blocks[0].version++);
+  assert.equal((await stale.controller.confirm(input,()=>assert.fail("stale destination submit"))).status,"refused");
+  assert.deepEqual(stale.calls,[]);
   const fail=harness(); fail.edits.placeQuote=async()=>({ok:false});
   assert.equal((await fail.controller.confirm(input,async()=>confirmed)).status,"imported-not-placed");
   assert.equal((await fail.controller.confirm(input,()=>assert.fail("duplicate"))).status,"duplicate");
