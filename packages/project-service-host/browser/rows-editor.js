@@ -518,6 +518,7 @@ function openMusicPicker(state, rowId) {
   focus();
   const { dialog } = openRowAudioPicker({ root: state.root, row, focus,
     audioProjects: state.audioProjects, audioChoices: state.audioChoices, newId: () => randomId(state),
+    canPlace: () => !state.busy,
     async place(intent) {
       await emit(state, intent, "Add audio bed");
       focus();

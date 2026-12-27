@@ -8,7 +8,7 @@ function button(document, text) {
 }
 
 /** Choose a kept Research audio range for the existing row-start bed command. */
-export function openRowAudioPicker({ root, row, focus, audioProjects, audioChoices, place, newId }) {
+export function openRowAudioPicker({ root, row, focus, audioProjects, audioChoices, place, newId, canPlace = () => true }) {
   const doc = root.ownerDocument;
   const dialog = doc.createElement("dialog");
   dialog.className = "row-music-picker";
@@ -47,7 +47,7 @@ export function openRowAudioPicker({ root, row, focus, audioProjects, audioChoic
           if (entry.status === "candidate" || entry.status === "unassigned") {
             const choose = button(doc, caption);
             choose.addEventListener("click", async () => {
-              if (!current() || generation !== loadGeneration) return;
+              if (!current() || generation !== loadGeneration || !canPlace()) return;
               const { researchProjectId, itemId, itemVersion, sourceVersion } = selection;
               const intent = { kind: "create_row_audio_span", cueId: newId(),
                 rowId: row.id, expectedRowVersion: row.version, selection: { researchProjectId, itemId, itemVersion, sourceVersion } };

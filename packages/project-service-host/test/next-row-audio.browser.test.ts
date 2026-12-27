@@ -89,14 +89,6 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         const spokenLabel = "Add audio bed starting in this row";
         const wordlessLabel = "Add audio starting at this row’s start";
         const toast = page.locator("[data-cmt-toast]");
-        for (const row of [blank, direction]) {
-          const before = await read();
-          await selectAudio(row.id, wordlessLabel);
-          expect(await toast.innerText()).toContain("This row has no timed start.");
-          expect(await picker.count()).toBe(0);
-          expect(await read()).toEqual(before);
-          await toast.getByRole("button", { name: "Dismiss notification" }).click();
-        }
         for (const [rowId, label] of [[spoken.id, spokenLabel], [visual.id, wordlessLabel]] as const) {
           const before = await read();
           await openPicker(rowId, label);
@@ -130,6 +122,15 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
           expect(await read()).toEqual(retained);
         }
 
+        for (const row of [blank, direction]) {
+          const before = await read();
+          await selectAudio(row.id, wordlessLabel);
+          expect(await toast.innerText()).toContain("This row has no timed start.");
+          expect(await picker.count()).toBe(0);
+          expect(await read()).toEqual(before);
+          await toast.getByRole("button", { name: "Dismiss notification" }).click();
+        }
+
         const beforeRefusal = await read();
         await openPicker(spoken.id, spokenLabel);
         audioChanged = true;
@@ -156,9 +157,12 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
             expect(await page.locator(`[data-bed-face="${cue.id}"]`).count()).toBe(0);
             expect(await toast.filter({ hasText: /completed/u }).count()).toBe(0);
             if (loseAnswer) {
-              const readback = page.waitForResponse(reply => reply.url().endsWith("/document") && reply.request().method() === "GET");
+              const retried = page.waitForResponse(reply => reply.url().endsWith("/document") && reply.request().method() === "PUT");
               await held.abort();
-              expect((await readback).ok()).toBe(true);
+              const replay = await retried;
+              expect(replay.request().postDataJSON()).toEqual(held.request().postDataJSON());
+              expect(replay.ok()).toBe(true);
+              expect(await replay.json()).toMatchObject({ duplicateDelivery: true, revision: saved.revision });
             } else await held.fulfill({ response });
             releaseUpdates();
             await toast.filter({ hasText: "Add audio bed completed." }).waitFor();
@@ -175,7 +179,8 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         try {
           await caret(peer, spoken.id, spoken.text.length);
           await peer.keyboard.type(" Changed.");
-          await expect.poll(async () => (await read()).document.activeDraft.blocks[0]).toMatchObject({ text: "A spoken row. Changed." });
+          await expect.poll(async () => (await read()).document.activeDraft.blocks.find(row => row.id === spoken.id),
+            { timeout: 10_000 }).toMatchObject({ text: "A spoken row. Changed." });
           const peerSaved = await read();
           await expect.poll(() => updates.length).toBeGreaterThan(0);
           expect(await prose(page, spoken.id).innerText()).toBe(spoken.text);
@@ -192,7 +197,6 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         const viewer = await open("viewer");
         expect(await viewer.locator("[data-rowmenu]:not([data-z20-unwired]), .row-music-picker").count()).toBe(0);
         expect((await read()).document.rowAudioSpans).toEqual(beforeRefusal.document.rowAudioSpans);
-
       });
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 90_000);
