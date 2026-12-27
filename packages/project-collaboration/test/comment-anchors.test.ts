@@ -254,7 +254,7 @@ it("captures a restored row while an unrelated edit still needs saving", async (
     .toMatchObject({ status: "attached", anchor });
 });
 
-it.each(["immediate", "delayed", "typing", "50k"])("returns a real cut-word live comment through compact note placement (%s)", async (mode) => {
+it.each(["immediate", "delayed", "typing", "50k", "citation"])("returns a real cut-word live comment through compact note placement (%s)", async (mode) => {
   const delay = mode === "immediate" ? 0 : 60_000;
   const h = await harness(["hello blue world"], { materializeDelayMs: delay });
   const initial = await h.documents.getDocument(h.projectId, h.owner);
@@ -281,7 +281,8 @@ it.each(["immediate", "delayed", "typing", "50k"])("returns a real cut-word live
   const comments = service(h);
   const rowId = h.rowIds[0]!;
   const anchor = words(client, rowId, "blue", "blue");
-  const original = create(await capture(client, anchor));
+  const type = mode === "citation" ? "citation" : "ordinary";
+  const original = { ...create(await capture(client, anchor)), type };
   await comments.applyOperation(h.projectId, h.viewer, request(0, original));
   const basis = commentDocument(client.doc);
   const row = basis.activeDraft.blocks.find((item) => item.id === rowId) as NarrationBlockV2;
@@ -306,7 +307,7 @@ it.each(["immediate", "delayed", "typing", "50k"])("returns a real cut-word live
   queries.mockRestore();
   expect(replay).toBe(false);
   const parked = await comments.getComments(h.projectId, h.viewer);
-  expect(parked.threads[0]?.attachment.status).toBe("stale");
+  expect(parked.threads[0]).toMatchObject({ type, attachment: { status: "stale", anchor } });
   const readState = async () => deserializeCommentStateV2((await h.db.query<{ state_json: string }>(
     "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!.state_json);
   expect((await readState()).threads[0]?.attachment.parkedStashRangeV1)
@@ -325,7 +326,7 @@ it.each(["immediate", "delayed", "typing", "50k"])("returns a real cut-word live
   const fresh = words(client, returned.id, "blue", "blue");
   expect(fresh.startTokenId).not.toBe(anchor.startTokenId);
   const view = await comments.getComments(h.projectId, h.viewer);
-  expect(view.threads[0]).toMatchObject({ id: original.threadId, attachment: { status: "attached", anchor: fresh } });
+  expect(view.threads[0]).toMatchObject({ id: original.threadId, type, attachment: { status: "attached", anchor: fresh } });
   const state = await readState();
   expect(state.history.at(-1)).toMatchObject({ kind: "complete_stash_return", threadId: original.threadId });
   expect(state.threads[0]?.attachment.anchorCapture).toEqual(await capture(client, fresh));

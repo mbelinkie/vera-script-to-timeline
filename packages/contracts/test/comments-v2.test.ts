@@ -357,7 +357,7 @@ describe("bounded sequential S03 comments", () => {
     expect(state.threads[0]!.attachment.status).toBe("stale");
   });
 
-  it("reattaches a cut-word comment only to the exact authorized spoken copy of its Stash note", () => {
+  it.each(["ordinary", "citation"] as const)("reattaches a cut-word %s comment only to the exact authorized spoken copy of its Stash note", (type) => {
     const { document, first, second } = fixture();
     // A default camera without a word-start authored visual becomes a compact note.
     first.primaryVisualSequence!.slots = [{
@@ -365,7 +365,7 @@ describe("bounded sequential S03 comments", () => {
       payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
     }];
     const anchor: CommentAnchorV2 = { kind: "text", blockId: first.id, startTokenId: id(102), endTokenId: id(102) };
-    let state = apply(createCommentStateV2(document), create(anchor, 0));
+    let state = apply(createCommentStateV2(document), { ...create(anchor, 0), type });
     const cut = applyRowEditV2(document, 0, { kind: "stash_selected_words", rowId: first.id,
       bundleId: id(500), stashRowId: id(501), words: { startTokenId: id(102), endTokenId: id(102) } });
     expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
@@ -403,7 +403,7 @@ describe("bounded sequential S03 comments", () => {
     expect(wrongRaw.threads[0]!.attachment.anchor).toEqual(anchor);
 
     state = replace(state, "copy", copied.document, [id(501)]);
-    expect(state.threads[0]).toMatchObject({ id: "thread-0", resolved: false, messages: [{ id: "message-0" }],
+    expect(state.threads[0]).toMatchObject({ id: "thread-0", type, resolved: false, messages: [{ id: "message-0" }],
       attachment: { status: "attached", quotedText: "blue", anchor: {
         kind: "text", blockId: placed.id, startTokenId: placed.tokens[0]!.id, endTokenId: placed.tokens[0]!.id,
       }, tokens: [{ id: placed.tokens[0]!.id, value: "blue" }] } });
@@ -430,6 +430,10 @@ describe("bounded sequential S03 comments", () => {
     const parked = replace(initial, "cut", cut.document, undefined, ["thread-0"]);
     expect(parked.threads[0]!.attachment).toMatchObject({ status: "stale",
       anchorCapture: capture, parkedStashRangeV1: { rowId: id(501), raw: "blue" } });
+    const undone = apply(parked, { kind: "undo_document", id: "undo-cut", actorId, undoOfOperationId: "cut",
+      document: { ...document, rowEditRevision: 2 } });
+    expect(undone.threads[0]!.attachment.anchorCapture).toEqual(capture);
+    expect(undone.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
     const copied = applyRowEditV2(cut.document, 1, {
       kind: "place_stash_rows", rowIds: [id(501)], includeDescendants: false,
       destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },

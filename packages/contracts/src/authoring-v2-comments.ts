@@ -591,9 +591,9 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
         if (saved.anchorCapture) {
           // The service verifies this capture against the pre-edit live head
           // before allowing the exact Draft→Stash token transfer to be parked.
-          if (op.kind === "replace_document" && saved.parkedStashRangeV1) {
+          if (saved.parkedStashRangeV1) {
             const noteRowId = saved.parkedStashRangeV1.rowId;
-            if (op.stashNoteReturnsV1?.includes(noteRowId)) {
+            if (op.kind === "replace_document" && op.stashNoteReturnsV1?.includes(noteRowId)) {
               const returned = followStashNoteCopy(state.document, document, saved, op.stashNoteReturnsV1, op.id);
               if (returned) thread.attachment = returned;
               else {
@@ -601,7 +601,8 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
                 saved.status = "stale";
               }
             } else {
-              thread.attachment = followStashRange(state.document, document, saved, op.stashReturnV1 === true, op.id);
+              thread.attachment = followStashRange(state.document, document, saved,
+                op.kind === "replace_document" && op.stashReturnV1 === true, op.id);
             }
           } else if (op.kind === "replace_document" && op.liveStashParkThreadsV1?.includes(thread.id)) {
             parkStashRange(state.document, document, saved);
