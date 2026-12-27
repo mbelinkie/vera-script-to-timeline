@@ -67,7 +67,10 @@ it("opens the exact additional wordless logged footage by click and keyboard wit
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const row = clipOf(before.document);
     const [first, second] = row.additionalVisuals!;
-    const [page, viewer] = await Promise.all([open("editor"), open("viewer")]);
+    // This is a placement/role regression, not a concurrent startup test. Keep
+    // both roles mounted, but avoid competing Chromium launches and first loads.
+    const page = await open("editor");
+    const viewer = await open("viewer");
     const card = (page: Page, placement: string) => page.locator(
       `[data-z31-footage][data-z31-row="${row.id}"][data-z31-placement="${placement}"]`);
     const actual = panel(page);
