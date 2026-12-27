@@ -1390,7 +1390,7 @@
       },
       "app": {
         "state": "youtube-presentation",
-        "selector": ".yt-editor:has(.yt-viewport__draft:not([hidden])):has([data-highlight-id][data-edge=\"end\"])",
+        "selector": ".yt-editor",
         "setup": [
           {
             "action": "click",
@@ -1415,6 +1415,47 @@
             "y": 0.46,
             "dx": 30,
             "dy": 34
+          }
+        ]
+      }
+    },
+    {
+      "id": "s16-youtube.highlight-fades",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s16-youtube-r2",
+      "reference": {
+        "design": "s16-youtube-r2",
+        "entry": "default"
+      },
+      "state": "s16-youtube.default",
+      "note": "Companion app capture with highlight A selected and its saved fade controls in view.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": {
+        "state": "youtube-presentation",
+        "selector": ".yt-editor",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-z31-row][data-z31-placement][data-z31-payload]" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Edit presentation" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[aria-label=\"Highlight lane\"] [data-item-id]:text-is(\"A\")" }
+          },
+          {
+            "action": "focus",
+            "target": { "role": "button", "name": "Increase fade out" }
           }
         ]
       }

@@ -1196,6 +1196,44 @@ export function appHostsForWork(work, skipApp = false) {
   return appHostsFor(skipApp ? [] : work.flatMap(({ groups }) => groups.flatMap(({ regions }) => regions)));
 }
 
+export function youtubeMeasurementFailures(work, results, skipApp = false) {
+  if (skipApp) return [];
+  const failures = [];
+  for (const { viewportName, groups } of work) {
+    for (const region of groups.flatMap(group => group.regions)) {
+      if (region.app?.state !== "youtube-presentation") continue;
+      const app = results.find(result => result.region === region.id && result.viewport === viewportName)?.app;
+      if (!app?.measured) failures.push(`${region.id} at ${viewportName}: ${app?.reason ?? "YouTube app capture missing"}`);
+    }
+  }
+  return failures;
+}
+
+async function verifyYouTubeCapture(page, region) {
+  const lane = page.locator('[aria-label="Highlight lane"]');
+  const fades = region.id === "s16-youtube.highlight-fades";
+  const expected = [
+    lane.getByRole("button", { name: /^A(?: ·|$)/u, ...(fades ? { pressed: true } : {}) }),
+    lane.getByRole("button", { name: /^B(?: ·|$)/u }),
+    ...(fades ? [
+      page.getByText("Fade in: 0.1 s", { exact: true }),
+      page.getByText("Fade out: 0.1 s", { exact: true }),
+      page.getByRole("button", { name: "Increase fade in", exact: true }),
+      page.getByRole("button", { name: "Increase fade out", exact: true }),
+    ] : [page.locator(".yt-viewport__draft:not([hidden])")]),
+  ];
+  for (const locator of expected) {
+    const inView = await locator.evaluate(element => new Promise(resolve => {
+      const observer = new window.IntersectionObserver(([entry]) => {
+        observer.disconnect();
+        resolve(entry.intersectionRatio >= 0.99 && element.checkVisibility({ visibilityProperty: true }));
+      });
+      observer.observe(element);
+    }), undefined, { timeout: 5_000 });
+    assert.ok(inView, `${region.id}: ${locator} is clipped or hidden`);
+  }
+}
+
 export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewports, skipApp = false, shard,
   workers = Number(process.env.FIDELITY_WORKERS ?? 2) }) {
   const { references, states: book, regions, exceptions } = await loadFidelityInputs();
@@ -1283,6 +1321,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     }
     failures.push(...blockingFailures(results));
     failures.push(...clipBreakerMeasurementFailures(work, results, skipApp));
+    failures.push(...youtubeMeasurementFailures(work, results, skipApp));
     // Pending F19 differences remain report-only, but a missing capture is
     // not a successful evidence run.
     const { f19MeasurementFailures } = await import("./df-lift/z36-range-update.measure-state.mjs");
@@ -1452,6 +1491,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           const member = requiredRoleAccount(region) !== null;
           if (member) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
           appCapture = await captureSide(opened.page, region, "app", viewportName, opened.clipBreaker?.advance);
+          if (region.app.state === "youtube-presentation") await verifyYouTubeCapture(opened.page, region);
           await opened.clipBreaker?.verify();
           if (opened.selected) {
             await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
