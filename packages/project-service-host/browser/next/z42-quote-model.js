@@ -1,4 +1,5 @@
 // Project and quote identity, never source identity, determine a saved use.
+import { importMark } from "./library-import-provenance.js";
 import { activeResearchProjects, quoteReferences, validId } from "./saved-research-uses.js";
 export { activeResearchProjects, validId } from "./saved-research-uses.js";
 const norm = value => typeof value === "string" ? value.toLowerCase() : "";
@@ -72,7 +73,9 @@ export function projectQuoteCards(quotes, document, projectId, allowLegacy = fal
   const cards = [];
   for (const quote of quotes) {
     const uses = quoteUses(document, projectId, quote.itemId, allowLegacy);
+    const provenance = importMark(quote.importProvenance, quote.importedByName, projectId, quote.itemId);
     cards.push({
+      ...(provenance ? { importMark: provenance } : {}),
       projectId: norm(projectId), itemId: norm(quote.itemId), sourceId: norm(quote.sourceId),
       itemVersion: quote.itemVersion, title: text(quote.sourceTitle) || text(quote.speakerName) || "Research quote",
       text: text(quote.displayText) || quote.text,

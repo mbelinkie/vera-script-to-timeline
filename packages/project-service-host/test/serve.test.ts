@@ -1560,6 +1560,7 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     extraVisibleProjects: [] as Array<{ id: string; name: string }>,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
+    quoteImportProvenance: undefined as unknown, stillImportProvenance: undefined as unknown, audioImportProvenance: undefined as unknown,
     quoteLogger: undefined as string | undefined, quoteSourceSubtype: undefined as string | undefined,
     quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT,
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
@@ -1593,12 +1594,13 @@ function fakeResearchCatalog() {
       return Promise.resolve(new Response(null, { status: state.clipStatus }));
     }
     const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: state.quoteProject,
-      sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, createdBy: state.quoteLogger, content: {
+      sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, createdBy: state.quoteLogger,
+      importProvenance: state.quoteImportProvenance, content: {
         text: "This is the longer original quotation.", latestDisplayText: state.quoteDisplayText,
         speaker: "Sam Producer", hidden: RESEARCH_SECRET,
       } };
     const audio = { kind: "audio", id: RESEARCH_AUDIO, projectId: RESEARCH_PROJECT,
-      sourceId: RESEARCH_AUDIO_SOURCE, version: state.audioVersion, content: {
+      sourceId: RESEARCH_AUDIO_SOURCE, version: state.audioVersion, importProvenance: state.audioImportProvenance, content: {
         title: "Named interview", startMs: 100, endMs: 400, role: "speech", text: "A saved speech excerpt",
       } };
     if (pathname === `${project}/items` && searchParams.get("kind") === "audio") {
@@ -1665,7 +1667,7 @@ function fakeResearchCatalog() {
       bibliography: { title: { value: "Synthetic photo source" } },
     }));
     const still = { kind: "still", id: RESEARCH_STILL, projectId: state.stillProject,
-      sourceId: RESEARCH_STILL_SOURCE, version: state.stillVersion, content: { title: "Saved photo",
+      sourceId: RESEARCH_STILL_SOURCE, version: state.stillVersion, importProvenance: state.stillImportProvenance, content: { title: "Saved photo",
         credit: "Test photographer", licence: "Test permission", hiddenBearer: RESEARCH_SECRET } };
     if (pathname === `${project}/items`) return Promise.resolve(Response.json([
       still, { ...still, id: LEGACY_STILL },
@@ -2191,6 +2193,57 @@ describe("same-origin, independently authorized Research catalog", () => {
     const denied = await h.read(path);
     expect(denied.status).toBe(403);
     expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(2);
+  });
+
+  it("publishes target import marks using only the target roster and never queries the origin", async () => {
+    const h = await researchBrowserRequests();
+    const importer = researchId(719090);
+    const provenance = { originProjectId: OTHER_RESEARCH_PROJECT, originProjectName: "Stored origin name",
+      originItemId: researchId(719091), originVersion: 7, importedBy: importer,
+      importedAt: "2026-08-09T23:30:00Z", operationId: researchId(719092) };
+    const raw = { ...provenance, privateField: RESEARCH_SECRET };
+    h.fake.state.clipExtras = { importProvenance: raw, importedByName: RESEARCH_SECRET };
+    h.fake.state.quoteImportProvenance = raw;
+    h.fake.state.stillImportProvenance = raw;
+    h.fake.state.audioImportProvenance = raw;
+    h.fake.state.members = [member(importer, " Dana Pell ")];
+    const target = `${base}/${RESEARCH_PROJECT}`;
+    const marks = { importProvenance: provenance, importedByName: "Dana Pell" };
+    const quotePath = `${target}/quotes?offset=0`;
+    const stillPath = `${target}/stills?offset=0`;
+    const audioPath = `${target}/audio?offset=12`;
+    const audioDetail = `${target}/audio/${RESEARCH_AUDIO}?version=3`;
+    for (const [path, expected] of [
+      [clipList, { clips: [{ ...marks, id: RESEARCH_CLIP, projectId: RESEARCH_PROJECT, version: researchCandidate().version }] }],
+      [detail, { clip: { ...marks, id: RESEARCH_CLIP, projectId: RESEARCH_PROJECT } }],
+      [quotePath, { quotes: [{ ...marks, itemId: RESEARCH_QUOTE, researchProjectId: RESEARCH_PROJECT }] }],
+      [stillPath, { stills: [{ ...marks, itemId: RESEARCH_STILL, researchProjectId: RESEARCH_PROJECT }] }],
+      [audioPath, { audio: [{ ...marks, selection: { itemId: RESEARCH_AUDIO, researchProjectId: RESEARCH_PROJECT } }] }],
+      [audioDetail, { ...marks, selection: { itemId: RESEARCH_AUDIO, researchProjectId: RESEARCH_PROJECT } }],
+    ] as const) {
+      const response = await h.read(path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const body = await response.json();
+      expect(body).toMatchObject(expected);
+      expect(JSON.stringify(body)).not.toContain(RESEARCH_SECRET);
+    }
+    expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(6);
+    expect(h.fake.calls.every(call => !call.pathname.includes(OTHER_RESEARCH_PROJECT))).toBe(true);
+    h.fake.state.members = [];
+    const former = await (await h.read(quotePath)).json() as { quotes: unknown[] };
+    expect(former.quotes[0]).toMatchObject({ importProvenance: provenance });
+    expect(former.quotes[0]).not.toHaveProperty("importedByName");
+    h.fake.state.quoteImportProvenance = { ...raw, originProjectId: RESEARCH_PROJECT };
+    const invalid = await (await h.read(quotePath)).json() as { quotes: unknown[] };
+    expect(invalid.quotes[0]).not.toHaveProperty("importProvenance");
+    h.fake.state.visible = false;
+    const before = h.fake.calls.length;
+    expect((await h.read(quotePath)).status).toBe(403);
+    expect(h.fake.calls.slice(before).map(call => call.pathname)).toEqual(["/api/projects"]);
+    const beforeDenied = h.fake.calls.length;
+    expect((await h.read(`research/${OTHER_RESEARCH_PROJECT}/projects/${RESEARCH_PROJECT}/quotes?offset=0`)).status).toBe(403);
+    expect(h.fake.calls).toHaveLength(beforeDenied);
   });
 
   it("keeps every authorized clip unchanged when optional roster reads fail or are malformed", async () => {
