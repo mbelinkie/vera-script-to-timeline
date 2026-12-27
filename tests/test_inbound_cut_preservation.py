@@ -15,7 +15,6 @@ from test_inbound_decisions import example
 from test_inbound_review import drag_c13
 from test_inbound_write import ROOT, bind, digest, expand, quiet_edges, uid
 from vera_timeline_agent.inbound_write import (
-    _clip,
     _persist_wordless_boundary,
     _shortened_wordless_frames,
     _wordless_duration_ms,
@@ -26,6 +25,7 @@ from vera_timeline_agent.presenter_warning_validation import (
     narration_trim_warnings,
     validate_temporary_presenter_report,
 )
+from vera_timeline_agent.review_gap_row import _clip
 from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.v2_package import _compiler_hash
 
