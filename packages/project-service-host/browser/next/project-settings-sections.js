@@ -12,6 +12,7 @@ import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountClosureButton } from "./project-closure.js";
+import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
 export const sections = [
@@ -400,18 +401,32 @@ const groups = [
 const roleNames = { producer: "Producer", editor: "Editor", researcher: "Researcher", viewer: "Viewer" };
 function members({ h, add, settings, actorId, readOnly }) {
   let live = true;
+  let readNumber = 0;
   const summary = h("span", "ps-about", { role: "status" }, readOnly ? "Only Producers manage members." : "");
   add(h("div", "ps-heading", null, h("span", "ps-section", null, "Members"), summary));
   const list = h("div", "ps-roster");
-  if (!readOnly) {
+  const feedback = h("span", "ps-note", { role: "status" });
+  const management = settings.canManageMembers ? createMemberControls({
+    feedback, changeMember: settings.changeMember,
+    classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
+  }) : null;
+  if (management) {
+    add(h("div", "ps-invite", null, cardTitle(h, "Manage access"), note(h, memberCodeNote), management.form, feedback));
+  } else if (!readOnly && settings.sharedCatalog) {
     add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
       h("div", "ps-actions", null,
         unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" })),
         unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" })),
         unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"))),
       note(h, "They get an email and show here as pending until they accept.")));
-    void settings.members().then(roster => {
-      if (!live) return;
+  }
+  async function loadRoster(pending) {
+    if (!live) return;
+    const read = ++readNumber;
+    try {
+      const roster = await (pending ?? settings.members());
+      if (!live || read !== readNumber) return;
+      list.replaceChildren();
       const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
       const writers = known.filter(member => canEditAuthoring(member.role)).length;
       summary.textContent = known.length + (known.length === 1 ? " member" : " members") + " · " + writers + " can write the script";
@@ -422,17 +437,27 @@ function members({ h, add, settings, actorId, readOnly }) {
           h("ul", "ps-people", { "aria-label": title + " · " + people.length }, people.map(member => {
             const name = member.displayName ?? "Member " + member.actorId.slice(0, 8);
             const initials = name.split(/\s+/u).map(word => word[0]).slice(0, 2).join("").toUpperCase();
-            return h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, initials),
-              h("span", "ps-person-name", null, name + (member.actorId === actorId ? " (you)" : "")),
-              unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
+            const label = name + (member.actorId === actorId ? " (you)" : "");
+            return h("li", "ps-person", management ? { "aria-label": label + " · " + member.actorId } : null,
+              h("span", "ps-initials", { "aria-hidden": "true" }, initials),
+              h("span", "ps-person-name", null, label, management && h("br"), management && h("code", "", null, member.actorId)),
+              management ? h("div", "ps-actions ps-member-actions", null, management.roleControls(member, roleNames[role])) :
+                unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
           })));
       }
-    }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
+    } catch {
+      if (!live || read !== readNumber) return;
+      list.replaceChildren();
+      summary.textContent = "Could not read the members.";
+    }
   }
+  const stop = management && settings.onRosterChange(loadRoster);
+  if (!readOnly) void loadRoster();
   add(list);
-  const releaseOwnership = mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
+  const releaseOwnership = management ? undefined :
+    mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
   const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; releaseOwnership?.(); join?.release(); };
+  return () => { live = false; stop?.(); releaseOwnership?.(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

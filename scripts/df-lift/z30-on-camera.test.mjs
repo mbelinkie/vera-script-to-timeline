@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
-import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
+import { captureCameraFraming, cameraFramingFor, cameraTypeFor, fullCameraCards, liveCameraCard } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 import { mountCamera, cameraViewer, PRESENTER } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
 import { stateHook } from "./z30-on-camera.measure-state.mjs";
 import { resolveState, withMeasurementState } from "./measure-region.mjs";
@@ -141,6 +141,7 @@ test("stale anchors and missing returns never imply camera; empty saved base rem
 });
 class Node {
   constructor(tag, attrs = {}) { this.tag = tag; this.attrs = attrs; this.children = []; this.style = {}; this.ownerDocument = dom; }
+  addEventListener(name, callback) { (this.listeners ??= {})[name] = callback; }
   setAttribute(name,value) { this.attrs[name] = value; }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs,name); }
@@ -261,4 +262,145 @@ test("identity failure and mount failure roll back all owned cards", () => {
     assert.throws(() => mountCamera(f.root,f.saved,"1280x800",false),/slot|strip|identity|publication/);
     assert.equal(f.root.querySelector("[data-z30-card]"),null);
   }
+});
+
+test("#2226 framing captures the exact drawn passage and refuses a changed row, draft or slot", () => {
+  const { saved } = fixture();
+  Object.assign(saved, { id: "doc", projectId: "project" });
+  saved.activeDraft.id = "draft";
+  for (const r of saved.activeDraft.blocks) {
+    r.version = 2;
+    Object.assign(r.primaryVisualSequence, { id: r.id + "-seq", version: 5 });
+  }
+  const r = saved.activeDraft.blocks[1], card = fullCameraCards(r)[0];
+  const basis = captureCameraFraming(saved, r.id, card);
+  assert.ok(basis);
+  assert.deepEqual(cameraFramingFor(saved, basis, "tight"), {
+    kind: "set_on_camera_framing", blockId: r.id, slotId: "oc-b", framing: "tight",
+  });
+  assert.equal(captureCameraFraming(saved, r.id, { ...card, startTokenIndex: 0 }), null);
+  assert.equal(cameraFramingFor(saved, basis, "bogus"), null);
+  for (const mutate of [
+    d => d.activeDraft.id = "other",
+    d => d.activeDraft.blocks[1].version++,
+    d => d.activeDraft.blocks[1].primaryVisualSequence.version++,
+    d => d.activeDraft.blocks[1].primaryVisualSequence.slots[1].payload.framing = "tight",
+    d => d.activeDraft.blocks[1].state = "excluded",
+  ]) {
+    const changed = structuredClone(saved);
+    mutate(changed);
+    assert.equal(cameraFramingFor(changed, basis, "tight"), null);
+  }
+});
+
+test("#2226 mounted framing controls dispatch the saved occurrence once and never after disposal", async () => {
+  const f = fixture();
+  Object.assign(f.saved, { id: "doc", projectId: "project" });
+  // ActiveDraft does not carry a separate ID in the V2 contract.
+  for (const r of f.saved.activeDraft.blocks) {
+    r.version = 2;
+    Object.assign(r.primaryVisualSequence, { id: r.id + "-seq", version: 5 });
+  }
+  const calls = [];
+  let holds = 0, finish;
+  const edits = { writable: true, settled: async () => {}, state: () => ({ document: f.saved }),
+    holdBlurRefresh() { holds++; return () => { holds--; }; },
+    visual(...args) { calls.push(args); return new Promise(resolve => { finish = resolve; }); } };
+  const m = mountCamera(f.root, f.saved, "1280x800", false, edits);
+  const button = f.second.right.children[1].querySelectorAll("[data-frame]")[1];
+  assert.equal(button.hasAttribute("data-z30-unwired"), false);
+  const running = button.listeners.click();
+  await button.listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(holds, 1);
+  assert.equal(calls.length, 1);
+  const [id, intent] = calls[0];
+  assert.equal(id, "b");
+  assert.deepEqual(cameraFramingFor(f.saved, intent.basis, intent.framing),
+    { kind: "set_on_camera_framing", blockId: "b", slotId: "oc-b", framing: "tight" });
+  finish({ ok: true });
+  await running;
+  assert.equal(holds, 0);
+  m.dispose();
+  await button.listeners.click();
+  assert.equal(calls.length, 1);
+});
+
+test("#2226 selected framing's arrow keys use the guarded save and exact next focus", async () => {
+  const f = fixture();
+  Object.assign(f.saved, { id: "doc", projectId: "project" });
+  for (const r of f.saved.activeDraft.blocks) {
+    r.version = 2;
+    Object.assign(r.primaryVisualSequence, { id: r.id + "-seq", version: 5 });
+  }
+  const calls = [];
+  const edits = { writable: true, settled: async () => {}, state: () => ({ document: f.saved }),
+    holdBlurRefresh() { return () => {}; },
+    async visual(...args) { calls.push(args); return { ok: true }; } };
+  const mount = mountCamera(f.root, f.saved, "1280x800", false, edits);
+  const [wide, tight] = f.second.right.children[1].querySelectorAll("[data-frame]");
+  const selected = [wide, tight].find(button => button.getAttribute("aria-pressed") === "true");
+  const alternate = selected === wide ? tight : wide;
+  const key = selected === wide ? "ArrowRight" : "ArrowLeft";
+  let prevented = 0;
+  const event = { key, preventDefault() { prevented++; } };
+  assert.equal(typeof selected.listeners.keydown, "function");
+  await selected.listeners.keydown(event);
+  assert.equal(prevented, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].framing, alternate === wide ? "wide" : "tight");
+  assert.ok(calls[0][3].selector.includes(alternate.getAttribute("data-frame")));
+  await selected.listeners.click();
+  assert.equal(calls.length, 1, "the framing it already has is not sent as a change");
+  edits.writable = false;
+  await selected.listeners.keydown(event);
+  mount.dispose();
+  edits.writable = true;
+  await selected.listeners.keydown(event);
+  assert.equal(calls.length, 1);
+});
+
+test("#2226 typing before the card moves its words, not the card; a changed card is not guessed at", () => {
+  const { saved } = fixture();
+  Object.assign(saved, { id: "doc", projectId: "project" });
+  for (const r of saved.activeDraft.blocks) {
+    r.version = 2;
+    Object.assign(r.primaryVisualSequence, { id: r.id + "-seq", version: 5 });
+  }
+  const card = fullCameraCards(saved.activeDraft.blocks[1])[0];
+  const typed = structuredClone(saved), row = typed.activeDraft.blocks[1];
+  row.version++;
+  row.tokens.unshift({ id: "typed", value: "New", startOffset: 0, endOffset: 3, spoken: true });
+  assert.equal(captureCameraFraming(typed, "b", card), null, "the drawn card's own words are out of date");
+  const live = liveCameraCard(saved, typed, "b", card);
+  assert.equal(live.startTokenIndex, card.startTokenIndex + 1);
+  assert.deepEqual(cameraFramingFor(typed, captureCameraFraming(typed, "b", live), "tight"),
+    { kind: "set_on_camera_framing", blockId: "b", slotId: "oc-b", framing: "tight" });
+  for (const mutate of [
+    d => { d.activeDraft.blocks[1].primaryVisualSequence.slots[1].payload.framing = "tight"; },
+    d => { d.activeDraft.blocks[1].primaryVisualSequence.slots[1].id = "another"; },
+    d => { d.activeDraft.blocks.pop(); },
+  ]) {
+    const changed = structuredClone(saved);
+    mutate(changed);
+    assert.equal(liveCameraCard(saved, changed, "b", card), null);
+  }
+});
+
+test("#2226 On Camera changes type by putting a visual on exactly its words", () => {
+  const { saved } = fixture();
+  Object.assign(saved, { id: "doc", projectId: "project" });
+  for (const r of saved.activeDraft.blocks) {
+    r.version = 2;
+    Object.assign(r.primaryVisualSequence, { id: r.id + "-seq", version: 5 });
+  }
+  const r = saved.activeDraft.blocks[1], card = fullCameraCards(r)[0], basis = captureCameraFraming(saved, "b", card);
+  let next = 0;
+  const newId = () => "new-" + ++next;
+  assert.deepEqual(cameraTypeFor(saved, basis, "onscreen_placeholder", newId), { kind: "add_visual_on_selection", blockId: "b",
+    slotId: "new-1", payloadId: "new-2", startTokenId: r.tokens[2].id, endTokenId: r.tokens.at(-1).id, visualType: "onscreen_placeholder" });
+  for (const type of ["on_camera", "still_image", "footage", undefined]) assert.equal(cameraTypeFor(saved, basis, type, newId), null);
+  const moved = structuredClone(saved);
+  moved.activeDraft.blocks[1].version++;
+  assert.equal(cameraTypeFor(moved, basis, "onscreen_placeholder", newId), null);
 });

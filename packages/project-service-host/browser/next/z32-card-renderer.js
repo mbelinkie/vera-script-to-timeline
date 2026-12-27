@@ -5,6 +5,7 @@ import * as capture from "./z32-capture.generated.js";
 import * as placeholder from "./z32-placeholder.generated.js";
 import * as need from "./z32-need-to-find.generated.js";
 import * as undefinedCard from "./z32-undefined.generated.js";
+import { createWallOfTextCard } from "./z32-wall-of-text.js";
 import { sameOriginImageURL } from "./z32-card-model.js";
 
 const labels = new Map([
@@ -18,6 +19,7 @@ const templates = new Map([
 ]);
 
 export function z32Template(card, role) {
+  if (card.kind === "wall-of-text") return null;
   if (card.kind !== "still") {
     const template = templates.get(card.kind);
     if (!template) throw Error("Unknown Z32 card kind");
@@ -42,7 +44,7 @@ const actionLabel = "Visual actions: Trim, Change type, Stash, Comment, Delete";
 // A Still Image's ⋯ names exactly the items in its menu (z51-visual-menus.js cardMenu).
 // A standalone card opens no menu yet, so it keeps r36's label.
 const cardActionLabel = card => card.kind !== "still" || card.placement === "standalone" ? actionLabel :
-  "Visual actions: Rename, " + (card.canReselect ? "Reselect range, " : "") + "Change type, Stash, Comment, Delete";
+  "Visual actions: Rename, " + (card.canReselect ? "Reselect range, " : "") + "Change type, " + (card.canStash === false ? "" : "Stash, ") + "Comment, Delete";
 
 const notes = new Map([
   ["need-to-find", "Full-frame visual request. Narration is VO over this range; found footage replaces the request without changing its row-local ordinal or exact anchors."],
@@ -152,13 +154,15 @@ function removeEditControls(document, root, card) {
   }
 }
 
-export function createZ32Card(document, card, viewport, role) {
+export function createZ32Card(document, card, viewport, role, edits) {
+  if (card.kind === "wall-of-text") return createWallOfTextCard(document, card, edits);
   const template = z32Template(card, role);
   const root = template.instantiate(document, viewport, z32Bindings(card, template, viewport));
   root.setAttribute("data-z32-row", card.rowId);
   root.setAttribute("data-z32-occurrence", card.occurrenceId);
   root.setAttribute("data-z32-payload", card.payloadId);
   root.setAttribute("data-z32-kind", card.kind);
+  root.setAttribute("data-card-comment-id", card.placement === "standalone" ? card.payloadId : card.occurrenceId);
   root.setAttribute("data-z32-placement", card.placement);
   if (card.cutaway) root.setAttribute("data-z32-cutaway", "true");
   root.setAttribute("data-z32-order", String(card.ordinal));
@@ -172,9 +176,20 @@ export function createZ32Card(document, card, viewport, role) {
     control.setAttribute("data-z32-unwired", "");
     if (control.localName === "input") control.setAttribute("readonly", "");
     if (control.localName === "select") {
-      control.addEventListener("keydown", event => { if (event.key !== "Tab") event.preventDefault(); });
-      control.addEventListener("mousedown", event => event.preventDefault());
+      control.addEventListener("keydown", event => { if (control.hasAttribute("data-z32-unwired") && event.key !== "Tab") event.preventDefault(); });
+      control.addEventListener("mousedown", event => { if (control.hasAttribute("data-z32-unwired")) event.preventDefault(); });
     }
+  }
+  if (card.displayName && card.sourceTitle) {
+    const [names, name, source] = ["div", "span", "span"].map(tag => document.createElement(tag));
+    names.setAttribute("data-dispname", card.occurrenceId);
+    name.setAttribute("data-z51-renamed-title", "");
+    source.setAttribute("data-z51-source-name", "");
+    name.textContent = card.displayName;
+    source.textContent = "Source: " + card.sourceTitle;
+    const body = root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]');
+    names.append(name, source);
+    body?.before(names);
   }
   const mediaSlot = template.variants[viewport].slots.find(slot => slot.kind === "media");
   if (mediaSlot) {

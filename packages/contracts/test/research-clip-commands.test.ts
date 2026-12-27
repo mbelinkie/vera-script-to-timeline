@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "../src/research-plain-clip.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -82,7 +83,7 @@ describe("Research clip Draft commands", () => {
     expect(candidate).toEqual(original);
     // A later mutation to the fetched DTO cannot retarget an already-authored row.
     candidate.video.title = "changed at Research";
-    expect(clip.researchClip?.video.title).toBe(original.video.title);
+    expect(transcriptResearchClipV2(clip.researchClip)?.video.title).toBe(original.video.title);
   });
 
   it("resolves the exact end-of-section gap, not the next section", () => {

@@ -1,7 +1,8 @@
 import { showPresenterOnCards } from "./presenter-image.js";
 import { scriptPageRole } from "./authoring-role.js";
 import { cardOwner, insertCard, insertRightChrome, z32Kind } from "./z20-card-order.js";
-import { PRESENTER } from "./z30-on-camera.js";
+import { PRESENTER, wireFraming } from "./z30-on-camera.js";
+import { cameraAppearances } from "./z30-on-camera-data.js";
 import * as returnDefault from "./z35-return-default.generated.js";
 import * as returnViewer from "./z35-return-viewer.generated.js";
 import * as addDefault from "./z35-addzone-default.generated.js";
@@ -134,7 +135,7 @@ function cardGaps(right) {
 
 // Validate the whole row join before publishing any owned element. Other
 // regions own the row frame, strip, full cards and their insertion gaps.
-export function mountZ35(root, savedDocument, viewport, templates, presenter) {
+export function mountZ35(root, savedDocument, viewport, templates, edits, presenter) {
   if (root.id !== "z20-script" || root.querySelector("[data-z35-return]") ||
       root.querySelector("[data-z35-addzone]") || root.querySelector("[data-z35-card-gap]")) throw Error("Invalid or already populated Z35 root");
   const blocks = savedDocument.activeDraft.blocks;
@@ -165,14 +166,25 @@ export function mountZ35(root, savedDocument, viewport, templates, presenter) {
     nodes: [
       ...compactReturns(row, projectReturnCards(row, blocks)).map(item =>
         createReturn(root.ownerDocument, viewport, item, templates, expected.get(row.id).name)),
-      createAddzone(root.ownerDocument, viewport, row, templates, expected.get(row.id).name),
+      ...(row.payload?.pictureKind === "wall_of_text" ? [] :
+        [createAddzone(root.ownerDocument, viewport, row, templates, expected.get(row.id).name)]),
     ],
   }));
+  let disposed = false;
+  if (templates.editable && edits?.writable) for (const { nodes } of mounts) for (const element of nodes) {
+    if (!element.hasAttribute("data-z35-framing")) continue;
+    const rowId = element.getAttribute("data-z35-row"), start = Number(element.getAttribute("data-z35-start"));
+    const card = cameraAppearances(rows.get(rowId)).find(item => item.compact && item.startTokenIndex === start &&
+      item.slotId === element.getAttribute("data-z35-slot"));
+    if (card) wireFraming({ element, edits, savedDocument, rowId, card, stopped: () => disposed,
+      within: '[data-z35-return=' + JSON.stringify(element.getAttribute("data-z35-return")) + ']' });
+  }
   const frames = mounts.flatMap(({ nodes }) => nodes.filter(node => node.hasAttribute("data-z35-framing"))
     .map(node => ({ frame: node.children[1].children[1], framing: node.getAttribute("data-z35-framing") })));
   const stopPictures = showPresenterOnCards(presenter, frames);
   const gaps = [];
   const dispose = () => {
+    disposed = true;
     stopPictures();
     for (const { nodes } of mounts) for (const node of nodes) node.remove();
     for (const { gap } of gaps.splice(0)) gap.remove();

@@ -12,8 +12,9 @@ export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text
 // The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
+export const wallControl = target => target?.closest?.('[data-z32-kind="wall-of-text"]');
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
-const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn]";
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn], [data-z30-card] [data-frame], [data-z35-return] [data-frame]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -325,7 +326,8 @@ export function createEdits({ document, status, remount }) {
     if (!pending) return;
     await writer.settled();
     if (pending !== pendingBlur || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
-        selectionControl(document.activeElement) || historyControl(document.activeElement) || writer.read().restoreLocked) return;
+        selectionControl(document.activeElement) || historyControl(document.activeElement) ||
+        wallControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
@@ -427,6 +429,8 @@ export function createEdits({ document, status, remount }) {
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
       return owner.retry();
     },
+    resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
+    cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
     previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??
@@ -722,19 +726,24 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
+    /** Cancel the draft and read the writer's current copy before restoring focus. */
+    refreshWallCopy(rowId, focus) {
+      writer?.discardRefusedWallCopy(rowId);
+      return redraw({ ...focus, ifActive: document.activeElement });
+    },
     /**
      * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */
-    async visual(rowId, command, label, focus) {
+    async visual(rowId, command, label, focus, expectedCopy) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.visual(rowId, command, label, focus);
+      const result = await owner.visual(rowId, command, label, focus, expectedCopy);
       if (owner !== writer) return result;
-      await redraw(focus);
+      if (result.ok || command.kind !== "set_wall_of_text_copy") await redraw(focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
@@ -759,8 +768,12 @@ export function createEdits({ document, status, remount }) {
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
     async drag(intent, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
-      const result = await writer.drag(intent, undoFocus);
+      const owner = writer, picker = intent?.kind === "library-picker";
+      const sequence = picker ? ++receiptSequence : null;
+      const result = await owner.drag(intent, undoFocus);
+      if (owner !== writer) return result;
       await redraw(result.ok ? after : null);
+      if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */
@@ -1023,9 +1036,10 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
 }
 
 // Page-owned: a native press can move focus out of prose before the browser
-// delivers its click. Hold only History gestures (including a gesture leaving
-// the dialog) and presses in the side panel and a page capture, whose own rows, labels,
-// threads and buttons are drawn again too; then let the normal blur reconciliation run when focus departs.
+// delivers its click. Hold gestures into or out of History and Wall of Text,
+// and presses on the view and framing controls, side panel and page capture, whose
+// rows, labels, threads and buttons are drawn again too. Let blur
+// reconciliation run when the gesture finishes and focus has moved away.
 export function mountHistoryBlur(document, edits) {
   const view = document.defaultView;
   let gesture = null, focusTimer;
@@ -1046,6 +1060,7 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
+        !wallControl(event.target) && !wallControl(document.activeElement) &&
         !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&
         !event.target?.closest?.(".z32-page-capture")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
@@ -1060,7 +1075,8 @@ export function mountHistoryBlur(document, edits) {
     if (gesture && (event.pointerId === undefined || event.pointerId === gesture.id)) afterGesture(gesture);
   };
   const focusout = event => {
-    if (!historyControl(event.target) || historyControl(event.relatedTarget)) return;
+    if (!(historyControl(event.target) || wallControl(event.target)) ||
+        historyControl(event.relatedTarget) || wallControl(event.relatedTarget)) return;
     view.clearTimeout(focusTimer);
     // History can replace its focused control synchronously during render.
     // Check the actual focus after that transfer, not the intermediate body.
