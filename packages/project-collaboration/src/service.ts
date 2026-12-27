@@ -574,7 +574,10 @@ export class ProjectCollaborationService {
     try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, nextDocument); }
     catch { throw new CollaborationError("update_refused"); }
     if (producer && !sameJson(withoutLiveFields(previousDocument), withoutLiveFields(nextDocument))) {
-      await this.options.onProducerScriptEdit?.(db, projectId, actor);
+      if (this.options.onProducerScriptEdit) {
+        await this.options.onProducerScriptEdit(db, projectId, actor);
+        await this.readScriptLock(db, projectId, room);
+      }
     }
     await this.log(db, projectId, room, actor, "client", update, clients);
     room.lastActor = actor;
@@ -951,6 +954,17 @@ export class ProjectCollaborationService {
       }
       return status;
     }));
+  }
+
+  async refreshScriptLock(projectIdInput: string): Promise<void> {
+    const projectId = requireUuid(projectIdInput);
+    await this.serial(projectId, async () => {
+      const room = this.rooms.get(projectId);
+      if (!room) return;
+      const version = room.lockVersion;
+      await this.transaction(db => this.readScriptLock(db, projectId, room));
+      if (room.lockVersion !== version) this.emit(projectId, { status: this.statusOf(projectId, room), updates: [] });
+    });
   }
 
   /** True while this process holds live text that is not yet in the saved script. No database access. */

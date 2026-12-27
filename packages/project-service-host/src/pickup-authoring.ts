@@ -23,6 +23,8 @@ export type PreparedPickupScript =
       /** Rows whose recording status can't be worked out, so they are in no passage. The warnings name them. */
       unlisted: number;
       lastShotOn: string | null;
+      /** The Recording panel's entries this was made from, as its own read gives them, so the page can tell when a later read differs. */
+      needed: Entry[];
       /** False only for a script with no spoken words yet. */
       hasWords: boolean;
       passages: (Omit<PickupPassage, "reasons"> & {
@@ -90,7 +92,7 @@ export function prepareSavedPickups(
   return { status: 200, body: {
     ...expected, text: script.text, textSha256: "sha256:" + createHash("sha256").update(script.text).digest("hex"),
     canCreate: script.canCreate, warnings: [...unlisted, ...script.warnings.filter(({ blockId }) => !unreadable.has(blockId))], unlisted: unlisted.length, lastShotOn: recording.lastShotOn,
-    hasWords: recording.sentences.length > 0,
+    needed: recording.entries, hasWords: recording.sentences.length > 0,
     passages: script.passages.map(({ reasons, ...passage }) => ({ ...passage, entries: reasons.map((reason) => {
       const { kind, picture, sentences, hasTakes, cutaway, availability, changedAt, addedAt, startTokenId } = entries.get(key(reason))!;
       return { kind, picture, sentences, hasTakes, cutaway, availability, changedAt, addedAt, recordedOn: shot.get(startTokenId) ?? null };

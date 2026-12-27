@@ -12,7 +12,7 @@ import { c09 } from "./c09.js";
 import { examples } from "./examples.js";
 import { id } from "./harbor.js";
 import { r14Source, states, wording } from "./r14.js";
-import { T_KEYS, transitionDirections, transitionReview, transitionStates } from "./transitions.js";
+import { combinedTransitions, T_KEYS, transitionDirections, transitionReview, transitionStates } from "./transitions.js";
 
 type Change = Record<string, unknown>;
 const first: Record<string, () => Change> = { C05: c05, C07: c07, C09: c09 };
@@ -63,9 +63,9 @@ function message(key: string, lines: string[], state: string) {
 export function review(key: string, direction: string, state?: string): { direction: string; changes: Change[]; panel?: object[]; note?: string; extra?: string } {
   if (T_KEYS.includes(key)) return transitionReview(key, transitionDirections(key).includes(direction) ? direction : "outbound", state);
   if (!directionsOf(key).includes(direction)) direction = directionsOf(key)[0]!;
-  if (key === "CR-I") return { direction, changes: ["C01", "C03a", "C08", "C17a", "I01", "I08"].map(item => one(item, direction)) };
+  if (key === "CR-I") return { direction, changes: [...["C01", "C03a", "C08", "C17a", "I01", "I08"].map(item => one(item, direction)), ...combinedTransitions(direction)] };
   const combined = () => [one("C09", direction), one("C05", direction), one("C01", direction), one("C16", direction, "Audio offline")];
-  if (key === "CR-O") return { direction, changes: combined() };
+  if (key === "CR-O") return { direction, changes: [...combined(), ...combinedTransitions(direction)] };
   if (key === "O02") {
     const changes = ["C03b", "C01"].map((item): Change => { const made = one(item, direction); return { ...made, version: 4, resolveLabel: "Current Resolve · v4", plan: String(made.plan).replace("v4", "v5"),
       ...(item === "C03b" ? { railBadges: ["Skipped last update"], badges: [{ slotId: id(132), text: "Skipped last update", tone: "carried" }] } : {}) }; });

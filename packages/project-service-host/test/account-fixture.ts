@@ -36,7 +36,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
-  accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability">,
+  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector">,
   seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice,
   presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void },
   contributionSigningKey?: Uint8Array) {
@@ -112,7 +112,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(countdownRoot && { countdownRoot }),
       ...(localFiles && { localFiles }),
       ...(presenter && { presenterImport: presenter.imports }),
-      ...accountResearch,
+      ...accountInfrastructure,
       ...(previewVoice && { previewVoice }),
       ...(contributionSigningKey && { contributionSigningKey }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
