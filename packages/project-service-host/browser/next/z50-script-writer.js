@@ -61,7 +61,7 @@ import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevel
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
-import { menuCommand, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
+import { crossDissolve, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
@@ -1542,7 +1542,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const choice = adding && basis ? transitionChoice(basis.projection,
           basis.projection.transitionMenu.inMenu.find(entry => entry.id === menuId)) : null;
         if (adding && basis && !choice) return refuse("The chosen transition is not available at this divider.");
-        if (editing && !basis?.projection.transitionMenuEditable) return refuse("The saved transition cannot be edited here.");
+        if (editing && ![...basis.projection.transitionMenu.inMenu, ...basis.projection.transitionMenu.outsideMenu]
+          .find(entry => entry.id === crossDissolve)?.recoveries?.some(candidate => same(candidate, requestedSettings)))
+          return refuse("The requested settings are not available at this divider.");
         const command = insert ? { kind, row: blankRow(newId(), newId), destination: bound.gap }
           : gapTransitionCommand(prior, snapshot, kind, newId, adding && basis ? {
             transitionId: basis.divider.transitionId, ...(choice.legacy ? {} : { choice }),
@@ -1566,32 +1568,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
         if (!live && (revision !== basisRevision + 1 || typeof digest !== "string" || !savedDigest.test(digest)))
           return { ...refuse("The divider save could not be confirmed. Reload the saved script.", true), committed: true, focus };
-        return { ok: true, document, focus, undoToken: undoEpoch };
-      });
-      return result.finally(() => { gapPending = false; changed(); });
-    },
-    transitionMenuAction(review, menu, removalId, cutIds, { current = () => true } = {}) {
-      const basis = transitionReviews.get(review);
-      const command = basis && menuCommand(basis.document, menu, removalId, cutIds);
-      if (gapPending || live || !command || !basis.projection.transitionMenuEditable || !current() || !read().writable)
-        return Promise.resolve(refuse("Choose the current saved project transition menu."));
-      gapPending = true;
-      const result = run(async () => {
-        group = null;
-        if (!await acknowledged() || !current() || !currentTransitionReview(basis))
-          return refuse("The saved transition menu changed. Review it again.");
-        const prior = document, basisRevision = revision;
-        let next;
-        try {
-          next = await apply(prior, command, { expectedRowEditRevision: prior.rowEditRevision ?? 0 });
-          if (!current() || blocked() || document !== prior || !transitionReceipt(prior, next, command, same))
-            return refuse("The prepared menu edit did not match the reviewed project.");
-        } catch (error) { return refuse(error.message || "The menu edit was refused."); }
-        const focus = basis.capture ? gapFocus(basis.capture, basis.capture.transitionId ? "edit-transition" : "add-transition") : { selector: "[data-gear]" };
-        commit({ document: prior, label: "Edit transition menu", focus, reverseFocus: focus }, next);
-        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
-        if (revision !== basisRevision + 1 || typeof digest !== "string" || !savedDigest.test(digest))
-          return { ...refuse("The transition menu save could not be confirmed. Reload the saved script.", true), committed: true, focus };
         return { ok: true, document, focus, undoToken: undoEpoch };
       });
       return result.finally(() => { gapPending = false; changed(); });

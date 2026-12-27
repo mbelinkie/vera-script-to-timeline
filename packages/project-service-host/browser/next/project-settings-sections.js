@@ -11,6 +11,8 @@ import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountClosureButton } from "./project-closure.js";
+import { transitionDefaults, validTransitionDuration } from "./project-settings.js";
+import { effectForMenuId, edgeWipe, transitionUses } from "./z74-transition-model.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
 export const sections = [
@@ -287,17 +289,88 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   }).catch(() => { /* The choices stay blank; an unread value is never shown as the default. */ });
 
   const offered = () => h("span", "ps-offered", null, "In Authoring, this changes what’s offered as soon as it’s saved. The video uses it from the next build.");
-  add(card(h, "trlist", cardHead(h, "Transitions"), offered(),
-    note(h, "The short list this project uses, chosen from what DaVinci Resolve reports. Only effects VERA has tested in Resolve can be added. When someone applies a transition to a cut in the script, they choose from this list. Each has a starting duration."),
-    resolveRow(h, readOnly), !readOnly && unwired(button(h, "Add from Resolve…", " ps-start"))));
-  const cut = name => h("div", "ps-cut", null, h("span", "ps-option-name", null, name),
-    unwired(select(h, ["No default"], { "aria-label": "Default transition, " + name }), readOnly),
-    h("span", "ps-inline", null, number(h, { disabled: true, "aria-label": "Duration in frames, " + name, class: "ps-number ps-short" }),
-      h("span", "ps-frames", null, "frames")));
+  const transitionList = h("div", "ps-stack");
+  const defaultList = h("div", "ps-cuts");
+  const transitionRow = add(card(h, "trlist", cardHead(h, "Transitions"), offered(),
+    note(h, "The short list this project uses, chosen from what DaVinci Resolve reports. Only effects VERA has tested in Resolve can be added. Each has a starting duration."),
+    transitionList));
   add(card(h, "trans", cardHead(h, "Default transitions"), offered(),
-    note(h, "Every new cut in the script starts as a Cut. When someone applies a transition to a cut, the default for that kind of cut fills in the transition and its duration, and they can change either for that cut. Choose from the project’s available transitions, or No default."),
-    h("div", "ps-cuts", null, cut("Presenter → B-roll"), cut("B-roll → Presenter"), cut("B-roll → B-roll")),
-    !readOnly && h("div", "ps-row", null, unwired(button(h, "Apply to all three")))));
+    note(h, "Every new cut starts as Cut. Applying a transition offers the default for that kind of cut. Changing a starting duration here affects future choices, not existing occurrences."),
+    defaultList));
+  let catalog = [], transitionSetting, removing;
+  const controller = settings.transitions;
+  const nameOf = id => effectForMenuId(id) ?? id;
+  const drawTransitions = (_state, enabled, value) => {
+    enabled = enabled && _state.phase === "ready" && !readOnly && settings.writable && !settings.archived;
+    transitionList.replaceChildren(); defaultList.replaceChildren();
+    if (!value) { transitionList.append(note(h, "Reading project transitions…")); return; }
+    const change = edit => {
+      if (!enabled || !settings.writable || settings.archived || controller.state().phase !== "ready") return;
+      const next = structuredClone(value); edit(next); removing = undefined;
+      transitionSetting?.invalid("");
+      controller.edit(next); void controller.save();
+    };
+    const action = (label, fn, disabled, accessible = label) => {
+      const el = button(h, label, " ps-btn-small", { disabled: !enabled || disabled, "aria-label": accessible });
+      el.addEventListener("click", fn); return el;
+    };
+    for (const [index, entry] of value.entries.entries()) {
+      const duration = number(h, { min: "2", step: "2", value: String(entry.startingDurationFrames),
+        disabled: !enabled || entry.id === edgeWipe, "aria-label": nameOf(entry.id) + " starting duration in frames" });
+      duration.addEventListener("change", () => {
+        if (!validTransitionDuration(duration.valueAsNumber)) {
+          transitionSetting?.invalid("Enter a positive even number of frames.", duration); return;
+        }
+        change(next => { next.entries[index].startingDurationFrames = duration.valueAsNumber; });
+      });
+      const used = transitionDefaults.filter(([key]) => value.defaults[key] === entry.id);
+      const move = delta => change(next => { [next.entries[index], next.entries[index + delta]] = [next.entries[index + delta], next.entries[index]]; });
+      transitionList.append(h("div", "ps-actions ps-wrap", null, h("span", "ps-option-name", null, nameOf(entry.id)),
+        duration, h("span", "ps-frames", null, "frames"),
+        action("↑", () => move(-1), index === 0, "Move " + nameOf(entry.id) + " up"),
+        action("↓", () => move(1), index === value.entries.length - 1, "Move " + nameOf(entry.id) + " down"),
+        action("Remove", () => { removing = entry.id; drawTransitions(_state, enabled, value); }, used.length > 0, "Remove " + nameOf(entry.id))));
+      if (removing === entry.id) {
+        const script = settings.script?.();
+        const uses = script ? transitionUses(script, entry.id) : [];
+        transitionList.append(note(h, "Remove " + nameOf(entry.id) + " from the project list? " + uses.length + " saved uses. Existing uses will remain unchanged."),
+          h("div", "ps-actions", null,
+            action("Remove from list", () => change(next => { next.entries.splice(index, 1); }), used.length > 0),
+            action("Cancel", () => { removing = undefined; drawTransitions(_state, enabled, value); }, false)));
+      }
+      if (used.length) transitionList.append(note(h, "Clear the default for " + used.map(([, label]) => label).join(", ") + " before removing this effect."));
+    }
+    transitionList.append(note(h, "Removing an effect from the list leaves saved occurrences unchanged. Remove a transition at its divider to change that cut."));
+    for (const entry of catalog.filter(entry => !value.entries.some(saved => saved.id === entry.id))) {
+      transitionList.append(action("Add " + nameOf(entry.id), () => change(next => {
+        next.entries.push({ id: entry.id, startingDurationFrames: entry.id === edgeWipe ? 24 : 12 });
+      }), !entry.availability?.available));
+      if (!entry.availability?.available) transitionList.append(note(h, entry.availability?.reason ?? "Not available."));
+    }
+    for (const [key, label] of transitionDefaults) {
+      const chooser = h("select", "ps-select", { disabled: !enabled, "aria-label": "Default transition, " + label },
+        h("option", "", { value: "" }, "No default"),
+        value.entries.map(entry => h("option", "", { value: entry.id }, nameOf(entry.id))));
+      chooser.value = value.defaults[key] ?? "";
+      chooser.addEventListener("change", () => change(next => { next.defaults[key] = chooser.value || null; }));
+      const entry = value.entries.find(entry => entry.id === value.defaults[key]);
+      defaultList.append(h("div", "ps-cut", null, h("span", "ps-option-name", null, label), chooser,
+        h("span", "ps-frames", null, entry ? entry.startingDurationFrames + " frames" : "—")));
+    }
+    defaultList.append(action("Apply to all three", () => change(next => {
+      for (const [key] of transitionDefaults) next.defaults[key] = value.defaults.presenterToBroll;
+    }), false));
+  };
+  if (controller) {
+    transitionSetting = mountSetting(transitionRow, controller, { key: "transitions", label: value => value ? value.entries.length + " transition effects" : "project transition list", draw: drawTransitions });
+    void controller.open();
+    settings.transitionCatalog().then(entries => {
+      if (!live) return;
+      catalog = entries;
+      const state = controller.state();
+      drawTransitions(state, state.writable && state.phase === "ready", state.current?.value);
+    }).catch(() => {});
+  }
   const template = (title, choice, needs) => h("div", "ps-template", null,
     h("div", "ps-preview", { "aria-hidden": "true" }, h("span", "ps-preview-text", null, "preview")),
     h("div", "ps-template-choice", null, h("label", "ps-field", null, h("span", "ps-label", null, title),
@@ -376,7 +449,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     draw(s, enabled, value) { lowTyped.draw(value === null ? "" : String(value), s.writable); low.disabled = !enabled; } });
   void settings.lowAudio.open();
   return keep => {
-    live = false; typed.release(keep); lowTyped.release(keep);
+    live = false; transitionSetting?.release(); typed.release(keep); lowTyped.release(keep);
     for (const setting of [stillSetting, motion, barsSetting, lowSetting]) setting.release();
     for (const release of releases) release();
   };

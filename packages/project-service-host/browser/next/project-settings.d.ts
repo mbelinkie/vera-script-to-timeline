@@ -3,6 +3,11 @@ import type { SettingController, SettingKind, SettingOptions } from "./setting-c
 export type NarrationPace = { source: "manual" | "measured"; manualWordsPerMinute: number;
   measured?: { sampleMediaReferenceId: string; spokenWords: number; durationMs: number; wordsPerMinute: number } };
 export type ImageMotion = { mode: "none" } | { mode: "automatic" } | { mode: "native_dynamic_zoom"; [field: string]: unknown };
+export type ProjectTransitions = { entries: { id: string; startingDurationFrames: number }[];
+  defaults: { presenterToBroll: string | null; brollToPresenter: string | null; brollToBroll: string | null } };
+export const transitionDefaults: [keyof ProjectTransitions["defaults"], string][];
+export function validTransitionDuration(frames: unknown): boolean;
+export function transitionKind(script?: () => unknown): SettingKind<ProjectTransitions>;
 export const paceKind: SettingKind<NarrationPace>;
 export const stillKind: SettingKind<number>;
 export const motionKind: SettingKind<ImageMotion>;
@@ -21,6 +26,8 @@ export function createProjectSettings(options: SettingOptions & {
 }): {
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>; lowAudio: SettingController<number>;
+  transitions: SettingController<ProjectTransitions>;
+  transitionCatalog(): Promise<unknown[]>;
   readonly writable: boolean; readonly archived: boolean; sharedCatalog: boolean; closure: ProjectClosure | null;
   readonly nameDraft: string | undefined;
   setNameDraft(value: string | undefined): void;

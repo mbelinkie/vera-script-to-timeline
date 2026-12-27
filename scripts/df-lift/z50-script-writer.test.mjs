@@ -2377,7 +2377,7 @@ test("spelling correction uses the normal queued edit and exactly one isolated u
 const s18Cross = "resolve/native/simple/cross-dissolve";
 const s18Wipe = "resolve/native/simple/13";
 const s18Settings = { durationFrames: 24, alignment: "center", angle: 180 };
-const s18Projection = { transitionMenuEditable: true, transitionMenu: {
+const s18Projection = { transitionMenuEditable: false, projectTransitions: { entries: [{ id: s18Wipe, startingDurationFrames: 24 }], defaults: {} }, transitionMenu: {
   inMenu: [{ id: s18Wipe, descriptor: { effect: "Edge Wipe" }, choices: [
     { placement: "adjacent", availability: { available: true }, settings: s18Settings },
   ] }], outsideMenu: [{ id: s18Cross, descriptor: { effect: "Cross Dissolve" } }],
@@ -2410,25 +2410,10 @@ test("S18 stale or unoffered choice never sends a command", async () => {
   assert.equal(calls.length, 3);
 });
 
-test("S18 menu removal confirms exact uses, preserves unselected occurrences and supports Undo", async () => {
-  const initial = { projectId, id: "doc-gap", schemaVersion: "script-document/v2", rowEditRevision: 17,
-    activeDraft: { blocks: [gapClip("a", 2), gapClip("b", 3), gapClip("c", 4), gapClip("d", 5)], supportingItems: [] },
-    scriptSettings: { transitionMenu: [s18Wipe, s18Cross] },
-    rowTransitions: [
-      { id: "one", fromRowId: "a", toRowId: "b", effect: "Edge Wipe", state: "active", settings: s18Settings },
-      { id: "two", fromRowId: "c", toRowId: "d", effect: "Edge Wipe", state: "needs_review", settings: s18Settings },
-    ] };
-  const { w, calls } = gapWriter({ initial, projection: s18Projection });
-  const review = await w.transitionContext(null);
-  const result = await w.transitionMenuAction(review, [s18Cross], s18Wipe, ["one"]);
-  assert.equal(result.ok, true);
-  assert.deepEqual(calls[1].body.command.removals, [{ menuId: s18Wipe, expectedUses: [
-    { intent: initial.rowTransitions[0], fromVersion: 2, toVersion: 3 },
-    { intent: initial.rowTransitions[1], fromVersion: 4, toVersion: 5 },
-  ], actions: [{ transitionId: "one", kind: "cut" }] }]);
-  assert.deepEqual(w.read().document.rowTransitions, [initial.rowTransitions[1]]);
-  await w.undoAction(result.undoToken); await w.settled();
-  assert.deepEqual(w.read().document, initial);
+test("S18 modern occurrence writer cannot initiate legacy project menu mutations", async () => {
+  const { w, calls } = gapWriter({ projection: s18Projection });
+  assert.equal(w.transitionMenuAction, undefined);
+  assert.equal(calls.length, 0);
 });
 
 test("S18 occurrence edit rejects an unrelated receipt mutation, then saves exact reviewed values", async () => {
@@ -2437,7 +2422,7 @@ test("S18 occurrence edit rejects an unrelated receipt mutation, then saves exac
     rowTransitions: [{ id: "one", fromRowId: "a", toRowId: "b", effect: "Cross Dissolve", state: "active",
       settings: { durationFrames: 12, alignment: "center" } }] };
   const settings = { durationFrames: 10, alignment: "center" };
-  const projection = { transitionMenuEditable: true, transitionEditSettings: initial.rowTransitions[0].settings,
+  const projection = { transitionMenuEditable: false, transitionEditSettings: initial.rowTransitions[0].settings,
     transitionMenu: { inMenu: [{ id: s18Cross, recoveries: [settings] }], outsideMenu: [] } };
   for (const corrupt of [true, false]) {
     const { w, calls, target } = gapWriter({ initial, projection, mutate: next => {

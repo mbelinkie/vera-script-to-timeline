@@ -720,19 +720,6 @@ export function createEdits({ document, status, remount }) {
         if (writer === owner) await release();
       }
     },
-    async transitionMenuAction(review, menu, removalId, cutIds, options = {}) {
-      const owner = writer, sequence = ++receiptSequence;
-      const current = () => writer === owner && (options.current?.() ?? true);
-      if (!edits.writable || composing || writing || !current()) return { ok: false, message: "Finish editing the current script first." };
-      const release = edits.holdBlurRefresh();
-      try {
-        const result = await owner.transitionMenuAction(review, menu, removalId, cutIds, { current });
-        if (writer !== owner) return result;
-        if ((result.ok || result.committed) && current()) await redraw(result.focus, undefined, owner);
-        if (writer === owner) await actionReceipt(owner, sequence, result, "Transition menu saved.");
-        return result;
-      } finally { if (writer === owner) await release(); }
-    },
     /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
     async placement(intent, label, { undoFocus = null, after = null } = {}) {
       if (!edits.writable) return { ok: false };
