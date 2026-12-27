@@ -1,5 +1,5 @@
 import { footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
-import { mountSortChrome, mountSorting, sortingRequested, z56Templates, createSortInteraction } from "./z56-sorting.js";
+import { mountSortChrome, mountSorting, sortingRequested, z56Templates, sortingDetailTemplates, createSortInteraction } from "./z56-sorting.js";
 import { canSort, trialBarDelta } from "./z56-sort-bar-model.js";
 import { sortBarStyles } from "./z56-sort-bar.js";
 import { measuredFonts } from "./z56-sort-model.js";
@@ -39,7 +39,7 @@ export default {
   styles: ["z56-sort-head-base.generated.css", "z56-sort-row-base.generated.css", "z56-sort-word-base.generated.css",
     "z56-sort-tile-base.generated.css", "z56-sort-tabpanel.generated.css", "z56-sort-page.generated.css",
     "z56-sort-body.generated.css", ...sortBarStyles, "z56-sorting.css"],
-  styleStates: ctx => active(ctx) ? z56Templates : [],
+  styleStates: ctx => active(ctx) ? [...z56Templates, ...sortingDetailTemplates(ctx.savedProject.head.document)] : [],
   mount(ctx) {
     if (!active(ctx)) return undefined;
     const saved = ctx.savedProject;

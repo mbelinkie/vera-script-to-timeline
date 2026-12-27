@@ -120,8 +120,19 @@ async function assertSummary(page, viewport, evidence) {
   await summary.click();
   assert.equal(await first.getAttribute("aria-expanded"), "true", "click expands the real row");
   assert.equal(await summary.getAttribute("data-z56-unwired"), null);
-  assert.equal(await detail.locator("[data-z56-full-text]").textContent(), block.text);
-  assert.equal(await detail.locator("[data-z56-full-visuals] > div").count(), 3);
+  assert.equal(await detail.locator("[data-prose]").textContent(), block.text);
+  assert.equal(await detail.locator("[data-z20-block]").getAttribute("data-z20-block"), id);
+  assert.equal(await detail.locator("[data-z22-cap]").count(), 2);
+  assert.equal(await detail.locator("[data-z30-card]").count(), 1);
+  assert.equal(await detail.locator("[data-z31-footage]").count(), 1);
+  assert.match(await detail.locator("[data-z31-footage]").innerText(), /needed[\s\S]*No sound/u);
+  assert.match(await detail.locator("[data-z35-return]").innerText(), /OC resumes/u);
+  assert.equal(await detail.locator("[data-z34-lane]").count(), 1);
+  assert.equal(await detail.locator('[contenteditable=true], [tabindex="0"], [data-vmore], [data-rowmenu]').count(), 0);
+  assert.deepEqual(await first.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.outlineWidth, style.outlineStyle, style.outlineColor];
+  }), ["2px", "solid", "rgb(196, 155, 80)"]);
   assert.equal(await first.evaluate(el => el === document.activeElement), true);
   assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "false");
   // Keep the expanded state separate from the locked collapsed composition.
@@ -154,6 +165,16 @@ async function assertSummary(page, viewport, evidence) {
   await summary.click();
   await summary.click();
   assert.equal(await detail.count(), 0);
+  const footage = list.locator("[data-orow]:has([data-oclip])").first();
+  const footageId = await footage.getAttribute("data-orow");
+  await footage.locator("[data-obody]").click();
+  const footageDetail = list.locator(`[data-z56-detail="${footageId}"]`);
+  assert.equal(await footageDetail.locator('[data-z31-kind="visual_only"]').count(), 1);
+  assert.equal(await footageDetail.locator('[data-z31-kind="visual_only"]').getAttribute("data-z31-row"), footageId);
+  assert.equal(await footageDetail.locator('[contenteditable=true], [tabindex="0"], [data-vmore], [data-rowmenu]').count(), 0);
+  await captureComposition(page, "sorting", viewport, path.join(evidence, "summary-footage"));
+  await page.keyboard.press("Escape");
+  assert.equal(await footageDetail.count(), 0);
   assert.equal(page.url(), url);
   assert.deepEqual(await receipt(), saved);
 }

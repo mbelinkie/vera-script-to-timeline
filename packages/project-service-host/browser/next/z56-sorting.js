@@ -17,10 +17,26 @@ import * as tileMore from "./z56-sort-tile-more.generated.js";
 import { instantiate as tabpanelShell } from "./z56-sort-tabpanel.generated.js";
 import { instantiate as pageShell } from "./z56-sort-page.generated.js";
 import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
+import { createZ20Block } from "./z20-row-frame.js";
+import { z20Blocks } from "./z20-model.js";
+import { insertCard } from "./z20-card-order.js";
+import { createNarrationRow } from "./narration-region.js";
+import { capTemplates as bracketTemplates, mountAnnotations } from "./z22-annotations.js";
+import { cameraTemplates, renderCamera } from "./z30-on-camera.js";
+import { fullCameraCards } from "./z30-on-camera-data.js";
+import { createFootageCard, footageTemplate, paintFootageFrame } from "./z31-footage.js";
+import { footageOccurrences } from "./z31-footage-model.js";
+import { createZ32Card, z32Template } from "./z32-card-renderer.js";
+import { z32Rows } from "./z32-card-model.js";
+import { createGraphicCard, graphicTemplate } from "./z33-graphics.js";
+import { savedGraphics } from "./z33-graphics-data.js";
+import { capTemplates as connectorTemplates, mountConnectors } from "./z34-connectors.js";
+import { createReturn, z35Templates } from "./z35-visual-chrome.js";
+import { compactReturns, projectReturnCards } from "./z35-data.js";
 import { pressedWithoutPointer } from "./sidebar-navigation.js";
 import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
 import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
-import { laterReserve, rowCount, rowExcerpt, rowName, rowSummaryDetail, sortTiles, sortingView } from "./z56-sort-model.js";
+import { laterReserve, rowCount, rowExcerpt, rowName, sortTiles, sortingView } from "./z56-sort-model.js";
 
 import { toggleSelection, extendSelection, selectionRun, rowIdsForHandle, moveRowGaps,
   moveRowsCommand, moveSectionGaps, moveSectionCommand } from "./z56-sort-actions.js";
@@ -351,42 +367,92 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
   return element;
 }
 
-// r36 opens a light authoring row under its dark summary. This slice exposes
-// its full content for inspection only: the trial currently owns row moves,
-// not authoring edits. Never mount the ordinary saved-script write handlers.
-function detailElement(document, viewport, row, block, pictures, waiting) {
-  const detail = rowSummaryDetail(block, row);
-  if (!detail) return null;
+// Use the script page's actual Viewer templates, including state deltas,
+// without changing the signed-in person's role or mounting authoring actions.
+const inspectionRole = "viewer";
+const inspectionReceipt = { headerContext: { role: inspectionRole } };
+export function sortingDetailTemplates(source) {
+  return [...new Set([
+    ...bracketTemplates(inspectionRole), ...cameraTemplates(true),
+    ...footageOccurrences(source).map(card => footageTemplate(card, inspectionRole)),
+    ...z32Rows(source).flatMap(row => row.cards.map(card => z32Template(card, inspectionRole))),
+    graphicTemplate(inspectionReceipt), ...connectorTemplates(inspectionRole),
+    z35Templates(inspectionReceipt).returned,
+  ])].filter(template => template.styleFiles);
+}
+
+// r36 opens the ordinary row under its summary. Reuse the read-only
+// renderers and card insertion authority, using the current trial document
+// (including neighbouring rows for names, ordinals and timing).
+function detailElement(document, viewport, row, source, pictures) {
+  const block = source.activeDraft.blocks.find(item => item.id === row.id);
+  const frame = z20Blocks(source).find(item => item.id === row.id && item.kind === "row");
+  if (!block || !frame) return null;
   const root = document.createElement("div");
   root.setAttribute("data-z56-detail", row.id);
   root.setAttribute("role", "region");
   root.setAttribute("aria-label", "Full row: " + rowName(row));
-  const prose = document.createElement("div");
-  prose.setAttribute("data-z56-full-text", "");
-  if (row.kind === "clip") prose.append("Footage · “");
-  for (const run of detail.runs) {
-    const node = document.createElement(run.kind === "on-camera" ? "strong" : run.kind === "direction" ? "em" : "span");
-    node.textContent = run.text;
-    prose.append(node);
+  const band = createZ20Block(document, frame, viewport, inspectionRole);
+  root.append(band);
+  const [left, right] = band.children;
+  if (block.type === "narration" || block.type === "direction") {
+    left.append(createNarrationRow(document, block, viewport, undefined, { name: frame.name, viewer: true }));
   }
-  if (row.kind === "clip") prose.append("”");
-  if (!detail.runs.length) prose.textContent = "Visual only · no narration";
-  root.append(prose);
-  const visuals = document.createElement("div");
-  visuals.setAttribute("data-z56-full-visuals", "");
-  for (const [index, beat] of detail.beats.entries()) {
-    const card = document.createElement("div");
-    const holder = document.createElement("div");
-    const tile = { which: "Visual " + (index + 1), beat, picture: pictures(beat) };
-    holder.append(tileElement(document, viewport, tile));
-    if (!tile.picture && beat.kind !== "on-camera") waiting.push({ holder, tile });
-    const label = document.createElement("span");
-    label.textContent = beat.name;
-    card.append(holder, label);
-    visuals.append(card);
+  const footage = [];
+  const add = (owner, id, card, start) => insertCard(right, source, owner, id, card, start);
+  if (block.type === "narration") {
+    for (const card of fullCameraCards(block))
+      add("z30", card.slotId, renderCamera(document, viewport, card, true, row.id, frame.name));
   }
-  root.append(visuals);
-  return root;
+  for (const card of footageOccurrences(source).filter(card => card.rowId === row.id)) {
+    const element = createFootageCard(document, card, viewport, inspectionRole);
+    add("z31", card.placementId, element);
+    footage.push({ card, element });
+  }
+  for (const card of z32Rows(source).find(item => item.id === row.id)?.cards ?? [])
+    add("z32", card.occurrenceId, createZ32Card(document, card, viewport, inspectionRole));
+  for (const card of savedGraphics(source).filter(card => card.rowId === row.id))
+    add("z33", card.id, createGraphicCard(document, card, viewport, graphicTemplate(inspectionReceipt)));
+  const templates = z35Templates(inspectionReceipt);
+  for (const item of compactReturns(block, projectReturnCards(block, source.activeDraft.blocks)))
+    add("z35", item.slotId, createReturn(document, viewport, item, templates, frame.name), item.start);
+  for (const card of [...right.children].filter(node => node.hasAttribute("data-next-card-slot") &&
+      node.getAttribute("data-next-card-owner") !== "z35")) {
+    const gap = document.createElement("div");
+    gap.setAttribute("data-z35-card-gap", card.getAttribute("data-next-card-slot"));
+    card.before(gap);
+  }
+  const annotations = mountAnnotations(root, { ...inspectionReceipt, head: { document: source } }, viewport, { inspectionRowId: row.id });
+  const fillPictures = () => {
+    for (const { card, element } of footage) {
+      const url = pictures(card);
+      if (url && element.getAttribute("data-z31-media") !== "frame") paintFootageFrame(element, card, url);
+    }
+  };
+  fillPictures();
+  // The Viewer can open details on the script page, but this inspection has
+  // no such actions. Retain readable labels; do not expose controls or share
+  // DOM ids with the mounted (hidden) script page.
+  const makeReadOnly = () => {
+    for (const node of root.querySelectorAll("[id]")) node.removeAttribute("id");
+    for (const node of root.querySelectorAll("[tabindex], [role=button], [contenteditable], button, input, select")) {
+      node.removeAttribute("tabindex");
+      if (node.getAttribute("role") === "button") {
+        node.setAttribute("role", "group");
+        const label = node.getAttribute("aria-label");
+        if (label) node.setAttribute("aria-label", label.replace(/ — activate for details$/u, ""));
+      }
+      node.removeAttribute("aria-expanded");
+      node.removeAttribute("contenteditable");
+      if (["BUTTON", "INPUT", "SELECT"].includes(node.tagName)) node.disabled = true;
+    }
+  };
+  makeReadOnly();
+  let connectors;
+  return { root, fillPictures, connect() {
+    connectors = mountConnectors(root, source, viewport, inspectionRole, { inspectionRowId: row.id });
+    makeReadOnly();
+  }, dispose() { connectors?.dispose(); annotations.dispose(); root.remove(); } };
 }
 
 // Text is measured the way r36 measures it (srtMw): canvas text in Inter.
@@ -409,7 +475,6 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   const document = change.ownerDocument;
   const source = interaction?.document() ?? savedProject.head.document;
   const view = sortingView(source);
-  const blocks = new Map((source?.activeDraft?.blocks ?? []).map(block => [block.id, block]));
   view.sections.forEach((section, index) => { section.key = section.id ?? "unsectioned-" + index; });
   const panel = tabpanelShell(document, viewport, { "0:id": "next-sort-panel", "0:aria-labelledby": "next-script-change" });
   const page = pageShell(document, viewport, {});
@@ -422,8 +487,10 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   const measure = canvasMeasure(document);
   let width = null, fittedAt = null;
   // Tiles drawn before their picture arrived, for this drawing of the list only.
-  let waiting = [];
+  let waiting = [], inspection;
   const render = () => {
+    inspection?.dispose();
+    inspection = undefined;
     body.replaceChildren();
     waiting = [];
     const canAct = interaction?.enabled();
@@ -445,8 +512,11 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
         element.dataset.z56SectionIndex = String(index);
         body.append(element);
         if (expanded === row.id) {
-          const detail = detailElement(document, viewport, row, blocks.get(row.id), pictures, waiting);
-          if (detail) body.append(detail);
+          inspection = detailElement(document, viewport, row, source, pictures);
+          if (inspection) {
+            body.append(inspection.root);
+            inspection.connect();
+          }
         }
       }
     });
@@ -504,13 +574,14 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   const disposeActions = interaction ? bindSortList(body, view.sections, interaction) : () => {};
   // A late picture fills its own tile, so it never rebuilds the list under a drag or a focus.
   const fillPictures = () => {
+    inspection?.fillPictures();
     waiting = waiting.filter(({ holder, tile }) => {
       const picture = pictures(tile.beat);
       if (picture) holder.replaceChildren(tileElement(document, viewport, { ...tile, picture }));
       return !picture;
     });
   };
-  return { panel, collapsed, stale, fillPictures, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
+  return { panel, collapsed, stale, fillPictures, dispose() { inspection?.dispose(); disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
 }
 
 // A native modal keeps keyboard focus within a choice until dismissed. The

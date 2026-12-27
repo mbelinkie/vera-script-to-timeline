@@ -121,7 +121,12 @@ export function holdSelection(document) {
   };
 }
 
-export function mountAnnotations(root, saved, size) {
+export function mountAnnotations(root, saved, size, { inspectionRowId } = {}) {
+  if (inspectionRowId !== undefined && (!isAuthoringReadOnly(scriptPageRole(saved)) ||
+      root.getAttribute("data-z56-detail") !== inspectionRowId || root.children.length !== 1 ||
+      root.children[0].getAttribute("data-z20-block") !== inspectionRowId)) {
+    throw Error("Invalid inspection annotation root");
+  }
   const document = root.ownerDocument;
   const variants = capTemplates(scriptPageRole(saved));
   const owned = [], undo = [], stretches = [];
@@ -155,7 +160,7 @@ export function mountAnnotations(root, saved, size) {
       throw new Error("Z22 ambiguous or already annotated prose");
     }
     for (const row of saved.head.document.activeDraft.blocks) {
-      if (row.type !== "narration" || row.plainDirection) continue;
+      if (row.type !== "narration" || row.plainDirection || (inspectionRowId !== undefined && row.id !== inspectionRowId)) continue;
       const prose = proseById.get(row.id);
       if (!prose || prose.textContent !== row.text) throw new Error("Z22 saved prose mismatch");
       verifyWords(prose,row);
