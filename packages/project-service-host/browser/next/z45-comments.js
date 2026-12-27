@@ -9,7 +9,7 @@ import { typePill } from "./comment-types.js";
 const ITEM = "0.0.2";
 const EMPTY = "No active discussions. Select words in a row, open a visual, or hover a row or the gap between rows to start one.";
 
-// Closing the sidebar, and opening a discussion that DF-58 (Z58) cannot show
+// Opening a discussion that DF-58 (Z58) cannot show
 // yet, are not built: those controls look as designed and say "Not available
 // yet" on hover or focus.
 function unwired(button) {
@@ -77,7 +77,7 @@ export function renderComments(document, viewport, view, expanded = new Set(), o
   }
   for (const el of [title, content]) {
     for (const button of el.querySelectorAll("button")) {
-      if (!button.hasAttribute("data-cmt-grp") && !openable.has(button.getAttribute("data-cmt-item"))) unwired(button);
+      if (!button.hasAttribute("data-cmt-side-close") && !button.hasAttribute("data-cmt-grp") && !openable.has(button.getAttribute("data-cmt-item"))) unwired(button);
     }
   }
   return [title, content];
