@@ -548,8 +548,19 @@ test("writable Restore sends the captured intent, not a recaptured source; read-
 test("live Extras Restore tolerates peer prose but refuses changed source or original gap", async () => {
   for (const scenario of ["peer", "classic", "gap", "source"]) {
     const savedProject = sample(), slot = new Element("div"), calls = [], alerts = [];
+    Object.assign(savedProject.head.document.stash[1].rows[0].researchClip,
+      { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
     const head = structuredClone(savedProject.head.document);
-    savedProject.resolveExtraSource = async source => ({ ok: true, source, document: head, updated: false });
+    savedProject.project = { projectId: "p" };
+    savedProject.scriptActions = { state: () => ({ document: head }), captureCurrent: () => () => true,
+      headers: () => ({ "X-VERA-Authoring": "1", "X-VERA-CSRF": "synthetic" }),
+      request: async (path, options) => {
+        assert.equal(path, "/authoring/projects/p/research-choices/v1");
+        assert.equal(options.method, "GET");
+        assert.equal(options.headers["X-VERA-CSRF"], "synthetic");
+        return Response.json({ kind: "current", occurrenceId: "v1", researchProjectId: "rp", clipId: "c",
+          saved: { clipVersion: 2 } });
+      } };
     const href = "https://example.test/next/?panel=stash&stash-view=script";
     const document = { ...dom, defaultView: { location: { href }, alert: message => alerts.push(message) } };
     const edits = { writable: true, live: scenario !== "classic", state: () => ({ document: head }),
@@ -708,4 +719,26 @@ test("Sorting's exclusive lease refuses Use without accepting or losing the save
   assert.equal(result.ok, false);
   assert.match(result.message, /Sorting cannot follow.*stays in Stash/u);
   assert.equal(doc.stash[1].rows[0].researchClip.clipVersion, 2);
+});
+
+
+test("region Research wiring refuses missing capabilities and stale page ownership before Sorting acceptance", async () => {
+  const { captureExtraSource } = await import("../../packages/project-service-host/browser/next/z68-extras-model.js");
+  const { confirmSortingSources } = await import("../../packages/project-service-host/browser/next/z68-research.js");
+  const saved = sample(), doc = saved.head.document, alerts = [];
+  Object.assign(doc.stash[1].rows[0].researchClip, { researchProjectId: "rp", clipId: "c", clipVersion: 2 });
+  const source = captureExtraSource(doc, "v1");
+  const view = { alert: text => alerts.push(text) };
+  saved.project = { projectId: "p" };
+  assert.equal(await confirmSortingSources(view, saved, [source]), false);
+  let current = true;
+  saved.scriptActions = { state: () => ({ document: doc }), captureCurrent: () => () => current,
+    headers: () => ({ "X-VERA-Authoring": "1" }), request: async () => {
+      current = false;
+      return Response.json({ kind: "current", occurrenceId: "v1", researchProjectId: "rp", clipId: "c",
+        saved: { clipVersion: 2 } });
+    }, rangeChoice: () => assert.fail("stale page must not write") };
+  assert.equal(await confirmSortingSources(view, saved, [source]), false);
+  assert.match(alerts[0], /could not be verified/u);
+  assert.match(alerts[1], /saved item changed/u);
 });

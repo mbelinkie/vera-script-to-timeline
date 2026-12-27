@@ -83,6 +83,44 @@ export async function resolveExtraResearch({ source, state, compare, decide, ran
   return { ok: true, source: fresh, document: state().document, updated: decisions.length > 0 };
 }
 
+// Region-owned choice wiring. The page only exposes its current writer/read
+// capabilities; it does not import or project the Extras region.
+export async function resolveExtraSource(view, saved, source, sorting = false) {
+  const actions = saved.scriptActions;
+  if (!actions) return stopped("The saved item could not be verified. Choose it again.");
+  const projectId = saved.project.projectId;
+  return resolveExtraResearch({ source, sorting, current: actions.captureCurrent(), state: actions.state,
+    async compare(id) {
+      const response = await actions.request("/authoring/projects/" + projectId + "/research-choices/" + encodeURIComponent(id),
+        { method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+          headers: { ...actions.headers() }, signal: AbortSignal.timeout(40_000) });
+      return response.ok ? await response.json() : null;
+    },
+    decide: choice => extraResearchNotice(view.document, source.id, choice),
+    async rangeChoice(choice, comparison) {
+      const result = await actions.rangeChoice(choice, comparison,
+        { selector: '[data-xrestore=' + JSON.stringify(source.id) + ']' });
+      // Follow the existing saved-page barrier before recapturing a source.
+      if (result.ok && choice === "update") {
+        try { await actions.followSaved(); }
+        catch { return { ...result, continuation: false }; }
+      }
+      return result;
+    },
+  });
+}
+
+export async function confirmSortingSources(view, saved, sources) {
+  for (const source of sources) {
+    const result = await resolveExtraSource(view, saved, source, true);
+    if (!result.ok) {
+      if (result.message) view.alert(result.message);
+      return false;
+    }
+  }
+  return true;
+}
+
 /** TL1107's amber notice lives with the saved item. During the Sorting
  * acceptance modal it lives inside that modal, whose other choices are paused. */
 export function extraResearchNotice(document, sourceId, { use, view, index, total }) {

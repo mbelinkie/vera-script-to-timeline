@@ -3,8 +3,9 @@ import { renderZ68, viewAddress, z68Template, renderExtraMenu } from "./z68-extr
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { closeExtrasAddress, openAddress, rememberArrival } from "./sidebar-navigation.js";
-import { requestSortExit, sortingRequested, chooseExtraDestination } from "./z56-sorting.js";
+import { requestSortExit, sortingRequested, sortingAddress, chooseExtraDestination } from "./z56-sorting.js";
 
+import { resolveExtraSource } from "./z68-research.js";
 import { captureExtraRestore, sameExtraSource } from "./z68-extras-model.js";
 
 // DF-68 (#1171): Stash's From the script view (TL1107 r4), on the Stash tab when
@@ -90,7 +91,7 @@ export default {
             report("The saved item or destination changed. Choose it again."); return;
           }
         }
-        const research = await ctx.savedProject.resolveExtraSource(source, Boolean(trial));
+        const research = await resolveExtraSource(view, ctx.savedProject, source, Boolean(trial));
         if (!research.ok) { report(research.message); return; }
         if (disposed && !research.updated) return;
         source = research.source;
@@ -110,7 +111,14 @@ export default {
           if (!result?.ok) report(result?.message || "The item could not be restored.");
           return;
         }
-        const active = trial ? (trial.holdExtra(source) ? trial : null) : await ctx.savedProject.openExtraSorting?.(source);
+        let active = trial ?? ctx.savedProject.scriptActions?.sortingTrial();
+        if (!active && ctx.edits?.writable && ctx.savedProject.openView) {
+          const url = new URL(sortingAddress(view.location.href));
+          url.searchParams.set("panel", "stash");
+          url.searchParams.set("stash-view", "script");
+          if (await ctx.savedProject.openView(url.href)) active = ctx.savedProject.scriptActions?.sortingTrial();
+        }
+        if (!active?.holdExtra(source)) active = null;
         if (active) chooseExtraDestination(ctx.document, active, source);
         else report("Sorting could not hold this saved item. Choose it again.");
       } catch (error) { report(error?.message || "The saved item could not be changed."); }

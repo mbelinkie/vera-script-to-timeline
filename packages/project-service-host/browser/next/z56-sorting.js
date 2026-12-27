@@ -18,6 +18,7 @@ import { instantiate as tabpanelShell } from "./z56-sort-tabpanel.generated.js";
 import { instantiate as pageShell } from "./z56-sort-page.generated.js";
 import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
 import { draftGapChoices } from "../stash-actions.js";
+import { confirmSortingSources } from "./z68-research.js";
 import { extraCueRows, extraCueSelection, extraTransferOperations } from "./z68-extras-model.js";
 import { pressedWithoutPointer } from "./sidebar-navigation.js";
 import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
@@ -544,8 +545,8 @@ export function requestSortExit(view, saved, go) {
       guard(now => {
         if (now.held?.length && !view.confirm(now.held.length + " waiting item(s) have no destination. Accept the other changes and leave these in Stash?")) return;
         void run(async () => {
-          if (!now.uncertain && now.placedSources?.length && saved.confirmSortingSources &&
-              !await saved.confirmSortingSources(now.placedSources)) return { ok: false, message: "Sorting was not accepted." };
+          if (!now.uncertain && now.placedSources?.length &&
+              !await confirmSortingSources(view, saved, now.placedSources)) return { ok: false, message: "Sorting was not accepted." };
           return trial.accept();
         });
       }));

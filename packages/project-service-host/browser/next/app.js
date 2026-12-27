@@ -1,4 +1,3 @@
-import { resolveExtraResearch, extraResearchNotice } from "./z68-research.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { mountSpelling } from "./spelling.js";
@@ -15,7 +14,6 @@ import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
-import { sortingAddress } from "./z56-sorting.js";
 import { openLiveScript } from "./live-script.js";
 import { mountBuildHandoff } from "./build-handoff.js";
 import { keepStatusOffTyping } from "./status-place.js";
@@ -184,50 +182,18 @@ function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, catchUp, openComment, openView: views.open, openBuild: buildHandoff?.open,
     observeBuild: buildHandoff?.observe,
-    async resolveExtraSource(source, sorting = false) {
-      const address = location.href, projectId = project.project.projectId, actor = actorId;
-      const current = () => location.href === address && savedProject?.project.projectId === projectId && actorId === actor;
-      return resolveExtraResearch({ source, sorting, current, state: () => edits.state(),
-        async compare(id) {
-          const response = await (edits.request ?? fetch)("/authoring/projects/" + projectId + "/research-choices/" + encodeURIComponent(id),
-            { method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
-              headers: { ...requestHeaders }, signal: AbortSignal.timeout(40_000) });
-          return response.ok ? await response.json() : null;
-        },
-        decide: choice => extraResearchNotice(document, source.id, choice),
-        async rangeChoice(choice, view) {
-          const result = await edits.rangeChoice(choice, view,
-            { selector: '[data-xrestore=' + JSON.stringify(source.id) + ']' });
-          // A live range write reaches the binding before the page's displayed
-          // revision and comments catch up. Follow the existing saved-page
-          // barrier before recapturing a Stash source or starting Sorting.
-          if (result.ok && choice === "update" && liveScript) {
-            try { await liveScript.current(); }
-            catch { return { ...result, continuation: false }; }
-          }
-          return result;
-        },
-      });
-    },
-    async confirmSortingSources(sources) {
-      for (const source of sources) {
-        const result = await receipt.resolveExtraSource(source, true);
-        if (!result.ok) {
-          if (result.message) window.alert(result.message);
-          return false;
-        }
-      }
-      return true;
-    },
-    async openExtraSorting(source) {
-      if (!sortTrial) {
-        if (!edits.writable) return null;
-        const url = new URL(sortingAddress(location.href));
-        url.searchParams.set("panel", "stash");
-        url.searchParams.set("stash-view", "script");
-        if (!await views.open(url.href)) return null;
-      }
-      return sortTrial?.holdExtra(source) ? sortTrial : null;
+    // The page supplies current writer and navigation capabilities; regions own their choices.
+    scriptActions: {
+      state: () => edits.state(),
+      captureCurrent() {
+        const address = location.href, projectId = project.project.projectId, actor = actorId;
+        return () => location.href === address && savedProject?.project.projectId === projectId && actorId === actor;
+      },
+      request: (path, options) => (edits.request ?? fetch)(path, options),
+      headers: () => requestHeaders,
+      rangeChoice: (...args) => edits.rangeChoice(...args),
+      followSaved: async () => { if (liveScript) await liveScript.current(); },
+      sortingTrial: () => sortTrial,
     },
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     // Nothing is redrawn, so that a comment not posted yet can still be copied.
