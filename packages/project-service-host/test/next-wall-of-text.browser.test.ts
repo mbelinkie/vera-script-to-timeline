@@ -240,6 +240,72 @@ it.each([false, true])("reads back a cancelled Wall of Text save whose reply was
   });
 }, 60_000);
 
+it("keeps the focused Wall of Text in place as a collaborator's changes redraw", async () => {
+  const paragraphs = Array.from({ length: 10 }, (_, index) => `Narration ${index + 1}`);
+  await studio([...paragraphs, "", ...paragraphs], async ({ h, rows, open }) => {
+    const first = await open("owner"), wallId = rows[paragraphs.length]!;
+    await first.locator(`[data-addvisual="${wallId}"]`).click();
+    await first.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    await expect.poll(async () => (await savedTexts(h))[paragraphs.length]).toBe("visual_only");
+    const second = await open("editor");
+    const card = wallCard(first), summary = card.locator("summary"), copy = copyField(first);
+    const save = card.getByRole("button", { name: "Save", exact: true });
+    const hold = card.locator("header input");
+    const peerHold = wallCard(second).locator("header input");
+    const changeHold = async (seconds: string) => {
+      await peerHold.fill(seconds);
+      await peerHold.press("Tab");
+      await expect.poll(async () => {
+        const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+        const row = document.activeDraft.blocks[paragraphs.length];
+        return row?.type === "visual_only" && row.visualOnlyTiming.durationOverrideMs;
+      }).toBe(Number(seconds) * 1000);
+    };
+    const position = () => summary.evaluate(node => node.getBoundingClientRect().top);
+    const redrawn = async (seconds: string) => {
+      const top = await position();
+      await changeHold(seconds);
+      await expect.poll(() => hold.inputValue()).toBe(seconds);
+      await focusedSummary(first);
+      expect(await position()).toBeCloseTo(top, 0);
+    };
+
+    await caret(first, rows[paragraphs.length - 1]!, 2);
+    await summary.scrollIntoViewIfNeeded();
+    await summary.focus();
+    expect(await first.locator("#next-page-scroller").evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+    await redrawn("5");
+
+    await summary.click();
+    await copy.fill("Unsaved text");
+    // Even with focus elsewhere, the open editor and a collapsed draft hold the redraw.
+    await first.locator("[data-undo]").first().focus();
+    await changeHold("6");
+    await first.waitForFunction(`import("/next/app.js").then(app =>
+      app.currentEdits()?.document.activeDraft.blocks[${paragraphs.length}]?.visualOnlyTiming?.durationOverrideMs === 6000)`);
+    expect(await hold.inputValue()).toBe("5");
+    await summary.click();
+    await changeHold("7");
+    await first.waitForFunction(`import("/next/app.js").then(app =>
+      app.currentEdits()?.document.activeDraft.blocks[${paragraphs.length}]?.visualOnlyTiming?.durationOverrideMs === 7000)`);
+    expect(await hold.inputValue()).toBe("5");
+    await summary.click();
+    expect(await copy.inputValue()).toBe("Unsaved text");
+    await card.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.poll(() => hold.inputValue()).toBe("7");
+    await focusedSummary(first);
+    await redrawn("8");
+
+    await summary.click();
+    await copy.fill("Saved text");
+    await save.click();
+    await focusedSummary(first);
+    await redrawn("9");
+    await summary.click();
+    expect(await copy.inputValue()).toBe("Saved text");
+  });
+}, 60_000);
+
 it("refreshes a stale card from the collaborator's saved copy when Cancel returns focus", async () => {
   await studio(["Narration", ""], async ({ h, rows, open }) => {
     const first = await open("owner");

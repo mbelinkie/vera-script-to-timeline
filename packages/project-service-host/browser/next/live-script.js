@@ -6,7 +6,7 @@
 // over the result. This module's own job is the screen: showing a collaborator's
 // change without disturbing what the person here is in the middle of doing.
 import { textEdit } from "./z50-script-writer.js";
-import { wallControl } from "./z50-typing.js";
+import { wallControl, wallEditing, wallFocus } from "./z32-wall-of-text.js";
 import { overlayOpen } from "./z64-overlays.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentPanelView } from "./z45-comments-model.js";
@@ -210,8 +210,9 @@ function holdScroll(document) {
   const seen = [...now.querySelectorAll("[data-z20-block]")]
     .map(block => ({ id: block.getAttribute("data-z20-block"), box: block.getBoundingClientRect() }))
     .filter(({ box }) => box.bottom > top && box.top < bottom);
-  const caretRow = proseAt(document.activeElement)?.getAttribute("data-prose");
-  seen.sort((a, b) => (b.id === caretRow) - (a.id === caretRow));
+  const active = document.activeElement;
+  const activeRow = proseAt(active)?.getAttribute("data-prose") ?? wallControl(active)?.dataset.z32Row;
+  seen.sort((a, b) => (b.id === activeRow) - (a.id === activeRow));
   return () => {
     const next = scroller();
     if (!next) return;
@@ -234,7 +235,7 @@ function holdControl(document) {
   const owner = block ? `[data-z20-block="${CSS.escape(block.getAttribute("data-z20-block"))}"]`
     : active.closest("[id]") ? "#" + CSS.escape(active.closest("[id]").id) : null;
   const at = owner ? [...document.querySelector(owner).querySelectorAll(control)].indexOf(active) : -1;
-  const own = active.id && !block ? "#" + CSS.escape(active.id) : null;
+  const own = wallFocus(active) ?? (active.id && !block ? "#" + CSS.escape(active.id) : null);
   return () => {
     if (active.isConnected) return active;
     // Never from where they have gone since: their next keys belong there.
@@ -1101,8 +1102,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
         !drawn() || overlayOpen(document)) return true;
     const active = document.activeElement;
-    if (wallControl(active)) return true;
-    if (active?.matches?.("input, textarea, select") && frame.contains(active) && !active.closest(staysOpen)) return true;
+    if (wallEditing(document)) return true;
+    if (active?.matches?.("input, textarea, select") && frame.contains(active) &&
+        !wallControl(active) && !active.closest(staysOpen)) return true;
     if (document.querySelector("[data-cmt-selbar], [data-z54-dragging]")) return true;
     return [...frame.querySelectorAll('[role="dialog"], [role="menu"], dialog[open]')]
       .some(node => !node.closest(staysOpen + ', [data-f="float"]') && node.getClientRects().length > 0);
@@ -1126,6 +1128,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const basis = place && proseOf(document, place.rowId)?.textContent;
     // Followed separately: painting moves on from the current one.
     const watch = holdPlace?.basis === basis && !holdPlace.changed ? binding.watchRowText(place.rowId, basis) : null;
+    const wall = wallFocus(document.activeElement);
     const control = holdControl(document), restoreScroll = holdScroll(document);
     if (place?.focused && !movedTo) keepRemovedWords();
     const moved = movedTo;
@@ -1151,6 +1154,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         // They have since gone elsewhere on the page: only say where their keys belong.
         if (!taking) return writing ? { rowId: row.id, offset: at.end } : null;
         if (writing) { taking(prose); prose.focus({ preventScroll: true }); }
+        if (wall && !writing) { control?.(); return null; }
         // A selection left in the script must not take focus out of a field beside it.
         if (!writing && document.activeElement?.matches("input, textarea, select")) return null;
         select(prose, ...(place.anchor <= place.focus ? [at.start, at.end] : [at.end, at.start]));

@@ -7,12 +7,12 @@ import { textRanges } from "../spellcheck-controller.js";
 import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { row2Markers } from "./sidebar-navigation.js";
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
+import { wallControl, wallFocus } from "./z32-wall-of-text.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
 // The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
-export const wallControl = target => target?.closest?.('[data-z32-kind="wall-of-text"]');
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
 const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn], [data-z30-card] [data-frame], [data-z35-return] [data-frame]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
@@ -26,6 +26,8 @@ const editableProse = (target) => {
 // its row's controls and its name, in the toolbar (History, once closed) by its marker.
 function sameControl(document) {
   const active = document.activeElement;
+  const wall = wallFocus(active);
+  if (wall) return { ifActive: active, find: () => document.querySelector(wall) };
   const marker = active?.closest?.("#next-z11-row2") && row2Markers.find(name => active.hasAttribute(name));
   if (marker) return { ifActive: active, find: () => document.querySelector(`#next-z11-row2 [${marker}]`) };
   const id = active?.closest?.("[data-z20-block]")?.getAttribute("data-z20-block");
@@ -737,14 +739,17 @@ export function createEdits({ document, status, remount }) {
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */
-    async visual(rowId, command, label, focus, expectedCopy) {
+    async visual(rowId, command, label, focus, expectedCopy, onSaved) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
+      const wallCopy = command.kind === "set_wall_of_text_copy";
+      if (wallCopy) focus = { ...focus, ifActive: document.activeElement };
       const result = await owner.visual(rowId, command, label, focus, expectedCopy);
       if (owner !== writer) return result;
-      if (result.ok || command.kind !== "set_wall_of_text_copy") await redraw(focus);
+      if (result.ok) onSaved?.();
+      if (result.ok || !wallCopy) await redraw(focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
