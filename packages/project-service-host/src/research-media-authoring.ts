@@ -8,6 +8,7 @@ import {
   findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { presentationTimeBase, type PresentationTime, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type {
@@ -371,7 +372,7 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
     const owner = findPrimaryResearchOwnerV2(document, id);
     if (!owner?.payload.researchClip || !document.activeDraft.blocks.includes(owner.row)) return undefined;
     const { row, item, payload } = owner;
-    const pin = payload.researchClip;
+    const pin = transcriptResearchClipV2(payload.researchClip);
     if (!pin) return undefined;
     const sequence = row.primaryVisualSequence;
     return {
@@ -399,13 +400,14 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
   if (direct && note) return undefined;
   const attachment = note?.type === "narration" ? note : undefined;
   const row = direct ?? attachment?.attachedFootage?.clip;
-  if (row?.type !== "visual_only" || !row.researchClip) return undefined;
+  const pin = row?.type === "visual_only" ? transcriptResearchClipV2(row.researchClip) : undefined;
+  if (row?.type !== "visual_only" || !pin) return undefined;
   const sequence = attachment?.primaryVisualSequence;
   const slot = sequence?.slots[0];
   const bindable = !grouped(attachment?.id ?? row.id) &&
     (!attachment || parkAttachedFootageForSortingV2(structuredClone(attachment)));
   return {
-    rowId: row.id, payloadId: row.payload.payloadId, pin: row.researchClip,
+    rowId: row.id, payloadId: row.payload.payloadId, pin,
     bindable,
     binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange,
     narrated: !!attachment, audioPolicy: row.payload.audioPolicy,

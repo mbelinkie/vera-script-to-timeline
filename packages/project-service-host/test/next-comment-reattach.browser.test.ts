@@ -208,7 +208,7 @@ it("lets a locked Editor undo and redo only the saved comment, not an earlier sc
       await page.keyboard.type("!");
       await expect.poll(()=>undo.getAttribute("aria-label")).toContain("Edit narration");
       await expect.poll(async()=>(await f.h.documents.getDocument(f.h.projectId,f.h.actors.owner!)).document.activeDraft.blocks
-        .find(b=>b.id===f.rows.s03!.id)).toMatchObject({text:expect.stringContaining("!")});
+        .find(b=>b.id===f.rows.s03!.id)).toMatchObject({text:expect.stringContaining("!") as unknown});
       const lock=await f.h.request(`/authoring/projects/${f.h.projectId}/script-lock`,"owner",{
         method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({locked:true})});
       expect(lock.status).toBe(200);

@@ -12,6 +12,7 @@ import { placementAnchorKeyV2, resolveTimedPlacementV2 } from "./authoring-v2-pl
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { defaultWordlessHoldV2, wordlessPlacementsV2 } from "./authoring-v2-wordless.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { researchClipTitleV2, transcriptResearchClipV2 } from "./research-plain-clip.js";
 import { narrationTrimV2, resolveAuthoringRecordGeometryV2, sourceFramesForDurationV2 } from "./compiler-core-v2.js";
 import { EV24_COUNTRY_IDS, type readEv24AutomaticText } from "./ev24-lower-third.js";
 import type {
@@ -248,7 +249,7 @@ function spreadMap(row: NarrationBlockV2, words: readonly WordTime[], samples: n
 function pictureName(payload: Payload): string {
   if (payload.displayName) return payload.displayName;
   const narrated = payload as NarratedVisualPayloadV2;
-  const title = narrated.researchClip?.video.title ?? narrated.researchStill?.title;
+  const title = narrated.researchClip ? researchClipTitleV2(narrated.researchClip) : narrated.researchStill?.title;
   if (title) return title;
   switch (payload.source.kind) {
     case "unresolved_visual": return payload.source.description;
@@ -260,7 +261,8 @@ function pictureName(payload: Payload): string {
 }
 
 /** The clip receipt's own rate: logged frames against logged milliseconds, never a project default. */
-function receiptRate(pin: NarratedVisualPayloadV2["researchClip"], binding: NarratedVisualPayloadV2["frameBinding"]): RationalRate | null {
+function receiptRate(clip: NarratedVisualPayloadV2["researchClip"], binding: NarratedVisualPayloadV2["frameBinding"]): RationalRate | null {
+  const pin = transcriptResearchClipV2(clip);
   const ms = (pin?.loggedSelection.exportEndMs ?? 0) - (pin?.loggedSelection.exportStartMs ?? 0);
   const frames = (binding?.loggedEndFrame ?? 0) - (binding?.loggedStartFrame ?? 0);
   return Number.isSafeInteger(ms) && ms > 0 && Number.isSafeInteger(frames) && frames > 0 ? rational(BigInt(frames) * 1000n, BigInt(ms)) : null;

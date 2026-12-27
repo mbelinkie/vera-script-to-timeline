@@ -351,19 +351,26 @@ test("reattach uses editing lease, frozen card proof, exact duplicate retry and 
   assert.equal(cancelled.calls.length,0);
 });
 
-test("card capture is explicitly reattach-only and never available to a Viewer", async () => {
+// #2226 lets anyone who can comment start a discussion on a card, so a plain capture is no longer
+// refused. Moving an existing discussion still needs an Editor.
+test("capturing a card to move a discussion is never available to a Viewer or Researcher", async () => {
   const anchor = {kind:"card",blockId:"row",cardId:"placement"};
+  const at = structuredClone(head);
+  at.document.activeDraft.blocks[0].primaryVisualSequence = {slots:[{id:"placement",kind:"content",
+    payload:{kind:"visual",payloadId:"picture",pictureKind:"clip"}}]};
   for (const role of ["editor","viewer","researcher"]) {
     const basis = {...access,role};
     let captures = 0;
     const cap = createCommentAccountCapability({mode:"account",projectId,access:basis,
       headers:{"X-VERA-CSRF":"synthetic"},request:async()=>response(basis),
       capture:async()=>{captures++;return {anchor};}});
-    assert.equal(await cap.capture(head,anchor),null);
+    assert.equal(await cap.capture(at,{...anchor,cardId:"absent"},{reattach:true}),null);
     assert.equal(captures,0);
-    const result = await cap.capture(head,anchor,{reattach:true});
+    const result = await cap.capture(at,anchor,{reattach:true});
     assert.equal(captures,role==="editor"?1:0);
     assert.deepEqual(result,role==="editor"?{anchor}:null);
+    assert.deepEqual(await cap.capture(at,anchor),{anchor});
+    assert.equal(captures,role==="editor"?2:1);
   }
 });
 
