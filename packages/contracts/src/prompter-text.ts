@@ -90,7 +90,7 @@ export function briefCameraCues(block: SentenceText, cameras: readonly PrompterC
     let word = start - 1;
     for (; word < end; word += 1) {
       const gap = block.text.slice(block.tokens[word]!.endOffset, block.tokens[word + 1]!.startOffset);
-      if (/\r?\n[^\S\r\n]*\r?\n|\u2029/u.test(gap) || isSentenceEnd(block, word)) break;
+      if (/[\r\n\u2028\u2029]/u.test(gap) || isSentenceEnd(block, word)) break;
     }
     if (word === end) {
       omitted.add(start);

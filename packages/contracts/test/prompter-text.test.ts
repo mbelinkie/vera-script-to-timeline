@@ -155,6 +155,7 @@ describe("camera labels in prompter text", () => {
     ["start of sentence", "Watch. The fog clears.", [[0, "OC"], [1, "VO"], [2, "OC"]]],
     ["end of sentence", "Watch this. The fog clears.", [[0, "OC"], [1, "VO"], [2, "OC"]]],
     ["across sentences", "Watch this. The fog clears.", [[0, "OC"], [1, "VO"], [3, "OC"]]],
+    ["paragraph break inserted with Return", "Watch\nthe passing ferry now.", [[0, "OC"], [1, "VO"], [4, "OC"]]],
     ["paragraph edge", "Watch\n\nthis now.", [[0, "OC"], [1, "VO"], [2, "OC"]]],
     ["one-way change", "Watch the fog clear.", [[0, "OC"], [1, "VO"]]],
     ["unassigned island", "Watch the fog clear.", [[0, "OC"], [1, "none"], [3, "OC"]]],
