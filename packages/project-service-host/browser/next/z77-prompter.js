@@ -72,11 +72,10 @@ export function mountPrompter(ctx) {
   const create = button("Create prompter script", () => {
     if (create.getAttribute("aria-disabled") !== "true") void prepare(true);
   }, "z77-create");
-  create.setAttribute("aria-describedby", "s04-create-note z77-last-made");
+  create.setAttribute("aria-describedby", "s04-create-note");
   const noteText = span("", "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
-  noteText.id = "s04-create-note";
   const lastMade = span(""), note = span("z77-note-line", noteText, lastMade);
-  lastMade.id = "z77-last-made";
+  note.id = "s04-create-note";
   const createdText = span(""), createdScope = span("z77-created-scope"),
     created = span("z77-created", span("z77-created-when", hidden(span("", "✓")), " ", createdText), createdScope);
   const spacer = span("z77-spacer");

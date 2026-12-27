@@ -256,7 +256,7 @@ it("works from the keyboard and says what it did", async () => {
   for (const box of await page.locator(".z77-check").all()) await box.click();
   await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 0 of 12 passages");
   expect(await create(page).getAttribute("aria-disabled")).toBe("true");
-  expect(await page.locator("#s04-create-note").innerText()).toBe("Choose at least one passage to read.");
+  expect(await page.locator("#s04-create-note > span").first().innerText()).toBe("Choose at least one passage to read.");
   await create(page).click({ force: true });
   expect(await copy(page).count()).toBe(0);
   await page.getByRole("button", { name: "Choose all" }).press("Enter");
