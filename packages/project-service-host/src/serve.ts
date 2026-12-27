@@ -589,7 +589,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
           researchProjects: () => research.catalog.projects() }), speech, undefined,
-        async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request));
+        async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request),
+        async () => (await enrolledPrincipal()).principalId);
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
