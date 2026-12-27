@@ -151,7 +151,8 @@ export interface ResearchClipOccurrenceInputV2 {
 }
 
 /** Save an unresolved clip when no verified Timeline media/frame binding is available. */
-export function createResearchClipOccurrenceV2(input: ResearchClipOccurrenceInputV2): VisualOnlyBlockV2 {
+export function createResearchClipOccurrenceV2(input: ResearchClipOccurrenceInputV2):
+  VisualOnlyBlockV2 & { researchClip?: ResearchClipSnapshotV2 } {
   if (!goodId(input.rowId) || !goodId(input.payloadId) || input.rowId === input.payloadId ||
     !nonempty(input.orderKey)) throw new RangeError("Invalid occurrence identity");
   const researchClip = snapshotResearchCandidateV2(input.candidate);

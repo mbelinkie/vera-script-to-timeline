@@ -210,7 +210,7 @@ describe("overlap read gates with bounded evidence", () => {
 });
 
 it("matches a frame-by-frame oracle across random trims, millisecond revisions and source rates", async () => {
-  const { deriveResearchClipOverlapUsageV2, listSavedResearchClipOccurrencesV2, savedResearchTrimEvidenceKeyV2 } =
+  const { deriveResearchClipOverlapUsageV2, hasTranscriptSnapshotV2, listSavedResearchClipOccurrencesV2, savedResearchTrimEvidenceKeyV2 } =
     await import("@vera/contracts/authoring-v2");
   let seed = 687;
   const random = (limit: number) => {
@@ -224,7 +224,7 @@ it("matches a frame-by-frame oracle across random trims, millisecond revisions a
     const placement = row(919100, start, length);
     placement.frameBinding!.loggedEndFrame = 100;
     const doc = fixture([placement]);
-    const occurrence = listSavedResearchClipOccurrencesV2(doc).find(o => o.surface === "script")!;
+    const occurrence = listSavedResearchClipOccurrencesV2(doc).filter(hasTranscriptSnapshotV2).find(o => o.surface === "script")!;
     const interval = trimIntervalFromCutClock({
       firstFrame: { numerator: 0, denominator: 1 }, frameDuration: { numerator: ticks, denominator: fps }, frameCount: 100,
     }, { numerator: 0, denominator: 1 }, { startFrame: start, durationFrames: length })!;
