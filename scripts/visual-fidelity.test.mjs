@@ -277,10 +277,10 @@ function assertApprovedRegister(references) {
 test("#2225 register includes all approved table rows and later revisions", async () => {
   const { references } = await loadFidelityInputs();
   assertApprovedRegister(references);
-  const missing = structuredClone(references);
+  const missing = globalThis.structuredClone(references);
   missing.designs = missing.designs.filter(({ id }) => id !== "s17-r11");
   assert.throws(() => assertApprovedRegister(missing), /missing approved design s17-r11/);
-  const wrong = structuredClone(references);
+  const wrong = globalThis.structuredClone(references);
   wrong.designs.find(({ id }) => id === "tl1531-recording-status-r6-3").revision = "r6.2";
   assert.throws(() => assertApprovedRegister(wrong), /approved revision/);
 });
@@ -296,7 +296,7 @@ test("#2225 preserves historical reference locks, including S17 r10 and inbound 
   }))).digest("hex");
   const historic = "2b60e7ef8a4cf0019009d5a9d55affe61e9c4e4d611724be09a40adbd215bc61";
   assert.equal(digest(references), historic);
-  const changed = structuredClone(references);
+  const changed = globalThis.structuredClone(references);
   changed.designs.find(({ id }) => id === "s17-r10").source.sha256 = "0".repeat(64);
   assert.notEqual(digest(changed), historic);
 });
@@ -317,14 +317,14 @@ test("#2225 metadata-only references cannot pretend to be renderable", async () 
     [{ viewports: ["1280x800"] }, /cannot have viewports/],
     [{ role: "core" }, /cannot carry design authority/],
   ]) {
-    const bad = structuredClone(references);
+    const bad = globalThis.structuredClone(references);
     Object.assign(bad.designs.find((design) => design.id === id), change);
     assert.throws(() => validateReferences(bad), message);
   }
-  const carried = structuredClone(references);
+  const carried = globalThis.structuredClone(references);
   carried.designs.find((design) => design.id === "s03-r36").carries.push(id);
   assert.throws(() => validateReferences(carried), /cannot carry metadata-only/);
-  const forged = structuredClone(references);
+  const forged = globalThis.structuredClone(references);
   forged.designs.find((design) => design.id === id).entries = { default: "fake.html" };
   assert.throws(() => validateRegionMap({ schemaVersion: 1, regions: [region({
     authority: id, reference: { design: id, entry: "default" },
