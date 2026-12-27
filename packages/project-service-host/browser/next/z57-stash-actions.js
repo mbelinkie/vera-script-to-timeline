@@ -172,6 +172,12 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
       const row = model.activeDraft.blocks.find(block => block.id === rowId);
       const focus = () => focusRow(rowId);
       focus();
+      // Match the placement command's timed-row requirements before asking for a source.
+      if (row.type !== "visual_only" && !(row.type === "narration" && row.state === "active" &&
+          !row.plainDirection && row.tokens.some(token => token.spoken !== false))) {
+        edits.refuseAction("This row has no timed start. Choose a spoken or visual row to add audio.");
+        return;
+      }
       closeAudio = openAudio({ row, focus,
         place: command => run(command, "Add audio bed", rowId, intent) });
     } else if (!range.start(rowId, intent)) focusRow(rowId);

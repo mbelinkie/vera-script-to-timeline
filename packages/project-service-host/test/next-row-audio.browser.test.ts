@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ResearchReadError } from "@vera/contracts/research-clip-client";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { DirectionBlock, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { actAndHold, caret, interceptable, narration, opened, shows, status } from "./next-live-studio.js";
+import { actAndHold, caret, interceptable, narration, opened, prose, status } from "./next-live-studio.js";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const fixture = new URL("../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url);
@@ -24,14 +24,17 @@ function silentWav() {
 }
 
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
-  "#2318 saves and undoes row-start audio at $width × $height and refuses stale or Viewer placement", async viewport => {
+  "#2318 saves and undoes row-start audio and refuses untimed, stale or read-only placement at $width × $height", async viewport => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "vera-row-audio-")));
     try {
       const { document } = JSON.parse(await readFile(fixture, "utf8")) as { document: ScriptDocumentV2 };
       const spoken = narration("A spoken row.");
+      const blank = narration("");
+      const direction: DirectionBlock = { type: "direction", id: randomUUID(), orderKey: "direction",
+        text: "[Camera pans]", buildBehavior: "none", version: 1 };
       const pictures = JSON.parse(await readFile(visualFixture, "utf8")) as { document: ScriptDocumentV2 };
       const visual = pictures.document.activeDraft.blocks.find(row => row.type === "visual_only")!;
-      document.activeDraft.blocks = [spoken, visual];
+      document.activeDraft.blocks = [spoken, visual, blank, direction];
       const wav = silentWav();
       const selection = { researchProjectId: randomUUID(), itemId: randomUUID(), sourceId: randomUUID(),
         itemVersion: 3, sourceVersion: 2, title: "Synthetic bed", startMs: 0, endMs: 1000,
@@ -55,21 +58,45 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
           researchMedia: { projectId: document.projectId, mediaRoot: root, cwd: repository, python },
         }, document);
       await opened(h, async ({ open }) => {
+        let holdUpdates = false;
+        const updates: Array<() => void> = [];
+        const releaseUpdates = () => {
+          holdUpdates = false;
+          updates.splice(0).forEach(deliver => deliver());
+        };
         const page = await open("owner", "", async page => {
           await page.setViewportSize(viewport);
           await interceptable(page);
+          await page.routeWebSocket(/\/collaboration/u, browser => {
+            browser.connectToServer().onMessage(message => {
+              if (holdUpdates) updates.push(() => browser.send(message));
+              else browser.send(message);
+            });
+          });
         });
         const read = () => h.documents.getDocument(h.projectId, h.actors.owner!);
         const picker = page.getByRole("dialog", { name: /Add audio bed at the start of/u });
         const choose = picker.getByRole("button", { name: /Synthetic bed/u });
-        const openPicker = async (rowId: string, label: string) => {
+        const selectAudio = async (rowId: string, label: string) => {
           await page.locator(`[data-rowmenu="${rowId}"]`).click();
           await page.getByRole("menuitem").filter({ hasText: label }).click();
+        };
+        const openPicker = async (rowId: string, label: string) => {
+          await selectAudio(rowId, label);
           await picker.waitFor({ timeout: 2500 });
           await choose.waitFor();
         };
         const spokenLabel = "Add audio bed starting in this row";
         const wordlessLabel = "Add audio starting at this row’s start";
+        const toast = page.locator("[data-cmt-toast]");
+        for (const row of [blank, direction]) {
+          const before = await read();
+          await selectAudio(row.id, wordlessLabel);
+          expect(await toast.innerText()).toContain("This row has no timed start.");
+          expect(await picker.count()).toBe(0);
+          expect(await read()).toEqual(before);
+          await toast.getByRole("button", { name: "Dismiss notification" }).click();
+        }
         for (const [rowId, label] of [[spoken.id, spokenLabel], [visual.id, wordlessLabel]] as const) {
           const before = await read();
           await openPicker(rowId, label);
@@ -79,6 +106,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
 
           await openPicker(rowId, label);
           await choose.click();
+          await toast.filter({ hasText: "Add audio bed completed." }).waitFor();
           const count = before.document.rowAudioSpans?.length ?? 0;
           await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
           const saved = await read();
@@ -94,6 +122,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
 
           await openPicker(rowId, label);
           await choose.click();
+          await toast.filter({ hasText: "Add audio bed completed." }).waitFor();
           await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
           const retained = await read();
           await page.reload();
@@ -109,21 +138,61 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         expect(await read()).toEqual(beforeRefusal);
         audioChanged = false;
 
+        // Test a delayed answer and a lost answer after the same guarded save has reached storage.
+        for (const loseAnswer of [false, true]) {
+          await openPicker(spoken.id, spokenLabel);
+          const held = await actAndHold(page, "document", "the audio save", async () => {
+            await choose.click();
+          });
+          expect(held.request().method()).toBe("PUT");
+          holdUpdates = true;
+          try {
+            const response = await held.fetch({ headers: { ...await held.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+            expect(response.ok(), `audio save returned ${response.status()}`).toBe(true);
+            const saved = await read();
+            const cue = saved.document.rowAudioSpans!.at(-1)!;
+            expect(saved.document.rowAudioSpans).toHaveLength(beforeRefusal.document.rowAudioSpans!.length + 1);
+            await expect.poll(() => updates.length).toBeGreaterThan(0);
+            expect(await page.locator(`[data-bed-face="${cue.id}"]`).count()).toBe(0);
+            expect(await toast.filter({ hasText: /completed/u }).count()).toBe(0);
+            if (loseAnswer) {
+              const readback = page.waitForResponse(reply => reply.url().endsWith("/document") && reply.request().method() === "GET");
+              await held.abort();
+              expect((await readback).ok()).toBe(true);
+            } else await held.fulfill({ response });
+            releaseUpdates();
+            await toast.filter({ hasText: "Add audio bed completed." }).waitFor();
+            await page.locator(`[data-bed-face="${cue.id}"]`).waitFor();
+          } finally { releaseUpdates(); }
+          await toast.getByRole("button", { name: "Undo", exact: true }).click();
+          await expect.poll(async () => (await read()).document.rowAudioSpans).toEqual(beforeRefusal.document.rowAudioSpans);
+        }
+
         const peer = await open("editor");
         await openPicker(spoken.id, spokenLabel);
         const held = await actAndHold(page, "command", "Add audio", () => choose.click());
+        holdUpdates = true;
         try {
           await caret(peer, spoken.id, spoken.text.length);
           await peer.keyboard.type(" Changed.");
           await expect.poll(async () => (await read()).document.activeDraft.blocks[0]).toMatchObject({ text: "A spoken row. Changed." });
-          await shows(page, ["A spoken row. Changed."]);
-        } finally { await held.continue(); }
-        await expect.poll(() => status(page)).toMatch(/changed|could not be confirmed/iu);
+          const peerSaved = await read();
+          await expect.poll(() => updates.length).toBeGreaterThan(0);
+          expect(await prose(page, spoken.id).innerText()).toBe(spoken.text);
+          const refused = page.waitForResponse(response => response.url().endsWith("/document") &&
+            response.request().method() === "PUT");
+          await held.continue();
+          expect((await refused).status()).toBe(409);
+          expect(await prose(page, spoken.id).innerText()).toBe(spoken.text);
+          await expect.poll(() => status(page)).toContain("The script changed. Choose audio again.");
+          expect(await read()).toEqual(peerSaved);
+        } finally { releaseUpdates(); }
+        await expect.poll(() => prose(page, spoken.id).innerText()).toBe("A spoken row. Changed.");
         expect((await read()).document.rowAudioSpans).toEqual(beforeRefusal.document.rowAudioSpans);
-
         const viewer = await open("viewer");
         expect(await viewer.locator("[data-rowmenu]:not([data-z20-unwired]), .row-music-picker").count()).toBe(0);
         expect((await read()).document.rowAudioSpans).toEqual(beforeRefusal.document.rowAudioSpans);
+
       });
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 90_000);

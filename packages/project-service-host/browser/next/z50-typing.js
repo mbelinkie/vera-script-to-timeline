@@ -140,7 +140,7 @@ export function createEdits({ document, status, remount }) {
     await owner.settled();
     if (owner !== writer || sequence !== receiptSequence) return;
     const state = owner.read();
-    if (!result.ok || state.save !== "saved") {
+    if (!result.ok || !result.saved && state.save !== "saved") {
       publish({ kind: "refusal", message: state.message || result.message || "The action could not be completed." });
     } else {
       publish({ kind: "action", message, undoToken: result.undoToken });
@@ -436,6 +436,10 @@ export function createEdits({ document, status, remount }) {
     captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
+    refuseAction(message) {
+      receiptSequence++;
+      publish({ kind: "refusal", message });
+    },
     changed: notify,
     composition(active) { composing = active; },
     beginRestore(basis, token) {

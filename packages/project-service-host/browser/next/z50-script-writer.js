@@ -470,6 +470,60 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!failure && (dirty || pending)) await save();
     return !failure && !saving && !dirty && !pending;
   }
+  const rowAudioChanged = "The script changed. Choose audio again.";
+  const rowAudioUnconfirmed = "The audio save could not be confirmed. Check the saved script.";
+  const cueAt = (script, id) => script.rowAudioSpans?.find(cue => cue.id === id);
+  async function saveRowAudio(at, next, id) {
+    const path = `/authoring/projects/${projectId}/document`;
+    const clientMutationId = newId();
+    const expectedCue = cueAt(next, id);
+    let receipt, recovered;
+    try {
+      // The storage revision and live head are checked in the same transaction as the PUT.
+      const response = await send(path, "PUT", {
+        expectedRevision: at.revision, clientMutationId, document: next,
+        ...(live && { liveHead: { digest: at.digest, liveSequence: at.liveSequence } }),
+      });
+      if (response.status === 409) return refuse(rowAudioChanged);
+      if (!response.ok && response.status < 500 && response.status !== 408)
+        return refuse("The script refused the audio save.");
+      if (response.ok) receipt = await response.json();
+    } catch { /* Recover an ambiguous acknowledgment from the saved document. */ }
+    if (receipt?.projectId !== projectId || receipt.clientMutationId !== clientMutationId ||
+        receipt.revision !== at.revision + 1 || !savedDigest.test(receipt.digest)) {
+      try {
+        const response = await send(path, "GET");
+        recovered = response.ok && await response.json();
+      } catch { /* No saved cue could be verified. */ }
+      if (recovered?.document?.id !== next.id || recovered.document.projectId !== projectId ||
+          !Number.isSafeInteger(recovered.revision) || recovered.revision <= at.revision ||
+          !savedDigest.test(recovered.digest) || !same(cueAt(recovered.document, id), expectedCue) ||
+          !live && recovered.revision !== at.revision + 1) return refuse(rowAudioUnconfirmed, true);
+      receipt = recovered;
+    }
+    if (live) {
+      await live.arrived(receipt.revision);
+      document = latest();
+    } else {
+      document = recovered?.document ?? next;
+      ({ revision, digest } = receipt);
+    }
+    return { ok: true, saved: true };
+  }
+  async function replayRowAudio(direction, row, cue) {
+    const at = await live.settledHead();
+    if (!at) return refuse("Finish saving the script before changing audio history.");
+    const removing = direction === "undo", existing = cueAt(at.document, cue.id);
+    if (removing ? !same(existing, cue) : existing || !same(
+      at.document.activeDraft.blocks.find(block => block.id === row.id), row))
+      return { ...refuse(rowAudioChanged), incompatible: true };
+    const next = {
+      ...at.document, rowEditRevision: (at.document.rowEditRevision ?? 0) + 1,
+      rowAudioSpans: removing ? at.document.rowAudioSpans.filter(item => item.id !== cue.id) :
+        [...at.document.rowAudioSpans ?? [], cue],
+    };
+    return saveRowAudio(at, next, cue.id);
+  }
   const currentReselect = opening => !!opening && opening === reselectOpening &&
     opening.document === read().document && opening.draft === read().document.activeDraft && read().writable;
   function captureReselect(rowId, slotId) {
@@ -1414,10 +1468,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
-        if (rowAudio && (!read().writable || !await acknowledged()))
+        const at = rowAudio && (live ? await live.settledHead() : await acknowledged() && headNow());
+        if (rowAudio && (!at || !read().writable))
           return refuse("Finish saving the script before placing audio.");
+        if (at) document = at.document;
         if (guarded && (!matchesRowAction(document, rowIntent, command) || rowAudio && !same(latest(), document))) {
-          refusal = rowAudio ? "The script changed. Choose audio again." : staleRangeMessage;
+          refusal = rowAudio ? rowAudioChanged : staleRangeMessage;
           changed();
           return { ok: false, message: refusal };
         }
@@ -1434,10 +1490,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         if (rowAudio) {
           if (!read().writable || !same(latest(), prior))
-            return refuse("The script changed. Choose audio again.");
+            return refuse(rowAudioChanged);
           const source = { kind: "file", role: "music", ...command.selection };
           if (!matchesAudioPlacement(prior, next, source, command.cueId, { rowId: command.rowId }))
             return refuse("The prepared audio did not match the requested row.");
+          const result = await saveRowAudio(at, next, command.cueId);
+          if (!result.ok) return result;
+          const cue = cueAt(next, command.cueId);
+          const row = prior.activeDraft.blocks.find(item => item.id === command.rowId);
+          if (live) live.recordSaved(label, { focus, reverseFocus, replay: direction => replayRowAudio(direction, row, cue) });
+          else {
+            undo.push({ document: prior, label, focus, reverseFocus });
+            redo.length = 0;
+          }
+          historyChanged();
+          changed();
+          return { ...result, undoToken: undoEpoch };
         }
         commit({ document, label, focus, reverseFocus }, next);
         changed();
