@@ -78,9 +78,10 @@ export function renderPrompterText(items: readonly PrompterItem[], includeBeatNu
 /** Find pairs in the saved states, taking the first pair if two islands share a cue. */
 export function briefCameraCues(block: SentenceText, cameras: readonly PrompterCamera[]): ReadonlySet<number> {
   const omitted = new Set<number>();
-  for (let start = 0, end = 0; start < cameras.length; start = end) {
+  for (let end = 0; end < cameras.length;) {
+    const start = end;
     const camera = cameras[start];
-    end = start + 1;
+    end += 1;
     while (end < cameras.length && cameras[end] === camera) end += 1;
     const surrounding = cameras[start - 1];
     if (start === 0 || end === cameras.length || end - start > 5 || surrounding !== cameras[end] ||
