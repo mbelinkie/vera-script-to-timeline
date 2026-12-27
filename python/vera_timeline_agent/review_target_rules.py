@@ -147,6 +147,7 @@ def _row_shape(events: Sequence[Mapping[str, Any]]) -> dict[str, tuple[Any, ...]
             e["provenance"].get("deliveredSourceHash"),
             repr(e.get("pictureTreatment")),
             repr(e.get("youtubePageComposite")),
+            repr(e.get("pageSpotlight")),
         )
         for e in events
     }

@@ -11,12 +11,18 @@ const RESULTS = {
   "Blocked · not submitted": ["⊘", "blocked", "Resolve stays unchanged — blocked. Difference stays outstanding."],
 };
 
+// What a finished update adds when the script had changed again since the review opened (O03).
+const LEFT_OUT = { built: "Built from the version you reviewed. 1 newer script change was not included.",
+  rendered: "Rendered from the version you reviewed. 1 newer script change was not included." };
+
 // What one change's panel says.
 export function reviewStatus(direction, answer, text) {
   if (text.result) {
     const [glyph, tone, after] = VERIFIED.test(text.result) ? ["✓", "good"] : RESULTS[text.result] ?? [];
     if (!glyph) throw new Error("Unknown update result: " + text.result);
-    return { glyph, tone, status: text.result, reason: text.result.startsWith("Blocked") ? text.blocked?.reason ?? "" : "", after: after ? [after.replace("v#", "v" + ((text.version ?? VERSION) + 1))] : [], kind: "result" };
+    if (text.leftOut && !Object.hasOwn(LEFT_OUT, text.leftOut)) throw new Error("Unknown update result: " + text.leftOut);
+    return { glyph, tone, status: text.result, reason: text.result.startsWith("Blocked") ? text.blocked?.reason ?? "" : "", kind: "result",
+      after: [...(after ? [after.replace("v#", "v" + ((text.version ?? VERSION) + 1))] : []), ...(text.leftOut ? [LEFT_OUT[text.leftOut]] : [])] };
   }
   if (text.blocked) return { glyph: "⊘", tone: "blocked", status: "Blocked", reason: text.blocked.reason, after: text.blocked.after ? [text.blocked.after] : [], kind: "blocked" };
   if (direction === "inbound") {

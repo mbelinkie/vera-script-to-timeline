@@ -46,6 +46,7 @@ import type {
   VisualSequenceResolutionV2,
   YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
+import { pageSpotlight } from "./page-spotlight.js";
 import { ordinaryPdfComposite, savedPageEnlargement, savedPageSoftMessage } from "./ordinary-pdf-composite.js";
 import { youTubePageComposite } from "./youtube-page-composite.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
@@ -299,7 +300,10 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
   tracks: CompilerDependenciesV2["tracks"][number][];
   /** Sounds left out because every track was busy. */
   unplaced: TimelineEventV2[];
+  /** Frames each three-pin sound asks for but cannot deliver. */
+  shortfalls: Map<string, { uncoveredStartFrames: number; cutOffFrames: number; cutOffAtStart: boolean }>;
 } {
+  const shortfalls = new Map<string, { uncoveredStartFrames: number; cutOffFrames: number; cutOffAtStart: boolean }>();
   const markers: { event: TimelineEventV2; short: boolean; overlap: boolean }[] = [];
   const sources: TimelineManifestV2["sources"] = [];
   const events: TimelineEventV2[] = [];
@@ -463,6 +467,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
             throw new RangeError("The Effects cue would cross a section boundary. Shorten the source window.");
           }
           geometry = shortfall;
+          shortfalls.set(span.id, shortfall);
         }
       }
     } catch (error) {
@@ -574,7 +579,7 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
   }
   tracks.sort((x, y) => x.index - y.index);
   const left = new Set(unplaced.map((event) => event.provenance.sourceId));
-  return { sources: sources.filter(({ id }) => !left.has(id)), events: events.filter((event) => !unplaced.includes(event)), diagnostics, markers, tracks, unplaced };
+  return { sources: sources.filter(({ id }) => !left.has(id)), events: events.filter((event) => !unplaced.includes(event)), diagnostics, markers, tracks, unplaced, shortfalls };
 }
 
 function hasWallOfText(document: ScriptDocumentV2): boolean {
@@ -707,6 +712,40 @@ function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: Compil
   if (events.some(({ kind, provenance }) => (kind === "primary_visual" || kind === "overlay_visual") &&
       payloads.get(provenance.payloadId ?? "")?.source.kind === "research_saved_page" && !seen.has(provenance.payloadId ?? "")))
     throw new Error("A saved page needs its prepared pictures before it can be built.");
+}
+
+/** Give a page with saved cues its timed highlights; it never quietly builds without them. */
+function attachPageSpotlights(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, rows: ProgramRow[], events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
+  const refuse = (payloadId: string, message: string) => diagnostics.push(diagnostic("PAGE_SPOTLIGHT_UNAVAILABLE", message, entity("occurrence", payloadId, "pageCues"), undefined, ["prepare_media"]));
+  const inputs = new Map((dependencies.pageSpotlights ?? []).map(input => [input.payloadId, input]));
+  const used = new Set<string>();
+  for (const [payloadId, payload] of authoredVisualPayloads(document)) {
+    if (!payload.pageCues?.length) continue;
+    const matches = events.filter(event => event.provenance.payloadId === payloadId &&
+      (event.kind === "primary_visual" || event.kind === "overlay_visual"));
+    // The PDF route already carries its own drawn masks.
+    if (matches.some(event => event.ordinaryPdfComposite)) continue;
+    used.add(payloadId);
+    // A page with no event reports its own problem.
+    if (matches.length === 0) continue;
+    const event = matches[0]!;
+    const row = rows.find(candidate => candidate.block.id === event.provenance.blockId);
+    if (matches.length !== 1 || row?.kind !== "narration") {
+      refuse(payloadId, "A page with highlight cues must be one uninterrupted shot over its own narration.");
+      continue;
+    }
+    if (event.pictureTreatment && "background" in event.pictureTreatment) {
+      refuse(payloadId, "Highlights can't be built on a page with a colored background. Use black for this project's images.");
+      continue;
+    }
+    const spotlight = pageSpotlight({ payload, projectId: document.projectId, row: row.block,
+      wordFrames: new Map([...row.tokenFrames].map(([id, frame]) => [id, row.startFrame + frame])),
+      recordRange: event.recordRange, frameRate: dependencies.timeline.frameRate }, inputs.get(payloadId));
+    if (typeof spotlight === "string") refuse(payloadId, spotlight);
+    else event.pageSpotlight = spotlight;
+  }
+  if (inputs.size !== (dependencies.pageSpotlights ?? []).length || [...inputs.keys()].some(id => !used.has(id)))
+    throw new Error("Prepared highlights do not belong to exactly one page with cues.");
 }
 
 /** Generated credit graphics follow the topmost picture, not the underlying held source. */
@@ -2959,6 +2998,111 @@ export type MusicCueSettingsCommandV2 = {
   { kind: "set_music_cue_fade_out"; fadeOutMs: number });
 
 /** Exact values for the panel, from the same verified compiler geometry as edits. */
+export function projectVerifiedRowAudioGeometryV2(document: ScriptDocumentV2, cueId: string, input: unknown) {
+  if (!validateDependencies(input) || input.document.projectId !== document.projectId ||
+      input.document.documentId !== document.id || musicBindingProblem(document, input)) return null;
+  const matches = (document.rowAudioSpans ?? []).filter(item => item.id === cueId);
+  const span = matches[0];
+  const binding = input.musicBindings?.find(item => item.spanId === cueId);
+  if (matches.length !== 1 || !span || binding?.status !== "ready") return null;
+  try {
+    const validation = validateScriptDocumentV2(document);
+    if (!validation.valid) return null;
+    const built = buildTimedRows(document, input);
+    if (built.diagnostics.length) return null;
+    const reviews = new Map(validation.diagnostics.flatMap(item => item.code === "MUSIC_CUE_ANCHOR_REVIEW" && item.entityId
+      ? [[item.entityId, item.message] as const] : []));
+    let music = compileMusicSpans(document, input, built.rows, reviews);
+    let cue = music.events.find(item => item.music?.spanId === cueId);
+    // Words or the source can shorten a cue under fades that used to fit. The build
+    // still refuses it, but the writer must be able to open it and shorten them.
+    if (!cue && (span.settings.fadeInMs !== undefined || span.settings.fadeOutMs !== undefined)) {
+      const unfaded = structuredClone(document);
+      const { settings } = unfaded.rowAudioSpans!.find(item => item.id === cueId)!;
+      delete settings.fadeInMs;
+      delete settings.fadeOutMs;
+      music = compileMusicSpans(unfaded, input, built.rows, reviews);
+      cue = music.events.find(item => item.music?.spanId === cueId);
+    }
+    if (!cue?.music || !cue.sourceRange) return null;
+    const rate = input.timeline.frameRate;
+    const playableFrames = cue.recordRange.endFrame - cue.recordRange.startFrame;
+    const maxFadeMs = Math.min(8000, Number(BigInt(playableFrames) * 1000n * BigInt(rate.denominator) / (2n * BigInt(rate.numerator))));
+    const savedFades = [span.settings.fadeInMs, span.settings.fadeOutMs];
+    const fadeFrames = (saved: number | undefined, delivered: number) => saved === undefined ? delivered
+      : Number((BigInt(saved) * BigInt(rate.numerator) + 1000n * BigInt(rate.denominator) - 1n) / (1000n * BigInt(rate.denominator)));
+    const shortfall = music.shortfalls.get(cueId);
+    // Mode changes need actual measured word boundaries, not guessed frame pins.
+    // Preserve a current word pin. A pin on a row's edge means that row's first or
+    // last word. Otherwise choose the word covering the delivered edge, refusing
+    // gaps rather than jumping to another section.
+    const onWordEdge = { before: false, after: false };
+    const modePoint = (affinity: "before" | "after", frame: number) => {
+      const before = affinity === "before";
+      const saved = before ? span.timing?.timelineIn : span.timing?.timelineOut;
+      if (saved?.kind === "word" && saved.anchor.affinity === affinity &&
+          document.activeDraft.blocks.some(block => block.id === saved.anchor.blockId && block.version === saved.anchor.anchorVersion)) return saved;
+      const rowEdge = saved?.kind === "row_edge" && saved.edge === (before ? "start" : "end") ? saved.blockId
+        : span.timing ? null : before ? span.startRowId : span.endRowId;
+      for (const row of built.rows) {
+        if (row.kind !== "narration") continue;
+        const tokens = spokenTokensV2(row.block);
+        const edge = row.block.id === rowEdge ? before ? tokens[0] : tokens.at(-1) : undefined;
+        if (!edge && (frame < row.startFrame || frame > row.startFrame + row.durationFrames)) continue;
+        for (const token of edge ? [edge] : tokens) {
+          const timing = row.tokenTimes.get(token.id);
+          if (!timing?.evidenced || !timing.end) continue;
+          const start = row.tokenFrames.get(token.id);
+          if (start === undefined) continue;
+          const first = row.startFrame + start;
+          const last = safe(BigInt(row.startFrame) + ceil(timing.end.n * BigInt(rate.numerator), timing.end.d * BigInt(rate.denominator)), "audio mode word end");
+          onWordEdge[affinity] = frame === (before ? first : last);
+          if (!edge && (before ? frame < first || frame >= last : frame <= first || frame > last)) continue;
+          return { kind: "word" as const, anchor: { blockId: row.block.id, tokenId: token.id,
+            quotedWord: token.value, anchorVersion: row.block.version, affinity } };
+        }
+      }
+      return null;
+    };
+    const { startFrame, endFrame } = cue.recordRange;
+    // What the pins ask for, before the source or the video runs out.
+    const scriptRange = {
+      startFrame: startFrame - (shortfall ? shortfall.uncoveredStartFrames + (shortfall.cutOffAtStart ? shortfall.cutOffFrames : 0) : 0),
+      endFrame: shortfall && !shortfall.cutOffAtStart && shortfall.cutOffFrames ? endFrame + shortfall.cutOffFrames : Math.max(endFrame, cue.music.requestedEndFrame),
+    };
+    const lastRow = built.rows.at(-1)!;
+    return {
+      modeTimelineIn: modePoint("before", startFrame),
+      modeTimelineOut: modePoint("after", endFrame), onWordEdge,
+      sourceRange: cue.sourceRange, recordRange: cue.recordRange, scriptRange, frameRate: rate,
+      programEndFrame: lastRow.startFrame + lastRow.durationFrames,
+      shortfall: shortfall ? { uncoveredStartFrames: shortfall.uncoveredStartFrames, cutOffFrames: shortfall.cutOffFrames, cutOffAtStart: shortfall.cutOffAtStart } : null,
+      displayFilename: binding.displayFilename,
+      sourceFrames: availableMusicFrames(binding.durationSamples, binding.sampleRate, rate),
+      sourceDurationMs: Math.floor(binding.durationSamples * 1000 / binding.sampleRate),
+      fadeInFrames: fadeFrames(savedFades[0], cue.music.fadeInFrames), fadeOutFrames: fadeFrames(savedFades[1], cue.music.fadeOutFrames),
+      gainDb: cue.music.gainDb, maxFadeMs, fadesTooLong: savedFades.some(value => value !== undefined && value > maxFadeMs),
+      overlaps: music.events.some(other => other !== cue && other.trackId === cue.trackId &&
+        other.recordRange.startFrame < endFrame && other.recordRange.endFrame > startFrame),
+      warnings: music.diagnostics.filter(item => item.entity.id === cueId && item.severity === "warning").map(item => item.message),
+    };
+  } catch { return null; }
+}
+
+/** The S17 editor admits only a candidate that the same role-aware compiler can
+ * deliver. Explicit fades must fit the clipped interval, even when the older
+ * Music-only editing path would allow a single fade over half its cue. */
+export function verifiedRowAudioCandidateProblemV2(document: ScriptDocumentV2, cueId: string, input: unknown): string | null {
+  const geometry = projectVerifiedRowAudioGeometryV2(document, cueId, input);
+  if (!geometry) return "Current verified audio timing is required; the timing or fades cannot be delivered.";
+  if (geometry.fadesTooLong) {
+    return `Each audio fade can be at most half the playable cue or eight seconds: ${geometry.maxFadeMs / 1000} s here. Shorten the fades first.`;
+  }
+  if (geometry.overlaps) return "This adjustment overlaps another cue on the same audio track.";
+  return null;
+}
+
+/** Exact values for the older Music-only panel. Its single-fade policy remains unchanged. */
 export function projectMusicCueSettingsV2(document: ScriptDocumentV2, cueId: string, input: unknown) {
   if (!validateDependencies(input) || input.document.projectId !== document.projectId ||
       input.document.documentId !== document.id || musicBindingProblem(document, input)) return null;
@@ -3193,6 +3337,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
+    attachPageSpotlights(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     if (walls.length) {

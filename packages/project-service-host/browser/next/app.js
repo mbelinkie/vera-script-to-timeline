@@ -176,7 +176,8 @@ function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
-    accessEnded: () => void explainEnd(),
+    // Nothing is redrawn, so that a comment not posted yet can still be copied.
+    accessEnded: () => { commentAccount?.dispose(); void explainEnd(); },
     refreshPresenceAccess(fresh) {
       // Archived while it was open here. A project opened while archived stays, to be looked at.
       const left = fresh.archived && !receipt.headerContext.archived && projectSettings?.closure &&
@@ -248,7 +249,7 @@ async function remount(scriptDocument, restore) {
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) await restore();
+  if (!document.activeElement?.closest?.('[role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
 }
 
@@ -353,7 +354,9 @@ async function start() {
     membershipVersion = verifiedMembershipVersion;
     admissionGeneration = accountAccess?.admissionGeneration;
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
-    addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
+    // Back can bring this page back from the browser's cache. The header's presence then reads the
+    // access again (accessEnded above), and each comment is checked again before it is sent.
+    addEventListener("pagehide", event => { if (!event.persisted) commentAccount?.dispose(); });
     // An enrolled local Editor or Producer saves here; a signed-in session writes
     // through its live script (#1979), opened above.
     const context = project.headerContext;

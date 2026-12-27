@@ -1,3 +1,4 @@
+import { mountAudioActions } from "./z71-audio-actions.js";
 import { mountStashPlacement } from "./z57-stash-placement.js";
 import { mountRowMenu } from "./z57-stash-actions.js";
 
@@ -11,6 +12,7 @@ export default {
     "z57-place-heading.generated.css", "z57-stash-actions.css"],
   mount(ctx) {
     if (!ctx.edits?.writable) return;
+    mountAudioActions(ctx);
     const root = ctx.requireSlot("z20Root");
     const scroller = () => ctx.document.getElementById("next-page-scroller");
     ctx.defer(mountRowMenu({ root, scroller, edits: ctx.edits, viewport: ctx.viewport, onResize: ctx.onResize }));

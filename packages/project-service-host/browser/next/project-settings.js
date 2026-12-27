@@ -3,6 +3,7 @@ import { createSettingController, sameJson, settingKind, uuid } from "./setting-
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
+import { createCatalogSettingsClient } from "./catalog-settings-client.js";
 import { createProjectClosure } from "./project-closure.js";
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -37,6 +38,10 @@ export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: fals
 // Only what VERA flags and suggests: no build reads it, so it says nothing about the next build.
 export const jumpCutsKind = settingKind({ key: "allowJumpCuts", effective: true, defaultValue: false, label: onOffLabel,
   valid: value => typeof value === "boolean" });
+
+export const lowAudioLabel = value => (value ?? -15) + " dB";
+export const lowAudioKind = settingKind({ key: "rowAudioLowAttenuationDb", effective: true, defaultValue: -15,
+  valid: value => Number.isFinite(value) && value >= -60 && value <= 0, label: lowAudioLabel, note: nextBuild });
 
 const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
@@ -110,6 +115,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     motion: createSettingController(motionKind, access),
     bars: createSettingController(barsKind, access),
     jumpCuts: createSettingController(jumpCutsKind, access),
+    lowAudio: createSettingController(lowAudioKind, access),
   };
   const lifetime = new AbortController();
   const follow = (controller, hear) => {
@@ -153,6 +159,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     get writable() { return access.role === "producer"; },
     get archived() { return access.archived === true; },
     sharedCatalog,
+    catalogSettings: sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null,
     get nameDraft() { return nameDraft; },
     setNameDraft(value) { nameDraft = value; },
     hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,
