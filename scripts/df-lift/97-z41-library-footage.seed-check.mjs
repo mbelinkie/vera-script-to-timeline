@@ -76,8 +76,9 @@ async function assertLayout(next, viewport) {
       check(insideX(bounds(summary), bounds(card)), "summary extends beyond card");
       check(bounds(title).bottom <= bounds(meta).top + epsilon, "date overlaps title");
       // A logger's name can wrap the details: each further line is a whole 15px, so the cards below stay on their pixels.
-      const further = (bounds(meta).height - 14.85) / 15;
-      check(Math.abs(further - Math.round(further)) < 0.01, "details line leaves the cards below between pixels: " + bounds(meta).height);
+      const margins = getComputedStyle(meta), taken = bounds(meta).height + parseFloat(margins.marginTop) + parseFloat(margins.marginBottom);
+      const further = (taken - 14.85) / 15;
+      check(Math.abs(further - Math.round(further)) < 0.01, "details line leaves the cards below between pixels: " + taken);
       check(bounds(meta).bottom <= bounds(labels).top + epsilon, "date overlaps labels");
       check(bounds(head).bottom <= bounds(summary).top + epsilon, "summary overlaps header");
       check(bounds(summary).bottom <= bounds(footer).top + epsilon, "summary overlaps footer");

@@ -43,14 +43,13 @@
   flex-shrink: 0;
 }
 
-/* The logger's name can wrap this line. The first line keeps the lifted 14.85px;
-   each further line is a whole pixel tall, because a fraction here would shift
-   every locked card below off its pixels. */
+/* The logger's name can wrap this line. Every line is a whole 15px, and the margin
+   (10/64px; browsers lay out in 64ths) takes the block back to the lifted
+   14.85px plus whole lines: a fraction here would shift every locked card below off
+   its pixels. Not ::first-line, whose shorter line height older Chrome ignores. */
 #next-side-panel [data-z41-card] [data-df-node="0.0.1.1"] {
   line-height: 15px;
-}
-#next-side-panel [data-z41-card] [data-df-node="0.0.1.1"]::first-line {
-  line-height: 14.85px;
+  margin-bottom: -0.15625px;
 }
 
 /* r36's trim mark (the lift skips <mark>): inline style of [data-ftrmark]. */
