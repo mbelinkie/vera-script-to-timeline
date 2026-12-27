@@ -126,7 +126,10 @@ async function assertSummary(page, viewport, evidence) {
   assert.equal(await detail.locator("[data-z30-card]").count(), 1);
   assert.equal(await detail.locator("[data-z31-footage]").count(), 1);
   assert.match(await detail.locator("[data-z31-footage]").innerText(), /needed[\s\S]*No sound/u);
-  assert.match(await detail.locator("[data-z35-return]").innerText(), /OC resumes/u);
+  const returned = detail.locator('[data-z35-return][data-df-lift="z35-return-viewer"]');
+  assert.equal(await returned.locator('[data-df-node="0.1.2.0"]').textContent(), "↩ OC resumes");
+  // The locked return template deliberately renders the label in uppercase.
+  assert.match(await returned.innerText(), /^↩ OC RESUMES\s+Framing:\s+Tight$/u);
   assert.equal(await detail.locator("[data-z34-lane]").count(), 1);
   assert.equal(await detail.locator('[contenteditable=true], [tabindex="0"], [data-vmore], [data-rowmenu]').count(), 0);
   assert.deepEqual(await first.evaluate(node => {
