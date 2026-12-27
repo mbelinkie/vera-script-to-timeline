@@ -34,7 +34,7 @@ function rowWords(block) {
   return { kind: "words", words };
 }
 
-function beatName(payload, pin) {
+export function beatName(payload, pin) {
   if (payload?.kind === "on_camera") return "On camera";
   if (isFootage(payload, pin)) return text(payload.displayName) ?? text(pin?.video?.title) ?? "Footage";
   return z32CardData(payload, pin)?.detail ?? text(payload?.displayName) ?? "Visual";
