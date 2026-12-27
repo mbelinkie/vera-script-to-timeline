@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import threading
 import wave
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -85,6 +85,7 @@ class _ServerState:
     requests: list[dict[str, Any]] = field(default_factory=list)
     catalog_reads: int = 0
     catalog_status: int = 200
+    authorize: Callable[[str | None], bool] | None = None
 
 
 @contextmanager
@@ -109,6 +110,11 @@ def _serve(state: _ServerState) -> Iterator[str]:
                     "authorization": self.headers.get("Authorization"),
                 }
             )
+            if state.authorize and not state.authorize(
+                self.headers.get("Authorization")
+            ):
+                self._send(403, {})
+                return
             expected = f"/api/projects/{PROJECT_ID}/clips/{CLIP_ID}"
             if self.path != expected:
                 self._send(404, {"error": {"message": "missing"}})
@@ -127,6 +133,11 @@ def _serve(state: _ServerState) -> Iterator[str]:
                     "body": json.loads(body),
                 }
             )
+            if state.authorize and not state.authorize(
+                self.headers.get("Authorization")
+            ):
+                self._send(403, {})
+                return
             if state.package_path is not None and state.cut_status == 200:
                 if state.package_source is not None:
                     shutil.copytree(state.package_source, state.package_path)
@@ -746,8 +757,9 @@ def test_audio_private_copy_requires_producer_revision(tmp_path: Path) -> None:
     assert not output.exists()
 
 
+@pytest.mark.parametrize("bearer", [None, "person-test-token"])
 def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bearer: str | None
 ) -> None:
     snapshot = _snapshot()
     root = tmp_path / "research"
@@ -761,7 +773,7 @@ def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
 
     with _serve(state) as origin:
         result = adapter.acquire_research_cut(
-            snapshot, root, research_origin=origin, catalog_origin=origin
+            snapshot, root, research_origin=origin, catalog_origin=origin, bearer=bearer
         )
 
     assert result == root / f"{CLIP_ID}-v7"
@@ -772,7 +784,7 @@ def test_cut_uses_one_authenticated_clip_and_checks_catalog_before_and_after(
         f"/api/projects/{PROJECT_ID}/clips/{CLIP_ID}",
     ]
     assert all(
-        request["authorization"] == "Bearer fake-test-token"
+        request["authorization"] == f"Bearer {bearer or 'fake-test-token'}"
         for request in state.requests
     )
     assert state.requests[1]["body"] == {

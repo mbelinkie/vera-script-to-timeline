@@ -1626,7 +1626,8 @@ function fakeResearchCatalog() {
 }
 
 async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429",
-  omitMembers = false, separateSavedHead = false, youtubePresentation?: YouTubePresentationHostPort) {
+  omitMembers = false, separateSavedHead = false, youtubePresentation?: YouTubePresentationHostPort,
+  saveFootageReplacement?: Parameters<typeof createAuthoringHandler>[7]) {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "work_beside_script" || action === "edit_document")
@@ -1642,7 +1643,8 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   if (omitMembers) delete catalog.members;
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog, authorizeTimelineProject,
-  }, false, authorizeTimelineProject, media, undefined, undefined, separateSavedHead ? readSavedHead : undefined, youtubePresentation);
+  }, false, authorizeTimelineProject, media, saveFootageReplacement, undefined,
+  separateSavedHead ? readSavedHead : undefined, youtubePresentation);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "PUT" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
@@ -3186,9 +3188,10 @@ process.stdin.on("end", () => {
   }, 10000);
 
   it("refuses forged or stale Footage replacement and checks both authorizations before resolving any media", async () => {
+    const saveFootageReplacement = vi.fn(() => Promise.reject(new Error("Unexpected Footage save")));
     const h = await researchBrowserRequests({
       projectId: TIMELINE_PROJECT, mediaRoot: "/unused", python: "/unused", cwd: "/unused",
-    });
+    }, undefined, false, false, undefined, saveFootageReplacement);
     const { doc: document } = researchStashFixture(false);
     document.projectId = TIMELINE_PROJECT;
     const row = researchOccurrence(886500, false);
@@ -3222,6 +3225,7 @@ process.stdin.on("end", () => {
       timelineProjectId: TIMELINE_PROJECT, expectedRevision: head.revision, expectedDigest: head.digest,
       clientMutationId: randomUUID(), originalRevision: 0, undoProof: forged,
     } })).status).toBe(409);
+    expect(saveFootageReplacement).not.toHaveBeenCalled();
   });
 
   function insertionFixture() {
