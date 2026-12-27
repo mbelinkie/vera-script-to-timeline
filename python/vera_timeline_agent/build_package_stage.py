@@ -16,6 +16,7 @@ from .build_composition import (
 from .build_jobs import BuildJobError, StageContext, UncertainResult
 from .build_stage_receipt import hash_file
 from .narration.cache import NarrationCache
+from .ordinary_pdf_package import replaced_source_ids
 from .v2_package import build_v2_package, verify_v2_package
 from .workflow_v2 import load_verified_package_v2
 from .workflow_v2_cli import attest_package_v2
@@ -120,6 +121,14 @@ class PackageStagePort:
                 raise BuildJobError("verified narration assets not retained")
         else:
             narration_rows = []
+        # The exact frozen PDF pictures and masks. The package checks that these
+        # are all of them; a page they replace is archived but never delivered.
+        result |= {
+            name: snapshot.file(name)
+            for name in snapshot.inputs
+            if name.startswith("ordinary-pdf:")
+        }
+        replaced = replaced_source_ids(manifest)
         for source in manifest["sources"]:
             key = f"source:{source['id']}"
             narration = source.get("narrationAudio")
@@ -150,7 +159,7 @@ class PackageStagePort:
                 raise BuildJobError("compiled media source is missing P5 preparation")
             prepared = json.loads(preparations[requirement_key].read_bytes())
             binding = prepared["binding"]
-            if key not in result:
+            if key not in result and source["id"] not in replaced:
                 result[key] = (
                     _file_locator(binding["artifactLocator"], snapshot.write_root)
                     if binding["mode"] != "verified_reuse"

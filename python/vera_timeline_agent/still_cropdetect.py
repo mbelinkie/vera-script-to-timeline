@@ -119,6 +119,14 @@ def detect_still_crop(
         if not _flat_black(bar_luma, bar_pixels, bar_limit):
             return StillCropAssessment(refusal_reason="not_flat_black")
 
+    # A partial intrusion can pass the line-mean threshold and move the
+    # candidate edge, putting the intrusion beyond the bar and guard checks.
+    # Require the first picture line beside each bar to be above bar luma
+    # across its full length.
+    picture_edges = luma[[first_bar, dimension - last_bar - 1]]
+    if np.any(picture_edges <= bar_limit):
+        return StillCropAssessment(refusal_reason="mixed_picture_boundary")
+
     rect = CropRect(left, top, right - left, bottom - top)
     size = (width, height)
     if crop_to_fill_transform(size, size, rect).zoom > MAX_ZOOM:

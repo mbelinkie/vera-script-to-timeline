@@ -1,0 +1,40 @@
+{
+  "commands": [
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.history",
+      "--selector",
+      "#r32-history",
+      "--name",
+      "z62-history",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"#r32-history\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.history",
+      "--selector",
+      "[data-r32cp-form] > label",
+      "--name",
+      "z62-checkpoint-label",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"#r32-history\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.history",
+      "--selector",
+      "[data-r32cp-form] > div",
+      "--name",
+      "z62-checkpoint-controls",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"#r32-history\"}}]"
+    ]
+  ]
+}

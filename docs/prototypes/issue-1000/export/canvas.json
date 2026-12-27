@@ -1,0 +1,72 @@
+{
+  "artboards": [
+    {
+      "file": "Main.dc.html",
+      "x": 0,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "1. A long build offers the game",
+      "expand": "fill"
+    },
+    {
+      "file": "Play-long-script.dc.html",
+      "x": 1360,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "2. Playing: long script, phrase bricks",
+      "expand": "fill"
+    },
+    {
+      "file": "Play-short-script.dc.html",
+      "x": 2720,
+      "y": 0,
+      "w": 1280,
+      "h": 800,
+      "title": "3. Playing: short script, word bricks, repeated",
+      "expand": "fill"
+    },
+    {
+      "file": "Play-empty-script.dc.html",
+      "x": 0,
+      "y": 920,
+      "w": 1280,
+      "h": 800,
+      "title": "4. Playing: empty script, VERA wall",
+      "expand": "fill"
+    },
+    {
+      "file": "Timeline-ready.dc.html",
+      "x": 1360,
+      "y": 920,
+      "w": 1280,
+      "h": 800,
+      "title": "5. Build finished: timeline ready",
+      "expand": "fill"
+    }
+  ],
+  "annotations": [
+    {
+      "id": "title",
+      "x": 0,
+      "y": -300,
+      "w": 240,
+      "maxW": 4000,
+      "text": "Clip Breaker: ticket #1000",
+      "kind": "title1"
+    },
+    {
+      "id": "rules",
+      "x": 2720,
+      "y": 920,
+      "w": 560,
+      "text": "How it behaves\n\n• Opt-in: the link shows only once a build has run about 8 seconds. Never opens by itself.\n• The wall is always about 6 rows. Script text is cut to fit: phrases for long scripts, single words for short ones (repeated), the VERA wall for empty ones.\n• Clear a wall and the next passage of the script loads as the next level.\n• No lives: a missed ball just resets your streak. Waiting should never feel like losing.\n• The paddle is the playhead. Mouse, or ← → and Space.\n• The bar under the board is the build's real progress. When it finishes, play pauses and you get the ready card.\n• Esc closes. Reduced motion slows the ball and drops the trail. Best score saved in this browser.\n• Browser only: never touches the build or Resolve.",
+      "size": 24,
+      "fill": "orange"
+    }
+  ],
+  "launch": {
+    "view": "canvas"
+  }
+}

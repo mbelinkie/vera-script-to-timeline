@@ -1,0 +1,455 @@
+"""#169: saved words light parts of a page, from its handoff to a verified package."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import wave
+from collections.abc import Callable
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PIL import Image
+from test_youtube_page_package import _files, _reseal
+from vera_timeline_agent import prep_media, prep_media_inputs
+from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.build_timeline_once import (
+    BuildOptions,
+    StageTimings,
+    compile_prepared,
+)
+from vera_timeline_agent.media_preparation import MediaTools
+from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
+from vera_timeline_agent.page_spotlight_package import (
+    MEDIA_TOKEN,
+    _draw,
+    spotlight_composition,
+)
+from vera_timeline_agent.v2_package import (
+    V2PackageError,
+    _compiler_hash,
+    build_v2_package,
+    verify_v2_package,
+)
+from vera_timeline_agent.workflow_v2 import SPOTLIGHT_REFUSAL, WorkflowV2Error
+from vera_timeline_agent.workflow_v2_cli import attest_package_v2
+from vera_timeline_agent.youtube_page_package import SOURCE_TOKEN
+
+Json = dict[str, Any]
+_FIXTURE = (
+    Path(__file__).parent / "data/authoring_v2/issue_173/compiler/"
+    "narrated-image-still-holds.input.golden.json"
+)
+WORDS = ["our", "sales", "grew"]
+APPEARANCE = {"dimPercent": 55, "featherPageUnits": 0}
+
+
+def _id(number: int) -> str:
+    return f"00000000-0000-4000-8000-{number:012d}"
+
+
+SALES, NOTE = _id(801), _id(802)
+BOXES = {
+    SALES: {"x": 200, "y": 300, "width": 800, "height": 60},
+    NOTE: {"x": 2000, "y": 1500, "width": 600, "height": 200},
+}
+
+
+class _Case:
+    """One narrated row over a Research page whose words light two highlights."""
+
+    def __init__(self, root: Path, color: str = "#ffffff") -> None:
+        fixture = json.loads(_FIXTURE.read_bytes())
+        self.root, self.document = root, fixture["document"]
+        self.dependencies = fixture["dependencies"]
+        self.project, self.inputs = root / "project", root / "inputs"
+        self.inputs.mkdir(parents=True)
+        (self.project / "Media").mkdir(parents=True)
+        self.dependencies.update(occurrenceResolutions=[], preparedMedia=[])
+        (self.row,) = self.document["activeDraft"]["blocks"]
+        self._narrate()
+        page = self.project / "Media" / "page.png"
+        Image.new("RGB", (3840, 2160), color).save(page)
+        digest = "sha256:" + hashlib.sha256(page.read_bytes()).hexdigest()
+        capture = {
+            "captureId": _id(700),
+            "rasterDigest": digest,
+            "width": 3840,
+            "height": 2160,
+        }
+        revision: Json = {
+            "schema": "vera.page-revision.v1",
+            "pageId": _id(701),
+            "sourceId": _id(702),
+            "revision": 1,
+            "parentRevision": None,
+            "parentHash": None,
+            "capture": capture,
+            "groups": [
+                {
+                    "id": group,
+                    "name": "Café sales",
+                    "regions": [
+                        {"id": _id(810 + i), "kind": "box", "shape": "box", "box": box}
+                    ],
+                }
+                for i, (group, box) in enumerate(BOXES.items())
+            ],
+            "removals": [],
+            "restores": [],
+            "savedAt": "2026-12-01T10:00:00.000Z",
+        }
+        revision["revisionHash"] = identity_hash(revision)
+        self.payload = self.row["primaryVisualSequence"]["slots"][0]["payload"]
+        self.payload.update(
+            pictureKind="capture",
+            source={
+                "kind": "research_page_revision",
+                "researchProjectId": _id(703),
+                **{key: revision[key] for key in ("pageId", "sourceId", "revision")},
+                "revisionHash": revision["revisionHash"],
+                **capture,
+            },
+            pagePin={
+                "schema": "vera.page-placement-pin.v1",
+                "placementId": self.payload["payloadId"],
+                "pageId": revision["pageId"],
+                "revision": 1,
+                "revisionHash": revision["revisionHash"],
+                "captureId": capture["captureId"],
+                "cuedGroupIds": [SALES, NOTE],
+                "placementVersion": 2,
+            },
+            pageFraming={
+                "startPercent": 0,
+                "endPercent": 100,
+                "target": {"kind": "auto"},
+            },
+            pageCues=[
+                self._cue(1, {SALES: "on"}),
+                self._cue(2, {SALES: "off", NOTE: "on"}),
+            ],
+        )
+        self.entry: Json = {
+            "payloadId": self.payload["payloadId"],
+            "label": "Pinned Page",
+            "status": "ready",
+            "reason": None,
+            "captureId": capture["captureId"],
+            "revisionId": None,
+            "rasterPath": str(page),
+            "rasterDigest": digest,
+            "authoredSourceDigest": identity_hash(self.payload["source"]),
+            "spotlight": {"revision": revision, "appearance": APPEARANCE},
+        }
+        del self.document["liveContentHash"]
+        self.document["liveContentHash"] = _compiler_hash(self.document)
+        self.dependencies["document"]["contentHash"] = self.document["liveContentHash"]
+
+    def _cue(self, word: int, changes: dict[str, str]) -> Json:
+        return {
+            "id": _id(850 + word),
+            "anchor": {
+                "blockId": self.row["id"],
+                "tokenId": self.row["tokens"][word]["id"],
+                "affinity": "before",
+                "quotedWord": WORDS[word],
+                "anchorVersion": 1,
+            },
+            "changes": [
+                {"groupId": group, "direction": direction}
+                for group, direction in changes.items()
+            ],
+        }
+
+    def _narrate(self) -> None:
+        """Three words, one second apart, in four seconds of real sound."""
+        text = " ".join(WORDS)
+        self.row["overlayEvents"] = []
+        starts = [text.index(word) for word in WORDS]
+        self.row.update(
+            text=text,
+            tokens=[
+                {
+                    "id": _id(820 + i),
+                    "value": word,
+                    "startOffset": starts[i],
+                    "endOffset": starts[i] + len(word),
+                }
+                for i, word in enumerate(WORDS)
+            ],
+        )
+        sound = self.project / "Media" / "narration.wav"
+        with wave.open(str(sound), "wb") as wav:
+            wav.setparams((1, 2, 48000, 0, "NONE", ""))
+            wav.writeframes(b"\0\0" * 192000)
+        audio_hash = "sha256:" + hashlib.sha256(sound.read_bytes()).hexdigest()
+        (timing,) = self.dependencies["narrationTimingMaps"]
+        text_hash = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+        timing.update(
+            textHash=text_hash,
+            audioHash=audio_hash,
+            tokens=[
+                {
+                    "tokenId": token["id"],
+                    "startOffset": token["startOffset"],
+                    "endOffset": token["endOffset"],
+                    "quotedText": token["value"],
+                    "startTime": {"numerator": i, "denominator": 1},
+                    "audibleEnd": {"numerator": 2 * i + 1, "denominator": 2},
+                    "endBasis": "evidenced_audible_end",
+                }
+                for i, token in enumerate(self.row["tokens"])
+            ],
+        )
+        timing["audio"]["audioHash"] = audio_hash
+        self.dependencies["document"]["textHash"] = text_hash
+        self.sound = {f"source:{timing['narrationAssetId']}": sound}
+
+    def prepare(self) -> Path:
+        script = self.root / "script.json"
+        script.write_bytes(canonical_json_bytes(self.document))
+        handoff = {
+            "schemaVersion": "page-capture-handoff/v1",
+            "projectId": self.document["projectId"],
+            "documentId": self.document["id"],
+            "contentHash": self.document["liveContentHash"],
+            "captures": [self.entry],
+        }
+        for name, value in (
+            ("compiler-dependencies.json", self.dependencies),
+            ("page-captures.json", handoff),
+            ("media-paths.json", {k: str(v) for k, v in self.sound.items()}),
+        ):
+            (self.inputs / name).write_bytes(canonical_json_bytes(value))
+        return prep_media.prepare_project(
+            script,
+            self.inputs,
+            self.project,
+            acquire=lambda _: None,
+            narration=lambda *_: None,
+            tools=MediaTools(),
+            report=lambda _: None,
+        )
+
+    def package(self) -> tuple[Path, Callable[[Path], object]]:
+        prepared = self.prepare()
+        compiled = compile_prepared(
+            BuildOptions(
+                script=prepared / "script.json",
+                output=self.root / "build",
+                inputs=prepared,
+            ),
+            timings=StageTimings(),
+        )
+
+        def paths(name: str) -> dict[str, Path]:
+            rows = json.loads((prepared / name).read_bytes())
+            return {key: Path(value) for key, value in rows.items()}
+
+        def build(target: Path) -> object:
+            return build_v2_package(
+                compiled.manifest,
+                compiled.report,
+                compiled.inputs.script,
+                compiled.inputs.dependencies,
+                target,
+                media_paths=paths("media-paths.json"),
+                preparation_paths=paths("preparation-paths.json"),
+            )
+
+        self.manifest = json.loads(compiled.manifest.read_bytes())
+        target = self.root / "package"
+        build(target)
+        return target, build
+
+
+@pytest.fixture(autouse=True)
+def _tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+
+
+def _highlights(package: Path) -> list[Path]:
+    return sorted((package / "Media/Spotlight").glob("*.png"))
+
+
+@pytest.mark.slow
+def test_saved_words_light_their_highlights_in_a_verified_package(
+    tmp_path: Path,
+) -> None:
+    case = _Case(tmp_path)
+    package, build = case.package()
+    (event,) = (e for e in case.manifest["events"] if e["kind"] == "primary_visual")
+    # The page keeps its standard zoom; only the light on it changes.
+    assert event["pictureTreatment"]["imageMotion"]["mode"] == "native_dynamic_zoom"
+    assert event["pageSpotlight"]["fadeFrames"] == 8
+    assert [
+        (cue["frame"], cue["groupIds"]) for cue in event["pageSpotlight"]["cues"]
+    ] == [(24, [SALES]), (48, [NOTE])]
+
+    sales, note = _highlights(package)
+    assert not re.search(r"\d", sales.name + note.name)
+    for path, bright in ((sales, SALES), (note, NOTE)):
+        with Image.open(path) as picture:
+            assert picture.size == (3840, 2160)
+            for group, box in BOXES.items():
+                level = 255 if group == bright else 115  # 45% of white.
+                left, top = box["x"], box["y"]
+                right, bottom = left + box["width"] - 1, top + box["height"] - 1
+                assert picture.getpixel((left, top)) == (level,) * 3
+                assert picture.getpixel((right, bottom)) == (level,) * 3
+                assert picture.getpixel((left - 1, top)) == (115,) * 3
+                assert picture.getpixel((right + 1, bottom)) == (115,) * 3
+    (recipe,) = (package / "Media/Spotlight").glob("*.comp")
+    assert {sales.name, note.name} == set(
+        re.findall(re.escape(MEDIA_TOKEN) + r'/([^"]+)', recipe.read_text())
+    )
+
+    # No reader shows the page with its highlights left out.
+    (receipt,) = package.glob("Builds/*/package-verification.json")
+    assert json.loads(receipt.read_bytes())["status"] == "awaiting_resolve_check"
+    with pytest.raises(WorkflowV2Error, match=re.escape(SPOTLIGHT_REFUSAL)):
+        attest_package_v2(package, tmp_path / "attestation.json")
+
+    kept = _files(package)
+    build(tmp_path / "again")
+    assert _files(tmp_path / "again") == kept
+
+    # Signed again, a swapped, lost or altered part is still refused.
+    def swap(copy: Path) -> None:
+        one, two = _highlights(copy)
+        first = one.read_bytes()
+        one.write_bytes(two.read_bytes())
+        two.write_bytes(first)
+
+    def slower(copy: Path) -> None:
+        (path,) = (copy / "Media/Spotlight").glob("*.comp")
+        path.write_text(path.read_text().replace("/ 8", "/ 9"))
+
+    def lose(copy: Path) -> None:
+        _highlights(copy)[0].unlink()
+
+    for index, change in enumerate((swap, slower, lose)):
+        copy = tmp_path / f"copy-{index}"
+        shutil.copytree(package, copy)
+        change(copy)
+        _reseal(copy)
+        with pytest.raises(V2PackageError, match="highlights differ"):
+            verify_v2_package(copy)
+
+
+@pytest.mark.slow
+def test_changed_highlights_in_the_compiled_build_are_refused(tmp_path: Path) -> None:
+    case = _Case(tmp_path)
+    _, build = case.package()
+    (manifest_path,) = tmp_path.glob("build/**/timeline-manifest.json")
+    (report_path,) = tmp_path.glob("build/**/build-report.json")
+    original = manifest_path.read_text()
+
+    def dropped(event: Json) -> None:
+        del event["pageSpotlight"]
+
+    def swapped(event: Json) -> None:
+        event["pageSpotlight"]["cues"][0]["groupIds"] = [NOTE]
+
+    def shortened(event: Json) -> None:
+        event["pageSpotlight"]["cues"].pop()
+
+    def brighter(event: Json) -> None:
+        event["pageSpotlight"]["appearance"]["dimPercent"] = 5
+
+    def earlier(event: Json) -> None:
+        event["pageSpotlight"]["cues"][0]["frame"] = 0
+
+    def slower(event: Json) -> None:
+        event["pageSpotlight"]["fadeFrames"] = 90
+
+    for change in (dropped, swapped, shortened, brighter, earlier, slower):
+        manifest = json.loads(original)
+        change(next(e for e in manifest["events"] if e["kind"] == "primary_visual"))
+        report = json.loads(report_path.read_bytes())
+        report["manifest"]["contentHash"] = _compiler_hash(manifest)
+        for path, value in ((manifest_path, manifest), (report_path, report)):
+            path.chmod(0o600)
+            path.write_text(json.dumps(value))
+        with pytest.raises(V2PackageError, match="highlights refused"):
+            build(tmp_path / "refused")
+    assert not (tmp_path / "refused").exists()
+
+
+def test_stale_or_missing_highlights_stop_before_the_build(tmp_path: Path) -> None:
+    case = _Case(tmp_path)
+    good = case.entry["spotlight"]
+    case.entry.pop("spotlight")
+    with pytest.raises(NeedsAction, match="highlights aren't prepared"):
+        case.prepare()
+    moved = json.loads(json.dumps(good))
+    moved["revision"]["groups"][0]["regions"][0]["box"]["x"] += 1
+    case.entry["spotlight"] = moved
+    with pytest.raises(ValueError, match="different page version"):
+        case.prepare()
+    # Even with its own hash made right, it is not the version the script pinned.
+    del moved["revision"]["revisionHash"]
+    moved["revision"]["revisionHash"] = identity_hash(moved["revision"])
+    with pytest.raises(ValueError, match="different page version"):
+        case.prepare()
+
+
+def test_highlights_a_page_does_not_have_are_refused(
+    tmp_path: Path,
+) -> None:
+    case = _Case(tmp_path)
+    case.payload.pop("pageCues")
+    case.payload["pagePin"]["cuedGroupIds"] = []
+    with pytest.raises(ValueError, match="highlights it does not have"):
+        case.document.pop("liveContentHash")
+        case.document["liveContentHash"] = _compiler_hash(case.document)
+        case.dependencies["document"]["contentHash"] = case.document["liveContentHash"]
+        case.prepare()
+
+
+def test_feather_softens_only_the_edge() -> None:
+    page = Image.new("RGB", (1280, 720), "white")
+    box = {"x": 400, "y": 200, "width": 400, "height": 200}
+    raw = _draw(page, [box], {"dimPercent": 100, "featherPageUnits": 5})
+    with Image.open(BytesIO(raw)) as picture:
+        line = picture.convert("L").crop((0, 300, 1280, 301)).tobytes()
+    row = [line[x] for x in (370, 395, 400, 405, 430)]
+    assert row[0] == 0 and row[-1] == 255
+    assert row == sorted(row) and 100 < row[2] < 156
+    untouched = _draw(page, [box], {"dimPercent": 0, "featherPageUnits": 5})
+    with Image.open(BytesIO(untouched)) as picture:
+        assert picture.getextrema() == ((255, 255),) * 3
+
+
+def test_each_fade_continues_from_whatever_already_shows() -> None:
+    event = {
+        "recordRange": {"startFrame": 500, "endFrame": 596},
+        "pageSpotlight": {
+            "fadeFrames": 8,
+            "cues": [
+                {"cueId": "a", "frame": 0, "groupIds": [SALES]},
+                {"cueId": "b", "frame": 4, "groupIds": [NOTE]},
+                {"cueId": "c", "frame": 92, "groupIds": []},
+            ],
+        },
+    }
+    text = spotlight_composition(event, [[SALES], [NOTE]], "page")
+    assert text.count(SOURCE_TOKEN) == 1
+    fades = re.findall(
+        r'(Fade\d) = Dissolve.*?Expression = "([^"]+)".*?'
+        r'SourceOp = "(\w+)".*?SourceOp = "(\w+)"',
+        text,
+        re.S,
+    )
+    assert fades == [
+        ("Fade1", "min(1, max(0, (time - 0) / 8))", "MediaIn1", "Highlight1"),
+        ("Fade2", "min(1, max(0, (time - 4) / 8))", "Fade1", "Highlight2"),
+        ("Fade3", "min(1, max(0, (time - 92) / 8))", "Fade2", "MediaIn1"),
+    ]
+    assert 'Input = Input { SourceOp = "Fade3"' in text
+    assert "RenderRange = { 0, 95 }" in text

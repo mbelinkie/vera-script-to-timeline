@@ -42,8 +42,9 @@ class AuthorizationDecisionRef(TypedDict):
     action: SafeCode
     principal: PrincipalRef
     projectId: EntityId
-    role: Literal["producer", "editor", "viewer", "service"]
+    role: Literal["producer", "editor", "researcher", "viewer", "service"]
     membershipVersion: NotRequired[int]
+    admissionGeneration: NotRequired[str]
     decidedAt: UtcTimestamp
     recheckMode: Literal["every_request", "commit_time", "immutable_reference"]
 
@@ -272,6 +273,7 @@ class CaptureJobView(TypedDict):
     conditionalSelectionResult: Literal[
         "not_requested", "applied", "conflict", "blocked_review"
     ]
+    failureRecovery: NotRequired[Literal["supplied_picture", "retry", "none"]]
     requestedAt: UtcTimestamp
     enqueuedAt: UtcTimestamp | None
     availableAt: UtcTimestamp | None

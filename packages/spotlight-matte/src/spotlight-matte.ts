@@ -263,3 +263,136 @@ export function deriveSpotlightMatte(input: DerivationInput): DerivationResult {
     receiptJson: canonicalJson(receipt),
   };
 }
+
+/** PDF word geometry is continuous, top-left PDF points, not preview pixels.
+ * A still uses the renderer's actual effective crop, while a sequence uses
+ * the exact evaluated frame geometry used to sample its background. */
+export interface PdfWordRect extends CapturePixelRect { readonly id: string }
+export interface PdfPageAxisMap {
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly translateX: number;
+  readonly translateY: number;
+}
+export type PdfMatteMapping =
+  | { readonly kind: "still"; readonly effectiveCrop: CapturePixelRect }
+  | { readonly kind: "sequence"; readonly source: CapturePixelRect;
+      readonly compositor: CapturePixelRect; readonly footprint: CapturePixelRect;
+      readonly authorizedSource: CapturePixelRect };
+
+export interface PdfMatteInput {
+  readonly picture: CaptureRaster;
+  readonly pdfDigest: string;
+  readonly pageIndex: number;
+  readonly pageBox: CapturePixelRect;
+  readonly logicalToPdf: PdfPageAxisMap;
+  readonly logicalToRaster: PdfPageAxisMap;
+  readonly words: readonly PdfWordRect[];
+  readonly mapping: PdfMatteMapping;
+  readonly parameters?: DerivationParameters;
+}
+
+function positiveRect(rect: CapturePixelRect): boolean {
+  return [rect.x, rect.y, rect.width, rect.height, rect.x + rect.width, rect.y + rect.height].every(Number.isFinite)
+    && rect.width > 0 && rect.height > 0 && rect.x + rect.width > rect.x && rect.y + rect.height > rect.y;
+}
+
+function axisMap(map: PdfPageAxisMap): boolean {
+  return [map.scaleX, map.scaleY, map.translateX, map.translateY].every(Number.isFinite)
+    && map.scaleX > 0 && map.scaleY > 0;
+}
+
+function intersectRect(a: CapturePixelRect, b: CapturePixelRect): CapturePixelRect | null {
+  const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+  const width = Math.min(a.x + a.width, b.x + b.width) - x;
+  const height = Math.min(a.y + a.height, b.y + b.height) - y;
+  return width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+
+function affineRect(rect: CapturePixelRect, map: PdfPageAxisMap): CapturePixelRect {
+  return { x: rect.x * map.scaleX + map.translateX, y: rect.y * map.scaleY + map.translateY,
+    width: rect.width * map.scaleX, height: rect.height * map.scaleY };
+}
+
+function inverseAxis(map: PdfPageAxisMap): PdfPageAxisMap {
+  return { scaleX: 1 / map.scaleX, scaleY: 1 / map.scaleY,
+    translateX: -map.translateX / map.scaleX, translateY: -map.translateY / map.scaleY };
+}
+
+function rectangleMap(source: CapturePixelRect, target: CapturePixelRect): PdfPageAxisMap {
+  const scaleX = target.width / source.width, scaleY = target.height / source.height;
+  return { scaleX, scaleY, translateX: target.x - source.x * scaleX, translateY: target.y - source.y * scaleY };
+}
+
+/** Fresh inverse-alpha mask in exactly the delivered PNG's pixel grid. No
+ * raster mask or preview word rectangle is accepted by this entry point. */
+export function derivePdfSpotlightMatte(input: PdfMatteInput): {
+  matte: InverseAlphaMatte;
+  receipt: { derivationVersion: "vera.spotlight-matte.pdf-alpha8.v1"; picture: CaptureRaster;
+    pdfDigest: string; pageIndex: number; mapping: PdfMatteMapping; pageBox: CapturePixelRect;
+    logicalToPdf: PdfPageAxisMap; logicalToRaster: PdfPageAxisMap; words: PdfWordRect[];
+    openings: PdfWordRect[]; parameters: { dimAlpha: number; paddingPx: number }; matteSha256: string };
+  receiptJson: string;
+} {
+  const { picture, pageBox, logicalToPdf, logicalToRaster, mapping } = input;
+  // Match the qualified PDF still envelope; leave the historical OCR limit
+  // and receipt exactly as they were.
+  if (!isSha256(picture.hash) || !isSha256(input.pdfDigest) || !isSafePositiveInteger(input.pageIndex) ||
+      input.pageIndex > 100 || !isSafePositiveInteger(picture.width) || !isSafePositiveInteger(picture.height) ||
+      picture.width > 8192 || picture.height > 8192 || picture.width * picture.height > 24_000_000 ||
+      !positiveRect(pageBox) || !axisMap(logicalToPdf) || !axisMap(logicalToRaster)) {
+    throw new Error("Invalid PDF Spotlight picture or page geometry.");
+  }
+  const dimAlpha = validatedParameter(input.parameters?.dimAlpha, 191, MIN_DIM_ALPHA, MAX_DIM_ALPHA, "dimAlpha");
+  const paddingPx = validatedParameter(input.parameters?.paddingPx, 0, 0, MAX_PADDING_PX, "paddingPx");
+  if (typeof dimAlpha !== "number" || typeof paddingPx !== "number") throw new Error("Invalid PDF Spotlight matte parameters.");
+  const bounds = { x: 0, y: 0, width: picture.width, height: picture.height };
+  const toLogical = inverseAxis(logicalToPdf);
+  let toOutput: PdfPageAxisMap;
+  let sourceClip: CapturePixelRect;
+  let outputClip: CapturePixelRect | null = bounds;
+  if (mapping.kind === "still") {
+    if (!positiveRect(mapping.effectiveCrop)) throw new Error("Invalid effective PDF crop.");
+    sourceClip = mapping.effectiveCrop;
+    toOutput = rectangleMap(sourceClip, bounds);
+  } else {
+    if (![mapping.source, mapping.compositor, mapping.footprint, mapping.authorizedSource].every(positiveRect)) {
+      throw new Error("Invalid evaluated PDF frame geometry.");
+    }
+    sourceClip = mapping.authorizedSource;
+    toOutput = rectangleMap(mapping.source, mapping.compositor);
+    outputClip = intersectRect(bounds, mapping.footprint);
+  }
+  if (!axisMap(toLogical) || !axisMap(toOutput)) throw new Error("Invalid PDF Spotlight transform.");
+  const ids = new Set<string>();
+  const words: PdfWordRect[] = [], openings: PdfWordRect[] = [];
+  for (const word of input.words) {
+    if (typeof word.id !== "string" || !word.id || ids.has(word.id) || !positiveRect(word) ||
+        word.x < pageBox.x || word.y < pageBox.y || word.x + word.width > pageBox.x + pageBox.width ||
+        word.y + word.height > pageBox.y + pageBox.height) throw new Error("Invalid selected PDF word rectangle.");
+    ids.add(word.id);
+    words.push({ id: word.id, ...normalizedRect(word) });
+    const logical = affineRect(word, toLogical);
+    const source = mapping.kind === "still" ? logical : affineRect(logical, logicalToRaster);
+    const clipped = intersectRect(source, sourceClip);
+    if (!clipped || !outputClip) continue;
+    const visible = intersectRect(affineRect(clipped, toOutput), outputClip);
+    if (!visible) continue;
+    // Half-open edges, rounded outwards once on the delivered pixel grid.
+    const x = Math.max(0, Math.floor(visible.x)), y = Math.max(0, Math.floor(visible.y));
+    const right = Math.min(picture.width, Math.ceil(visible.x + visible.width));
+    const bottom = Math.min(picture.height, Math.ceil(visible.y + visible.height));
+    if (right > x && bottom > y) openings.push({ id: word.id, x, y, width: right - x, height: bottom - y });
+  }
+  words.sort((a, b) => compareText(a.id, b.id));
+  openings.sort((a, b) => compareText(a.id, b.id));
+  const alpha = new Uint8Array(picture.width * picture.height).fill(dimAlpha);
+  for (const rect of openings) fillOpening(alpha, picture, rect, paddingPx);
+  const sha256 = `sha256:${createHash("sha256").update(alpha).digest("hex")}`;
+  const receipt = { derivationVersion: "vera.spotlight-matte.pdf-alpha8.v1" as const,
+    picture: { ...picture }, pdfDigest: input.pdfDigest, pageIndex: input.pageIndex, pageBox: { ...pageBox },
+    logicalToPdf: { ...logicalToPdf }, logicalToRaster: { ...logicalToRaster }, mapping: structuredClone(mapping),
+    words, openings, parameters: { dimAlpha, paddingPx }, matteSha256: sha256 };
+  return { matte: { format: "alpha8-inverse-v1", width: picture.width, height: picture.height, alpha, sha256 },
+    receipt, receiptJson: canonicalJson(receipt) };
+}

@@ -1,13 +1,18 @@
-import type { ScriptDocumentV2, AuthoringProjectSettingsV1 } from "@vera/contracts/v2";
+import { parsePageCompare, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { PrincipalRef } from "@vera/contracts";
 import {
   ProjectAuthError,
   type ProjectAuthorizationService,
+  type ScriptLock,
   type SuiteIdentityPort,
 } from "@vera/project-authorization";
 
 import {
   ProjectDocumentError,
   ProjectDocumentInputError,
+  type ProjectSettings,
+  requireSettingKey,
   requireHistoryLimit,
   requireObject,
   requireRevision,
@@ -19,10 +24,16 @@ import type { ResearchChoiceReadService } from "./research-choices.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
+import { MAX_PRESENTER_ANALYSIS_BODY_BYTES, type PresenterRecordingsService } from "./presenter-recordings.js";
 
-/** Max request bytes, including a full typed ScriptDocumentV2. */
+/** Default bound for non-script-save requests. */
 export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
+/** Full 8 MiB stored document, room for a document-sized edit, and envelope. */
+export const MAX_SCRIPT_SAVE_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 export const PROJECT_COMMENTS_PATH = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations|mention-targets))?$/u;
+export const PROJECT_SCRIPT_LOCK_PATH = /^\/v1\/projects\/([^/]+)\/script-lock$/u;
+export const PROJECT_CONTRIBUTIONS_PATH = /^\/v1\/projects\/([^/]+)\/contributions(?:\/(review))?$/u;
+export const PROJECT_DICTIONARY_PATH = /^\/v1\/projects\/([^/]+)\/dictionary(?:\/(words)(?:\/([^/]+))?)?$/u;
 const headers = {
   "Cache-Control": "no-store",
   "Content-Type": "application/json; charset=utf-8",
@@ -72,12 +83,12 @@ function numericParam(value: string): number {
   return requireRevision(Number(value));
 }
 
-async function jsonBody(request: Request): Promise<Record<string, unknown>> {
+async function jsonBody(request: Request, maxBytes = MAX_PROJECT_API_BODY_BYTES): Promise<Record<string, unknown>> {
   if (!/^application\/json(?:\s*;|\s*$)/iu.test(request.headers.get("content-type") ?? "")) {
     throw new ProjectDocumentInputError("Content-Type must be application/json.");
   }
   const length = request.headers.get("content-length");
-  if (length !== null && Number(length) > MAX_PROJECT_API_BODY_BYTES) {
+  if (length !== null && Number(length) > maxBytes) {
     throw new ProjectDocumentInputError("Request body is too large.");
   }
   const reader = request.body?.getReader();
@@ -89,7 +100,7 @@ async function jsonBody(request: Request): Promise<Record<string, unknown>> {
       const next = await reader.read();
       if (next.done) break;
       count += next.value.byteLength;
-      if (count > MAX_PROJECT_API_BODY_BYTES) {
+      if (count > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new ProjectDocumentInputError("Request body is too large.");
       }
@@ -121,13 +132,25 @@ export interface ProjectApiDependencies {
   authorization: ProjectAuthorizationService;
   documents: ProjectDocumentService;
   comments?: ProjectCommentService;
+  /** Trusted host adapter. No configured adapter means these routes are absent. */
+  contributions?: {
+    read(projectId: string, principal: PrincipalRef, query: Readonly<Record<string, string>>): Promise<unknown>;
+    review(projectId: string, principal: PrincipalRef, input: { boundaryToken: string; clientMutationId: string }): Promise<unknown>;
+  };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  pageAuthoring?: PageAuthoringService;
   /** Unmounted unless host injects a verified artifact/time-evidence reader. */
   secondaryTiming?: SecondaryTimingReadService;
   /** Source-pinned, occurrence-owned copy service; absent hosts cannot derive. */
   subtitleCopies?: SubtitleCopyService;
+  /** Presenter recordings, takes and readings; absent hosts have no catalogue. */
+  presenterRecordings?: PresenterRecordingsService;
   savedHeadGuard?: SavedHeadGuard;
+  /** #2046: owned by the live host, which also tells everyone who has the script open. */
+  scriptLock?: { setScriptLock(projectId: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> };
+  /** Hosts with collaboration must protect unscoped restores in the same transaction. */
+  noLiveRestoreGuard?: (db: Parameters<SavedHeadGuard>[0], projectId: string) => Promise<void>;
 }
 
 function savedHeadCheck(
@@ -147,11 +170,30 @@ function savedHeadCheck(
 export function createProjectApiHandler(deps: ProjectApiDependencies): (request: Request) => Promise<Response> {
   return async (request: Request): Promise<Response> => {
     try {
+      const url = new URL(request.url);
+      const path = url.pathname;
+      const contributionPath = PROJECT_CONTRIBUTIONS_PATH.exec(path);
+      if (contributionPath && !deps.contributions) return response(404, { error: "not_found" });
       if (!deps.identity) throw new ProjectAuthError("authentication_required", 401);
       // Authenticate even for malformed or oversize bodies: no anonymous bypass.
       const principal = await deps.authorization.authenticateRequest(request, deps.identity);
-      const url = new URL(request.url);
-      const path = url.pathname;
+      if (contributionPath) {
+        if (!deps.contributions) return response(404, { error: "not_found" });
+        const projectId = requireUuid(contributionPath[1]);
+        if (request.method === "GET" && !contributionPath[2]) {
+          const query = queryFields(url, ["visit", "viewToken", "refresh", "range", "actorId", "showRemoved", "from", "to", "afterReferenceId", "limit"]);
+          return response(200, await deps.contributions.read(projectId, principal, query));
+        }
+        if (request.method === "POST" && contributionPath[2] === "review") {
+          queryFields(url, []);
+          const body = fields(await jsonBody(request), ["boundaryToken", "clientMutationId"], ["boundaryToken", "clientMutationId"]);
+          if (typeof body.boundaryToken !== "string" || body.boundaryToken.length > 8192) throw new ProjectDocumentInputError("Invalid contribution boundary.");
+          return response(200, await deps.contributions.review(projectId, principal, {
+            boundaryToken: body.boundaryToken, clientMutationId: requireUuid(body.clientMutationId),
+          }));
+        }
+        return response(404, { error: "not_found" });
+      }
       const writeSession = /^\/v1\/projects\/([^/]+)\/write-session$/u.exec(path);
       if (writeSession) {
         if (request.method !== "POST") return response(404, { error: "not_found" });
@@ -159,13 +201,38 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         fields(await jsonBody(request), [], []);
         return response(200, { writeSessionId: await deps.authorization.openWriteSession(requireUuid(writeSession[1]), principal) });
       }
+      const firstOpen = /^\/v1\/projects\/([^/]+)\/open$/u.exec(path);
+      if (firstOpen) {
+        if (request.method !== "POST") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        fields(await jsonBody(request), [], []);
+        const opened = await deps.documents.openCatalogProject(requireUuid(firstOpen[1]), principal);
+        return response(opened.created ? 201 : 200, opened);
+      }
       const access = /^\/v1\/projects\/([^/]+)\/access$/u.exec(path);
       if (access) {
         if (request.method !== "GET") return response(404, { error: "not_found" });
         queryFields(url, []);
-        const decision = await deps.authorization.authorizeRequest(requireUuid(access[1]), principal, "view_document");
-        return response(200, { actorId: principal.principalId, role: decision.role,
-          membershipVersion: decision.membershipVersion });
+        const projectId = requireUuid(access[1]);
+        const decision = await deps.authorization.authorizeRequest(projectId, principal, "view_document");
+        // Names only word the page's notices (#1184): without them the answer still stands.
+        const names = await deps.authorization.memberNames(projectId, principal, decision.membershipVersion ?? 0).catch(() => ({}));
+        // What this person may do now: in an archived project everybody only looks (Research #286).
+        return response(200, { actorId: principal.principalId, role: decision.archived ? "viewer" : decision.role,
+          membershipVersion: decision.membershipVersion, ...names,
+          ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }),
+          ...(decision.archived && { archived: true }) });
+      }
+      const lockPath = PROJECT_SCRIPT_LOCK_PATH.exec(path);
+      if (lockPath) {
+        if (request.method !== "PUT") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        const projectId = requireUuid(lockPath[1]);
+        const { locked } = fields(await jsonBody(request), ["locked"], ["locked"]);
+        if (typeof locked !== "boolean") throw new ProjectDocumentInputError("Invalid script lock.");
+        if (!deps.scriptLock) throw new ProjectDocumentError("service_unavailable", 503);
+        const lock = await deps.scriptLock.setScriptLock(projectId, principal, locked);
+        return response(200, { projectId, scriptLock: lock ?? null });
       }
       const members = /^\/v1\/projects\/([^/]+)\/members(?:\/([^/]+))?$/u.exec(path);
       if (members) {
@@ -176,10 +243,11 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             members: await deps.authorization.listActiveProjectMembers(projectId, principal) });
         }
         if (request.method === "PATCH" && members[2] !== undefined) {
+          if (deps.authorization.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
           const actorId = requireUuid(members[2]);
           const body = fields(await jsonBody(request), ["role"], ["role"]);
           const role = body.role;
-          if (role !== null && role !== "producer" && role !== "editor" && role !== "viewer") {
+          if (role !== null && role !== "producer" && role !== "editor" && role !== "researcher" && role !== "viewer") {
             throw new ProjectDocumentInputError("Invalid project role.");
           }
           const membershipVersion = await deps.authorization.changeMembership(
@@ -188,6 +256,20 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           return response(200, { actorId, role, membershipVersion });
         }
         return response(404, { error: "not_found" });
+      }
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page)$/u.exec(path);
+      if (page) {
+        if (request.method !== "POST") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        if (!deps.pageAuthoring) throw new ProjectDocumentError("service_unavailable", 503);
+        const projectId = requireUuid(page[1]);
+        const body = await jsonBody(request);
+        const lease = request.headers.get("x-vera-write-session");
+        if (lease) body.writeSessionId = requireUuid(lease);
+        if (page[2] === "compare") return response(200, await deps.pageAuthoring.compare(projectId, principal, parsePageCompare(body)));
+        if (page[2] === "saved-page") return response(200, await deps.pageAuthoring.savedPage(projectId, principal, parseSavedPageRead(body)));
+        if (page[2] === "operations") return response(200, await deps.pageAuthoring.apply(projectId, principal, parsePageOperation(body)));
+        return response(200, await deps.pageAuthoring.capture(projectId, principal, parsePageCapture(body, page[2]!)));
       }
       const secondaryTiming = /^\/v1\/projects\/([^/]+)\/document\/secondary-timing(?:\/(preview|operations))?$/u.exec(path);
       if (secondaryTiming) {
@@ -275,6 +357,33 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      if (presenter) {
+        const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
+        const publishes = request.method === "POST" && resource === "analyses" && !id;
+        if (!publishes && (request.method !== "GET" ||
+            (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
+          return response(404, { error: "not_found" });
+        }
+        queryFields(url, []);
+        if (!deps.presenterRecordings) throw new ProjectDocumentError("service_unavailable", 503);
+        if (publishes) {
+          const lease = request.headers.get("x-vera-write-session");
+          const published = await deps.presenterRecordings.publish(projectId, principal,
+            await jsonBody(request, MAX_PRESENTER_ANALYSIS_BODY_BYTES), lease ?? undefined);
+          return response(published.duplicateDelivery ? 200 : 201, published);
+        }
+        if (resource === "status") return response(200, await deps.presenterRecordings.status(projectId, principal));
+        if (resource === "analyses") {
+          return response(200, await deps.presenterRecordings.getAnalysis(projectId, principal, id!));
+        }
+        if (resource === "readings") {
+          const [reading] = await deps.presenterRecordings.getReadings(projectId, principal, [id!]);
+          if (!reading) throw new ProjectDocumentError("not_found", 404);
+          return response(200, reading);
+        }
+        return response(200, await deps.presenterRecordings.list(projectId, principal));
+      }
       const researchChoices = /^\/v1\/projects\/([^/]+)\/research-choices(?:\/(compare|choice))?$/u.exec(path);
       if (researchChoices) {
         if (researchChoices[2] === "choice" && request.method !== "POST" ||
@@ -322,9 +431,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           }));
         }
         if (history[2] === "compare") {
-          const query = queryFields(url, ["fromRevision", "toRevision"], ["fromRevision", "toRevision"]);
+          const query = queryFields(url, ["fromRevision", "toRevision", "detail"], ["fromRevision", "toRevision"]);
+          const detail = query.detail;
+          if (detail !== undefined && detail !== "structured") {
+            throw new ProjectDocumentInputError("Invalid query parameters.");
+          }
           return response(200, await deps.documents.compareDocumentRevisions(id, principal,
-            numericParam(query.fromRevision!), numericParam(query.toRevision!)));
+            numericParam(query.fromRevision!), numericParam(query.toRevision!), detail));
         }
         queryFields(url, []);
         return response(200, await deps.documents.getDocumentRevision(id, principal, numericParam(history[2])));
@@ -373,7 +486,12 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
               expectedRevision: data.expectedRevision as number,
               clientMutationId: data.clientMutationId as string,
               ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-            }, savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
+            }, data.liveHead === undefined && (deps.noLiveRestoreGuard || deps.savedHeadGuard)
+              ? async (db) => {
+                if (!deps.noLiveRestoreGuard) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
+                await deps.noLiveRestoreGuard(db, id);
+              }
+              : savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
           }
         }
         return response(404, { error: "not_found" });
@@ -418,7 +536,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           projectId: body.projectId as string,
           title: body.title as string,
           document: body.document as ScriptDocumentV2,
-          ...(Object.hasOwn(body, "settings") ? { settings: body.settings as AuthoringProjectSettingsV1 } : {}),
+          ...(Object.hasOwn(body, "settings") ? { settings: body.settings as ProjectSettings } : {}),
         });
         return response(result.duplicateDelivery ? 200 : 201, result);
       }
@@ -473,13 +591,40 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
       }
-      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings))?$/u.exec(path);
+      const dictionary = PROJECT_DICTIONARY_PATH.exec(path);
+      if (dictionary) {
+        queryFields(url, []);
+        const projectId = requireUuid(dictionary[1]);
+        if (request.method === "GET" && dictionary[2] === undefined) {
+          return response(200, await deps.documents.getDictionary(projectId, principal));
+        }
+        if (request.method === "POST" && dictionary[2] === "words" && dictionary[3] === undefined) {
+          const data = fields(await jsonBody(request), ["word"], ["word"]);
+          return response(200, await deps.documents.addDictionaryWord(projectId, principal, data.word));
+        }
+        if (request.method === "DELETE" && dictionary[3] !== undefined) {
+          if (request.body !== null) throw new ProjectDocumentInputError("Unexpected request body.");
+          let word: string;
+          try { word = decodeURIComponent(dictionary[3]); }
+          catch { throw new ProjectDocumentInputError("Invalid dictionary word encoding."); }
+          return response(200, await deps.documents.removeDictionaryWord(projectId, principal, word));
+        }
+        return response(404, { error: "not_found" });
+      }
+      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
       const id = project[1]!;
       const resource = project[2];
       if (request.method === "GET") {
         if (resource === "document") return response(200, await deps.documents.getDocument(id, principal));
-        if (resource === "settings") return response(200, await deps.documents.getSettings(id, principal));
+        if (resource === "settings") {
+          queryFields(url, []);
+          return response(200, await deps.documents.getSettings(id, principal));
+        }
+        if (resource === "quote-template-options") {
+          queryFields(url, []);
+          return response(200, await deps.documents.getQuoteTemplateOptions(id, principal));
+        }
         if (!resource) return response(200, { project: await deps.documents.getProject(id, principal) });
       }
       if (request.method === "PATCH" && !resource) {
@@ -494,7 +639,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }));
       }
       if (request.method === "PUT" && resource === "document") {
-        const body = fields(await jsonBody(request),
+        const body = fields(await jsonBody(request, MAX_SCRIPT_SAVE_BODY_BYTES),
           ["expectedRevision", "clientMutationId", "document", "writeSessionId", "liveHead"],
           ["expectedRevision", "clientMutationId", "document"]);
         return response(200, await deps.documents.putDocument(id, principal, {
@@ -504,14 +649,25 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           ...(Object.hasOwn(body, "writeSessionId") ? { writeSessionId: body.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, id, body.expectedRevision as number, body.liveHead)));
       }
+      if (request.method === "PATCH" && resource === "settings") {
+        const keys = ["clientMutationId", "baseSettingsRevision", "setting", "value"];
+        const body = fields(await jsonBody(request), keys, keys);
+        return response(200, await deps.documents.patchSetting(id, principal, {
+          clientMutationId: requireUuid(body.clientMutationId),
+          baseSettingsRevision: requireRevision(body.baseSettingsRevision),
+          setting: requireSettingKey(body.setting),
+          value: body.value,
+        }));
+      }
       if (request.method === "PUT" && resource === "settings") {
+        queryFields(url, []);
         const body = fields(await jsonBody(request),
           ["expectedSettingsRevision", "clientMutationId", "settings"],
           ["expectedSettingsRevision", "clientMutationId", "settings"]);
         return response(200, await deps.documents.putSettings(id, principal, {
           expectedSettingsRevision: body.expectedSettingsRevision as number,
           clientMutationId: body.clientMutationId as string,
-          settings: body.settings as AuthoringProjectSettingsV1,
+          settings: body.settings as ProjectSettings,
         }));
       }
       return response(404, { error: "not_found" });

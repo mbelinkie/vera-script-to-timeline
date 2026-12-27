@@ -41,6 +41,23 @@ describe("trusted local QA identity verifier", () => {
     }
   });
 
+  it("looks up optional names only by exact trusted issuer and subject", async () => {
+    const other = { ...actor, subject: "qa-editor", tokenSha256: "a".repeat(64) };
+    const provider = await loadQaIdentity(await fixture({ version: 1, credentials: [
+      { ...actor, displayName: "  Alex Example  " }, other,
+    ] }));
+    const verified = await provider.authenticate(new Request(url, { headers: {
+      Authorization: `Bearer ${token}`, "X-Display-Name": "Spoofed Name", "X-Actor-Id": other.subject,
+    } }));
+    expect(verified).toEqual({ issuer, subject: actor.subject });
+    expect(await provider.displayNameFor?.(verified.issuer, verified.subject)).toBe("Alex Example");
+    expect(await provider.displayNameFor?.("other-issuer", actor.subject)).toBeUndefined();
+    expect(await provider.displayNameFor?.(issuer, other.subject)).toBeUndefined();
+    expect(await provider.displayNameFor?.(issuer, "unknown")).toBeUndefined();
+    const legacy = await loadQaIdentity(await fixture());
+    expect(await legacy.displayNameFor?.(issuer, actor.subject)).toBeUndefined();
+  });
+
   it("refuses absent, symlinked, hardlinked and incorrectly permissioned files", async () => {
     const path = await fixture();
     await expect(loadQaIdentity(`${path}-missing`)).rejects.toThrow(QaIdentityRefusal);
@@ -89,6 +106,14 @@ describe("trusted local QA identity verifier", () => {
     ["duplicate digest", { version: 1, credentials: [actor, { ...actor, subject: "other" }] }],
     ["duplicate actor", { version: 1, credentials: [actor, { ...actor, tokenSha256: "a".repeat(64) }] }],
     ["wrong issuer", { version: 1, credentials: [{ ...actor, issuer: "trusted-admin" }] }],
+    ["invalid display name type", { version: 1, credentials: [{ ...actor, displayName: 123 }] }],
+    ["empty display name", { version: 1, credentials: [{ ...actor, displayName: " " }] }],
+    ["email display name", { version: 1, credentials: [{ ...actor, displayName: "a@example.test" }] }],
+    ["control display name", { version: 1, credentials: [{ ...actor, displayName: "Name\u0000" }] }],
+    ["format display name", { version: 1, credentials: [{ ...actor, displayName: "Name\u202e" }] }],
+    ["UUID display name", { version: 1, credentials: [{ ...actor, displayName: "00000000-0000-4000-8000-000000000001" }] }],
+    ["oversize display name", { version: 1, credentials: [{ ...actor, displayName: "a".repeat(101) }] }],
+    ["named credential with unknown field", { version: 1, credentials: [{ ...actor, displayName: "Alex", role: "producer" }] }],
     ["unexpected version", { ...config, version: 2 }],
   ])("refuses %s without reproducing supplied values", async (_name, data) => {
     const path = await fixture(data);

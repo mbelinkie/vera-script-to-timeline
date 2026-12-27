@@ -138,13 +138,15 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(revisions.map((r) => r.restoreOrigin)).toEqual([null, null, null]);
     for (const r of revisions) assertIso(r.createdAt);
     const oldDetails = [await detail(2), await detail(1), await detail(0)];
-    expect(oldDetails.map((r) => r.attribution)).toEqual(revisions);
+    expect(revisions).toEqual(oldDetails.map((r, i) => ({
+      ...r.attribution, changeSummary: i === 2 ? "Created script" : "Updated script title",
+    })));
     expect(oldDetails).toEqual([
       { projectId: initial.projectId, revision: 2, digest: second.digest,
-        document: { ...initial.document, title: "Producer revision" }, attribution: revisions[0] },
+        document: { ...initial.document, title: "Producer revision" }, attribution: oldDetails[0]!.attribution },
       source,
       { projectId: initial.projectId, revision: 0, digest: createdProject.documentDigest,
-        document: initial.document, attribution: revisions[2] },
+        document: initial.document, attribution: genesis.attribution },
     ]);
     expect(await detail(2, "editor")).toEqual(oldDetails[0]);
     expect(await detail(1, "owner")).toEqual(source);
@@ -243,7 +245,9 @@ it("proves attributed history and checkpoint invariants through the public API",
     }
     const restored = await restoreAs("editor", h.editor.principalId, 2);
     const afterRestore = await history();
-    expect(afterRestore.revisions).toEqual([restored.restored.attribution, ...revisions]);
+    expect(afterRestore.revisions).toEqual([
+      { ...restored.restored.attribution, changeSummary: "Restored from revision 1" }, ...revisions,
+    ]);
     for (const before of oldDetails) expect(await detail(before.revision)).toEqual(before);
     const afterHead = await head();
     expect(await send(path + "/restore", "POST", "editor", 409, {
@@ -303,7 +307,8 @@ it("proves attributed history and checkpoint invariants through the public API",
     const ownerRestore = await restoreAs("owner", h.owner.principalId, 4);
     const finalHistory = await history();
     expect(finalHistory.revisions).toEqual([
-      ownerRestore.restored.attribution, laterDetail.attribution, ...afterRestore.revisions,
+      { ...ownerRestore.restored.attribution, changeSummary: "Restored from revision 1" },
+      { ...laterDetail.attribution, changeSummary: "Updated script title" }, ...afterRestore.revisions,
     ]);
     expect(finalHistory.nextBeforeRevision).toBeNull();
     for (const before of [...oldDetails, restored.restored, laterDetail]) {
@@ -350,6 +355,55 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(await head()).toEqual({
       projectId: initial.projectId, revision: 5, digest: frozen.sourceDigest, document: frozen.document,
     });
+  } finally {
+    await h.db.close();
+  }
+}, 90_000);
+
+it("traverses chronological checkpoint pages with equal-time ties and refuses foreign cursors", async () => {
+  const h = await harness();
+  try {
+    const api = createProjectApiHandler({ identity, authorization: h.auth, documents: h.service });
+    const project = initialProject(), other = initialProject();
+    await h.service.createProject(h.owner, project);
+    await h.service.createProject(h.owner, other);
+    await h.auth.changeMembership(project.projectId, h.owner, h.viewer.principalId, "viewer");
+    const id = (n: number) => "12345678-1234-4234-8234-" + n.toString(16).padStart(12, "0");
+    const create = async (projectId: string, n: number, timestamp: string) => {
+      await h.db.query("ALTER TABLE stt_document_checkpoints ALTER COLUMN created_at SET DEFAULT '" + timestamp + "'::timestamptz");
+      const response = await api(new Request("https://local.stt.test/v1/projects/" + projectId + "/checkpoints", {
+        method: "POST", headers: { "X-Test-Suite-Identity": "owner", "content-type": "application/json" },
+        body: JSON.stringify({ checkpointId: id(n), clientMutationId: randomUUID(), name: "Cut " + n, sourceRevision: 0 }),
+      }));
+      expect(response.status).toBe(201);
+    };
+    await create(project.projectId, 90, "2026-01-01T00:00:00Z");
+    await create(project.projectId, 20, "2026-01-02T00:00:00.000900Z");
+    await create(project.projectId, 30, "2026-01-02T00:00:00.000100Z");
+    await create(project.projectId, 10, "2026-01-03T00:00:00Z");
+    await create(other.projectId, 100, "2026-01-04T00:00:00Z");
+    const get = async (projectId: string, actor: Actor, cursor?: string, status = 200) => {
+      const response = await api(new Request("https://local.stt.test/v1/projects/" + projectId +
+        "/checkpoints?limit=2" + (cursor ? "&beforeCheckpointId=" + cursor : ""), {
+        headers: { "X-Test-Suite-Identity": actor },
+      }));
+      expect(response.status).toBe(status);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      return await response.json() as CheckpointPage;
+    };
+    const first = await get(project.projectId, "viewer");
+    expect(first.checkpoints.map(row => row.checkpointId)).toEqual([id(10), id(30)]);
+    expect(first.nextBeforeCheckpointId).toBe(id(30));
+    const second = await get(project.projectId, "viewer", first.nextBeforeCheckpointId!);
+    expect(second.checkpoints.map(row => row.checkpointId)).toEqual([id(20), id(90)]);
+    expect(second.checkpoints[0]?.createdAt).toBe(first.checkpoints[1]?.createdAt);
+    expect(second.nextBeforeCheckpointId).toBeNull();
+    for (const cursor of [id(90), id(100), id(101)]) {
+      expect(await get(project.projectId, "owner", cursor))
+        .toEqual({ projectId: project.projectId, checkpoints: [], nextBeforeCheckpointId: null });
+    }
+    await get(other.projectId, "viewer", id(30), 403);
+    await get(project.projectId, "owner", "invalid", 400);
   } finally {
     await h.db.close();
   }

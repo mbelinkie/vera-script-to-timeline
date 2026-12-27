@@ -1,0 +1,11 @@
+.saved-page { position: absolute; inset: 0; overflow: clip; user-select: none; }
+.saved-page--selecting { cursor: text; }
+.saved-page__strip { position: absolute; inset-inline: 0; }
+.saved-page__picture { display: block; width: 100%; height: 100%; }
+.saved-page__missing { position: relative; z-index: 1; margin: 0; padding: 8px; background: Canvas; color: CanvasText; }
+.saved-page__words, .saved-page__marks { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
+.saved-page__words p { margin: 0; }
+.saved-page__words span { position: absolute; overflow: clip; color: transparent; white-space: pre; }
+.saved-page__marks div { position: absolute; }
+.saved-page__selected { background: Highlight; opacity: .35; }
+.saved-page__caret { outline: 1px solid Highlight; }

@@ -1,0 +1,6 @@
+{
+  "commands": [
+    ["--design", "s03-r36", "--state", "s03.comments", "--selector", "[data-cmt-list]", "--name", "z45-comments-list"],
+    ["--design", "s03-r36", "--state", "s03.comments", "--selector", "[data-cmt-sidebar] > div:has(> [data-cmt-side-close])", "--name", "z45-comments-header"]
+  ]
+}

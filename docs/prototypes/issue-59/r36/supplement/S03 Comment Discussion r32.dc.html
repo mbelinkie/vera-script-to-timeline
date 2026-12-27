@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<div data-cmt-panel="{{ cd.id }}" role="region" aria-label="{{ cd.aria }}" style="display:grid;gap:12px;align-content:start;min-width:0;color:#2b2f36">
+<div style="display:flex;align-items:center;gap:8px;min-width:0">
+<button type="button" data-cmt-close="1" aria-label="Back to all comments. Your draft is kept." onClick="{{ cd.back }}" style="flex:0 0 auto;height:24px;padding:0 8px;border:1px solid #c9cdd3;border-radius:5px;background:#ffffff;color:#2b2f36;font:600 11.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-hover="background:#f1f2f4" style-focus="outline:2px solid #c49b50;outline-offset:2px">‹ All comments</button>
+<span style="flex:1 1 auto"></span>
+</div>
+<div style="display:grid;gap:6px;min-width:0">
+<span style="font:700 10px/1.35 Inter,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#4b525d;overflow-wrap:anywhere">{{ cd.kindLabel }}</span>
+<sc-if value="{{ cd.hasStatus }}" hint-placeholder-val="{{ false }}"><span data-cmt-status="{{ cd.statusKey }}" style="{{ cd.statusStyle }}">{{ cd.statusLabel }}</span></sc-if>
+</div>
+<sc-if value="{{ cd.hasCtx }}" hint-placeholder-val="{{ true }}"><div data-cmt-echo="1" style="{{ cd.ctxStyle }}">
+<sc-if value="{{ cd.ctxThumb }}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="{{ cd.ctxThumbStyle }}"></span></sc-if>
+<div style="display:grid;gap:3px;min-width:0">
+<sc-if value="{{ cd.ctxCap }}" hint-placeholder-val="{{ false }}"><span style="font:700 10px/1.3 Inter,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#5b626c">{{ cd.ctxCap }}</span></sc-if>
+<sc-for list="{{ cd.ctxLines }}" as="el" hint-placeholder-count="1"><span style="{{ el.style }}">{{ el.t }}</span></sc-for>
+</div>
+</div></sc-if>
+<sc-if value="{{ cd.hasLoc }}" hint-placeholder-val="{{ false }}">
+<div data-cmt-loc="{{ cd.locKey }}" style="display:grid;gap:6px;padding:9px 11px;border:1px solid #d5d9de;border-radius:6px;background:#f3f4f6;min-width:0">
+<span style="font:600 12px/1.35 Inter,sans-serif;color:#2b2f36">{{ cd.locTitle }}</span>
+<span style="font:500 12px/1.45 Inter,sans-serif;color:#3f4650;text-wrap:pretty;overflow-wrap:anywhere">{{ cd.locWhy }}</span>
+<span data-cmt-locrow="1" style="font:500 12px/1.45 Inter,sans-serif;color:#3f4650;text-wrap:pretty">{{ cd.locRow }}</span>
+<sc-if value="{{ cd.hasLocActs }}" hint-placeholder-val="{{ false }}"><div style="display:flex;gap:6px;flex-wrap:wrap"><sc-for list="{{ cd.locActs }}" as="a" hint-placeholder-count="1"><button type="button" data-cmt-act="{{ a.key }}" onClick="{{ a.pick }}" style="height:26px;padding:0 9px;border:1px solid #9aa1ab;border-radius:5px;background:#ffffff;color:#2b2f36;font:600 11.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-hover="background:#f7f8f9" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ a.label }}</button></sc-for></div></sc-if>
+<sc-if value="{{ cd.canReat }}" hint-placeholder-val="{{ false }}">
+<button type="button" data-cmt-act="reattach" aria-expanded="{{ cd.reatExp }}" onClick="{{ cd.reatToggle }}" style="justify-self:start;min-height:24px;padding:2px 0;border:none;background:transparent;color:#3f4650;font:600 11.5px/1.3 Inter,sans-serif;text-decoration:underline;text-underline-offset:3px;cursor:pointer;text-align:left" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ cd.reatLabel }}</button>
+<sc-if value="{{ cd.reatOpen }}" hint-placeholder-val="{{ false }}"><div data-cmt-reat="1" style="display:grid;gap:6px;padding-top:8px;border-top:1px solid #e2e5e8;min-width:0">
+<span style="font:500 11.5px/1.45 Inter,sans-serif;color:#3f4650;text-wrap:pretty">{{ cd.reatText }}</span>
+<sc-for list="{{ cd.reatList }}" as="o" hint-placeholder-count="0"><button type="button" data-cmt-reat-opt="{{ o.key }}" onClick="{{ o.pick }}" style="width:100%;text-align:left;min-height:28px;padding:5px 9px;border:1px solid #c9cdd3;border-radius:5px;background:#ffffff;color:#2b2f36;font:600 11.5px/1.35 Inter,sans-serif;cursor:pointer;text-wrap:pretty" style-hover="background:#f7f8f9" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ o.label }}</button></sc-for>
+<div style="display:flex;gap:6px;flex-wrap:wrap"><sc-for list="{{ cd.reatActs }}" as="a" hint-placeholder-count="1"><button type="button" data-cmt-act="{{ a.key }}" aria-disabled="{{ a.dis }}" onClick="{{ a.pick }}" style="{{ a.style }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ a.label }}</button></sc-for></div>
+</div></sc-if>
+</sc-if>
+</div>
+</sc-if>
+<div data-cmt-msgs="1" style="display:grid;gap:10px;align-content:start;min-width:0">
+<sc-if value="{{ cd.empty }}" hint-placeholder-val="{{ false }}"><span style="font:500 12px/1.4 Inter,sans-serif;color:#5b626c">No comments yet.</span></sc-if>
+<sc-for list="{{ cd.msgs }}" as="m" hint-placeholder-count="2">
+<div style="{{ m.style }}">
+<div style="display:flex;align-items:baseline;gap:6px;min-width:0;flex-wrap:wrap"><span style="{{ m.whoStyle }}">{{ m.who }}</span><span style="font:400 11px/1.2 Inter,sans-serif;color:#5b626c">{{ m.when }}</span></div>
+<p style="{{ m.bodyStyle }}"><sc-for list="{{ m.parts }}" as="pt" hint-placeholder-count="1"><span style="{{ pt.style }}">{{ pt.t }}</span></sc-for></p>
+</div>
+</sc-for>
+</div>
+<div style="display:grid;gap:6px;min-width:0">
+<textarea data-cmt-composer="{{ cd.id }}" value="{{ cd.draft }}" onChange="{{ cd.setDraft }}" onKeyDown="{{ cd.composerKey }}" placeholder="{{ cd.placeholder }}" aria-label="{{ cd.placeholder }}" rows="2" style="width:100%;min-width:0;min-height:52px;resize:vertical;padding:7px 9px;border:1px solid #b9bfc7;border-radius:5px;background:#ffffff;color:#2b2f36;font:400 12.5px/1.45 Inter,sans-serif" style-focus="outline:2px solid #c49b50;outline-offset:1px"></textarea>
+<sc-if value="{{ cd.hasSuggest }}" hint-placeholder-val="{{ false }}"><div role="listbox" aria-label="Mention someone on this project" style="display:flex;gap:4px;flex-wrap:wrap"><sc-for list="{{ cd.suggest }}" as="sg" hint-placeholder-count="2"><button type="button" role="option" aria-selected="false" onClick="{{ sg.pick }}" style="height:24px;padding:0 8px;border:1px solid #9bb3cf;border-radius:999px;background:#eef3f9;color:#2f4b6e;font:600 11.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ sg.label }}</button></sc-for></div></sc-if>
+<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+<button type="button" data-cmt-post="1" aria-disabled="{{ cd.postDis }}" onClick="{{ cd.post }}" style="{{ cd.postStyle }}" style-focus="outline:2px solid #c49b50;outline-offset:2px">Post</button>
+<sc-if value="{{ cd.hasDraft }}" hint-placeholder-val="{{ false }}"><button type="button" data-cmt-discard="1" onClick="{{ cd.discard }}" style="height:28px;padding:0 10px;border:1px solid #c9cdd3;border-radius:5px;background:#ffffff;color:#4b525d;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-focus="outline:2px solid #c49b50;outline-offset:2px">Discard draft</button></sc-if>
+<span style="flex:1 1 auto"></span>
+<sc-if value="{{ cd.canResolve }}" hint-placeholder-val="{{ false }}"><button type="button" data-cmt-resolve="1" onClick="{{ cd.toggleResolve }}" style="height:28px;padding:0 10px;border:1px solid #9aa1ab;border-radius:5px;background:#ffffff;color:#2b2f36;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-hover="background:#f1f2f4" style-focus="outline:2px solid #c49b50;outline-offset:2px">{{ cd.resolveLabel }}</button></sc-if>
+</div>
+<span style="font:500 11px/1.4 Inter,sans-serif;color:#5b626c">⌘↵ posts · Esc closes and keeps your draft</span>
+</div>
+<sc-if value="{{ cd.hasResearch }}" hint-placeholder-val="{{ false }}">
+<div data-cmt-research="1" style="display:grid;gap:8px;padding:8px 10px;border:1px solid #cdd6e0;border-radius:6px;background:#eef2f6;min-width:0">
+<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+<button type="button" data-cmt-rs-toggle="1" aria-expanded="{{ cd.rsExp }}" onClick="{{ cd.rsToggle }}" style="flex:1 1 auto;display:flex;align-items:center;gap:6px;min-width:0;min-height:24px;padding:2px 0;border:none;background:transparent;color:#2f4b6e;font:700 10px/1.3 Inter,sans-serif;letter-spacing:.08em;text-transform:uppercase;text-align:left;cursor:pointer" style-focus="outline:2px solid #2f4b6e;outline-offset:2px"><span aria-hidden="true" style="width:10px">{{ cd.rsArrow }}</span><span>{{ cd.rsHead }}</span></button>
+<button type="button" data-cmt-open-research="1" onClick="{{ cd.openResearch }}" style="flex:0 0 auto;height:26px;padding:0 9px;border:1px solid #9bb3cf;border-radius:5px;background:#ffffff;color:#2f4b6e;font:600 11.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap" style-hover="background:#f5f8fb" style-focus="outline:2px solid #2f4b6e;outline-offset:2px">Open in Research ↗</button>
+</div>
+<sc-if value="{{ cd.rsOpen }}" hint-placeholder-val="{{ false }}">
+<div style="display:grid;gap:8px;min-width:0">
+<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span style="padding:2px 6px;border:1px solid #9bb3cf;border-radius:999px;font:600 10.5px/1.2 Inter,sans-serif;color:#2f4b6e;background:#ffffff;white-space:nowrap">Read-only here</span><span style="font:500 11.5px/1.4 ui-monospace,Menlo,monospace;color:#3f4650;overflow-wrap:anywhere;min-width:0">{{ cd.rsClip }}</span></div>
+<sc-for list="{{ cd.rsMsgs }}" as="m" hint-placeholder-count="2"><div style="{{ m.style }}"><div style="display:flex;align-items:baseline;gap:6px;min-width:0;flex-wrap:wrap"><span style="{{ m.whoStyle }}">{{ m.who }}</span><span style="font:400 11px/1.2 Inter,sans-serif;color:#4b525d">{{ m.when }}</span></div><p style="{{ m.bodyStyle }}"><sc-for list="{{ m.parts }}" as="pt" hint-placeholder-count="1"><span style="{{ pt.style }}">{{ pt.t }}</span></sc-for></p></div></sc-for>
+<span style="font:500 11px/1.4 Inter,sans-serif;color:#3f4650">Reply in Research.</span>
+</div>
+</sc-if>
+</div>
+</sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:&quot;340px&quot;,&quot;height&quot;:&quot;560px&quot;},&quot;cd&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;object&quot;}}"></script>
+</body>
+</html>

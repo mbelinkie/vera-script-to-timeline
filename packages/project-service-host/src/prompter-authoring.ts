@@ -2,6 +2,7 @@ import {
   exportPrompter,
   type PrompterExportResult,
   type PrompterExportSettings,
+  type PrompterWarning,
 } from "@vera/contracts/prompter-export";
 import type { ValidationDiagnostic } from "@vera/contracts/script-validator";
 import { checkedDocument } from "@vera/project-documents";
@@ -24,6 +25,8 @@ export type PreparedSavedPrompter =
         sidecarJson: string;
         textSha256: string;
         sidecarSha256: string;
+        /** What the page shows above the script. The text above already uses the safest version. */
+        warnings: PrompterWarning[];
       };
     }
   | { status: 409; body: { error: "saved_script_changed" } }
@@ -101,5 +104,6 @@ export function prepareSavedPrompter(
     sidecarJson: result.sidecarJson,
     textSha256: result.sidecar.textSha256,
     sidecarSha256: result.sidecarSha256,
+    warnings: result.warnings,
   } };
 }

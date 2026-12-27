@@ -116,7 +116,7 @@ describe("#391 secondary timing atomic authoring revisions", () => {
   it("saves exactly one compiler-verified still edit; previous build, checkpoint and revision remain frozen", async () => {
     const h = await setup();
     await applyProjectBuildsMigration(h.db);
-    const builds = new ProjectBuildSubmissionService(h.pool, h.auth);
+    const builds = new ProjectBuildSubmissionService(h.pool, h.auth, () => Promise.resolve());
     const frozenJob = await builds.submit(h.projectId, h.owner, {
       buildClass: "preview", mode: "free", expectedRevision: h.saved.revision,
       expectedDigest: h.saved.digest, idempotencyKey: randomUUID(),

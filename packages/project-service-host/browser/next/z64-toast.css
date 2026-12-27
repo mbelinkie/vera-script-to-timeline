@@ -1,0 +1,9 @@
+/* The lift's captured matrix is based on the reference message's width.
+   Real receipt text must be centered at its own width. */
+[data-df-lift="z64-toast-undo"][data-df-node="0"][data-cmt-toast] {
+  transform: translateX(-50%);
+}
+#next-frame > [data-df-lift="z64-toast-undo"][data-df-node="0"][data-cmt-toast] {
+  position: fixed;
+  bottom: max(16px, calc((100vh - var(--app-h)) / 2 + 16px));
+}

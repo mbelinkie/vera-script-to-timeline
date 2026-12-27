@@ -26,11 +26,23 @@ from urllib.request import (
 )
 
 from .build_compile_stage import CompileStagePort
-from .build_composition import BuildComposition, SnapshotRepository, StagePort
-from .build_jobs import CORE_STAGES, STUDIO_STAGES, BuildJobStore, BuildRequest
+from .build_composition import (
+    BuildComposition,
+    FrozenBuildSnapshot,
+    SnapshotRepository,
+    StagePort,
+)
+from .build_jobs import (
+    CORE_STAGES,
+    STUDIO_STAGES,
+    BuildJobError,
+    BuildJobStore,
+    BuildRequest,
+)
 from .build_media_stage import MediaStagePort
 from .build_narration_stage import NarrationStagePort
 from .build_package_stage import PackageStagePort, VerifyPackageStagePort
+from .build_stage_receipt import hash_file, read_receipt
 from .build_studio_stage import (
     BuildStudioStagePort,
     NativeAuthorization,
@@ -42,11 +54,20 @@ from .build_submission_inputs import (
     checked_compiler_dependencies,
     frozen_source_file,
 )
+from .ordinary_pdf_build import (
+    OrdinaryPdfBuild,
+    authorize_ordinary_pdf,
+    freeze_ordinary_pdf,
+)
+from .workflow_v2 import load_verified_package_v2
 
 _SHA = re.compile(r"sha256:[a-f0-9]{64}\Z")
 _AGENT = re.compile(r"sttag_[A-Za-z0-9_-]{43}\Z")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _MAX_RESPONSE = 2 * 1024 * 1024
+_MAX_INPUT = 512 * 1024
+# Only dependencies that list verified PDF frames may exceed the usual limit.
+_MAX_PDF_DEPENDENCIES = 32 * 1024 * 1024
 
 
 class AgentTransportRefusal(RuntimeError):
@@ -191,6 +212,7 @@ def _same_frozen_authority(
             "settingsRevision",
             "settingsDigest",
             "selectedSources",
+            "productionNotesDigest",
         )
     )
 
@@ -229,6 +251,7 @@ class BuildTransport(Protocol):
         digest: str | None,
         reason: str | None,
     ) -> None: ...
+    def bar_results(self, job_id: str, epoch: int, report: dict[str, Any]) -> None: ...
     def inspect(self, job_id: str, epoch: int, stage: str, digest: str) -> None: ...
 
 
@@ -292,6 +315,15 @@ class LoopbackBuildTransport:
     def _root(self) -> str:
         return f"/v1/agent/projects/{self._credentials.project_id}"
 
+    def resolve_inventory(self, report: Mapping[str, Any]) -> None:
+        """Send what Resolve on this Mac offers; the server judges it."""
+        result = self._call("POST", self._root() + "/resolve-inventory", dict(report))
+        if (
+            result.get("recorded") is not True
+            or result.get("checkId") != report["checkId"]
+        ):
+            raise AgentTransportRefusal("Resolve check not recorded")
+
     def poll(self) -> list[str]:
         jobs = self._call("GET", self._root() + "/queue").get("jobIds")
         if not isinstance(jobs, list) or len(jobs) > 50:
@@ -339,6 +371,17 @@ class LoopbackBuildTransport:
             },
         )
 
+    def bar_results(self, job_id: str, epoch: int, report: dict[str, Any]) -> None:
+        if type(epoch) is not int or epoch < 1:
+            raise AgentTransportRefusal("invalid lease epoch")
+        result = self._call(
+            "POST",
+            self._root() + f"/jobs/{_uuid(job_id)}/leases/{epoch}/bar-results",
+            report,
+        )
+        if result.get("recorded") is not True:
+            raise AgentTransportRefusal("bar results not recorded")
+
     def inspect(self, job_id: str, epoch: int, stage: str, digest: str) -> None:
         """Request trusted server-side inspection; this is not an agent proof."""
         if type(epoch) is not int or epoch < 1 or _SHA.fullmatch(digest) is None:
@@ -367,8 +410,8 @@ def _private_root(root: Path) -> Path:
     return path
 
 
-def _immutable(path: Path, raw: bytes) -> None:
-    if len(raw) < 1 or len(raw) > 512 * 1024 or path.is_symlink():
+def _immutable(path: Path, raw: bytes, limit: int = _MAX_INPUT) -> None:
+    if len(raw) < 1 or len(raw) > limit or path.is_symlink():
         raise AgentTransportRefusal("invalid frozen input")
     try:
         descriptor = os.open(
@@ -423,6 +466,17 @@ def _checked_frozen(
             != digest
         ):
             raise AgentTransportRefusal("frozen input digest mismatch")
+    # Absent when the build has no production notes; half a pair is refused.
+    notes = value.get("productionNotesJson")
+    if (notes is None) != (value.get("productionNotesDigest") is None) or (
+        notes is not None
+        and (
+            not isinstance(notes, str)
+            or "sha256:" + hashlib.sha256(notes.encode("utf-8")).hexdigest()
+            != value["productionNotesDigest"]
+        )
+    ):
+        raise AgentTransportRefusal("frozen input digest mismatch")
     snapshot = value.get("snapshotDigest")
     if (
         not isinstance(snapshot, str)
@@ -433,6 +487,116 @@ def _checked_frozen(
     target = value.get("targetId")
     _uuid(target if isinstance(target, str) else "")
     return value
+
+
+def project_bar_results(evidence: dict[str, Any], build_id: str) -> dict[str, Any]:
+    """Only the bounded, path-free projection of already verified evidence."""
+    rows = evidence.get("events")
+    if (
+        evidence.get("schemaVersion") != "encoded-bars-evidence/v1"
+        or evidence.get("buildId") != build_id
+        or not isinstance(rows, list)
+        or len(rows) > 2000
+    ):
+        raise AgentTransportRefusal("invalid verified bar evidence")
+    changed: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise AgentTransportRefusal("invalid verified bar row")
+        event_id, source_id = row.get("eventId"), row.get("sourceId")
+        if (
+            not isinstance(event_id, str)
+            or not _UUID.fullmatch(event_id)
+            or not isinstance(source_id, str)
+            or not _UUID.fullmatch(source_id)
+            or event_id in seen
+        ):
+            raise AgentTransportRefusal("invalid verified bar identity")
+        seen.add(event_id)
+        identity = {"eventId": event_id, "sourceId": source_id}
+        decision = row.get("decision")
+        if not isinstance(decision, dict):
+            raise AgentTransportRefusal("invalid verified bar decision")
+        zoom, reason = decision.get("zoom"), decision.get("reason")
+        if (
+            decision.get("decision") == "apply"
+            and set(decision) == {"decision", "zoom"}
+            and (type(zoom) is int or type(zoom) is float)
+            and 1 < zoom <= 1.4
+        ):
+            changed.append({**identity, "zoom": zoom})
+        elif (
+            decision.get("decision") == "skip"
+            and set(decision) == {"decision", "reason"}
+            and isinstance(reason, str)
+            and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", reason)
+        ):
+            skipped.append({**identity, "reason": reason})
+        else:
+            raise AgentTransportRefusal("invalid verified bar decision")
+    if len(changed) > 1000 or len(skipped) > 1000:
+        raise AgentTransportRefusal("verified bar results exceed report limit")
+    return {"changed": changed, "skipped": skipped}
+
+
+def _verified_bar_results(
+    snapshot: FrozenBuildSnapshot, local_job: str, completed: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Revalidate the retained stage receipt, attestation and exact evidence bytes."""
+    try:
+        stage_path = Path(completed["path"])
+        if hash_file(stage_path) != completed["sha256"]:
+            raise AgentTransportRefusal("package stage receipt changed")
+        receipt_raw = stage_path.read_bytes()
+        if hashlib.sha256(receipt_raw).hexdigest() != completed["sha256"]:
+            raise AgentTransportRefusal("package stage receipt changed")
+        receipt = read_receipt(receipt_raw)
+        if (
+            receipt["projectId"] != snapshot.project_id
+            or receipt["jobId"] != local_job
+            or receipt["snapshotId"] != snapshot.snapshot_id
+            or receipt["snapshotSha256"] != snapshot.sha256
+            or receipt["stage"] != "verifying_import_package"
+            or receipt["adapter"]
+            != {
+                "id": "v2-attestation",
+                "version": "vera-injected-delivery-attestation/v2",
+            }
+            or receipt["outputs"]
+            != {"attestation": receipt["packageAttestationSha256"]}
+        ):
+            raise AgentTransportRefusal("package receipt identity mismatch")
+        root = snapshot.write_root / local_job
+        verified = load_verified_package_v2(
+            root / "v2-attestation.json", receipt["packageAttestationSha256"]
+        )
+        if (
+            verified.root != root / "package"
+            or verified.attestation.get("buildId") != snapshot.build_id
+        ):
+            raise AgentTransportRefusal("verified package identity mismatch")
+        build = verified.root / "Builds" / snapshot.build_id
+        if receipt["inputs"] != {
+            "packageVerification": hash_file(build / "package-verification.json")
+        }:
+            raise AgentTransportRefusal("package verification receipt mismatch")
+        path = build / "encoded-bars.json"
+        expected = verified.attestation["files"].get("encoded-bars.json")
+        if not expected or hash_file(path) != expected:
+            raise AgentTransportRefusal("verified bar evidence missing or changed")
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise AgentTransportRefusal("verified bar evidence changed")
+        evidence = json.loads(raw, object_pairs_hook=_unique)
+        if not isinstance(evidence, dict) or evidence.get(
+            "manifestId"
+        ) != verified.manifest.get("id"):
+            raise AgentTransportRefusal("verified bar manifest mismatch")
+        return project_bar_results(evidence, snapshot.build_id)
+    except (BuildJobError, OSError, ValueError, KeyError, TypeError):
+        raise AgentTransportRefusal("verified bar results unavailable") from None
 
 
 class LocalBuildAgentService:
@@ -449,6 +613,7 @@ class LocalBuildAgentService:
         accepted_source_roots: tuple[Path, ...] = (),
         pipeline: QualifiedStagePipeline | None = None,
         native_authorization: NativeAuthorization | None = None,
+        ordinary_pdf: OrdinaryPdfBuild | None = None,
     ) -> None:
         self.root = _private_root(root)
         self.project_id = _uuid(project_id)
@@ -466,6 +631,7 @@ class LocalBuildAgentService:
         self.native_authorization = native_authorization
         self.input_authority = input_authority
         self.accepted_source_roots = accepted_source_roots
+        self.ordinary_pdf = ordinary_pdf
         if bool(self.ports) != bool(self.adapter_versions):
             raise AgentTransportRefusal("no independently pinned local adapters")
         if self.ports and any(
@@ -539,7 +705,7 @@ class LocalBuildAgentService:
             raise AgentTransportRefusal("trusted compiler metadata required")
         pins = _validated_selected_pins(manifest["selectedSources"])
         try:
-            dependencies = checked_compiler_dependencies(
+            checked = checked_compiler_dependencies(
                 authority.frozen_dependencies(self.project_id, job_id),
                 manifest,
                 pins,
@@ -554,6 +720,26 @@ class LocalBuildAgentService:
         inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
         if inputs.is_symlink() or (inputs.stat().st_mode & 0o777) != 0o700:
             raise AgentTransportRefusal("unsafe local input directory")
+        try:
+            dependencies, pdf_inputs, pdf_requests = freeze_ordinary_pdf(
+                self.ordinary_pdf,
+                self.project_id,
+                job_id,
+                inputs,
+                json.loads(manifest["documentJson"]),
+                checked,
+                # Drawing can outlast the transport lease, so keep it alive.
+                lambda: self.transport.progress(
+                    job_id,
+                    epoch,
+                    "transport",
+                    "running",
+                    None,
+                    "preparing_pdf_pictures",
+                ),
+            )
+        except FrozenInputRefusal as error:
+            raise AgentTransportRefusal(str(error)) from None
         submission = json.dumps(
             {
                 key: manifest[key]
@@ -569,7 +755,9 @@ class LocalBuildAgentService:
                     "settingsRevision",
                     "settingsDigest",
                     "selectedSources",
+                    "productionNotesDigest",
                 )
+                if key != "productionNotesDigest" or key in manifest
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -580,7 +768,13 @@ class LocalBuildAgentService:
             ("dependencies", dependencies),
             ("submission", submission),
         ):
-            _immutable(inputs / f"{name}.json", raw)
+            _immutable(
+                inputs / f"{name}.json",
+                raw,
+                _MAX_PDF_DEPENDENCIES
+                if name == "dependencies" and pdf_inputs
+                else _MAX_INPUT,
+            )
         source_inputs: dict[str, Path] = {}
         try:
             for source_id, (revision, digest) in pins.items():
@@ -615,9 +809,13 @@ class LocalBuildAgentService:
                         live,
                         pins,
                     )
-                    != dependencies
+                    != checked
                 ):
                     raise FrozenInputRefusal("compiler metadata changed")
+                if self.ordinary_pdf is not None:
+                    authorize_ordinary_pdf(
+                        self.ordinary_pdf, self.project_id, job_id, pdf_requests
+                    )
                 for source_id, (revision, digest) in pins.items():
                     frozen_source_file(
                         authority,
@@ -655,6 +853,7 @@ class LocalBuildAgentService:
                     for name in ("document", "settings", "dependencies", "submission")
                 },
                 **source_inputs,
+                **pdf_inputs,
             },
             adapter_versions=self.adapter_versions,
         )
@@ -682,6 +881,46 @@ class LocalBuildAgentService:
             ),
         )
         before = self.store.status(self.project_id, local_job)
+        bars_enabled = (
+            json.loads(dependencies)["authoringDefaults"].get("hideEncodedBars") is True
+        )
+
+        def report_package(completed: Mapping[str, Any]) -> bool:
+            digest = "sha256:" + str(completed["sha256"])
+            marker = snapshot.write_root / local_job / "bar-results-reported.json"
+            marker_bytes = json.dumps(
+                {"leaseEpoch": epoch, "receiptDigest": digest}, sort_keys=True
+            ).encode()
+            try:
+                if marker.exists() or marker.is_symlink():
+                    _immutable(marker, marker_bytes)
+                    return True
+                report = _verified_bar_results(snapshot, local_job, completed)
+                self.transport.progress(
+                    job_id, epoch, "verifying_import_package", "running", digest, None
+                )
+                self.transport.bar_results(job_id, epoch, report)
+                # Free proof closes the transport lease: publish BEFORE inspection.
+                self.transport.inspect(
+                    job_id, epoch, "verifying_import_package", digest
+                )
+                _immutable(marker, marker_bytes)
+            except (AgentTransportRefusal, OSError):
+                return False
+            return True
+
+        if bars_enabled:
+            prior = next(
+                (
+                    s
+                    for s in before["stages"]
+                    if s["name"] == "verifying_import_package"
+                    and s["status"] == "complete"
+                ),
+                None,
+            )
+            if prior is not None and not report_package(prior):
+                return "needs_action"
         requested = [s["name"] for s in before["stages"] if s["status"] == "requested"]
         if not requested:
             return str(before["status"])
@@ -705,6 +944,10 @@ class LocalBuildAgentService:
         completed = next(s for s in after["stages"] if s["name"] == stage)
         if completed["status"] == "complete":
             digest = "sha256:" + str(completed["sha256"])
+            if stage == "verifying_import_package" and bars_enabled:
+                if not report_package(completed):
+                    return "needs_action"
+                return str(after["status"])
             self.transport.progress(job_id, epoch, stage, "running", digest, None)
             if stage in ("verifying_import_package", "verifying_timeline"):
                 # The remote status remains unverified unless a real trusted

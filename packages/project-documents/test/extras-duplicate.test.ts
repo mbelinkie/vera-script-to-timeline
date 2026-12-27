@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import {
+  deserializeAuthoringDocumentV2, hasPresenterChoicesV2, presenterWordMarkV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
+} from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "../src/extras-operations.js";
 import { documentFor, extrasDocumentFor } from "./helpers.js";
+import { researchId, researchMirroredNote } from "../../contracts/test/issue-367-fixture.js";
 
 const id = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 const fixturePath = fileURLToPath(new URL("../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url));
@@ -54,6 +57,56 @@ function refuseWithoutMutation(document: ScriptDocumentV2, raw: unknown, code: s
 }
 
 describe("Extras atomic duplicate-as-new", () => {
+  it("copies a row without its take choices, says so, and leaves the original's alone", () => {
+    const { document, row } = fixture();
+    const source = document.stash![0]!.rows[0] as NarrationBlockV2;
+    const token = row.tokens[0]!.id;
+    const words = { startTokenId: token, endTokenId: token, wordMarks: presenterWordMarkV2(token) };
+    source.presenterReadings = [{ id: id(700), readingId: id(701), words: { ...words, from: 0, to: 0 }, chosenBy: "editor" }];
+    source.presenterPickups = [{ id: id(702), words, note: "slower" }];
+    source.presenterShortlist = [{ id: id(703) }];
+    const before = structuredClone(document);
+    const result = applyExtrasStorageOperation(document, command([row.id]), allocator());
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.diagnostics).toMatchObject([{ code: "PRESENTER_CHOICES_NOT_COPIED", severity: "warning", blockId: row.id }]);
+    expect(hasPresenterChoicesV2(copied(result.document))).toBe(false);
+    expect(result.document.stash).toEqual(before.stash);
+  });
+
+  it("duplicates an attached presentation once and reprojects its mirror", () => {
+    const document = documentFor(id(2));
+    document.id = id(1);
+    document.activeDraft.blocks = [{ type: "section", id: gap.sectionId, orderKey: "1", title: "Draft", version: 1 }];
+    const note = researchMirroredNote(990200);
+    delete note.stashOrigin;
+    const clip = note.attachedFootage!.clip;
+    clip.payload.audioPolicy = "mute";
+    const slot = note.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected mirror");
+    const hash = "sha256:" + "a".repeat(64);
+    const word = { ref: { transcriptVersionId: "synthetic-v4", trackId: researchId(710005), trackVersion: 4,
+      tokenId: "a" }, text: "first", ordinal: 0 };
+    clip.payload.youtubePresentation = { enabled: false,
+      capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash },
+      frames: [{ id: researchId(990003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" }], groups: [] };
+    slot.payload.youtubePresentation = structuredClone(clip.payload.youtubePresentation);
+    document.stash = [{ id: researchId(990004), rows: [note], supportingItems: [] }];
+    document.stashOutline = [{ rowId: note.id, kind: "note", parentRowId: null, sectionId: null }];
+    const before = structuredClone(document);
+    const result = applyExtrasStorageOperation(document, command([note.id]), allocator());
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const fresh = copied(result.document);
+    const freshSlot = fresh.primaryVisualSequence!.slots[0]!;
+    if (freshSlot.kind !== "content" || freshSlot.payload.kind !== "visual") throw new Error("Expected copied mirror");
+    const state = fresh.attachedFootage!.clip.payload.youtubePresentation!;
+    expect(state).toEqual(freshSlot.payload.youtubePresentation);
+    expect(state.frames[0]!.id).not.toBe(clip.payload.youtubePresentation.frames[0]!.id);
+    expect(state.frames[0]!.first).toEqual(word);
+    expect(state.capture).toEqual(clip.payload.youtubePresentation.capture);
+    expect(document).toEqual(before);
+  });
+
   it.each([false, true])("duplicates all saved wordless cards and former slots (cleared narration: %s)", (cleared) => {
     const document = documentFor(id(810));
     document.id = id(811);

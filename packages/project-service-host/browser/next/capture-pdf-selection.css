@@ -1,0 +1,36 @@
+.capture-pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  isolation: isolate; /* the spans' z-index must not rise above the host's controls */
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  text-size-adjust: none;
+  transform-origin: left top;
+  user-select: text;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size, 1));
+}
+.capture-pdf-text-layer[hidden] { display: none !important; }
+.capture-pdf-text-layer[data-loading] { visibility: hidden; pointer-events: none; }
+.capture-pdf-text-layer :is(span, br) {
+  position: absolute;
+  z-index: 1;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  user-select: text;
+  transform-origin: left top;
+}
+.capture-pdf-text-layer span:not(.markedContent) {
+  font-size: calc(var(--text-scale-factor) * var(--font-height, 0));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(calc(1 / var(--min-font-size, 1)));
+}
+.capture-pdf-text-layer .markedContent { display: contents; }
+.capture-pdf-text-layer .endOfContent {
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+.capture-pdf-text-layer.selecting .endOfContent { top: 0; }

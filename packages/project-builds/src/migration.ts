@@ -17,7 +17,56 @@ const MUSIC_WARNINGS_SQL = readFileSync(
 export const LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST =
   createHash("sha256").update(MUSIC_WARNINGS_SQL).digest("hex");
 
-/** Apply *after* authorization and project-documents migrations on one DB. */
+export const BUILD_BAR_RESULTS_MIGRATION = "stt_project_builds_004_build_bar_results";
+const BAR_RESULTS_SQL = readFileSync(
+  new URL("../migrations/004_build_bar_results.sql", import.meta.url), "utf8",
+);
+export const BUILD_BAR_RESULTS_MIGRATION_DIGEST =
+  createHash("sha256").update(BAR_RESULTS_SQL).digest("hex");
+
+export const CATALOG_CREDENTIAL_MIGRATION = "stt_project_builds_005_catalog_credential_stamps";
+const CATALOG_CREDENTIAL_SQL = readFileSync(
+  new URL("../migrations/005_catalog_credential_stamps.sql", import.meta.url), "utf8",
+);
+export const CATALOG_CREDENTIAL_MIGRATION_DIGEST =
+  createHash("sha256").update(CATALOG_CREDENTIAL_SQL).digest("hex");
+
+export const FROZEN_BUILD_SOURCE_MIGRATION = "stt_project_builds_006_frozen_build_source";
+const FROZEN_BUILD_SOURCE_SQL = readFileSync(
+  new URL("../migrations/006_frozen_build_source.sql", import.meta.url), "utf8",
+);
+export const FROZEN_BUILD_SOURCE_MIGRATION_DIGEST =
+  createHash("sha256").update(FROZEN_BUILD_SOURCE_SQL).digest("hex");
+
+export const SUBMITTER_ACCESS_MIGRATION = "stt_project_builds_007_submitter_access";
+const SUBMITTER_ACCESS_SQL = readFileSync(
+  new URL("../migrations/007_submitter_access.sql", import.meta.url), "utf8",
+);
+export const SUBMITTER_ACCESS_MIGRATION_DIGEST =
+  createHash("sha256").update(SUBMITTER_ACCESS_SQL).digest("hex");
+
+export const RESOLVE_INVENTORY_MIGRATION = "stt_project_builds_008_resolve_inventory";
+const RESOLVE_INVENTORY_SQL = readFileSync(
+  new URL("../migrations/008_resolve_inventory.sql", import.meta.url), "utf8",
+);
+export const RESOLVE_INVENTORY_MIGRATION_DIGEST =
+  createHash("sha256").update(RESOLVE_INVENTORY_SQL).digest("hex");
+
+export const PRODUCTION_NOTES_MIGRATION = "stt_project_builds_009_production_notes";
+const PRODUCTION_NOTES_SQL = readFileSync(
+  new URL("../migrations/009_production_notes.sql", import.meta.url), "utf8",
+);
+export const PRODUCTION_NOTES_MIGRATION_DIGEST =
+  createHash("sha256").update(PRODUCTION_NOTES_SQL).digest("hex");
+
+export const BUILD_REQUESTS_MIGRATION = "stt_project_builds_010_build_requests";
+const BUILD_REQUESTS_SQL = readFileSync(
+  new URL("../migrations/010_build_requests.sql", import.meta.url), "utf8",
+);
+export const BUILD_REQUESTS_MIGRATION_DIGEST =
+  createHash("sha256").update(BUILD_REQUESTS_SQL).digest("hex");
+
+/** Apply *after* authorization, project-documents and project-history migrations on one DB. */
 export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
@@ -27,6 +76,20 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
       { name: BUILD_REFUSALS_MIGRATION, sql: REFUSALS_SQL, digest: BUILD_REFUSALS_MIGRATION_DIGEST },
       { name: LATEST_MUSIC_WARNINGS_MIGRATION, sql: MUSIC_WARNINGS_SQL,
         digest: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
+      { name: BUILD_BAR_RESULTS_MIGRATION, sql: BAR_RESULTS_SQL,
+        digest: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
+      { name: CATALOG_CREDENTIAL_MIGRATION, sql: CATALOG_CREDENTIAL_SQL,
+        digest: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
+      { name: FROZEN_BUILD_SOURCE_MIGRATION, sql: FROZEN_BUILD_SOURCE_SQL,
+        digest: FROZEN_BUILD_SOURCE_MIGRATION_DIGEST },
+      { name: SUBMITTER_ACCESS_MIGRATION, sql: SUBMITTER_ACCESS_SQL,
+        digest: SUBMITTER_ACCESS_MIGRATION_DIGEST },
+      { name: RESOLVE_INVENTORY_MIGRATION, sql: RESOLVE_INVENTORY_SQL,
+        digest: RESOLVE_INVENTORY_MIGRATION_DIGEST },
+      { name: PRODUCTION_NOTES_MIGRATION, sql: PRODUCTION_NOTES_SQL,
+        digest: PRODUCTION_NOTES_MIGRATION_DIGEST },
+      { name: BUILD_REQUESTS_MIGRATION, sql: BUILD_REQUESTS_SQL,
+        digest: BUILD_REQUESTS_MIGRATION_DIGEST },
     ]) {
       const previous = await db.query<{ checksum: string; schema_version: number }>(
         "SELECT encode(checksum,'hex') AS checksum,schema_version " +

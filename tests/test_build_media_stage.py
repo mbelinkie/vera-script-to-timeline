@@ -6,8 +6,10 @@ import subprocess
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
+from PIL import Image
 from test_issue603_still_preparation import _descriptor
 from vera_timeline_agent import prep_media_inputs
 from vera_timeline_agent.build_compile_stage import CompileStagePort
@@ -18,7 +20,10 @@ from vera_timeline_agent.build_media_stage import (
     MediaStageAuthorization,
     MediaStagePort,
 )
-from vera_timeline_agent.build_package_stage import PackageStagePort
+from vera_timeline_agent.build_package_stage import (
+    PackageStagePort,
+    VerifyPackageStagePort,
+)
 from vera_timeline_agent.build_stage_receipt import canonical_json
 from vera_timeline_agent.local_media_import import FFmpegDecoder
 from vera_timeline_agent.media_preparation import (
@@ -89,16 +94,30 @@ def test_stage_req_matching_refuses_duplicate_conflict_and_missing_source() -> N
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("suffix", "prior_key"),
-    [(".png", None), (".png", "sha256:" + "1" * 64), (".jpg", None)],
+    ("suffix", "prior_key", "background"),
+    [
+        (".png", None, None),
+        (".png", "sha256:" + "1" * 64, {"mode": "black"}),
+        (".jpg", None, None),
+        (".png", "sha256:" + "1" * 64, {"mode": "solid", "color": "#336699"}),
+        (".png", "sha256:" + "1" * 64, {"mode": "blurred_copy"}),
+    ],
 )
 def test_frozen_still_preparation_and_recovery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, prior_key: str | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+    prior_key: str | None,
+    background: dict[str, str] | None,
 ) -> None:
     fixture = json.loads(
         (ROOT / "visual-only-image-still-25fps-default.input.golden.json").read_bytes()
     )
     deps = fixture["dependencies"]
+    if background is not None:
+        deps["authoringDefaults"]["imageBackground"] = background
+    baked = background is not None and background["mode"] != "black"
+    blurred = background == {"mode": "blurred_copy"}
     original = deps["occurrenceResolutions"][0]
     source = tmp_path / "source.png"
     png(source, 32, 24)
@@ -119,12 +138,13 @@ def test_frozen_still_preparation_and_recovery(
             check=True,
         )
         source = jpeg
-        authored = fixture["document"]
-        authored["activeDraft"]["blocks"][0]["payload"].pop("framingPolicy")
-        authored.pop("liveContentHash")
-        authored["liveContentHash"] = deps["document"]["contentHash"] = _compiler_hash(
-            authored
-        )
+        fixture["document"]["activeDraft"]["blocks"][0]["payload"].pop("framingPolicy")
+    # Compiler goldens use synthetic content identities. Close the actual saved
+    # document hash before exercising the independent package validator.
+    authored = fixture["document"]
+    authored["liveContentHash"] = deps["document"]["contentHash"] = _compiler_hash(
+        {key: value for key, value in authored.items() if key != "liveContentHash"}
+    )
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         facts = FFmpegDecoder(ffprobe=tools.ffprobe, ffmpeg=tools.ffmpeg).decode(
@@ -205,12 +225,38 @@ def test_frozen_still_preparation_and_recovery(
     assert media[f"original:{source_id}"] == source
     delivered = media[f"source:{source_id}"]
     assert delivered.suffix == ".png"
-    if suffix == ".jpg":
+    if suffix == ".jpg" or baked:
         assert delivered.is_relative_to(output)
         assert compiled_source["deliveredHash"] != compiled_source["originalHash"]
         packaging = replace(context, stage="writing_interchange")
         package.execute(packaging, snapshot)
         assert package.inspect(packaging, snapshot).state == EffectState.VERIFIED
+        if baked:
+            with Image.open(delivered) as image, Image.open(source) as original_image:
+                assert image.size == (1920, 1080)
+                if blurred:
+                    # The 32x24 source keeps its own pixels, centered.
+                    assert (
+                        image.crop((944, 528, 976, 552)).tobytes()
+                        == original_image.convert("RGB").tobytes()
+                    )
+                    # Everything around it is the blurred copy, never black padding.
+                    surround = prep_media_inputs._blurred_cover(
+                        original_image.convert("RGB"), 1920, 1080
+                    )
+                    delivered_surround = image.copy()
+                    for picture in (surround, delivered_surround):
+                        picture.paste((0, 0, 0), (944, 528, 976, 552))
+                    assert delivered_surround.tobytes() == surround.tobytes()
+                    for corner in ((0, 0), (1919, 0), (0, 1079), (1919, 1079)):
+                        assert image.getpixel(corner) != (0, 0, 0)
+                else:
+                    assert image.getpixel((0, 0)) == (51, 102, 153)
+                    assert image.getpixel((960, 540)) != (51, 102, 153)
+            importing = replace(context, stage="verifying_import_package")
+            verifier = VerifyPackageStagePort()
+            verifier.execute(importing, snapshot)
+            assert verifier.inspect(importing, snapshot).state == EffectState.VERIFIED
     else:
         assert delivered == source
     paths = port.paths(context, snapshot)
@@ -221,7 +267,11 @@ def test_frozen_still_preparation_and_recovery(
         legacy = json.loads(prepared_bytes)
         legacy["timeline"]["durationFrames"] = deps["timeline"]["durationFrames"]
         paths["dependencies"].write_bytes(canonical_json(legacy))
-        assert port.inspect(context, snapshot).state == EffectState.VERIFIED
+        if baked:
+            with pytest.raises(BuildJobError, match="compiled media bindings differ"):
+                port.inspect(context, snapshot)
+        else:
+            assert port.inspect(context, snapshot).state == EffectState.VERIFIED
         paths["dependencies"].write_bytes(prepared_bytes)
     key = result["occurrenceResolutions"][0]["preparedMediaRequirementKey"]
     assert result["preparedMedia"][0]["requirementKey"] == key
@@ -232,6 +282,23 @@ def test_frozen_still_preparation_and_recovery(
         == prior_key
     )
     receipt = Path(json.loads(paths["preparations"].read_bytes())[key])
+    record = json.loads(receipt.read_bytes())
+    if background is not None and baked:
+        canvas = {**background, "width": 1920, "height": 1080}
+        assert result["preparedMedia"][0]["stillBackground"] == canvas
+        assert record["inputs"]["stillBackground"] == canvas
+        assert record["binding"] == result["preparedMedia"][0]
+        assert key != prior_key
+        assert port.inspect(context, snapshot).evidence is not None
+        delivered_bytes = delivered.read_bytes()
+        delivered.unlink()
+        with pytest.raises(MediaPreparationError):
+            port.inspect(context, snapshot)
+        assert not delivered.exists()
+        delivered.write_bytes(delivered_bytes)
+    else:
+        assert "stillBackground" not in result["preparedMedia"][0]
+        assert "stillBackground" not in record["inputs"]
     original_bytes = source.read_bytes()
     source.write_bytes(b"changed")
     with pytest.raises(MediaPreparationError):
@@ -272,3 +339,119 @@ def test_qualified_geometry_retains_real_rational_rate(rate: int) -> None:
     )
     assert geo.frame_count == 240
     assert geo.selected_package_frame(239) < rate * 10
+
+
+@pytest.mark.parametrize("framing", ["cover", "native"])
+@pytest.mark.parametrize("shared_key", [None, "prep:shared"])
+@pytest.mark.parametrize(
+    "background", [{"mode": "solid", "color": "#336699"}, {"mode": "blurred_copy"}]
+)
+def test_background_preflight_conflicts_and_independent_sources(
+    framing: str, shared_key: str | None, background: dict[str, str]
+) -> None:
+    deps: dict[str, Any] = {
+        "authoringDefaults": {"imageBackground": background},
+        "timeline": {"width": 1920, "height": 1080},
+    }
+    source = {
+        "mediaReferenceId": "a",
+        "sourceSnapshot": {"contentHash": "a"},
+        "sourceFrameMap": {"probeHash": "a"},
+    }
+    whole = {
+        "payloadId": "whole",
+        "requirementKey": shared_key,
+        "requestedRange": {"sourceInFrame": 0},
+        "stillIntent": {"framingPolicy": "contain", "background": background},
+    }
+    filled = {
+        **whole,
+        "payloadId": "filled",
+        "stillIntent": {"framingPolicy": framing},
+    }
+    needs = {"requirements": [whole, filled]}
+    preflight = prep_media_inputs.planned_still_backgrounds
+    with pytest.raises(
+        NeedsAction, match="an image is used both whole and filled; give it one framing"
+    ):
+        preflight(needs, deps, [(whole, source), (filled, source)])
+    other = {**source, "mediaReferenceId": "b"}
+    if shared_key is not None:
+        with pytest.raises(NeedsAction, match="an image is used both whole and filled"):
+            preflight(needs, deps, [(whole, source), (filled, other)])
+    filled["requirementKey"] = None
+    assert preflight(needs, deps, [(whole, source), (filled, other)]) == {
+        "whole": {**background, "width": 1920, "height": 1080}
+    }
+    filled["stillIntent"] = whole["stillIntent"]
+    assert set(preflight(needs, deps, [(whole, source), (filled, source)])) == {
+        "whole",
+        "filled",
+    }
+    with pytest.raises(NeedsAction, match="supported local image"):
+        preflight(needs, deps, [(filled, source)])
+    filled.pop("stillIntent")
+    with pytest.raises(BuildJobError, match="missing or invalid compiler still intent"):
+        preflight(needs, deps, [(whole, source), (filled, other)])
+    deps["authoringDefaults"]["imageBackground"] = {"mode": "black"}
+    assert preflight(needs, deps, [(whole, source), (filled, source)]) == {}
+
+
+@pytest.mark.parametrize(
+    "background", [{"mode": "solid", "color": "#336699"}, {"mode": "blurred_copy"}]
+)
+def test_refused_background_build_leaves_no_records(
+    tmp_path: Path, background: dict[str, str]
+) -> None:
+    fixture = json.loads(
+        (ROOT / "visual-only-image-still-25fps-default.input.golden.json").read_bytes()
+    )
+    deps = fixture["dependencies"]
+    deps["authoringDefaults"]["imageBackground"] = background
+    document, dependencies = tmp_path / "document.json", tmp_path / "dependencies.json"
+    document.write_text(json.dumps(fixture["document"]))
+    dependencies.write_text(json.dumps(deps))
+    timing = tmp_path / "job" / "generating_speech" / "timing-maps.json"
+    timing.parent.mkdir(parents=True)
+    timing.write_text("[]")
+    snapshot = FrozenBuildSnapshot(
+        "snap",
+        b"",
+        "project",
+        "studio",
+        deps["build"]["buildId"],
+        "test",
+        "rev",
+        0,
+        "head",
+        "settings",
+        # The picture's own file is missing, which someone can correct and retry.
+        {"document": document, "dependencies": dependencies},
+        {},
+        {},
+        tmp_path,
+    )
+    context = StageContext(
+        "project",
+        "job",
+        "snap",
+        "resolving_media",
+        "stage",
+        tmp_path,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    port = MediaStagePort(
+        MediaStageAuthorization(
+            "project",
+            "snap",
+            PreparationAuthorization("frozen", (tmp_path,), tmp_path, "unused"),
+            {},
+        )
+    )
+    with pytest.raises(NeedsAction, match="frozen snapshot lacks source:"):
+        port.execute(context, snapshot)
+    assert not any(path.exists() for path in port.paths(context, snapshot).values())
+    assert port.inspect(context, snapshot).state == EffectState.ABSENT

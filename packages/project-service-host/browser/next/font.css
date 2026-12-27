@@ -1,0 +1,129 @@
+/* DF-13 (#1137): the bundled Inter (design/fidelity/fonts/Inter.ttc, 4.001), one served face per
+   weight and style. Only the bundled files are named, so an installed Inter of another version never
+   takes over; the generated region styles name the family as the design does ("Inter, sans-serif"). */
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100;
+  font-display: block;
+  src: url("./fonts/Inter-Thin.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 100;
+  font-display: block;
+  src: url("./fonts/Inter-ThinItalic.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 200;
+  font-display: block;
+  src: url("./fonts/Inter-ExtraLight.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 200;
+  font-display: block;
+  src: url("./fonts/Inter-ExtraLightItalic.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 300;
+  font-display: block;
+  src: url("./fonts/Inter-Light.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 300;
+  font-display: block;
+  src: url("./fonts/Inter-LightItalic.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("./fonts/Inter-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  src: url("./fonts/Inter-Italic.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 500;
+  font-display: block;
+  src: url("./fonts/Inter-Medium.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 500;
+  font-display: block;
+  src: url("./fonts/Inter-MediumItalic.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 600;
+  font-display: block;
+  src: url("./fonts/Inter-SemiBold.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 600;
+  font-display: block;
+  src: url("./fonts/Inter-SemiBoldItalic.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("./fonts/Inter-Bold.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 700;
+  font-display: block;
+  src: url("./fonts/Inter-BoldItalic.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 800;
+  font-display: block;
+  src: url("./fonts/Inter-ExtraBold.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 800;
+  font-display: block;
+  src: url("./fonts/Inter-ExtraBoldItalic.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 900;
+  font-display: block;
+  src: url("./fonts/Inter-Black.ttf") format("truetype");
+}
+@font-face {
+  font-family: Inter;
+  font-style: italic;
+  font-weight: 900;
+  font-display: block;
+  src: url("./fonts/Inter-BlackItalic.ttf") format("truetype");
+}

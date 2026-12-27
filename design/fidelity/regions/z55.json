@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z55-player.expanded",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[role=\"dialog\"][aria-label=\"Clip player\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": ".z55-player"
+      },
+      "note": "Native Library title activation of the media-capable harbor clip. Paused, trim controls expanded. Pending actual paired measurements and Producer acceptance; no new lock.",
+      "state": "s03.library-player",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      }
+    },
+    {
+      "id": "s03.dfz-z55-player.collapsed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[role=\"dialog\"][aria-label=\"Clip player\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": ".z55-player"
+      },
+      "note": "Native Library title activation of the media-capable harbor clip. Paused, trim controls collapsed. Pending actual paired measurements and Producer acceptance; no new lock.",
+      "state": "s03.library-player-collapsed",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      }
+    }
+  ]
+}

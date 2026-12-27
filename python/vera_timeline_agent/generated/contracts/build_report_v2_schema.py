@@ -40,12 +40,24 @@ type DiagnosticCodeV2 = Literal[
     "GRAPHIC_PROVENANCE_UNAUTHORIZED",
     "GRAPHIC_PROVENANCE_UNEXPECTED",
     "ROW_TRANSITION_CUT_SHORT_HANDLES",
+    "ROW_TRANSITION_CUT_MISSING_EFFECT",
     "MUSIC_FILE_MISSING",
     "MUSIC_SOURCE_SHORTER",
     "MUSIC_SPAN_INVALID",
     "MUSIC_SETTINGS_UNSUPPORTED",
+    "SPEECH_OVER_NARRATION",
     "QUOTE_BOX_TEMPLATE_MISSING",
     "QUOTE_BOX_TEMPLATE_MISMATCH",
+    "LOWER_THIRD_TEMPLATE_MISSING",
+    "LOWER_THIRD_TEMPLATE_MISMATCH",
+    "LOWER_THIRD_TOO_SHORT",
+    "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE",
+    "TABLE_BUILD_UNAVAILABLE",
+    "YOUTUBE_PAGE_UNAVAILABLE",
+    "YOUTUBE_PLAYER_REVIEW_REQUIRED",
+    "PAGE_SPOTLIGHT_UNAVAILABLE",
+    "SAVED_PAGE_SHOT_SOFT",
+    "PRODUCTION_NOTE_OMITTED",
 ]
 
 
@@ -169,10 +181,12 @@ class ManifestReferenceV2(TypedDict):
 class EventResultV2(TypedDict):
     eventId: EntityId
     kind: Literal[
+        "resolve_clip",
         "narration",
         "primary_visual",
         "overlay_visual",
         "quote_box",
+        "lower_third",
         "still_credit",
         "source_audio",
         "music",

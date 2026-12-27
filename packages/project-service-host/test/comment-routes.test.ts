@@ -193,3 +193,38 @@ it("validates live selection evidence and editing leases on new requests and rep
     expect(bearerResolve.status).toBe(200);
   } finally { socket?.close(); if (socket) await socket.closed; client.destroy(); await h.stop(); }
 }, 45_000);
+
+it("Researcher reads and comments without a lease, cannot change thread status, and loses access on revocation", async () => {
+  const h = await accountFixture();
+  try {
+    await h.addResearcher();
+    const path = "/authoring/projects/" + h.projectId;
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const submit = (suffix: string, body: unknown) => h.request(path + suffix, "researcher", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const anchor = { kind: "block", blockId: h.document.activeDraft.blocks[0]!.id };
+    const threadId = randomUUID();
+    const input = { expectedCommentRevision: 0, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId, messageId: randomUUID(), body: "Researcher review",
+        mentionActorIds: [], anchor, anchorCapture: { projectId: h.projectId, documentRevision: before.revision, anchor } } };
+    expect((await h.request(path + "/comments", "researcher")).status).toBe(200);
+    expect((await submit("/comments/operations", input)).status).toBe(200);
+    expect(await (await submit("/comments/operations", input)).json()).toMatchObject({ duplicateDelivery: true });
+    const persisted: unknown = await (await h.request(path + "/comments", "researcher")).json();
+    expect(persisted).toMatchObject({ commentRevision: 1, threads: [{ id: threadId, messages: [
+      { actorId: h.actors.researcher!.principalId, body: "Researcher review" },
+    ] }] });
+    for (const kind of ["resolve", "reopen"]) {
+      expect((await submit("/comments/operations", { expectedCommentRevision: 1, clientMutationId: randomUUID(),
+        operation: { kind, threadId } })).status).toBe(403);
+    }
+    expect((await submit("/write-session", {})).status).toBe(403);
+    expect((await h.db.query("SELECT id FROM vera_project_write_sessions WHERE project_id=$1", [h.projectId])).rows).toEqual([]);
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.researcher!.principalId, null);
+    expect((await submit("/comments/operations", input)).status).toBe(403);
+    expect((await h.request(path + "/comments", "researcher")).status).toBe(403);
+    expect(await (await h.request(path + "/comments")).json()).toEqual(persisted);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally { await h.stop(); }
+}, 45_000);

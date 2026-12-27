@@ -1,0 +1,99 @@
+name: Remote check
+
+# Run one focused, slow check on a GitHub runner instead of the Mac (GitHub Pro,
+# 2026-12-15). Zodex, Claude or the Producer push a branch, dispatch this, keep
+# working, and read the logs and the `remote-check` artifact afterwards:
+#
+#   gh workflow run remote-check.yml -R mbelinkie/vera-script-to-timeline \
+#     -f ref=zodex/1157-... -f task=next-seed-only -f args="z50 z34"
+#   gh run list -R mbelinkie/vera-script-to-timeline -w remote-check.yml -L 1
+#   gh run download <run-id> -R mbelinkie/vera-script-to-timeline -n remote-check
+#
+# Linux Chromium with the bundled Inter and no hinting, exactly as Validate.
+# Not a merge gate: Validate on the PR stays the required check. Resolve,
+# non-Inter fonts, native media playback and real saved data still need the Mac.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or SHA to check out
+        required: true
+      task:
+        description: What to run
+        required: true
+        type: choice
+        options:
+          - next-seed-only     # args: seed check ids, e.g. "z50 z34" (df:next-acceptance:only)
+          - fidelity-gate      # args: 1280x800 or 1024x768 (empty = both)
+          - df-lift-region     # args: one region, e.g. z56 (regenerate --check --region)
+          - seed-app           # DF-03 design seed inventory (args unused)
+          - node-test          # args: test files, e.g. scripts/df-lift/z42-quote-lift.test.mjs
+          - pytest             # args: pytest selection, e.g. tests/test_x.py -k name
+      args:
+        description: "Arguments for the task (letters, digits, space and _ . / : , = - only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: remote-check-${{ inputs.ref }}-${{ inputs.task }}-${{ inputs.args }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    name: ${{ inputs.task }} ${{ inputs.args }} @ ${{ inputs.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check the arguments
+        env:
+          ARGS: ${{ inputs.args }}
+        run: |
+          [[ "$ARGS" =~ ^[A-Za-z0-9_./:,=\ -]*$ ]] || { echo "args may only use letters, digits, space and _ . / : , = -"; exit 1; }
+          [[ "$ARGS" != *..* ]] || { echo "no .. in args"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install the bundled Inter, without hinting (as Validate)
+        run: |
+          mkdir -p ~/.local/share/fonts ~/.config/fontconfig/conf.d
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          cp design/fidelity/fonts/no-hinting.conf ~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+          fc-match -v "Inter:weight=600" | grep -q "hintstyle: 0" || { echo "hinting is still on"; exit 1; }
+      - name: Run ${{ inputs.task }}
+        env:
+          TASK: ${{ inputs.task }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          read -r -a a <<< "$ARGS"
+          case "$TASK" in
+            next-seed-only) npm run df:next-acceptance:only -- "${a[@]}" ;;
+            fidelity-gate)
+              npm run fidelity:verify
+              for v in ${a[@]:-1280x800 1024x768}; do npm run fidelity:gate -- --viewport "$v" --workers 4; done ;;
+            df-lift-region) node scripts/df-lift/regenerate.mjs --check --region "${a[0]:?region needed}" ;;
+            seed-app) node --test scripts/design-seed-app.test.mjs ;;
+            node-test) node --test --test-concurrency=1 "${a[@]:?test files needed}" ;;
+            pytest) uv run --frozen pytest "${a[@]}" ;;
+            *) echo "unknown task $TASK"; exit 1 ;;
+          esac
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          for f in out/fidelity/summary.md; do [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"; done; true
+      - name: Upload evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: remote-check
+          path: out
+          if-no-files-found: ignore
+          retention-days: 7

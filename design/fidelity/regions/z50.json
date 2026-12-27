@@ -1,0 +1,239 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-undo.default",
+      "state": "s03.default",
+      "design": {
+        "selector": "[data-topundo]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z11-row2 [data-topundo]"
+      },
+      "note": "Undo and its recent-actions caret in a writable session with nothing to undo yet (r36 undoTitle)."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-prose.focused",
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-leftcell]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-prose]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script [data-leftcell=\"6935a008-6127-5892-81f6-f49e614efb86\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          }
+        ]
+      },
+      "note": "First row's text cell with its narration focused for typing: r36's [contenteditable]:focus ring around the prose."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-footer.focused",
+      "design": {
+        "selector": "[data-product-footer]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-prose]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-footer",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          }
+        ]
+      },
+      "note": "The footer while narration has focus: r36's footNotes line “Return: paragraph · Tab: split row · Esc: leave text” in zone 2."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-undo-menu.open",
+      "state": "s03.undo-menu",
+      "design": {
+        "selector": "[data-undolist]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z11-row2 [data-undolist]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#next-z11-row2 [data-undomenu]"
+            }
+          }
+        ]
+      },
+      "note": "The recent-actions menu open (r36 ▾ next to Undo). The design lists its sample earlier-session actions; the app lists this session's, so a fresh seed shows the heading only."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-undo-menu-heading.open",
+      "state": "s03.undo-menu",
+      "design": {
+        "selector": "[data-undolist] > span"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z11-row2 [data-undolist] > span",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#next-z11-row2 [data-undomenu]"
+            }
+          }
+        ]
+      },
+      "note": "The menu's heading, “Undo through — newest first”, in r36's place and style."
+    },
+    {
+      "kind": "region",
+      "status": "locked",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z50-undo-caret.menu-open",
+      "state": "s03.undo-menu",
+      "design": {
+        "selector": "[data-undomenu]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z11-row2 [data-undomenu]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-z11-row2 [data-undomenu]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          },
+          {
+            "action": "hover",
+            "target": {
+              "selector": "#next-z11-row2 [data-undomenu]"
+            }
+          }
+        ]
+      },
+      "note": "The ▾ recent-actions button with its menu open and focus on it (aria-expanded=true). The app opens it from the keyboard: DF-11's row 2 draws r36's focus ring on keyboard focus only, where r36 also draws it after a click. r36's capture leaves the pointer over the ▾ after its click, so the app side hovers it too."
+    }
+  ]
+}

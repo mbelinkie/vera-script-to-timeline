@@ -12,7 +12,7 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
     if (who) await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
       url: h.origin, httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage(); page.on("pageerror", (e) => errors.push(e.message));
-    await page.goto(h.origin + `/?project=${h.projectId}`);
+    await page.goto(h.origin + `/classic?project=${h.projectId}`);
     return page;
   };
   const visible = async (page: Page, selector: string) => {
@@ -130,12 +130,47 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
     expect(await editor.locator("#script-rows").innerText()).not.toContain("REFUSED SYNTHETIC TEXT");
     expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("REFUSED SYNTHETIC TEXT");
     // Complete both role changes while the socket write waits for authority.
-    await holdLiveWrite(" OLD LEASE TEXT", ["viewer", "editor"]);
-    await visible(editor, "#account-notice");
-    expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
-    await editor.getByRole("button", { name: "Discard unsaved edits" }).click();
+    // Delay the periodic account read so the socket refusal is observed first.
+    // Discard must supersede that pre-discard read, not require another click.
+    const accessPath = `**/authoring/projects/${h.projectId}/access`;
+    let releaseAccess!: () => void;
+    let accessArrived!: () => void;
+    const accessHeld = new Promise<void>(resolve => { releaseAccess = resolve; });
+    const accessStarted = new Promise<void>(resolve => { accessArrived = resolve; });
+    let delayAccess = true;
+    let freshAccessReads = 0;
+    await editor.route(accessPath, async route => {
+      if (delayAccess) {
+        delayAccess = false;
+        accessArrived();
+        await accessHeld;
+      } else { freshAccessReads++; }
+      await route.continue();
+    });
+    try {
+      await holdLiveWrite(" OLD LEASE TEXT", ["viewer", "editor"]);
+      await visible(editor, "#account-notice");
+      await accessStarted;
+      expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
+      const readsBeforeDiscard = freshAccessReads;
+      const freshAccess = editor.waitForResponse(response =>
+        response.url().endsWith(`/authoring/projects/${h.projectId}/access`) &&
+        response.request().method() === "GET" && response.status() === 200, { timeout: 15_000 });
+      await Promise.all([freshAccess, editor.getByRole("button", { name: "Discard unsaved edits" }).click()]);
+      // F4: recovery must finish while the pre-discard read is still held.
+      expect(freshAccessReads).toBeGreaterThan(readsBeforeDiscard);
+      await editor.locator("#account-notice").waitFor({ state: "hidden", timeout: 15_000 });
+      await visible(editor, '[data-narration-editor]');
+      expect(await editor.locator("#script-rows").innerText()).not.toContain("OLD LEASE TEXT");
+    } finally {
+      releaseAccess();
+      // Drain in-flight handlers before the page can reload or close.
+      await editor.unrouteAll({ behavior: "wait" });
+    }
     await editor.locator("#account-notice").waitFor({ state: "hidden" });
+    await visible(editor, '[data-narration-editor]');
     expect(await editor.locator("#script-rows").innerText()).not.toContain("OLD LEASE TEXT");
+    expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
     await change(null);
     await visible(editor, "#account-access-ended");
     expect(await editor.locator("#authoring-view").isVisible()).toBe(false);

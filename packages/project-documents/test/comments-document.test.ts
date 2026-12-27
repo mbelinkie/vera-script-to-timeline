@@ -175,4 +175,38 @@ describe("atomic document PUT / anchored comment bridge", () => {
       documentRevision: 1, commentRevision: 3,
     });
   });
+
+  it("#792 Restore keeps a retained passage's thread attached and stales a removed one", async () => {
+    const h = await setup();
+    const checkpointId = id();
+    await h.service.createCheckpoint(h.projectId, h.owner, {
+      checkpointId, clientMutationId: id(), sourceRevision: 0, name: "Before the added word",
+    });
+    // A later revision appends one word; the second thread anchors only to it.
+    const later = structuredClone(h.document);
+    const row = later.activeDraft.blocks[0] as NarrationBlockV2;
+    const added = id();
+    row.text = "hello blue world again";
+    row.tokens.push({ id: added, value: "again", startOffset: 17, endOffset: 22 });
+    row.version++;
+    await put(h, later);
+    await comment(h);
+    const removedThread = id();
+    await h.comments.applyOperation(h.projectId, h.editor, {
+      expectedCommentRevision: 1, clientMutationId: id(), operation: {
+        kind: "create", threadId: removedThread, messageId: id(), body: "Comment on the added word",
+        mentionActorIds: [], anchor: { kind: "text", blockId: h.block.id, startTokenId: added, endTokenId: added },
+      },
+    });
+    const restored = await h.service.restoreCheckpoint(h.projectId, h.owner, checkpointId,
+      { expectedRevision: 1, clientMutationId: id() });
+    expect(restored.revision).toBe(2);
+    const view = await h.comments.getComments(h.projectId, h.owner);
+    expect(view.documentRevision).toBe(2);
+    const thread = (threadId: string) => view.threads.find(item => item.id === threadId);
+    expect(thread(h.threadId)?.attachment).toMatchObject({ status: "attached", quotedText: "blue world" });
+    expect(thread(h.threadId)?.messages[0]?.body).toBe("Comment sentinel 385");
+    expect(thread(removedThread)?.attachment).toMatchObject({ status: "stale", quotedText: "again" });
+    expect(thread(removedThread)?.messages[0]?.body).toBe("Comment on the added word");
+  });
 });

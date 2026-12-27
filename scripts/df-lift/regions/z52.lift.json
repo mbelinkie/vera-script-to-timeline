@@ -1,0 +1,78 @@
+{
+  "commands": [
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-occ][data-logical=\"s01\"] [data-prose] span:has(> span > button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"])",
+      "--name",
+      "z52-wash-still",
+      "--shell",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-occ][data-logical=\\\"s01\\\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\\\"-s01v1\\\"]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-occ][data-logical=\"nrq30\"] [data-prose] span:has(> span > button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-v7b\"])",
+      "--name",
+      "z52-wash-clip",
+      "--shell",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-occ][data-logical=\\\"nrq30\\\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\\\"-v7b\\\"]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"]",
+      "--name",
+      "z52-cap-open-focus",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-occ][data-logical=\\\"s01\\\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\\\"-s01v1\\\"]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\"visual 1 ends\"]",
+      "--name",
+      "z52-cap-close-focus",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-occ][data-logical=\\\"s01\\\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\\\"visual 1 ends\\\"]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-occ][data-logical=\"nrq30\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-v7b\"]",
+      "--name",
+      "z52-clip-cap-open-focus",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-occ][data-logical=\\\"nrq30\\\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\\\"-v7b\\\"]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-occ][data-logical=\"nrq30\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\"visual 1 ends\"]",
+      "--name",
+      "z52-clip-cap-close-focus",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-occ][data-logical=\\\"nrq30\\\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\\\"visual 1 ends\\\"]\"}}]"
+    ]
+  ]
+}

@@ -1,9 +1,13 @@
 import {
   ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort,
 } from "@vera/project-authorization";
+import { ProjectDocumentError } from "@vera/project-documents";
 
-import { AgentAuthenticationError, type AgentCredentialInput } from "./agent-auth.js";
+import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
+import { guardedAgentResponse } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
+import type { ProjectBuildRequestService } from "./requests.js";
+import { MAX_RESOLVE_INVENTORY_BYTES, ResolveInventoryError, type ProjectResolveInventoryService } from "./resolve-inventory.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "./submission.js";
 import { type ProjectBuildStatusService, type StageProgress } from "./status.js";
 
@@ -23,10 +27,10 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
   }
   return obj;
 }
-async function body(request: Request): Promise<unknown> {
+async function body(request: Request, maxBytes = MAX_BODY): Promise<unknown> {
   if (!/^application\/json(?:\s*;|\s*$)/iu.test(request.headers.get("content-type") ?? "")) return invalid();
   const length = request.headers.get("content-length");
-  if (length !== null && (!/^\d+$/u.test(length) || Number(length) > MAX_BODY)) return invalid();
+  if (length !== null && (!/^\d+$/u.test(length) || Number(length) > maxBytes)) return invalid();
   if (!request.body) return invalid();
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -36,7 +40,7 @@ async function body(request: Request): Promise<unknown> {
       const item = await reader.read();
       if (item.done) break;
       size += item.value.length;
-      if (size > MAX_BODY) { await reader.cancel().catch(() => undefined); return invalid(); }
+      if (size > maxBytes) { await reader.cancel().catch(() => undefined); return invalid(); }
       chunks.push(item.value);
     }
   } catch { return invalid(); }
@@ -58,12 +62,20 @@ export interface BuildHttpDependencies {
   readonly identity: SuiteIdentityPort;
   readonly authorization: ProjectAuthorizationService;
   readonly submissions: ProjectBuildSubmissionService;
+  readonly requests?: ProjectBuildRequestService;
   readonly status: ProjectBuildStatusService;
+  readonly agents?: ProjectAgentAuthenticationService;
+  readonly resolveInventory: ProjectResolveInventoryService;
 }
 
 /** Private backend transport. No request path can grant native write permission. */
 export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
   (request: Request) => Promise<Response> {
+  if (deps.authorization.sharedCatalog && !deps.agents) throw new Error("shared_agent_delivery_required");
+  const machineReply = (credential: AgentCredentialInput, status: number, body: unknown): Response => {
+    const result = reply(status, body);
+    return deps.authorization.sharedCatalog ? guardedAgentResponse(result, deps.agents!, credential) : result;
+  };
   return async (request) => {
     try {
       const url = new URL(request.url);
@@ -71,10 +83,53 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const path = url.pathname;
       const musicWarnings = /^\/v1\/projects\/([^/]+)\/music-warnings$/u.exec(path);
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
-      const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel)?$/u.exec(path);
+      const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
+      const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume)?$/u.exec(path);
+      const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review))?)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
-      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect)$/u.exec(path);
+      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results)$/u.exec(path);
+      const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
+      const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
+      if (requests && deps.requests) {
+        const principal = await deps.authorization.authenticateRequest(request, deps.identity);
+        const [, projectId, id, command] = requests;
+        if (request.method === "GET" && !command && request.body === null) {
+          return reply(200, { request: await deps.requests.read(projectId!, principal, id) });
+        }
+        if (request.method === "POST") {
+          if (!id) return reply(201, await deps.requests.send(projectId!, principal, object(await body(request),
+            ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest"])));
+          if (command === "start" || command === "start-new") {
+            return reply(202, await deps.submissions.submit(projectId!, principal, await body(request),
+              { id, buildNewTimeline: command === "start-new" }));
+          }
+          if (command === "deliver" || command === "review") {
+            const field = command === "deliver" ? "videoUrl" : "outcome";
+            return reply(200, await deps.requests.change(projectId!, principal, id, command,
+              object(await body(request), [field])[field]));
+          }
+          if ((command === "take-back" || command === "seen" || command === "reuse") && request.body === null) {
+            return reply(200, await deps.requests.change(projectId!, principal, id, command));
+          }
+        }
+        return reply(404, { error: "not_found" });
+      }
+      if (inventory) {
+        if (request.method !== "GET" || request.body !== null) return reply(404, { error: "not_found" });
+        const principal = await deps.authorization.authenticateRequest(request, deps.identity);
+        return reply(200, await deps.resolveInventory.view(inventory[1]!, principal));
+      }
+      if (agentInventory && request.method === "POST") {
+        const credential = machine(request, agentInventory[1]!);
+        return machineReply(credential, 200, await deps.resolveInventory.record(credential,
+          await body(request, MAX_RESOLVE_INVENTORY_BYTES)));
+      }
+      if (latestDisplay) {
+        if (request.method !== "GET" || request.body !== null) return reply(404, { error: "not_found" });
+        const principal = await deps.authorization.authenticateRequest(request, deps.identity);
+        return reply(200, { build: await deps.status.latestDisplay(latestDisplay[1]!, principal) });
+      }
       if (musicWarnings || userList || userJob) {
         const principal = await deps.authorization.authenticateRequest(request, deps.identity);
         if (musicWarnings && request.method === "GET" && request.body === null) {
@@ -93,19 +148,24 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         if (userJob && request.method === "POST" && userJob[3] === "/cancel" && request.body === null) {
           return reply(200, { status: await deps.status.cancel(userJob[1]!, principal, userJob[2]!) });
         }
+        if (userJob && request.method === "POST" && userJob[3] === "/resume" && request.body === null) {
+          return reply(200, { status: await deps.submissions.resume(userJob[1]!, principal, userJob[2]!) });
+        }
       }
       if (agentClaim && request.method === "POST" && request.body === null) {
-        return reply(200, await deps.status.claim(machine(request, agentClaim[1]!), agentClaim[2]!));
+        const credential = machine(request, agentClaim[1]!);
+        return machineReply(credential, 200, await deps.status.claim(credential, agentClaim[2]!));
       }
       if (agentQueue && request.method === "GET" && request.body === null) {
-        return reply(200, { jobIds: await deps.status.pollQueued(machine(request, agentQueue[1]!)) });
+        const credential = machine(request, agentQueue[1]!);
+        return machineReply(credential, 200, { jobIds: await deps.status.pollQueued(credential) });
       }
       if (agentLease) {
         const epoch = Number(agentLease[3]);
         if (!Number.isSafeInteger(epoch)) return invalid();
         const credential = machine(request, agentLease[1]!);
         if (agentLease[4] === "frozen" && request.method === "GET" && request.body === null) {
-          return reply(200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
+          return machineReply(credential, 200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
         }
         if (agentLease[4] === "progress" && request.method === "POST") {
           const fields = object(await body(request), ["status", "stageKey", "receiptDigest", "reasonCode"]);
@@ -116,7 +176,11 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
             status: fields.status as StageProgress["status"],
             stageKey: fields.stageKey as string, receiptDigest: fields.receiptDigest as string | null,
             reasonCode: fields.reasonCode as string | null };
-          return reply(202, { eventId: await deps.status.appendProgress(credential, agentLease[2]!, report) });
+          return machineReply(credential, 202, { eventId: await deps.status.appendProgress(credential, agentLease[2]!, report) });
+        }
+        if (agentLease[4] === "bar-results" && request.method === "POST") {
+          await deps.status.reportBarResults(credential, agentLease[2]!, epoch, await body(request, 512 * 1024));
+          return machineReply(credential, 200, { recorded: true });
         }
         if (agentLease[4] === "inspect" && request.method === "POST") {
           // Agent may request inspection, but cannot choose an evidence kind or
@@ -125,7 +189,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
           if (typeof fields.stageKey !== "string" || typeof fields.receiptDigest !== "string") {
             return invalid();
           }
-          return reply(202, { eventId: await deps.status.inspectEvidence(
+          return machineReply(credential, 202, { eventId: await deps.status.inspectEvidence(
             credential, agentLease[2]!, epoch, fields.stageKey, fields.receiptDigest,
           ) });
         }
@@ -133,7 +197,8 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       return reply(404, { error: "not_found" });
     } catch (error) {
       if (error instanceof ProjectAuthError || error instanceof AgentAuthenticationError ||
-          error instanceof BuildServiceError || error instanceof BuildInputRefusal) {
+          error instanceof BuildServiceError || error instanceof ResolveInventoryError ||
+          error instanceof BuildInputRefusal || error instanceof ProjectDocumentError) {
         return reply(error.status, { error: error instanceof BuildInputRefusal ? "invalid_build_intent" :
           error instanceof ProjectAuthError ? error.code : error instanceof BuildServiceError ? error.code :
             error.code });

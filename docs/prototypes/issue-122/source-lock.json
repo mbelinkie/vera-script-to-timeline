@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "receivedOn": "2026-09-11",
+  "archive": {
+    "name": "VERA design feedback 9-11a.zip",
+    "size": 68588910,
+    "sha256": "64ffa93dde5ce191effbb883a75b8b134f044a40cd019c9fa6e1c9de59abaf8f"
+  },
+  "reference": {
+    "issue": 117,
+    "acceptedEvidenceCommit": "2332974",
+    "artifact": "Script to Timeline - Two-Column Authoring S01-S03 v3.dc.html",
+    "pilotState": "row 6: Wide On Camera, Logged Clip cutaway, Tight On Camera return"
+  },
+  "members": {
+    "Script to Timeline - Two-Column Authoring S01-S03 v3.dc.html": {
+      "size": 185818,
+      "sha256": "8340d0d8c25db4546ae9a07298c6c919a72ff35c32d8d3e3c08200c3515e7e60"
+    },
+    "assets/sensor-housing-waterline.png": {
+      "size": 375832,
+      "sha256": "3326cd822a1c726b85154470a1ec00297114bc5967395fc68c046dc8caac036f"
+    },
+    "issue32-shared-system-v1.0.0.css": {
+      "size": 12886,
+      "sha256": "7c086633b9a5be03c9bcd16f6f8fa909bea216f10019ddcb706c71e5e7370248"
+    },
+    "issue32-shared-system-v1.0.0.manifest.json": {
+      "size": 97676,
+      "sha256": "0f33457dd0141440b566fcb8641b59689948049c96fae0bfbd2f5797c6c4787a"
+    },
+    "support.js": {
+      "size": 69150,
+      "sha256": "8fe7df74405f3c55f49b7249c74ea1397e65d07dea2b1bd3b4a489bec2e28cbe"
+    }
+  }
+}

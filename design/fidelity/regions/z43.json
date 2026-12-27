@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z43-library.empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-empty",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [data-q30state=\"empty\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-z43-status=\"empty\"]"
+      },
+      "note": "Pending whole-card comparison using isolated authorized seed read variants; default seed unchanged. TL1104 retires old Research wording but no replacement empty-card copy is specified; transitional copy remains pending."
+    },
+    {
+      "id": "s03.dfz-z43-library.media",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.library-unavailable",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-fpanel] [data-q30state=\"media\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-side-panel [data-fpanel] > [data-z43-status=\"media\"]"
+      },
+      "note": "Pending whole-card comparison using isolated authorized seed read variants; default seed unchanged."
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"inbound":{"blocked":false,"blockedReason":null,"choices":["Accept Resolve","Keep current script","Defer"],"rows":["r8"],"state":"resolve_changed"},"outbound":{"blockedReason":null,"disposition":"selected","rows":["r8"]},"story":"Music bed M1 added (one document-wide item, owned by its first row)"}

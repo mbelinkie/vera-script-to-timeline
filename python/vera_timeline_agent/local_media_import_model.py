@@ -34,6 +34,7 @@ RefusalCode = Literal[
     "content_mismatch",
     "size_limit",
     "root_overlap",
+    "wrong_project",
     "unsafe_filesystem",
     "unsupported_media",
     "undecodable_media",
@@ -63,6 +64,7 @@ _ERROR_MESSAGES: dict[RefusalCode, str] = {
     "content_mismatch": "The selected source does not match approved bytes.",
     "size_limit": "The selected source exceeds approved size limits.",
     "root_overlap": "The source and project roots must be separate.",
+    "wrong_project": "This file was not imported into this project.",
     "unsafe_filesystem": "The filesystem cannot guarantee a safe import.",
     "unsupported_media": "The selected media format is unsupported.",
     "undecodable_media": "The selected media could not be decoded safely.",
@@ -239,7 +241,7 @@ class LocalImportApproval:
         ):
             raise ImportModelError("invalid_locator")
         for segment in self.source_segments:
-            _safe_component(segment)
+            self._check_source_segment(segment)
         _hash(self.expected_content_hash)
         _safe_int(self.expected_size_bytes, positive=True)
         _safe_int(self.max_size_bytes, positive=True)
@@ -252,6 +254,9 @@ class LocalImportApproval:
             raise ImportModelError("unsupported_media")
         if (self.kind == "clip") != isinstance(self.clip_use, ClipUse):
             raise ImportModelError("invalid_bounds")
+
+    def _check_source_segment(self, segment: object) -> None:
+        _safe_component(segment)
 
     @property
     def display_name(self) -> str:
@@ -293,6 +298,20 @@ class LocalImportApproval:
         }
         encoded = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
         return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+class LocalRelinkApproval(LocalImportApproval):
+    """Grant for a #945 pick. Its name never reaches the project, so it need
+    only be a single path component, not a portable import filename."""
+
+    def _check_source_segment(self, segment: object) -> None:
+        if (
+            not isinstance(segment, str)
+            or segment in ("", ".", "..")
+            or "/" in segment
+            or "\0" in segment
+        ):
+            raise ImportModelError("invalid_locator")
 
 
 @dataclass(frozen=True)

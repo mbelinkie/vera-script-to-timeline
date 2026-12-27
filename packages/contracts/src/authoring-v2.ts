@@ -295,11 +295,24 @@ export type VisualSequenceEditCommandV2 =
       show: boolean;
     }
   | {
-      /** The only authored On Camera choice: Wide or Tight for one passage. */
+      /** The On Camera card's control: Wide or Tight for one whole passage, set by hand. */
       kind: "set_on_camera_framing";
       blockId: string;
       slotId: string;
       framing: OnCameraFramingV2;
+    }
+  | {
+      /**
+       * Wide or Tight for a run of words, splitting the passage they sit in.
+       * It is saved on the same On Camera slots as `set_on_camera_framing`.
+       * Without `framingBy` the choice counts as set by hand.
+       */
+      kind: "set_on_camera_framing_range";
+      blockId: string;
+      startTokenId: string;
+      endTokenId: string;
+      framing: OnCameraFramingV2;
+      framingBy?: "vera";
     }
   | {
       /**
@@ -323,7 +336,7 @@ export type VisualSequenceEditCommandV2 =
       payloadId: string;
       startTokenId: string;
       endTokenId: string;
-      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined";
+      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture";
     }
   | {
       /** Attach to words (D113): give a waiting visual the whole selection; neighbours make room as for a range change. */
@@ -433,7 +446,7 @@ export interface VisualSequenceEditResultV2 {
   evidence?: VisualEditEvidenceV2;
 }
 
-export { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
+export { validateScriptDocumentV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 export { editMusicCueV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 export {
   compareSecondaryTimingV2,
@@ -471,6 +484,7 @@ export {
   indexResearchClipUsageV2,
   deriveResearchClipOverlapUsageV2,
   savedResearchTrimEvidenceKeyV2,
+  savedResearchOccurrenceRangeKindV2,
   type ResearchSourceSecondsV2,
   type ResearchSourceIntervalV2,
   type VerifiedResearchTrimIntervalsV2,
@@ -484,10 +498,14 @@ export {
   type ResearchClipUsageV2,
 } from "./research-clip-usage-v2.js";
 export {
+  commentOperationCountV2,
+  commentStatePartsV2,
+  compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
-  commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  COMMENT_TYPES_V2, commentAnchorInDocumentV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
-  type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2,
+  type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2, type CommentTypeV2,
+  redactCommentOperationV2, isRedactedCommentOperationV2, type RedactedCommentOperationV2, type CommentRecordV2,
   type CommentOperationV2, type CommentStateV2, type CommentResultV2,
 } from "./authoring-v2-comments.js";
 export { projectPrimarySequenceV2 } from "./authoring-v2-projection.js";
@@ -544,6 +562,17 @@ export {
   parkAttachedFootageForSortingV2,
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
+  type TableHighlightCommandV2,
+  type YouTubePresentationCommandV2,
+  type TrustedYouTubePresentationV2,
+  validYouTubePresentationCommandV2,
+  findYouTubePresentationOwnerV2,
+  validTableHighlightCommandV2,
+  transitionUseSnapshotsV2,
+  type TransitionMenuCommandV2,
+  type TransitionChoiceV2,
+  type TrustedTransitionMenuV2,
+  type TrustedTransitionSettingsV2,
   type DraftSupportingItemCommandV2,
   type PlaceRowAudioV2,
   type StashFootageCommandV2,
@@ -565,3 +594,34 @@ export {
 
 export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
 export { captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
+
+export {
+  editSpotlightCues,
+  planSpotlightCues,
+  type SpotlightChange,
+  type SpotlightCue,
+  type SpotlightCueEdit,
+  type SpotlightEditResult,
+  type SpotlightFailure,
+  type SpotlightFailureCode,
+  type SpotlightInput,
+  type SpotlightPlan,
+  type SpotlightState,
+  type SpotlightTransition,
+} from "./authoring-v2-spotlight-cues.js";
+
+export {
+  adaptYouTubePresentationV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+} from "./authoring-v2-youtube-presentation.js";
+export type {
+  AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,
+  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2,
+} from "./authoring-v2-youtube-presentation.js";
+
+export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT } from "./youtube-presentation-evaluator.js";
+
+export {
+  hasPresenterChoicesV2, isPresenterChoicesCommandV2, PRESENTER_CHOICE_FIELDS, presenterCutAppliesV2,
+  presenterWordChoicesV2, presenterWordMarkV2, withoutPresenterChoicesV2, lostPresenterChoicesV2, settlePresenterChoicesV2,
+  type PresenterChoiceChangeV2, type PresenterChoicesCommandV2, type PresenterWordChoiceV2,
+} from "./presenter-choices.js";

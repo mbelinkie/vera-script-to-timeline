@@ -4,3 +4,4 @@ export * from "./protocol.js";
 export * from "./client.js";
 export * from "./browser-socket.js";
 export { captureLiveCommentAnchor } from "./comment-selection.js";
+export { acceptReviewedScript, ReviewAcceptError } from "./accept-review.js";

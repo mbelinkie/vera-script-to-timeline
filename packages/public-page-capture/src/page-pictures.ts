@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { CreateCaptureRequest, PrincipalRef } from "@vera/contracts";
 
+import { CaptureServiceError } from "./errors.js";
 import { sha256, stableUuid } from "./crypto.js";
 import { inspectPublicUrl } from "./policy.js";
 import { CAPTURE_PROFILE_V2 } from "./profile.js";
@@ -44,4 +45,32 @@ export async function requestPublicPagePictures(
     ...(passage.suffix === undefined ? {} : { suffix: passage.suffix }),
   });
   return { top, passage: quoted ?? null };
+}
+
+/** Reissue a terminal retryable manual acquisition exactly once. The original
+ * conditional selection is retained, including its expected predecessor, so
+ * a delayed retry cannot replace a newer user selection. Replays use the same
+ * job key; a new explicit refresh is a separate command. */
+export async function retryPublicPagePicture(
+  service: Pick<CaptureService, "getJob" | "getCapture" | "requestCaptureJob">,
+  projectId: string,
+  principal: PrincipalRef,
+  failedJobId: string,
+  expectedCaptureRowVersion: number,
+) {
+  const { job } = await service.getJob(projectId, failedJobId, principal);
+  if (job.state !== "failed" || job.failureRecovery !== "retry" || job.trigger.kind !== "now") {
+    throw new CaptureServiceError("job_not_committable", "This capture does not offer a retry.");
+  }
+  const { capture } = await service.getCapture(projectId, job.captureId, principal);
+  if (capture.currentConfigurationVersion !== job.configurationVersion) {
+    throw new CaptureServiceError("version_conflict", "The capture configuration has changed.");
+  }
+  const commandId = stableUuid(["page-picture-retry", failedJobId]);
+  return (await service.requestCaptureJob({
+    schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job",
+    projectId, captureId: job.captureId, clientRequestId: randomUUID(),
+    idempotencyKey: commandId, expectedCaptureRowVersion,
+    trigger: { kind: "now", commandId, selectionIntent: job.trigger.selectionIntent },
+  }, principal)).job;
 }

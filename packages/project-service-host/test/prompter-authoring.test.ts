@@ -82,7 +82,7 @@ describe("prepareSavedPrompter", () => {
     expect(view).toEqual(before);
   });
 
-  it("excludes saved v2 Stash, active notes and nonspoken directions from both files", () => {
+  it("excludes saved v2 Stash and active notes from both files, and directions from the companion data", () => {
     const baseline = savedView();
     const changed = structuredClone(baseline.document);
     const parkedId = "00000000-0000-4000-8000-000000006002";
@@ -98,7 +98,20 @@ describe("prepareSavedPrompter", () => {
         orderKey: "direction", text: "DIRECTION SECRET", buildBehavior: "none", version: 1 },
       { type: "note_draft", id: "00000000-0000-4000-8000-000000006011",
         orderKey: "note", text: "NOTE SECRET", state: "excluded", version: 1 },
+      { type: "narration", id: "00000000-0000-4000-8000-000000006012", orderKey: "excluded",
+        text: "EXCLUDED SECRET", overlayEvents: [], timingPolicy: "narration_spine", notes: [], version: 1,
+        tokens: [
+          { id: "00000000-0000-4000-8000-000000006013", value: "EXCLUDED", startOffset: 0, endOffset: 8 },
+          { id: "00000000-0000-4000-8000-000000006014", value: "SECRET", startOffset: 9, endOffset: 15 },
+        ],
+        state: "excluded" },
     );
+    const spoken = changed.activeDraft.blocks[0]!;
+    if (spoken.type !== "narration") throw new Error("Expected narration");
+    spoken.notes = ["ROW NOTE SECRET"];
+    changed.activeDraft.supportingItems = (["editor_note", "draft_note", "citation", "reference"] as const)
+      .map((role, index) => ({ id: `00000000-0000-4000-8000-00000000602${index}`, version: 1, orderKey: role, role,
+        content: `${role} SECRET`, placement: { kind: "unplaced" as const, reason: "Synthetic" } }));
     const saved = savedView(changed);
     expect(saved.digest).not.toBe(baseline.digest);
     const first = prepareSavedPrompter(baseline, snapshot(baseline), settings);
@@ -106,10 +119,14 @@ describe("prepareSavedPrompter", () => {
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     if (first.status !== 200 || second.status !== 200) return;
-    expect(second.body.text).toBe(first.body.text);
-    expect(second.body.sidecarJson).toBe(first.body.sidecarJson);
+    expect(second.body.text).toBe(`${first.body.text}\n[DIRECTION SECRET]\n`);
+    // Only the hash of the text may differ: take matching reads the rest.
+    expect(second.body.sidecarJson).toBe(
+      first.body.sidecarJson.replace(first.body.textSha256, second.body.textSha256),
+    );
+    expect(second.body.text.match(/\w+ SECRET/gu)).toEqual(["DIRECTION SECRET"]);
     expect(second.body.text).toContain("Spoken words.");
-    expect(second.body.sidecarJson).not.toMatch(/STASH SECRET|DIRECTION SECRET|NOTE SECRET/u);
+    expect(second.body.sidecarJson).not.toContain("SECRET");
   });
 
   it("refuses old expected revision and digest rather than exporting a newer head", () => {
@@ -168,7 +185,7 @@ describe("prepareSavedPrompter", () => {
     expect(result.body).not.toHaveProperty("sidecarJson");
   });
 
-  it("returns real frozen-exporter coverage diagnostics for a saveable but unexportable v2 document", () => {
+  it("exports a saved script with no camera choice and returns the warning for the page", () => {
     const document = documentFixture();
     const row = document.activeDraft.blocks[0];
     if (row?.type !== "narration" || !row.primaryVisualSequence) {
@@ -177,9 +194,12 @@ describe("prepareSavedPrompter", () => {
     row.primaryVisualSequence.slots = [];
     const view = savedView(document);
     const result = prepareSavedPrompter(view, snapshot(view), settings);
-    expect(result.status).toBe(422);
-    if (result.status !== 422) return;
-    expect(result.body.diagnostics.map(({ code }) => code)).toContain("PRIMARY_SEQUENCE_EMPTY");
-    expect(result.body).not.toHaveProperty("text");
+    expect(result.status).toBe(200);
+    if (result.status !== 200) return;
+    expect(result.body.text).toBe("[OC] Spoken words.\n");
+    expect(result.body.warnings).toEqual([expect.objectContaining({
+      code: "PROMPTER_HOST_VISIBILITY_UNRESOLVED", blockId: rowId,
+      passage: expect.objectContaining({ text: "Spoken words." }) as unknown,
+    })]);
   });
 });

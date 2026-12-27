@@ -1,0 +1,265 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z52-wash-still.focused",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"s01\"] [data-prose] span:has(> span > button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"])",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-z52-wash]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-narration [data-prose=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-z22-cap=\"start\"][data-z22-ordinal=\"1\"]"
+            }
+          }
+        ]
+      },
+      "note": "The first row's visual 1 (a still) with its ⟦1 focused from the keyboard: r36 washes the range (hoverSlot, TYPE_ACC.still). The wash alone; the prose inside it is Z21's."
+    },
+    {
+      "id": "s03.dfz-z52-wash-still.hover",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"s01\"] [data-prose] span:has(> span > button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"])",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "hover",
+            "target": {
+              "selector": "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-z52-wash]",
+        "setup": [
+          {
+            "action": "hover",
+            "target": {
+              "selector": "#next-narration [data-prose=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-z22-cap=\"start\"][data-z22-ordinal=\"1\"]"
+            }
+          }
+        ]
+      },
+      "note": "The same range with the pointer over its ⟦1 (r36 hoverSlot)."
+    },
+    {
+      "id": "s03.dfz-z52-open-cap.focused",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-z22-cap=\"start\"][data-z22-ordinal=\"1\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-narration [data-prose=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-z22-cap=\"start\"][data-z22-ordinal=\"1\"]"
+            }
+          }
+        ]
+      },
+      "note": "The first row's ⟦1 with keyboard focus: r36's 2px gold ring."
+    },
+    {
+      "id": "s03.dfz-z52-close-cap.focused",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\"visual 1 ends\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\"visual 1 ends\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"] [data-z22-cap=\"end\"][data-z22-ordinal=\"1\"]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"] [data-z22-cap=\"end\"][data-z22-ordinal=\"1\"]"
+            }
+          }
+        ]
+      },
+      "note": "The clip row's 1⟧ with keyboard focus (r36's only clip in s03.default, nrq30)."
+    },
+    {
+      "id": "s03.dfz-z52-wash-clip.focused",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose] span:has(> span > button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-v7b\"])",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-v7b\"]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"] [data-z52-wash]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"] [data-z22-cap=\"start\"][data-z22-ordinal=\"1\"]"
+            }
+          }
+        ]
+      },
+      "note": "The clip row's range with its ⟦1 focused. r36's clip has an estimated start (headFade), so r36 draws no wash on it."
+    }
+  ]
+}

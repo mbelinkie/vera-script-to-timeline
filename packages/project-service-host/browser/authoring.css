@@ -191,18 +191,11 @@ input {
   height: 2.25rem;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid #343841;
-  border-radius: 50%;
-  color: #d8dce2;
-  font-size: 0.62rem;
-  font-weight: 750;
-  letter-spacing: 0.03em;
-  text-decoration: none;
+  border-radius: 6px;
 }
 
 .home-link:hover {
-  border-color: #727984;
-  color: #fff;
+  background: #232833;
 }
 
 .document-heading {
@@ -540,6 +533,27 @@ input {
 }
 
 .visual-card__hold-input:focus-visible { outline: 2px solid #c8942e; outline-offset: 2px; }
+
+.visual-card[data-kind="wall-of-text"],
+html[data-thumbnail-scale="0"] .visual-card[data-kind="wall-of-text"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.visual-card[data-kind="wall-of-text"] .visual-card__meta { padding-right: 0; }
+.visual-card__wall-editor { width: 100%; min-width: 0; font-size: 0.82rem; }
+.visual-card__wall-editor summary { cursor: pointer; }
+.visual-card__wall-editor label { display: block; margin-top: 0.35rem; }
+.visual-card__wall-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0.25rem 0;
+  padding: 0.35rem;
+  resize: vertical;
+  font: inherit;
+}
+
 
 .visuals-wordless-actions {
   position: relative;
@@ -1648,3 +1662,40 @@ html[data-thumbnail-scale="0"] [data-quote-picture-preview] { display: none; }
   width: 5rem;
   background: #eef1f2;
 }
+
+.visual-card--lower-third {
+  border-style: dashed;
+  border-color: #9a3f7c;
+}
+
+.lower-third-dialog {
+  width: min(28rem, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+}
+
+.lower-third-fields:not([hidden]) {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.lower-third-fields label:not([hidden]) {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.lower-third-fields p {
+  margin: 0;
+}
+
+.lower-third-fields [role="alert"]:empty {
+  display: none;
+}
+
+/* Project default, separate from the per-occurrence quote editing controls. */
+.project-heading-actions { display: flex; align-items: center; gap: 0.5rem; }
+.project-heading-actions .project-name { min-width: 0; }
+#open-quote-template { flex: none; font-size: 0.7rem; padding: 0.08rem 0.25rem; }
+#quote-template-dialog { max-width: min(32rem, 90vw); }
+#quote-template-dialog label, #quote-template-dialog select { display: block; width: 100%; }
+.quote-template-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }

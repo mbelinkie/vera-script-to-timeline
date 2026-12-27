@@ -12,8 +12,10 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 QUOTE_BOX_SETTING_NAME = "EV24 Quote Box.setting"
@@ -55,6 +57,7 @@ class QuoteBoxBinding:
 
     values: dict[str, str | int]
     panel_height: float
+    profile: dict[str, Any] | None = None
 
 
 def installed_quote_box_setting() -> Path:
@@ -85,6 +88,47 @@ def verify_installed_quote_box_setting(path: Path | None = None) -> Path:
     return setting
 
 
+@dataclass(frozen=True)
+class InstalledQuoteTemplate:
+    setting: Path
+    profile: dict[str, Any]
+
+    def verified_bytes(self) -> bytes:
+        from .quote_template_registry import QuoteRegistryError, _read_regular
+
+        profile = _checked_profile(self.profile)
+        try:
+            data = _read_regular(self.setting)
+            actual = "sha256:" + hashlib.sha256(data).hexdigest()
+        except QuoteRegistryError as error:
+            raise QuoteBoxNativeError(
+                "installed quote setting cannot be read safely"
+            ) from error
+        if actual != profile["settingSha256"]:
+            raise QuoteBoxNativeError(
+                "installed quote setting hash differs from pinned revision"
+            )
+        return data
+
+    def verify(self) -> None:
+        self.verified_bytes()
+
+
+def _checked_profile(profile: Mapping[str, Any] | None) -> dict[str, Any]:
+    from .quote_template_registry import (
+        QuoteRegistryError,
+        ev24_profile,
+        validate_profile,
+    )
+
+    value = ev24_profile() if profile is None else deepcopy(dict(profile))
+    try:
+        validate_profile(value)
+    except QuoteRegistryError as error:
+        raise QuoteBoxNativeError(str(error)) from error
+    return value
+
+
 def _string(value: object, label: str) -> str:
     if not isinstance(value, str):
         raise QuoteBoxNativeError(f"quote box {label} must be text")
@@ -103,7 +147,9 @@ def _integer(value: object, label: str, *, positive: bool = False) -> int:
     return value
 
 
-def quote_box_controls(quote_box: Mapping[str, Any]) -> dict[str, str | int]:
+def quote_box_controls(
+    quote_box: Mapping[str, Any], profile: Mapping[str, Any] | None = None
+) -> dict[str, str | int]:
     """Translate one frozen ``v2Event.quoteBox`` into Fusion control IDs."""
     if not isinstance(quote_box, Mapping):
         raise QuoteBoxNativeError("quote box values are missing")
@@ -137,16 +183,23 @@ def quote_box_controls(quote_box: Mapping[str, Any]) -> dict[str, str | int]:
         if speaker_name and speaker_title
         else speaker_name or speaker_title
     )
-    return {
-        "Quote": display_text,
-        "Speaker": speaker,
-        "Citation": citation,
-        "QuoteSize": 70,
-        "BoxWidth": 1600,
-        "PanelOpacity": 82,
-        "ItalicStart": italic_start,
-        "ItalicEnd": italic_end,
+    checked = _checked_profile(profile)
+    fields, fit = checked["fields"], checked["fit"]
+    values: dict[str, str | int] = {
+        fields["quote"]: display_text,
+        fields["citation"]: citation,
+        fit["size"]: fit["sizeCandidates"][0],
+        fit["width"]: fit["widthValue"],
+        fit["opacity"]: fit["opacityValue"],
+        fields["italicStart"]: italic_start,
+        fields["italicEnd"]: italic_end,
     }
+    if "speaker" in fields:
+        values[fields["speaker"]] = speaker
+    else:
+        values[fields["speakerName"]] = speaker_name
+        values[fields["speakerTitle"]] = speaker_title
+    return values
 
 
 def _composition(item: Any) -> Any:
@@ -155,19 +208,23 @@ def _composition(item: Any) -> Any:
             composition = item.GetFusionCompByIndex(1)
             if composition is not None:
                 return composition
-    except (AttributeError, TypeError, ValueError) as error:
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError(
             "quote box Fusion composition is unreadable"
         ) from error
     raise QuoteBoxNativeError("quote box requires exactly one Fusion composition")
 
 
-def _root_tool(composition: Any) -> Any:
+def _root_tool(composition: Any, graph: Mapping[str, str]) -> Any:
     try:
-        tool = composition.FindTool(QUOTE_BOX_ROOT_TOOL)
-        if tool is None or tool.GetAttrs("TOOLS_RegID") != "MacroOperator":
-            raise QuoteBoxNativeError(f"expected {QUOTE_BOX_ROOT_TOOL} MacroOperator")
-    except (AttributeError, TypeError, ValueError) as error:
+        tool = composition.FindTool(graph["root"])
+        if (
+            tool is None
+            or tool.GetAttrs("TOOLS_RegID") != "MacroOperator"
+            or tool.GetAttrs("TOOLS_Name") != graph["root"]
+        ):
+            raise QuoteBoxNativeError(f"expected {graph['root']} MacroOperator")
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError(
             "quote box graph tool identity is unreadable"
         ) from error
@@ -178,24 +235,24 @@ def _root_tool(composition: Any) -> Any:
     return tool
 
 
-def _controls_tool(composition: Any) -> Any:
+def _controls_tool(composition: Any, graph: Mapping[str, str]) -> Any:
     """Return the nested Background that evaluates the private PanelH input."""
     try:
-        tool = composition.FindTool(QUOTE_BOX_CONTROLS_TOOL)
-    except (AttributeError, TypeError, ValueError) as error:
+        tool = composition.FindTool(graph["controls"])
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError("quote box Controls tool is unreadable") from error
     if tool is None:
         raise QuoteBoxNativeError("quote box Controls tool is missing")
     try:
         name = tool.GetAttrs("TOOLS_Name")
         registration = tool.GetAttrs("TOOLS_RegID")
-    except (AttributeError, TypeError, ValueError) as error:
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError(
             "quote box Controls tool identity is unreadable"
         ) from error
-    if name != QUOTE_BOX_CONTROLS_TOOL or registration != "Background":
+    if name != graph["controls"] or registration != graph["controlsType"]:
         raise QuoteBoxNativeError(
-            f"expected exactly one {QUOTE_BOX_CONTROLS_TOOL} Background"
+            f"expected exactly one {graph['controls']} {graph['controlsType']}"
         )
     if not callable(getattr(tool, "GetInput", None)):
         raise QuoteBoxNativeError("quote box Controls tool is not readable")
@@ -207,7 +264,7 @@ def _outputs(composition: Any) -> list[Any]:
         tools = composition.GetToolList(False, "MediaOut")
         if isinstance(tools, dict):
             return list(tools.values())
-    except (AttributeError, TypeError, ValueError) as error:
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError("quote box MediaOut list is unreadable") from error
     raise QuoteBoxNativeError("quote box MediaOut list is malformed")
 
@@ -228,37 +285,40 @@ def _media_out(composition: Any, root: Any) -> Any:
             )
     except QuoteBoxNativeError:
         raise
-    except (AttributeError, TypeError, ValueError) as error:
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError("could not connect quote box to MediaOut") from error
     return output
 
 
-def _verify_media_out(item: Any) -> None:
+def _verify_media_out(item: Any, graph: Mapping[str, str]) -> None:
     outputs = _outputs(_composition(item))
     if len(outputs) != 1:
         raise QuoteBoxNativeError("quote box graph must contain exactly one MediaOut")
     try:
         source = outputs[0].FindMainInput(1).GetConnectedOutput().GetTool()
         if (
-            source.GetAttrs("TOOLS_Name") != QUOTE_BOX_RENDER_OUTPUT
-            or source.GetAttrs("TOOLS_RegID") != "Merge"
+            source.GetAttrs("TOOLS_Name") != graph["output"]
+            or source.GetAttrs("TOOLS_RegID") != graph["outputType"]
         ):
             raise QuoteBoxNativeError(
                 "quote box MacroOperator is not connected to MediaOut"
             )
     except QuoteBoxNativeError:
         raise
-    except (AttributeError, TypeError, ValueError) as error:
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError(
             "quote box MediaOut connection is unreadable"
         ) from error
 
 
-def discover_quote_box_controls(item: Any) -> Any:
+def discover_quote_box_controls(
+    item: Any, profile: Mapping[str, Any] | None = None
+) -> Any:
     """Require the pinned macro and return its strict control facade."""
     composition = _composition(item)
-    root = _root_tool(composition)
-    _controls_tool(composition)
+    graph = _checked_profile(profile)["graph"]
+    root = _root_tool(composition, graph)
+    _controls_tool(composition, graph)
     return root
 
 
@@ -270,7 +330,7 @@ def _get_input(tool: Any, name: str, *, hold_frame: int | None = None) -> Any:
             except TypeError:
                 pass
         return tool.GetInput(name)
-    except (AttributeError, TypeError, ValueError) as error:
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError(f"quote box control {name} cannot be read") from error
 
 
@@ -280,14 +340,14 @@ def _set_input(tool: Any, name: str, value: str | int) -> None:
             raise QuoteBoxNativeError(f"Resolve rejected quote box control {name}")
     except QuoteBoxNativeError:
         raise
-    except (AttributeError, TypeError, ValueError) as error:
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError(
             f"quote box control {name} is not writable"
         ) from error
 
 
-def _panel_height(tool: Any) -> float:
-    value = _get_input(tool, "PanelH", hold_frame=18)
+def _panel_height(tool: Any, fit: Mapping[str, Any]) -> float:
+    value = _get_input(tool, fit["height"], hold_frame=fit["holdFrame"])
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise QuoteBoxNativeError("quote box PanelH is not numeric")
     if not math.isfinite(float(value)) or value <= 0:
@@ -305,29 +365,49 @@ def configure_quote_box(
     quote_box: Mapping[str, Any],
     *,
     timeline_height: int,
-    size_candidates: Sequence[int] = QUOTE_BOX_SIZE_CANDIDATES,
+    size_candidates: Sequence[int] | None = None,
+    profile: Mapping[str, Any] | None = None,
 ) -> QuoteBoxBinding:
     """Import, wire, size and immediately read back one quote-box item."""
     if type(timeline_height) is not int or timeline_height < 1:
         raise QuoteBoxNativeError("quote box timeline height is invalid")
-    candidates = tuple(size_candidates)
+    checked = _checked_profile(profile)
+    graph, fit = checked["graph"], checked["fit"]
+    data = (
+        InstalledQuoteTemplate(setting, checked).verified_bytes()
+        if profile is not None
+        else None
+    )
+    candidates = tuple(
+        fit["sizeCandidates"] if size_candidates is None else size_candidates
+    )
+    if profile is not None and candidates != tuple(fit["sizeCandidates"]):
+        raise QuoteBoxNativeError(
+            "quote box size candidates differ from pinned profile"
+        )
     if not candidates or any(type(size) is not int or size < 1 for size in candidates):
         raise QuoteBoxNativeError("quote box size candidates are invalid")
-    values = quote_box_controls(quote_box)
+    values = quote_box_controls(quote_box, checked)
     try:
-        if item.ImportFusionComp(str(setting)) is None:
-            raise QuoteBoxNativeError(
-                "Resolve rejected the pinned EV24 Quote Box setting"
-            )
+        if data is None:
+            imported = item.ImportFusionComp(str(setting))
+        else:
+            # Import the exact verified bytes, not a subsequently replaced path.
+            with TemporaryDirectory(prefix="vera-quote-") as directory:
+                pinned = Path(directory) / setting.name
+                pinned.write_bytes(data)
+                imported = item.ImportFusionComp(str(pinned))
+        if imported is None or imported is False:
+            raise QuoteBoxNativeError("Resolve rejected the pinned quote setting")
     except QuoteBoxNativeError:
         raise
-    except (AttributeError, TypeError, ValueError) as error:
+    except (AttributeError, TypeError, ValueError, KeyError) as error:
         raise QuoteBoxNativeError(
             "quote box item cannot import the pinned setting"
         ) from error
     composition = _composition(item)
-    root = _root_tool(composition)
-    controls = _controls_tool(composition)
+    root = _root_tool(composition, graph)
+    controls = _controls_tool(composition, graph)
     locked = False
     try:
         lock_result = composition.Lock()
@@ -341,20 +421,23 @@ def configure_quote_box(
         if locked:
             try:
                 composition.Unlock()
-            except (AttributeError, TypeError, ValueError) as error:
+            except (AttributeError, TypeError, ValueError, KeyError) as error:
                 raise QuoteBoxNativeError(
                     "could not unlock the quote box Fusion composition"
                 ) from error
-    _verify_media_out(item)
+    _verify_media_out(item, graph)
 
+    for name in values:
+        if _get_input(root, name) is None:
+            raise QuoteBoxNativeError(f"quote box control {name} is missing")
     for name, value in values.items():
-        if name != "QuoteSize":
+        if name != fit["size"]:
             _set_input(root, name, value)
     selected: int | None = None
     selected_height: float | None = None
     for candidate in candidates:
-        _set_input(root, "QuoteSize", candidate)
-        height = _panel_height(controls)
+        _set_input(root, fit["size"], candidate)
+        height = _panel_height(controls, fit)
         if height <= timeline_height:
             selected = candidate
             selected_height = height
@@ -363,11 +446,11 @@ def configure_quote_box(
         raise QuoteBoxNativeError(
             "quote box has no fitting Quote Size in the allowed native candidates"
         )
-    values["QuoteSize"] = selected
-    actual = _read_controls(root, tuple(QUOTE_BOX_CONTROL_NAMES))
+    values[fit["size"]] = selected
+    actual = _read_controls(root, tuple(values))
     if any(actual.get(name) != expected for name, expected in values.items()):
         raise QuoteBoxNativeError("quote box controls differ immediately after write")
-    return QuoteBoxBinding(values, selected_height)
+    return QuoteBoxBinding(values, selected_height, checked)
 
 
 def verify_quote_box(
@@ -375,18 +458,27 @@ def verify_quote_box(
     expected: Mapping[str, str | int],
     *,
     timeline_height: int | None = None,
+    profile: Mapping[str, Any] | None = None,
+    expected_panel_height: float | None = None,
 ) -> None:
     """Verify graph wiring and controls after save/close/reopen."""
-    _verify_media_out(item)
+    checked = _checked_profile(profile)
+    graph, fit = checked["graph"], checked["fit"]
+    _verify_media_out(item, graph)
     composition = _composition(item)
-    tool = _root_tool(composition)
-    controls = _controls_tool(composition)
-    if set(expected) != set(QUOTE_BOX_CONTROL_NAMES):
+    tool = _root_tool(composition, graph)
+    controls = _controls_tool(composition, graph)
+    names = {*checked["fields"].values(), fit["size"], fit["width"], fit["opacity"]}
+    if set(expected) != names:
         raise QuoteBoxNativeError("quote box expected control set is incomplete")
-    actual = _read_controls(tool, tuple(QUOTE_BOX_CONTROL_NAMES))
+    actual = _read_controls(tool, tuple(expected))
     if actual != dict(expected):
         raise QuoteBoxNativeError("reopened quote box controls differ")
-    height = _panel_height(controls)
+    height = _panel_height(controls, fit)
+    if expected_panel_height is not None and not math.isclose(
+        height, expected_panel_height, rel_tol=0, abs_tol=0.001
+    ):
+        raise QuoteBoxNativeError("reopened quote box measured height differs")
     if timeline_height is not None:
         if type(timeline_height) is not int or timeline_height < 1:
             raise QuoteBoxNativeError("quote box timeline height is invalid")

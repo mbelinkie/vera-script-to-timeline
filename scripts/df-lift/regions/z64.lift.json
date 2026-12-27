@@ -1,0 +1,28 @@
+{
+  "commands": [
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.view-settings",
+      "--selector",
+      "#r33-view",
+      "--name",
+      "z64-view-settings",
+      "--rules",
+      "2"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.z64-toast-undo",
+      "--selector",
+      "[data-cmt-toast]",
+      "--name",
+      "z64-toast-undo",
+      "--rules",
+      "2"
+    ]
+  ]
+}

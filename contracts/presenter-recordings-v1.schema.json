@@ -1,0 +1,1081 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.vera.video/contracts/presenter-recordings-v1.schema.json",
+  "title": "PresenterRecordingsV1",
+  "description": "A project's catalogue of presenter recordings and the analyses published for them. It holds what was found, never choices or suggestions, and never a local path.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectId",
+    "recordings",
+    "analyses"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "presenter-recordings/v1"
+    },
+    "projectId": {
+      "$ref": "#/$defs/EntityId"
+    },
+    "recordings": {
+      "description": "In import order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CatalogueRecording"
+      }
+    },
+    "analyses": {
+      "description": "In publishing order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AnalysisSummary"
+      }
+    }
+  },
+  "$defs": {
+    "EntityId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "ContentHash": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "PositiveCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "Milliseconds": {
+      "description": "Milliseconds, with fractions where they were measured.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "FrameRate": {
+      "description": "Exact frames per second, such as 24000/1001.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,8}/[1-9][0-9]{0,8}$"
+    },
+    "FileName": {
+      "description": "A bare file name. Local folders never leave the Mac.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?!\\.{1,2}$)(?![A-Za-z]:)[^/\\\\\\u0000-\\u001F\\u007F]+$"
+    },
+    "MediaFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sha256",
+        "byteSize"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/FileName"
+        },
+        "sha256": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "byteSize": {
+          "$ref": "#/$defs/PositiveCount"
+        }
+      }
+    },
+    "PictureSize": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "width",
+        "height"
+      ],
+      "properties": {
+        "width": {
+          "$ref": "#/$defs/PositiveCount"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveCount"
+        }
+      }
+    },
+    "FrameRange": {
+      "description": "Start is included, end is not.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startFrame",
+        "endFrame"
+      ],
+      "properties": {
+        "startFrame": {
+          "$ref": "#/$defs/Count"
+        },
+        "endFrame": {
+          "$ref": "#/$defs/PositiveCount"
+        }
+      }
+    },
+    "SoundSync": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "offsetMs"
+      ],
+      "properties": {
+        "state": {
+          "description": "not_needed: no separate sound. paired: lined up. unsure: needs a person to check. own_sound: the main file's own sound is used instead.",
+          "enum": [
+            "not_needed",
+            "paired",
+            "unsure",
+            "own_sound"
+          ]
+        },
+        "offsetMs": {
+          "description": "The time in the separate sound at which the main file starts: time t in the main file is t + offsetMs in the separate sound. Required when paired.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "RecordingFacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "separateSound",
+        "hasPicture",
+        "pictureSize",
+        "frameRate",
+        "durationMs",
+        "shotOn",
+        "shotAt",
+        "sync"
+      ],
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/MediaFile",
+          "description": "The main file. Its bytes identify the recording, and every frame number and time below is counted on its clock, from 0 at its first frame."
+        },
+        "separateSound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sound recorded on another device. One sound file may serve several recordings."
+        },
+        "hasPicture": {
+          "type": "boolean",
+          "description": "False for a sound-only recording."
+        },
+        "pictureSize": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PictureSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null exactly when there is no picture."
+        },
+        "frameRate": {
+          "$ref": "#/$defs/FrameRate",
+          "description": "For a sound-only recording, the frame grid its cuts are counted on."
+        },
+        "durationMs": {
+          "$ref": "#/$defs/Milliseconds",
+          "description": "Length of the main file."
+        },
+        "shotOn": {
+          "description": "Shoot date on the camera's own clock, or null when unknown.",
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shotAt": {
+          "description": "Shoot time of day on the camera's own clock, or null when unknown. Never present without shotOn.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sync": {
+          "$ref": "#/$defs/SoundSync"
+        }
+      }
+    },
+    "Recording": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recordingId",
+        "file",
+        "separateSound",
+        "hasPicture",
+        "pictureSize",
+        "frameRate",
+        "durationMs",
+        "shotOn",
+        "shotAt",
+        "sync"
+      ],
+      "properties": {
+        "recordingId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "file": {
+          "$ref": "#/$defs/MediaFile",
+          "description": "The main file. Its bytes identify the recording, and every frame number and time below is counted on its clock, from 0 at its first frame."
+        },
+        "separateSound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sound recorded on another device. One sound file may serve several recordings."
+        },
+        "hasPicture": {
+          "type": "boolean",
+          "description": "False for a sound-only recording."
+        },
+        "pictureSize": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PictureSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null exactly when there is no picture."
+        },
+        "frameRate": {
+          "$ref": "#/$defs/FrameRate",
+          "description": "For a sound-only recording, the frame grid its cuts are counted on."
+        },
+        "durationMs": {
+          "$ref": "#/$defs/Milliseconds",
+          "description": "Length of the main file."
+        },
+        "shotOn": {
+          "description": "Shoot date on the camera's own clock, or null when unknown.",
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shotAt": {
+          "description": "Shoot time of day on the camera's own clock, or null when unknown. Never present without shotOn.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sync": {
+          "$ref": "#/$defs/SoundSync"
+        }
+      }
+    },
+    "CatalogueRecording": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recordingId",
+        "importOrder",
+        "latestAnalysisId",
+        "file",
+        "separateSound",
+        "hasPicture",
+        "pictureSize",
+        "frameRate",
+        "durationMs",
+        "shotOn",
+        "shotAt",
+        "sync"
+      ],
+      "properties": {
+        "recordingId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "importOrder": {
+          "$ref": "#/$defs/PositiveCount",
+          "description": "The order recordings joined the project; breaks ties when shoot times are missing."
+        },
+        "latestAnalysisId": {
+          "$ref": "#/$defs/EntityId",
+          "description": "The newest analysis covering this recording. The facts below come from it."
+        },
+        "file": {
+          "$ref": "#/$defs/MediaFile",
+          "description": "The main file. Its bytes identify the recording, and every frame number and time below is counted on its clock, from 0 at its first frame."
+        },
+        "separateSound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sound recorded on another device. One sound file may serve several recordings."
+        },
+        "hasPicture": {
+          "type": "boolean",
+          "description": "False for a sound-only recording."
+        },
+        "pictureSize": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PictureSize"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null exactly when there is no picture."
+        },
+        "frameRate": {
+          "$ref": "#/$defs/FrameRate",
+          "description": "For a sound-only recording, the frame grid its cuts are counted on."
+        },
+        "durationMs": {
+          "$ref": "#/$defs/Milliseconds",
+          "description": "Length of the main file."
+        },
+        "shotOn": {
+          "description": "Shoot date on the camera's own clock, or null when unknown.",
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shotAt": {
+          "description": "Shoot time of day on the camera's own clock, or null when unknown. Never present without shotOn.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sync": {
+          "$ref": "#/$defs/SoundSync"
+        }
+      }
+    },
+    "ScriptReference": {
+      "description": "The exact saved script revision that was matched.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documentId",
+        "revision",
+        "digest"
+      ],
+      "properties": {
+        "documentId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revision": {
+          "$ref": "#/$defs/Count"
+        },
+        "digest": {
+          "$ref": "#/$defs/ContentHash"
+        }
+      }
+    },
+    "ScriptWord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    },
+    "ScriptSentence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rowId",
+        "words"
+      ],
+      "properties": {
+        "rowId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "words": {
+          "description": "The sentence's spoken words.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScriptWord"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "CameraState": {
+      "description": "What the script asked for at this word when it was analysed: presenter on camera, voice only, or unclear.",
+      "enum": [
+        "on",
+        "off",
+        "unknown"
+      ]
+    },
+    "HeardRange": {
+      "description": "Positions among all the words heard in the recording. One script word can be several heard words (3.5, three point five).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "first",
+        "last"
+      ],
+      "properties": {
+        "first": {
+          "$ref": "#/$defs/Count"
+        },
+        "last": {
+          "$ref": "#/$defs/Count"
+        }
+      }
+    },
+    "TimedWord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scriptWordId",
+        "camera",
+        "heard",
+        "timing",
+        "startMs",
+        "endMs"
+      ],
+      "properties": {
+        "scriptWordId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "camera": {
+          "$ref": "#/$defs/CameraState"
+        },
+        "heard": {
+          "$ref": "#/$defs/HeardRange"
+        },
+        "timing": {
+          "description": "measured: placed on the sound. estimated: only roughly placed.",
+          "enum": [
+            "measured",
+            "estimated"
+          ]
+        },
+        "startMs": {
+          "$ref": "#/$defs/Milliseconds"
+        },
+        "endMs": {
+          "$ref": "#/$defs/Milliseconds"
+        }
+      }
+    },
+    "UntimedWord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scriptWordId",
+        "camera",
+        "heard",
+        "timing",
+        "startMs",
+        "endMs"
+      ],
+      "properties": {
+        "scriptWordId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "camera": {
+          "$ref": "#/$defs/CameraState"
+        },
+        "heard": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeardRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null when the word was not said."
+        },
+        "timing": {
+          "const": "missing"
+        },
+        "startMs": {
+          "type": "null"
+        },
+        "endMs": {
+          "type": "null"
+        }
+      }
+    },
+    "ReadingWord": {
+      "description": "A word has either a time or a missing mark, never neither.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/TimedWord"
+        },
+        {
+          "$ref": "#/$defs/UntimedWord"
+        }
+      ]
+    },
+    "SaidWords": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "firstHeard",
+        "words"
+      ],
+      "properties": {
+        "firstHeard": {
+          "$ref": "#/$defs/Count",
+          "description": "Position of the first of these words among all the words heard in the recording."
+        },
+        "words": {
+          "description": "The words actually said, one entry for each heard word.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[^\\s\\u0000-\\u001F\\u007F]+$"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "ReadingDifference": {
+      "description": "Positions in words and in said.words. From is included, to is not. added has no script words; omitted has no said words.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "scriptFrom",
+        "scriptTo",
+        "saidFrom",
+        "saidTo"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "changed",
+            "added",
+            "omitted"
+          ]
+        },
+        "scriptFrom": {
+          "$ref": "#/$defs/Count"
+        },
+        "scriptTo": {
+          "$ref": "#/$defs/Count"
+        },
+        "saidFrom": {
+          "$ref": "#/$defs/Count"
+        },
+        "saidTo": {
+          "$ref": "#/$defs/Count"
+        }
+      }
+    },
+    "QuietGap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startMs",
+        "endMs"
+      ],
+      "properties": {
+        "startMs": {
+          "$ref": "#/$defs/Milliseconds"
+        },
+        "endMs": {
+          "$ref": "#/$defs/Milliseconds"
+        }
+      }
+    },
+    "ReadingEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sentenceIndex",
+        "cut",
+        "noCutReason",
+        "said",
+        "words",
+        "differences",
+        "reachesStart",
+        "reachesEnd",
+        "quietGaps"
+      ],
+      "properties": {
+        "sentenceIndex": {
+          "$ref": "#/$defs/Count",
+          "description": "Position in the analysis's sentences."
+        },
+        "cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the reading can be cut out cleanly, or null."
+        },
+        "noCutReason": {
+          "description": "Why there is no clean cut. Null exactly when cut is present.",
+          "enum": [
+            null,
+            "word_not_placed",
+            "recording_edge",
+            "runs_on_before",
+            "runs_on_after",
+            "runs_on_both",
+            "no_quiet_gap",
+            "not_worked_out"
+          ]
+        },
+        "said": {
+          "$ref": "#/$defs/SaidWords"
+        },
+        "words": {
+          "description": "One entry for every word of the sentence, in order. Saved choices use positions in this list; a reading ID always has the same words at the same positions.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadingWord"
+          },
+          "minItems": 1
+        },
+        "differences": {
+          "description": "Every place where the words said differ from the script, in order. Empty for a word-perfect reading.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadingDifference"
+          }
+        },
+        "reachesStart": {
+          "type": "boolean",
+          "description": "The sentence's first word was said as written."
+        },
+        "reachesEnd": {
+          "type": "boolean",
+          "description": "The sentence's last word was said as written."
+        },
+        "quietGaps": {
+          "description": "Quiet stretches between words inside the reading where a clean cut is possible. Each holds at least one frame edge and lies outside every measured word.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuietGap"
+          }
+        }
+      }
+    },
+    "PublishedReading": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "readingId",
+        "sentenceIndex",
+        "cut",
+        "noCutReason",
+        "said",
+        "words",
+        "differences",
+        "reachesStart",
+        "reachesEnd",
+        "quietGaps"
+      ],
+      "properties": {
+        "readingId": {
+          "$ref": "#/$defs/EntityId",
+          "description": "Permanent. The same performance of the same words keeps it in every later analysis."
+        },
+        "sentenceIndex": {
+          "$ref": "#/$defs/Count",
+          "description": "Position in the analysis's sentences."
+        },
+        "cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the reading can be cut out cleanly, or null."
+        },
+        "noCutReason": {
+          "description": "Why there is no clean cut. Null exactly when cut is present.",
+          "enum": [
+            null,
+            "word_not_placed",
+            "recording_edge",
+            "runs_on_before",
+            "runs_on_after",
+            "runs_on_both",
+            "no_quiet_gap",
+            "not_worked_out"
+          ]
+        },
+        "said": {
+          "$ref": "#/$defs/SaidWords"
+        },
+        "words": {
+          "description": "One entry for every word of the sentence, in order. Saved choices use positions in this list; a reading ID always has the same words at the same positions.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadingWord"
+          },
+          "minItems": 1
+        },
+        "differences": {
+          "description": "Every place where the words said differ from the script, in order. Empty for a word-perfect reading.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadingDifference"
+          }
+        },
+        "reachesStart": {
+          "type": "boolean",
+          "description": "The sentence's first word was said as written."
+        },
+        "reachesEnd": {
+          "type": "boolean",
+          "description": "The sentence's last word was said as written."
+        },
+        "quietGaps": {
+          "description": "Quiet stretches between words inside the reading where a clean cut is possible. Each holds at least one frame edge and lies outside every measured word.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/QuietGap"
+          }
+        }
+      }
+    },
+    "SubmittedTake": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rowId",
+        "recordingSha256",
+        "order",
+        "span",
+        "readings"
+      ],
+      "properties": {
+        "rowId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "recordingSha256": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "The main file's hash."
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Place in the recording, from 1. Later is higher."
+        },
+        "span": {
+          "$ref": "#/$defs/FrameRange",
+          "description": "The whole take on the recording's clock, containing every reading's cut."
+        },
+        "readings": {
+          "description": "At most one per sentence.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadingEvidence"
+          }
+        }
+      }
+    },
+    "PublishedTake": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "takeId",
+        "rowId",
+        "number",
+        "recordingId",
+        "order",
+        "span",
+        "readings"
+      ],
+      "properties": {
+        "takeId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "rowId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "number": {
+          "$ref": "#/$defs/PositiveCount",
+          "description": "The take's number in its row. Never reused in that row."
+        },
+        "recordingId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "order": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "Place in the recording, from 1. Later is higher."
+        },
+        "span": {
+          "$ref": "#/$defs/FrameRange",
+          "description": "The whole take on the recording's clock, containing every reading's cut."
+        },
+        "readings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PublishedReading"
+          }
+        }
+      }
+    },
+    "AnalysisSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "analysisId",
+        "sequence",
+        "publishedAt",
+        "publishedBy",
+        "script",
+        "recordingIds"
+      ],
+      "properties": {
+        "analysisId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sequence": {
+          "$ref": "#/$defs/PositiveCount",
+          "description": "Publishing order in the project."
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "publishedBy": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "script": {
+          "$ref": "#/$defs/ScriptReference"
+        },
+        "recordingIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EntityId"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "PresenterReadingRecordV1": {
+      "description": "One reading exactly as first published, with the script words it was matched to. For a saved choice whose reading is no longer in a recording's latest analysis.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "analysisId",
+        "recordingId",
+        "takeId",
+        "sentence",
+        "reading"
+      ],
+      "properties": {
+        "analysisId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "recordingId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "takeId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sentence": {
+          "$ref": "#/$defs/ScriptSentence"
+        },
+        "reading": {
+          "$ref": "#/$defs/PublishedReading"
+        }
+      }
+    },
+    "PresenterAnalysisSubmissionV1": {
+      "description": "What the take finder hands over. VERA gives out every permanent ID and take number.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "projectId",
+        "script",
+        "recordings",
+        "sentences",
+        "takes"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "presenter-analysis-submission/v1"
+        },
+        "projectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "script": {
+          "$ref": "#/$defs/ScriptReference"
+        },
+        "recordings": {
+          "description": "Every recording this analysis covers, as it was when analysed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordingFacts"
+          },
+          "minItems": 1
+        },
+        "sentences": {
+          "description": "The sentences looked for, in script order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScriptSentence"
+          }
+        },
+        "takes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SubmittedTake"
+          }
+        }
+      }
+    },
+    "PresenterAnalysisV1": {
+      "description": "One published analysis. It is never edited.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "projectId",
+        "analysisId",
+        "sequence",
+        "publishedAt",
+        "publishedBy",
+        "script",
+        "recordings",
+        "sentences",
+        "takes"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "presenter-analysis/v1"
+        },
+        "projectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "analysisId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sequence": {
+          "$ref": "#/$defs/PositiveCount"
+        },
+        "publishedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "publishedBy": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "script": {
+          "$ref": "#/$defs/ScriptReference"
+        },
+        "recordings": {
+          "description": "Every recording this analysis covers, as it was when analysed.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Recording"
+          },
+          "minItems": 1
+        },
+        "sentences": {
+          "description": "The sentences looked for, in script order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScriptSentence"
+          }
+        },
+        "takes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PublishedTake"
+          }
+        }
+      }
+    }
+  }
+}

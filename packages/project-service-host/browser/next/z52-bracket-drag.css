@@ -1,0 +1,9 @@
+/* DF-52: a bracket in a writable session is a control again. Z22 makes the mark
+   inert (z22-annotations.css); this gives back the lifted bracket's own cursor
+   (ew-resize in z22-cap-*-default.generated.css) and its pointer events. */
+[data-z52-drag][data-z22-cap][data-z22-slot],
+[data-z52-drag][data-z22-cap][data-z22-slot][data-df-family],
+[data-z52-drag][data-z22-cap][data-z22-slot][data-df-family]::before { pointer-events: auto; cursor: ew-resize; }
+/* The focused look swaps Z22's family attributes for the lifted focus template;
+   keep Z22's same-type 4px join (z22-annotations.css) on a focused start. */
+[data-z22-cap="start"][data-z22-join][data-z52-focus][data-df-node="0"] { margin-left: 4px; }

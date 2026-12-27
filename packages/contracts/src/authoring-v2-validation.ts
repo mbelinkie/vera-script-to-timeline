@@ -1,3 +1,4 @@
+import { PRESENTER_CHOICE_FIELDS } from "./presenter-choices.js";
 import type { ErrorObject } from "ajv/dist/2020.js";
 import { validateStructure } from "./authoring-v2-structure.js";
 import type {
@@ -6,6 +7,8 @@ import type {
   NarrationBlockV2,
   MusicCueTimingV2,
   ReturnSlot,
+  RowGapV2,
+  RowStashBundleV2,
   ScriptDocumentV2,
   StashOutlineEntryV2,
   SupportingItemV2,
@@ -14,7 +17,9 @@ import type {
   ResearchClipSnapshotV2,
   ResearchFrameBindingV2,
   QuoteBoxV2,
+  TableV2,
   VisualOnlyBlockV2,
+  StandaloneVisualPayloadV2,
 } from "./generated/contracts-v2.js";
 import type {
   WordBoundaryAnchorV2,
@@ -22,10 +27,15 @@ import type {
   AuthoringValidationResultV2,
 } from "./authoring-v2.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { ev24TableProblems } from "./ev24-table.js";
+import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
+import { youtubePresentationStaticProblemsV2 } from "./authoring-v2-youtube-presentation.js";
 import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
+
+import { pagePlacementProblem } from "./authoring-v2-page.js";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type PointAnchor = NonNullable<TimedPlacement["start"]>;
@@ -45,6 +55,14 @@ function wallRowProblem(row: VisualOnlyBlockV2, embedded: boolean): boolean {
 export function validateScriptDocumentV2(
   input: unknown,
 ): AuthoringValidationResultV2 {
+  return validateDocumentV2(input);
+}
+
+function validateDocumentV2(
+  input: unknown,
+  parkedGap?: RowGapV2,
+  originalFollowingSection?: RowStashBundleV2["originalFollowingSection"],
+): AuthoringValidationResultV2 {
   if (!validateStructure(input)) {
     return {
       valid: false,
@@ -53,6 +71,29 @@ export function validateScriptDocumentV2(
   }
   const document = input;
   const diagnostics: AuthoringDiagnosticV2[] = [];
+  // All schema-validated visual payloads, including parked/attached rows and
+  // secondary standalone pictures. No server-side evidence is inferred here.
+  const inspectPages = (value: unknown, path: string, row?: NarrationBlockV2): void => {
+    if (Array.isArray(value)) {
+      value.forEach((child, index) => inspectPages(child, `${path}/${index}`, row));
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const object = value as Record<string, unknown>;
+    if (object.type === "narration") row = object as unknown as NarrationBlockV2;
+    else if (object.type === "visual_only") row = undefined;
+    if (object.kind === "visual" && typeof object.payloadId === "string") {
+      const payload = object as unknown as NarratedVisualPayloadV2 | StandaloneVisualPayloadV2;
+      const error = pagePlacementProblem(payload, document.projectId);
+      if (error) diagnostics.push({ code: "PAGE_PLACEMENT_INVALID", message: error, jsonPath: path, entityId: payload.payloadId });
+      if (payload.pageCues?.some(cue => !row || wordIndexV2(cue.anchor, row) === null)) {
+        diagnostics.push({ code: "PAGE_CUE_ANCHOR_INVALID", message: "Page cues must name a current spoken word in their narration row.", jsonPath: `${path}/pageCues`, entityId: payload.payloadId });
+      }
+    }
+    for (const [key, child] of Object.entries(object)) inspectPages(child, `${path}/${key}`, row);
+  };
+  inspectPages(document, "");
+
   const ids = new Map<string, string>();
   const blocksById = new Map<string, DraftBlock>();
   const overlayIds = new Set(
@@ -92,6 +133,26 @@ export function validateScriptDocumentV2(
       });
     }
     matchedCues.add(match.cueId);
+  };
+
+  const validatePresentation = (
+    payload: NarratedVisualPayloadV2 | StandaloneVisualPayloadV2,
+    researchClip: ResearchClipSnapshotV2 | undefined,
+    path: string,
+    blockId: string,
+  ): void => {
+    if (!payload.youtubePresentation) return;
+    const report = (suffix: string, message: string): void => {
+      diagnostics.push({ code: "YOUTUBE_PRESENTATION_INVALID", message,
+        jsonPath: `${path}/youtubePresentation${suffix}`, blockId, entityId: payload.payloadId });
+    };
+    // An unresolved Research clip may retain authored work for explicit review.
+    if (!researchClip || (payload.pictureKind !== "clip" && payload.pictureKind !== "unresolved_visual")) {
+      report("", "YouTube presentation belongs to a Research footage placement.");
+    }
+    for (const problem of youtubePresentationStaticProblemsV2(payload.youtubePresentation)) {
+      report(problem.path, problem.message);
+    }
   };
 
   const addId = (id: string, path: string, owner?: string): void => {
@@ -220,10 +281,18 @@ export function validateScriptDocumentV2(
     if (sequence) {
       addId(sequence.id, `${path}/primaryVisualSequence/id`, block.id);
       validateSequence(block, sequence.slots, path, diagnostics, addId);
+      sequence.slots.forEach((slot, slotIndex) => {
+        if (slot.kind === "content" && slot.payload.kind === "visual") {
+          validatePresentation(slot.payload, slot.payload.researchClip,
+            `${path}/primaryVisualSequence/slots/${slotIndex}/payload`, block.id);
+        }
+      });
     }
+    validatePresenterChoices(block, path, diagnostics);
     (block.unattachedVisuals ?? []).forEach((item, itemIndex) => {
       addId(item.slotId, `${path}/unattachedVisuals/${itemIndex}/slotId`, block.id);
       addId(item.payload.payloadId, `${path}/unattachedVisuals/${itemIndex}/payload/payloadId`, block.id);
+      validatePresentation(item.payload, item.payload.researchClip, `${path}/unattachedVisuals/${itemIndex}/payload`, block.id);
     });
     block.overlayEvents.forEach((event, eventIndex) => {
       const eventPath = `${path}/overlayEvents/${eventIndex}`;
@@ -257,7 +326,9 @@ export function validateScriptDocumentV2(
           });
         }
       }
+      if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics, parkedGap, originalFollowingSection);
       validateQuotePicture(event.payload, `${eventPath}/payload`, block.id, diagnostics);
+      validatePresentation(event.payload, event.payload.researchClip, `${eventPath}/payload`, block.id);
     });
   }
 
@@ -268,9 +339,42 @@ export function validateScriptDocumentV2(
   }
 
   // All saved surfaces share identity, but parked authoring problems do not block the Draft.
+  // An attached clip owns its presentation; an exact single-slot mirror
+  // shares those authored IDs, not a second editable placement. All other
+  // ID occurrences (including mismatched mirrors) stay subject to the tree guard.
+  const projectedPresentations = new Set<string>();
+  const registerMirror = (row: DraftBlock, path: string): void => {
+    if (row.type !== "narration" || !row.attachedFootage) return;
+    const clip = row.attachedFootage.clip;
+    const slots = row.primaryVisualSequence?.slots;
+    const slot = slots?.length === 1 ? slots[0] : undefined;
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual" ||
+        slot.relation.kind !== "base" || slot.boundaryBefore.kind !== "row_start" ||
+        slot.playoutPolicy !== "match_structural_interval" || !clip.payload.youtubePresentation ||
+        clip.additionalVisuals?.length || clip.clearedNarration) return;
+    const payload = slot.payload;
+    const range = clip.visualOnlyTiming.selectedSourceRange;
+    if (payload.pictureKind === clip.payload.pictureKind &&
+        payload.audioPolicy === (clip.payload.audioPolicy === "quiet" ? "quiet" : "mute") &&
+        payload.framingPolicy === clip.payload.framingPolicy &&
+        sameAuthoringJsonV2(payload.source, clip.payload.source) &&
+        sameAuthoringJsonV2(payload.researchClip, clip.researchClip) &&
+        sameAuthoringJsonV2(payload.frameBinding, clip.frameBinding) &&
+        sameAuthoringJsonV2(payload.selectedSourceRange, range) &&
+        sameAuthoringJsonV2(payload.sourceUsage, range ? { sourceInFrame: range.startFrame } : null) &&
+        sameAuthoringJsonV2(payload.youtubePresentation, clip.payload.youtubePresentation)) {
+      projectedPresentations.add(`${path}/primaryVisualSequence/slots/0/payload/youtubePresentation`);
+    }
+  };
+  document.activeDraft.blocks.forEach((row, index) => registerMirror(row, `/activeDraft/blocks/${index}`));
+  document.stash?.forEach((bundle, bundleIndex) => bundle.rows.forEach((row, rowIndex) =>
+    registerMirror(row, `/stash/${bundleIndex}/rows/${rowIndex}`)));
   const registerTree = (value: unknown, path: string): void => {
-    if (!value || typeof value !== "object") return;
+    if (!value || typeof value !== "object" || projectedPresentations.has(path)) return;
     for (const [key, child] of Object.entries(value)) {
+      // A take can be shortlisted in two rows, and two people splitting one row
+      // at once make the same half twice. Neither may make the script unusable.
+      if ((PRESENTER_CHOICE_FIELDS as readonly string[]).includes(key)) continue;
       const childPath = `${path}/${key}`;
       if ((key === "id" || key === "payloadId") && typeof child === "string") {
         if (ids.get(child) !== childPath) addId(child, childPath);
@@ -296,12 +400,12 @@ export function validateScriptDocumentV2(
         blockId: row.id,
       });
     });
-    const parked = validateScriptDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } });
+    const parked = validateDocumentV2({ ...document, stash: undefined, stashSections: undefined, stashOutline: undefined, stashGroups: undefined, stashResearchItems: undefined, rowTransitions: undefined, rowAudioSpans: undefined, rowReferences: undefined, activeDraft: { blocks: bundle.rows, supportingItems: bundle.supportingItems } }, bundle.originalGap, bundle.originalFollowingSection);
     diagnostics.push(...parked.diagnostics.filter((item) => !["ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "MUSIC_MATCH_INVALID"].includes(item.code)).map((item) => ({
       ...item,
       // Parked authoring may be unfinished, but corrupt row intent and wall
       // exclusivity are never safe to import or later place in the Draft.
-      ...(["PLAIN_DIRECTION_INTENT_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE"].includes(item.code) ? {} : { severity: "warning" as const }),
+      ...(["PLAIN_DIRECTION_INTENT_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "YOUTUBE_PRESENTATION_INVALID", ...TABLE_FATAL_CODES].includes(item.code) ? {} : { severity: "warning" as const }),
       jsonPath: item.jsonPath.replace("/activeDraft/blocks", `${path}/rows`).replace("/activeDraft/supportingItems", `${path}/supportingItems`),
     })));
   }
@@ -369,6 +473,7 @@ export function validateScriptDocumentV2(
   };
   const inspectClip = (row: VisualOnlyBlockV2, path: string): void => {
     registerClip(row, path);
+    validatePresentation(row.payload, row.researchClip, `${path}/payload`, row.id);
     const sourceId = row.payload.source.kind === "media_reference" ? row.payload.source.mediaReferenceId : undefined;
     validateBoundedResearch(row.researchClip, row.frameBinding,
       row.visualOnlyTiming.selectedSourceRange, row.payload.pictureKind, sourceId, path, row.id);
@@ -387,6 +492,7 @@ export function validateScriptDocumentV2(
           visual.visualOnlyTiming.selectedSourceRange, visual.payload.pictureKind, mediaReferenceId,
           visualPath, row.id);
         validateAudioMatch(visual.visualOnlyTiming, visual.payload.pictureKind, visualPath, row.id, visual.payload.payloadId);
+        validatePresentation(visual.payload, visual.researchClip, `${visualPath}/payload`, row.id);
       });
     }
     if (row.stashOrigin?.originalAttachedNoteRowId && row.stashOrigin.kind !== "clip") {
@@ -419,6 +525,7 @@ export function validateScriptDocumentV2(
         payload.pictureKind !== clip.payload.pictureKind ||
         !sameAuthoringJsonV2(payload.researchClip, clip.researchClip) ||
         !sameAuthoringJsonV2(payload.frameBinding, clip.frameBinding) ||
+        !sameAuthoringJsonV2(payload.youtubePresentation, clip.payload.youtubePresentation) ||
         !sameAuthoringJsonV2(payload.selectedSourceRange, selected) ||
         !sameAuthoringJsonV2(payload.sourceUsage, selected ? { sourceInFrame: selected.startFrame } : null)) {
         reportClip("Active attached footage must have an exact mirror of its owning clip; no alternate media or stale range may be substituted.", `${path}/primaryVisualSequence`, clip.id);
@@ -675,6 +782,30 @@ function schemaDiagnostic(error: ErrorObject): AuthoringDiagnosticV2 {
     message: `${error.instancePath || "/"} ${error.message ?? "does not match the v2 schema"}.`,
     jsonPath: error.instancePath || "/",
   };
+}
+
+/**
+ * Only what a merge can never cause. A choice whose words are gone is not
+ * reported: those words changed since, and the script stays usable.
+ */
+function validatePresenterChoices(row: NarrationBlockV2, path: string, diagnostics: AuthoringDiagnosticV2[]): void {
+  const readings = [...row.presenterReadings ?? [], ...(row.presenterRemoved ?? []).flatMap((entry) => entry.readings)];
+  for (const { id, words } of readings) {
+    if (words.to - words.from + 1 !== words.wordMarks.length / 4) diagnostics.push({
+      code: "PRESENTER_CHOICES_INVALID", message: "A take choice must mark every word of the reading it uses.",
+      jsonPath: `${path}/presenterReadings`, blockId: row.id, entityId: id,
+    });
+  }
+  for (const field of PRESENTER_CHOICE_FIELDS) {
+    const seen = new Set<string>();
+    row[field]?.forEach(({ id }, index) => {
+      if (seen.has(id)) diagnostics.push({
+        code: "PRESENTER_CHOICES_INVALID", message: "Two take choices in one row share an ID.",
+        jsonPath: `${path}/${field}/${index}/id`, blockId: row.id, entityId: id,
+      });
+      seen.add(id);
+    });
+  }
 }
 
 function hasUnpairedSurrogate(text: string): boolean {
@@ -1221,6 +1352,101 @@ function validateQuoteBox(
       blockId,
       entityId: eventId,
     });
+  }
+}
+
+function validateTable(
+  table: TableV2,
+  timing: TimedPlacement,
+  document: ScriptDocumentV2,
+  block: NarrationBlockV2,
+  path: string,
+  eventId: string,
+  diagnostics: AuthoringDiagnosticV2[],
+  parkedGap?: RowGapV2,
+  originalFollowingSection?: RowStashBundleV2["originalFollowingSection"],
+): void {
+  const { values } = table;
+  const at = (jsonPath: string, code: string, message: string) => diagnostics.push({
+    code, message, jsonPath: `${path}/values${jsonPath}`, blockId: block.id, entityId: eventId,
+  });
+  if (hasUnpairedSurrogate(values.title)) {
+    at("/title", "TABLE_TEXT_INVALID", "The table title must contain complete UTF-16 surrogate pairs.");
+  }
+  values.tableData.forEach((row, rowIndex) => row.forEach((cell, cellIndex) => {
+    if (hasUnpairedSurrogate(cell)) at(`/tableData/${rowIndex}/${cellIndex}`, "TABLE_TEXT_INVALID",
+      `Table cell ${cellIndex + 1} of row ${rowIndex + 1} must contain complete UTF-16 surrogate pairs.`);
+  }));
+  for (const problem of ev24TableProblems(values)) at(problem.path, problem.code, problem.message);
+  const word = values.highlightWord;
+  if (!word) return;
+  // The word must be a current spoken token of this row between the overlay's own start and end.
+  const tokens = block.tokens;
+  const index = tokens.findIndex((token) => token.id === word.tokenId);
+  const events = new Map(block.overlayEvents.map((event) => [event.id, event]));
+  // A bound is the time just before a word's onset ("before") or just after its audible end ("after").
+  type Bound = { at: number; side: "before" | "after" } | "unresolved" | "invalid";
+  const bound = (start: PointAnchor | undefined, role: "lower" | "upper"): Bound => {
+    // Follow event edges iteratively with one visited set, so a long acyclic chain cannot overflow the stack. A visit
+    // is one edge of an overlay, not the overlay: a chain may legitimately reach both edges of the same overlay.
+    const visited = new Set<string>();
+    let point = start;
+    // An edge the target only derives from its other anchor and duration sits earlier (start) or later (end) than that
+    // anchor. It still bounds the range on one side only: a start shifted later cannot go below the anchor's word, an
+    // end shifted earlier cannot go above it. On the other side, or when both directions meet, the bound is open.
+    let earlier = false;
+    let later = false;
+    while (point?.kind === "event_edge") {
+      const target = events.get(point.eventId);
+      if (!target || target.id === eventId) return "invalid";
+      const key = `${target.id}:${point.edge}`;
+      if (visited.has(key)) return "invalid";
+      visited.add(key);
+      const direct: PointAnchor | undefined = target.timing[point.edge];
+      if (direct) { point = direct; continue; }
+      const other: PointAnchor | undefined = target.timing[point.edge === "start" ? "end" : "start"];
+      const duration = target.timing.durationMs;
+      if (other && duration !== undefined && duration > 0) {
+        if (point.edge === "start") earlier = true; else later = true;
+      }
+      point = other && duration !== undefined && duration > 0 ? other : undefined;
+    }
+    const drifted = role === "lower" ? earlier : later;
+    if (!point) return "unresolved";
+    const open = (found: Bound): Bound => (drifted && found !== "invalid" ? "unresolved" : found);
+    if (point.kind === "between_blocks") {
+      // Only the current gaps right next to this row resolve: the one before it is the row start, the one after it
+      // the row end. A gap elsewhere or a stale one cannot bound the range.
+      const blocks = document.activeDraft.blocks;
+      const row = blocks.indexOf(block);
+      if (row < 0) return "invalid";
+      // A parked bundle is validated alone, so its first and last rows take their former neighbours from the
+      // bundle's recorded originalGap (afterRowId is the row before the gap, beforeRowId the row after it).
+      // At the start of a section the gap's row before is null: the section heading is the block before the gap.
+      const previous = blocks[row - 1]?.id ?? (row === 0 ? parkedGap?.afterRowId ?? parkedGap?.sectionId : undefined) ?? undefined;
+      // A section-end gap has no following row. Its historical heading can
+      // bound only the original tail row, never another row left after partial restore.
+      const historicalHeading = parkedGap?.beforeRowId === null && originalFollowingSection?.rowId === block.id
+        ? originalFollowingSection.sectionId : undefined;
+      const following = blocks[row + 1]?.id ?? (row === blocks.length - 1
+        ? parkedGap?.beforeRowId ?? historicalHeading : undefined) ?? undefined;
+      if (previous !== undefined && previous === point.beforeBlockId && point.afterBlockId === block.id) return open({ at: 0, side: "before" });
+      if (point.beforeBlockId === block.id && following !== undefined && following === point.afterBlockId) return open({ at: tokens.length - 1, side: "after" });
+      return "invalid";
+    }
+    if (point.kind !== "word" && point.kind !== "audible_word_end") return "unresolved";
+    if (point.anchor.blockId !== block.id || !isWordAnchorCurrentV2(point.anchor, block)) return "invalid";
+    const at = tokens.findIndex((token) => token.id === point.anchor.tokenId);
+    return at < 0 ? "invalid" : open({ at, side: point.kind === "word" ? "before" : "after" });
+  };
+  const first = bound(timing.start, "lower");
+  const last = bound(timing.end, "upper");
+  const lowest = first === "unresolved" ? 0 : first === "invalid" ? Infinity : first.side === "before" ? first.at : first.at + 1;
+  const highest = last === "unresolved" ? tokens.length - 1 : last === "invalid" ? -1 : last.side === "after" ? last.at : last.at - 1;
+  const inRange = index >= lowest && index <= highest;
+  if (!isWordAnchorCurrentV2(word, block) || word.blockId !== block.id || !inRange || (first === "unresolved" && last === "unresolved")) {
+    at("/highlightWord", "TABLE_HIGHLIGHT_WORD_INVALID",
+      "The highlight word must be a word of this narration row that sits inside the table's own range. Choose another word or clear it.");
   }
 }
 

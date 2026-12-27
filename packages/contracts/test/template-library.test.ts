@@ -4,11 +4,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   TemplateLibraryService,
+  computePackageDigest,
   type Actor,
   type ExternalTemplatePackage,
   type PackageManifest,
   type ProjectDefinition,
 } from "../src/template-library.js";
+
+import { EV24_QUOTE_PROFILE, quoteProfileDigest, type QuoteInstallProof } from "../src/quote-template-profile.js";
 
 const sourceA: ProjectDefinition = {
   id: "project-a",
@@ -433,5 +436,69 @@ describe("issue #20 new-project immutable template copy", () => {
     expect(destination.value).toEqual([
       expect.objectContaining({ id: copiedRevisionId, packageDigest: r1.packageDigest, projectId: "project-new" }),
     ]);
+  });
+});
+
+describe("quote-only registration boundary", () => {
+  function candidate() {
+    const pkg = packageFixture("quote", "Quote", "r1");
+    pkg.manifest.entryPoint = "quote.setting";
+    pkg.manifest.files[0]!.path = "quote.setting";
+    pkg.files[0]!.path = "quote.setting";
+    pkg.manifest.validator = { profile: "quote-template", version: "1" };
+    const profile = {
+      ...structuredClone(EV24_QUOTE_PROFILE),
+      settingSha256: pkg.manifest.files[0]!.sha256,
+      fields: { quote: "Quote", speakerName: "Name", speakerTitle: "Title", citation: "Citation", italicStart: "ItalicStart", italicEnd: "ItalicEnd" },
+    };
+    pkg.manifest.quoteTemplateProfile = profile;
+    const proof: QuoteInstallProof = {
+      projectId: sourceA.id, projectRevisionId: "revision_" + createHash("sha256").update(sourceA.id + "\u0000" + computePackageDigest(pkg)).digest("hex").slice(0, 24), packageDigest: computePackageDigest(pkg), settingSha256: profile.settingSha256,
+      profileDigest: quoteProfileDigest(profile), verifiedControls: [...Object.values(profile.fields), profile.fit.size, profile.fit.width, profile.fit.opacity],
+      graph: profile.graph, studioVersion: "synthetic", panelHeight: 300, timelineHeight: 1080,
+    };
+    return { pkg, proof };
+  }
+  function library(proof?: QuoteInstallProof) {
+    return new TemplateLibraryService({
+      projects: [sourceA, sourceB], validatorProfiles: [{ profile: "quote-template", version: "1" }, { profile: "synthetic-graphic", version: "1" }],
+      quoteInstallProof: () => proof,
+    });
+  }
+  it("registers only exact verified separate-field package; pins project revision", () => {
+    const { pkg, proof } = candidate();
+    const lib = library(proof);
+    const admin = registryAdmin(sourceA.id, sourceB.id);
+    const result = register(lib, admin, sourceA.id, pkg);
+    expect(result.packageDigest).not.toBe(proof.settingSha256);
+    expect(lib.createTemplateUse(admin, sourceB.id, result.projectRevision.id, "sha256:resolved").ok).toBe(false);
+    expect(lib.createTemplateUse(admin, sourceA.id, result.projectRevision.id, "sha256:resolved").ok).toBe(true);
+    expect(lib.listSelectableQuoteTemplates(admin, sourceA.id)).toEqual({ ok: true, value: [{
+      projectId: sourceA.id, projectRevisionId: result.projectRevision.id, settingSha256: proof.settingSha256,
+      displayName: "Quote", revisionLabel: "r1", attribution: "separate",
+    }] });
+    expect(lib.listSelectableQuoteTemplates(admin, sourceB.id)).toEqual({ ok: true, value: [] });
+    expect(lib.listSelectableQuoteTemplates(registryAdmin(sourceB.id), sourceA.id).ok).toBe(false);
+    expect(lib.withdrawRegisteredRevision(admin, result.registeredRevisionId, "withdrawn").ok).toBe(true);
+    expect(lib.listSelectableQuoteTemplates(admin, sourceA.id)).toEqual({ ok: true, value: [] });
+  });
+  it("refuses missing native title or italic, wrong hash, collision, wrong scope and absent proof atomically", () => {
+    const admin = registryAdmin(sourceA.id, sourceB.id);
+    for (const defect of ["title", "italic", "hash", "collision", "project", "revision", "no-proof", "rights", "profile", "unauthorized"]) {
+      const { pkg, proof } = candidate();
+      if (defect === "title") proof.verifiedControls = proof.verifiedControls.filter((name) => name !== "Title");
+      if (defect === "italic") proof.verifiedControls = proof.verifiedControls.filter((name) => name !== "ItalicStart");
+      if (defect === "hash") pkg.files[0]!.bytes[0] = 0;
+      if (defect === "collision") pkg.manifest.quoteTemplateProfile!.fields = { ...pkg.manifest.quoteTemplateProfile!.fields, speakerTitle: "Name" };
+      if (defect === "project") proof.projectId = sourceB.id;
+      if (defect === "revision") proof.projectRevisionId = "revision_" + "0".repeat(24);
+      if (defect === "rights") pkg.manifest.rights.allowedProjectIds = [sourceB.id];
+      if (defect === "profile") delete pkg.manifest.quoteTemplateProfile;
+      const lib = library(defect === "no-proof" ? undefined : proof);
+      const before = lib.inspectCounts();
+      expect(lib.registerPackage({ actor: defect === "unauthorized" ? registryAdmin(sourceB.id) : admin, projectId: sourceA.id, package: pkg }).ok, defect).toBe(false);
+      expect(lib.inspectCounts()).toEqual(before);
+      expect(lib.listAuditEvents()).toEqual([]);
+    }
   });
 });

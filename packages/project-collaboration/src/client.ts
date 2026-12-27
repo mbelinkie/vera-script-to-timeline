@@ -17,6 +17,29 @@ export interface ClientTransport {
 export interface ClientOptions {
   /** Typing within this many milliseconds is undone as one step. Default 500. */
   undoCaptureMs?: number;
+  /** The browser supplies a durable store scoped to the current account and project. */
+  restoreDraftStore?: RestoreDraftStore;
+  /** A lock is about to take hold: resolve once everything typed so far is in the document. */
+  beforeLock?: () => Promise<void> | void;
+}
+
+export interface RetainedRestoreDraft {
+  id: string;
+  /** Why it was kept. Absent for a Restore. */
+  reason?: "script_locked";
+  /** The edit generation and last known shared revision of the local draft. */
+  restoreRevision: number;
+  basis?: Pick<LiveStatus, "documentRevision" | "liveSequence">;
+  /** Local Draft, Ideas and Extras as they were before seeing the Restore or the lock. */
+  root: JsonObject;
+}
+
+/** Local draft reads are independent of the live document's server-sync state. */
+export type RestoreDraftReadState = "idle" | "loading" | "ready" | "failed";
+
+export interface RestoreDraftStore {
+  load(): RetainedRestoreDraft[] | Promise<RetainedRestoreDraft[]>;
+  save(draft: RetainedRestoreDraft): void | Promise<void>;
 }
 
 const REMOTE = "remote";
@@ -47,15 +70,10 @@ function base64ToBytes(text: string): Uint8Array {
 }
 
 /**
- * One person's copy of a project's shared document. It keeps working while
- * offline; whatever was changed is sent and merged on the next connection.
- * Transport-agnostic and browser-safe.
+ * One person's copy of a project's shared document. Offline edits merge on
+ * reconnect within the same Restore generation.
  */
 export class CollaborationClient {
-  readonly doc = new Y.Doc();
-  readonly awareness = new awarenessProtocol.Awareness(this.doc);
-  /** Undo and redo cover only this person's own changes in this session. */
-  readonly undoManager: Y.UndoManager;
   status: LiveStatus | undefined;
   acceptedEdit: AcceptedEdit | undefined;
   actorId: string | undefined;
@@ -66,7 +84,25 @@ export class CollaborationClient {
 
   private readonly origin = {};
   private readonly carryOrigin = {};
+  /** Edits from an earlier visit: sent like new ones, but not this session's to undo. */
+  private readonly earlierOrigin = {};
   private readonly listeners = new Set<() => void>();
+  private shared: ReturnType<CollaborationClient["createDocument"]>;
+  private readonly drafts: RetainedRestoreDraft[] = [];
+  private draftReadState: RestoreDraftReadState = "idle";
+  /** A waiter belongs to this live document, not its replacement after retention. */
+  private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" } = {};
+  private pendingDraft: RetainedRestoreDraft | undefined;
+  private pendingDraftMissedRestore = false;
+  private refusedByLock = 0;
+  private lockAsked = false;
+  private finishing = false;
+  private keptOfflineDraft = false;
+  private savingDraft = false;
+  private destroyed = false;
+  /** Generation of the document we have applied, even if a newer greeting arrived. */
+  private restoreRevision = 0;
+  private draftBasis: RetainedRestoreDraft["basis"];
   private transport: ClientTransport | undefined;
   private loaded = false;
   private handshaken = false;
@@ -78,25 +114,83 @@ export class CollaborationClient {
   private resend = false;
   private batching = false;
 
-  constructor(options: ClientOptions = {}) {
-    this.undoManager = new Y.UndoManager(this.doc.getMap(ROOT_KEY), {
+  constructor(private readonly options: ClientOptions = {}) {
+    this.shared = this.createDocument();
+    if (options.restoreDraftStore) void this.loadRestoreDrafts(options.restoreDraftStore);
+  }
+
+  get doc(): Y.Doc { return this.shared.doc; }
+  get awareness(): awarenessProtocol.Awareness { return this.shared.awareness; }
+  /** Undo and redo cover only this person's own changes in this session. */
+  get undoManager(): Y.UndoManager { return this.shared.undoManager; }
+  get retainedRestoreDrafts(): readonly RetainedRestoreDraft[] { return this.drafts; }
+  get restoreDraftReadState(): RestoreDraftReadState { return this.draftReadState; }
+  /**
+   * This client has just kept a draft because a checkpoint was restored while it
+   * was offline. Drafts loaded from an earlier session do not count, nor does a
+   * Restore that landed while connected. Stays true for the client's lifetime.
+   */
+  get hasKeptOfflineRestoreDraft(): boolean { return this.keptOfflineDraft; }
+  get hasPendingRestoreDraft(): boolean { return this.pendingDraft !== undefined; }
+  /** The client has a shared document available for changes, including ordinary offline edits. */
+  get isDocumentReady(): boolean { return this.loaded && !this.pendingDraft; }
+
+  /** Retry only the retained-draft read, without sending edits or reconnecting. */
+  retryRestoreDraftLoad(): void {
+    if (this.draftReadState === "failed" && this.options.restoreDraftStore) {
+      void this.loadRestoreDrafts(this.options.restoreDraftStore);
+    }
+  }
+
+  private async loadRestoreDrafts(store: RestoreDraftStore): Promise<void> {
+    if (this.destroyed || this.draftReadState === "loading") return;
+    this.draftReadState = "loading";
+    this.notify();
+    // Even a synchronous store failure becomes observable after construction.
+    await Promise.resolve();
+    if (this.destroyed) return;
+    let saved: RetainedRestoreDraft[];
+    try {
+      saved = await store.load();
+    } catch {
+      if (this.destroyed) return;
+      this.draftReadState = "failed";
+      this.notify();
+      return;
+    }
+    if (this.destroyed) return;
+    const current = new Set(this.drafts.map((draft) => draft.id));
+    this.drafts.unshift(...saved.filter((draft) => {
+      if (current.has(draft.id)) return false;
+      current.add(draft.id);
+      return true;
+    }));
+    this.draftReadState = "ready";
+    this.notify();
+  }
+
+  private createDocument() {
+    const doc = new Y.Doc();
+    const awareness = new awarenessProtocol.Awareness(doc);
+    const undoManager = new Y.UndoManager(doc.getMap(ROOT_KEY), {
       trackedOrigins: new Set([this.origin]),
-      captureTimeout: options.undoCaptureMs ?? 500,
+      captureTimeout: this.options.undoCaptureMs ?? 500,
       // Keep Yjs's default peer-map protection; only preserve a surviving
       // required Draft row version if ordinary replay cannot restore it.
-      deleteFilter: (item) => canDeleteUndoItem(this.doc, item),
+      deleteFilter: (item) => canDeleteUndoItem(doc, item),
     });
     // Not tracked: carrying IDs must neither become an Undo step nor drop the Redo stack.
-    this.undoManager.on("stack-item-popped", ({ stackItem }: { stackItem: { deletions: RestoredItems } }) => {
-      carryRestoredTokenIds(this.doc, stackItem.deletions, this.carryOrigin);
+    undoManager.on("stack-item-popped", ({ stackItem }: { stackItem: { deletions: RestoredItems } }) => {
+      carryRestoredTokenIds(doc, stackItem.deletions, this.carryOrigin);
     });
-    this.doc.on("update", (update: Uint8Array, origin: unknown) => {
+    doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === REMOTE) {
         // A deletion can change the tree without changing its state vector.
         if (this.handshaken) this.awaitingRemoteStatus = true;
         return;
       }
       this.localSeq += 1;
+      if (this.pendingDraft) return;
       this.failure = undefined;
       if (this.transport) {
         this.batch.push(update);
@@ -107,11 +201,12 @@ export class CollaborationClient {
       }
       this.notify();
     });
-    this.awareness.on("update", (changes: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
+    awareness.on("update", (changes: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
       if (origin !== "local") return;
-      this.send({ type: "awareness", update: awarenessProtocol.encodeAwarenessUpdate(this.awareness,
+      this.send({ type: "awareness", update: awarenessProtocol.encodeAwarenessUpdate(awareness,
         [...changes.added, ...changes.updated, ...changes.removed]) });
     });
+    return { doc, awareness, undoManager };
   }
 
   get state(): SyncState {
@@ -130,11 +225,51 @@ export class CollaborationClient {
   /** True when the visible tree agrees with its accepted collaboration status. */
   get hasAcknowledgedDocument(): boolean {
     return this.state === "synced" && !this.awaitingRemoteStatus && this.status !== undefined &&
+      (this.status.restoreRevision ?? 0) === this.restoreRevision &&
       toBase64(Y.encodeStateVector(this.doc)) === this.status.stateVector;
+  }
+
+  /** How many times this client has kept a draft because the script was locked first. Earlier sessions do not count. */
+  get lockRefusals(): number { return this.refusedByLock; }
+
+  /** The script is locked, or is about to be, and this person may not change it. */
+  get lockedOut(): boolean { return this.finishing || (this.status?.scriptLock !== undefined && !this.canEdit); }
+
+  private async finishBeforeLock(): Promise<void> {
+    const transport = this.transport;
+    try { await this.options.beforeLock?.(); } catch { /* What is not in the document yet cannot be waited for. */ }
+    // The host stopped waiting, or the connection is another one now.
+    if (this.destroyed || !this.lockAsked || !transport || this.transport !== transport) return;
+    this.finishing = true;
+    this.sendBatch();
+    this.send({ type: "lockReady" });
+    this.notify();
   }
 
   /** True while this person has changes the server has not yet stored. */
   get hasUnsyncedChanges(): boolean { return this.ackedSeq < this.localSeq; }
+
+  /** This person's changes so far, and how many of them the server has stored. */
+  get changeCount(): number { return this.localSeq; }
+  get storedChangeCount(): number { return this.ackedSeq; }
+
+  /** Everything changed here that the server has not stored, for `adopt` on a later visit. */
+  unsentUpdate(): { update: Uint8Array; restoreRevision: number } | undefined {
+    if (!this.hasUnsyncedChanges || !this.isDocumentReady) return undefined;
+    return { restoreRevision: this.restoreRevision, update: Y.encodeStateAsUpdate(this.doc,
+      this.status && (this.status.restoreRevision ?? 0) === this.restoreRevision ? base64ToBytes(this.status.stateVector) : undefined) };
+  }
+
+  /**
+   * Take back what `unsentUpdate` kept. It merges and is sent as an edit made while disconnected
+   * would be; taking it twice, or after the server stored it, changes nothing. False if a
+   * checkpoint was restored since: those edits have no place in this document.
+   */
+  adopt({ update, restoreRevision }: { update: Uint8Array; restoreRevision: number }): boolean {
+    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision) return false;
+    Y.applyUpdate(this.doc, update, this.earlierOrigin);
+    return true;
+  }
 
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -149,14 +284,19 @@ export class CollaborationClient {
     try { this.transport?.send(encodeMessage(message)); } catch { /* the close handler reports it */ }
   }
 
+  private sendUpdate(update: Uint8Array): void {
+    if (this.pendingDraft) return;
+    this.send({ type: "clientUpdate", seq: this.localSeq, update, restoreRevision: this.restoreRevision });
+  }
+
   private sendBatch(): void {
-    if (!this.transport || !this.handshaken || !this.batch.length) return;
+    if (!this.transport || !this.handshaken || !this.batch.length || this.pendingDraft) return;
     const known = this.resend && this.status ? base64ToBytes(this.status.stateVector) : undefined;
     const update = known ? Y.encodeStateAsUpdate(this.doc, known)
       : this.batch.length === 1 ? this.batch[0]! : Y.mergeUpdates(this.batch);
     this.batch = [];
     this.resend = false;
-    this.send({ type: "clientUpdate", seq: this.localSeq, update });
+    this.sendUpdate(update);
     this.notify();
   }
 
@@ -165,7 +305,7 @@ export class CollaborationClient {
     this.transport = transport;
     this.handshaken = false;
     this.awaitingRemoteStatus = false;
-    this.failure = undefined;
+    if (!this.pendingDraft) this.failure = undefined;
     const presence = this.awareness.getLocalState();
     if (presence !== null) this.awareness.setLocalState(presence);
     this.notify();
@@ -176,6 +316,7 @@ export class CollaborationClient {
     if (!this.transport) return;
     this.transport = undefined;
     this.handshaken = false;
+    this.lockAsked = this.finishing = false;
     this.batch = [];
     const others = [...this.awareness.meta.keys()].filter((id) => id !== this.doc.clientID);
     awarenessProtocol.removeAwarenessStates(this.awareness, others, REMOTE);
@@ -191,40 +332,124 @@ export class CollaborationClient {
     try { transport?.close(); } catch { /* already closed */ }
   }
 
+  private recordDraftBasis(): void {
+    const status = this.status;
+    if (this.loaded && status && (status.restoreRevision ?? 0) === this.restoreRevision) {
+      this.draftBasis = { documentRevision: status.documentRevision, liveSequence: status.liveSequence };
+    }
+  }
+
+  private retainRestoreDraft(reason?: "script_locked"): void {
+    if (this.pendingDraft) return;
+    const draft: RetainedRestoreDraft = { id: crypto.randomUUID(), restoreRevision: this.restoreRevision, root: this.read(),
+      ...(reason && { reason }),
+      ...(this.draftBasis && { basis: this.draftBasis }) };
+    this.drafts.push(draft);
+    this.pendingDraft = draft;
+    this.syncGeneration.refusal = reason ?? "restore_epoch_mismatch";
+    if (reason) this.refusedByLock += 1;
+    // Before this connection's first document update, the Restore was missed while away.
+    this.pendingDraftMissedRestore = !this.handshaken && !reason;
+    void this.saveRestoreDraft();
+  }
+
+  private async saveRestoreDraft(): Promise<void> {
+    if (!this.pendingDraft || this.savingDraft) return;
+    this.savingDraft = true;
+    try {
+      await this.options.restoreDraftStore?.save(this.pendingDraft);
+    } catch {
+      // Keep the draft and the old document in memory if browser storage is full or unavailable.
+      this.failure = "restore_draft_storage_failed";
+      if (!this.destroyed) this.notify();
+      return;
+    } finally {
+      this.savingDraft = false;
+    }
+    if (this.destroyed) return;
+    this.pendingDraft = undefined;
+    if (this.pendingDraftMissedRestore) this.keptOfflineDraft = true;
+    this.failure = undefined;
+    this.resend = false;
+    this.loaded = false;
+    this.localSeq = this.ackedSeq = 0;
+    this.syncGeneration = {};
+    this.restoreRevision = 0;
+    this.draftBasis = undefined;
+    const previous = this.shared;
+    const presence = previous.awareness.getLocalState();
+    this.shared = this.createDocument();
+    // A Yjs document cannot unapply just the unaccepted operations. The next
+    // connection asks for the full live head using the new, empty document.
+    const connected = this.transport !== undefined;
+    this.disconnect();
+    previous.undoManager.destroy();
+    previous.awareness.destroy();
+    previous.doc.destroy();
+    this.awareness.setLocalState(presence);
+    if (!connected) this.notify();
+  }
+
   receive(bytes: Uint8Array): void {
+    if (!this.transport) return;
     const message = decodeMessage(bytes);
     if (!message) return;
     if (message.type === "stateVector") {
-      // The server told us what it has. Ask for what we lack, and send
-      // everything of ours it lacks (including deletions made offline).
-      this.send({ type: "stateVector", stateVector: Y.encodeStateVector(this.doc) });
+      const request: Message = { type: "stateVector", stateVector: Y.encodeStateVector(this.doc) };
+      const missedRestore = (message.restoreRevision ?? 0) > this.restoreRevision;
+      if (!missedRestore) this.send(request);
       this.batch = [];
       this.resend = false;
-      if (this.ackedSeq < this.localSeq) {
-        this.send({ type: "clientUpdate", seq: this.localSeq,
-          update: Y.encodeStateAsUpdate(this.doc, message.stateVector) });
+      if (this.hasUnsyncedChanges && !this.pendingDraft) {
+        this.sendUpdate(Y.encodeStateAsUpdate(this.doc, message.stateVector));
       }
+      // On a missed Restore, let the service refuse the edit before the new
+      // document arrives. Keep normal handshakes state-read-first.
+      if (missedRestore) this.send(request);
     } else if (message.type === "update") {
+      if (this.pendingDraft) return;
+      const revision = message.restoreRevision ?? 0;
+      if (revision < this.restoreRevision) return;
+      if (revision > this.restoreRevision) {
+        if (this.hasUnsyncedChanges) {
+          // Restore can arrive as a broadcast while a local edit is in flight.
+          // Preserve the local draft before applying any bytes from the new head.
+          this.retainRestoreDraft();
+          this.notify();
+          return;
+        }
+        this.undoManager.clear();
+        this.restoreRevision = revision;
+      }
       Y.applyUpdate(this.doc, message.update, REMOTE);
       this.loaded = true;
       this.handshaken = true;
+      this.recordDraftBasis();
       this.sendBatch();
     } else if (message.type === "awareness") {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, message.update, REMOTE);
     } else if (message.type === "status") {
-      if ((message.body.status.restoreRevision ?? -1) > (this.status?.restoreRevision ?? -1)) {
-        this.undoManager.clear();
-      }
+      this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);
+      if (this.status && message.body.status.liveSequence < this.status.liveSequence) return;
       this.status = message.body.status;
       this.acceptedEdit = message.body.acceptedEdit;
       this.awaitingRemoteStatus = false;
       this.actorId = message.body.actorId;
       this.canEdit = message.body.canEdit;
-      this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);
+      this.recordDraftBasis();
     } else if (message.type === "refused") {
-      // Nothing refused counts as stored: it is sent again with the next change, or on `retry`.
-      this.failure = message.body.code;
-      this.resend = true;
+      if (message.body.seq <= this.ackedSeq || this.pendingDraft) return;
+      if (message.body.code === "restore_epoch_mismatch") this.retainRestoreDraft();
+      // Sending it again after an unlock would surprise everyone, so it is only kept to copy.
+      else if (message.body.code === "script_locked") this.retainRestoreDraft("script_locked");
+      else {
+        this.failure = message.body.code;
+        this.resend = true;
+      }
+    } else if (message.type === "lockPending") {
+      this.lockAsked = message.body.pending;
+      if (this.lockAsked) { void this.finishBeforeLock(); return; }
+      this.finishing = false;
     } else if (message.type === "roster") {
       this.roster = message.body;
     }
@@ -242,6 +467,7 @@ export class CollaborationClient {
    * character by character with what other people are typing.
    */
   change(mutate: (root: JsonObject) => void, draftEdit?: DraftTextEdit): void {
+    if (this.pendingDraft) throw new Error("The retained Restore draft could not be stored.");
     if (!this.loaded) throw new Error("The shared document has not been loaded yet.");
     const before = this.read();
     const after = structuredClone(before);
@@ -251,16 +477,21 @@ export class CollaborationClient {
 
   /** Send again whatever the server refused (for example after a brief outage). */
   retry(): void {
+    if (this.pendingDraft) {
+      this.failure = undefined;
+      this.notify();
+      void this.saveRestoreDraft();
+      return;
+    }
     if (!this.transport || !this.handshaken || !this.resend || !this.status) return;
     this.failure = undefined;
     this.resend = false;
-    this.send({ type: "clientUpdate", seq: this.localSeq,
-      update: Y.encodeStateAsUpdate(this.doc, base64ToBytes(this.status.stateVector)) });
+    this.sendUpdate(Y.encodeStateAsUpdate(this.doc, base64ToBytes(this.status.stateVector)));
     this.notify();
   }
 
-  undo(): void { this.undoManager.undo(); }
-  redo(): void { this.undoManager.redo(); }
+  undo(): void { if (!this.pendingDraft) this.undoManager.undo(); }
+  redo(): void { if (!this.pendingDraft) this.undoManager.redo(); }
 
   /** Publish this person's presence (cursor, selected row, ...). Never saved. */
   setPresence(state: JsonObject | null): void {
@@ -269,8 +500,10 @@ export class CollaborationClient {
 
   /** Resolves once everything changed here is durably stored; rejects if the server refused it. */
   whenSynced(): Promise<void> {
+    const generation = this.syncGeneration;
     return new Promise((resolve, reject) => {
       const check = (): boolean => {
+        if (generation.refusal) { stop(); reject(new Error(generation.refusal)); return true; }
         const state = this.state;
         if (state === "synced") { stop(); resolve(); return true; }
         if (state === "sync failed") { stop(); reject(new Error(this.failure ?? "sync failed")); return true; }
@@ -282,6 +515,8 @@ export class CollaborationClient {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.disconnect();
     this.undoManager.destroy();
     this.awareness.destroy();

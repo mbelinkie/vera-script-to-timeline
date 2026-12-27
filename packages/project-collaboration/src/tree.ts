@@ -7,6 +7,9 @@ import * as Y from "yjs";
  *   Yjs map keyed by that ID. Moving it changes one position value; it can
  *   never be duplicated or dropped by a merge of two moves.
  * - Fields of such an entity merge one by one (last writer wins per field).
+ * - A row's take choices are entries of the row itself, not of a list value:
+ *   the list exists only while it has items, and two people adding its first
+ *   item, or one clearing what the other adds to, must both be kept.
  * - Prose (`text`, a section `title`) is shared text and merges per character.
  * - Narration word tokens are never stored: they are computed from the shared
  *   text, so they always agree with it. A word keeps its ID for as long as its
@@ -24,16 +27,23 @@ export type JsonObject = { [key: string]: Json };
 export type Shape =
   | { readonly kind: "map"; readonly fields: ShapeFields }
   | { readonly kind: "list"; readonly element: ShapeFields; readonly retainRemoved?: boolean }
+  | { readonly kind: "entries" }
   | { readonly kind: "text" }
   | { readonly kind: "tokens" };
 export type ShapeFields = Readonly<Record<string, Shape>>;
 
 const ENTITY: ShapeFields = {};
+const ENTRIES: Shape = { kind: "entries" };
 const ROW: ShapeFields = {
   text: { kind: "text" },
   title: { kind: "text" },
   tokens: { kind: "tokens" },
   overlayEvents: { kind: "list", element: ENTITY },
+  presenterReadings: ENTRIES,
+  presenterPickups: ENTRIES,
+  presenterCuts: ENTRIES,
+  presenterShortlist: ENTRIES,
+  presenterRemoved: ENTRIES,
 };
 const list = (element: ShapeFields): Shape => ({ kind: "list", element });
 
@@ -62,6 +72,8 @@ const TOKEN_SEEDS = "\u0000seed";
 const TOKEN_PIN = "\u0000pin";
 const STASH_BUNDLE = "\u0000stashBundle";
 const STASH_PRESENT = "\u0000stashPresent";
+const ENTRY = "\u0000entry:";
+const entryPrefix = (field: string): string => `${ENTRY}${field}:`;
 const hidden = (key: string): boolean => key.startsWith("\u0000");
 const shareField = (key: string, fields: ShapeFields): boolean =>
   !hidden(key) || (key === STASH_BUNDLE && fields === ROW) ||
@@ -217,10 +229,11 @@ function positionOf(element: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function orderedEntries(listMap: YMap): [string, YMap][] {
+/** A list's elements in order. `prefix` picks one entry field out of a row's own keys. */
+function orderedEntries(listMap: YMap, prefix = ""): [string, YMap][] {
   const entries: [string, YMap, string][] = [];
   listMap.forEach((value, key) => {
-    if (value instanceof Y.Map) entries.push([key, value as YMap, positionOf(value) ?? ""]);
+    if (value instanceof Y.Map && key.startsWith(prefix)) entries.push([key.slice(prefix.length), value as YMap, positionOf(value) ?? ""]);
   });
   entries.sort((a, b) => a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
   return entries.map(([key, value]) => [key, value]);
@@ -415,6 +428,9 @@ function writeValue(parent: YMap, key: string, value: Json, shape: Shape | undef
     parent.set(key, listMap);
     const positions = initialPositions(value.length);
     value.forEach((element, index) => { writeElement(listMap, element, positions[index]!, shape.element); });
+  } else if (shape?.kind === "entries" && keyable(value)) {
+    const positions = initialPositions(value.length);
+    value.forEach((element, index) => { writeElement(parent, element, positions[index]!, ENTITY, entryPrefix(key)); });
   } else if (shape?.kind === "map" && isObject(value)) {
     const map: YMap = new Y.Map();
     parent.set(key, map);
@@ -431,9 +447,9 @@ function writeFields(map: YMap, value: JsonObject, fields: ShapeFields): void {
   if (fields.tokens && Object.hasOwn(value, "tokens")) adoptTokens(map, value);
 }
 
-function writeElement(listMap: YMap, value: JsonObject, position: string, fields: ShapeFields): void {
+function writeElement(listMap: YMap, value: JsonObject, position: string, fields: ShapeFields, prefix = ""): void {
   const element: YMap = new Y.Map();
-  listMap.set(value.id as string, element);
+  listMap.set(prefix + (value.id as string), element);
   element.set(POSITION, position);
   writeFields(element, value, fields);
 }
@@ -461,6 +477,15 @@ function readFields(map: YMap, fields: ShapeFields): JsonObject {
   const out: JsonObject = {};
   for (const key of [...map.keys()].sort()) {
     if (shareField(key, fields)) out[key] = readValue(map.get(key), fields[key]);
+  }
+  // Only a narration row can hold these. If a concurrent edit left the row
+  // without words, they wait unseen and return with the narration.
+  if (map.get("type") === "narration") {
+    for (const [field, shape] of Object.entries(fields)) {
+      if (shape.kind !== "entries" || Object.hasOwn(out, field)) continue;
+      const items = orderedEntries(map, entryPrefix(field)).map(([id, element]) => ({ ...readFields(element, ENTITY), id }));
+      if (items.length) out[field] = items;
+    }
   }
   const text = map.get("text");
   if (fields.tokens && text instanceof Y.Text && map.get(TOKEN_SEEDS) instanceof Y.Map) {
@@ -615,7 +640,10 @@ function applyFields(map: YMap, before: JsonObject, after: JsonObject, fields: S
     const next = after[key];
     const previous = before[key];
     const current = map.get(key);
-    if (next === undefined) {
+    if (shape?.kind === "entries" && !map.has(key) && (next === undefined || keyable(next)) &&
+        (previous === undefined || keyable(previous))) {
+      applyList(map, previous ?? [], next ?? [], { kind: "list", element: ENTITY }, undefined, entryPrefix(key));
+    } else if (next === undefined) {
       map.delete(key);
     } else if (shape?.kind === "text" && typeof next === "string" && typeof previous === "string" &&
         current instanceof Y.Text) {
@@ -637,13 +665,13 @@ function applyFields(map: YMap, before: JsonObject, after: JsonObject, fields: S
 }
 
 function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], shape: Extract<Shape, { kind: "list" }>,
-  exact?: ExactDraftTextEdit): void {
+  exact?: ExactDraftTextEdit, prefix = ""): void {
   const beforeById = new Map(before.map((item) => [item.id as string, item]));
   const afterIds = new Set(after.map((item) => item.id as string));
   // Keep bundle metadata available when a concurrent update sends a row back
   // to a bundle that another update just emptied. Empty bundles are not shown.
   if (!shape.retainRemoved) {
-    for (const id of beforeById.keys()) if (!afterIds.has(id)) listMap.delete(id);
+    for (const id of beforeById.keys()) if (!afterIds.has(id)) listMap.delete(prefix + id);
   }
 
   const beforeOrder = before.map((item) => item.id as string).filter((id) => afterIds.has(id));
@@ -653,7 +681,7 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
   // Where each target element sits today; new or re-created elements have no position.
   const positions = after.map((item) => {
     const id = item.id as string;
-    return beforeById.has(id) ? positionOf(listMap.get(id)) : undefined;
+    return beforeById.has(id) ? positionOf(listMap.get(prefix + id)) : undefined;
   });
   // Without a reorder, existing elements keep their place; only new ones are slotted in.
   const keep = reordered ? longestIncreasing(positions) : new Set(positions.map((_, index) => index));
@@ -661,7 +689,7 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
   after.forEach((item, index) => {
     const id = item.id as string;
     const previous = beforeById.get(id);
-    const existing = listMap.get(id);
+    const existing = listMap.get(prefix + id);
     const held = positions[index];
     let position: string;
     if (held !== undefined && keep.has(index) && held > low) {
@@ -680,7 +708,7 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
       applyFields(existing as YMap, previous, item, shape.element, exact);
     } else if (!previous || !sameJson(previous, item)) {
       // Unknown here, or removed live while the writer changed it: (re)create as written.
-      writeElement(listMap, item, position, shape.element);
+      writeElement(listMap, item, position, shape.element, prefix);
     }
   });
 }

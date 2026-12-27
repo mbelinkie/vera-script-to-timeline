@@ -194,6 +194,11 @@
             }
           ]
         },
+        "templateProjectRevisionId": {
+          "type": "string",
+          "pattern": "^revision_[a-f0-9]{24}$",
+          "description": "Immutable authorized project template revision paired with the raw setting SHA."
+        },
         "templateRevision": {
           "type": "string",
           "minLength": 1,
@@ -203,6 +208,12 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 20000
+        }
+      },
+      "dependentSchemas": {
+        "templateProjectRevisionId": {
+          "type": "object",
+          "properties": { "templateRevision": { "$ref": "#/$defs/ContentHash" } }
         }
       }
     },
@@ -374,6 +385,16 @@
       "properties": {
         "presenterStillOverride": {
           "$ref": "#/$defs/PresenterStillReference"
+        },
+        "transitionMenu": {
+          "description": "Ordered project chooser identities, not applied transition policy. Absence uses the legacy menu; an empty array offers only Cut.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^resolve/native/simple/[a-z0-9]+(?:-[a-z0-9]+)*$"
+          }
         }
       }
     },
@@ -893,6 +914,12 @@
           "$ref": "#/$defs/CaptureRevisionSource"
         },
         {
+          "$ref": "#/$defs/ResearchPageRevisionSourceV2"
+        },
+        {
+          "$ref": "#/$defs/ResearchSavedPageSourceV2"
+        },
+        {
           "$ref": "#/$defs/GraphicRevisionSource"
         },
         {
@@ -939,6 +966,399 @@
         },
         "revisionId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "identity": { "$ref": "#/$defs/LocalPageCaptureIdentityV2" }
+      }
+    },
+    "PageRasterRectV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "y": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "LocalPageCaptureIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "projectId",
+        "captureId",
+        "revisionId",
+        "artifactId",
+        "rasterDigest",
+        "byteLength",
+        "provenanceId",
+        "provenanceDigest",
+        "profileId",
+        "profileVersion",
+        "profileDigest",
+        "settingsDigest",
+        "width",
+        "height",
+        "viewportWidth",
+        "viewportHeight",
+        "deviceScaleFactor",
+        "region",
+        "committedAt",
+        "warningCodes",
+        "status"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vera.local-page-capture.v1"
+        },
+        "projectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "captureId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revisionId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "artifactId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "byteLength": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "provenanceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "provenanceDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "profileId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "profileVersion": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "profileDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "settingsDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "viewportWidth": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "viewportHeight": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "deviceScaleFactor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "region": {
+          "$ref": "#/$defs/PageRasterRectV2"
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "warningCodes": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,127}$"
+          }
+        },
+        "status": {
+          "enum": [
+            "ready",
+            "review_required"
+          ]
+        },
+        "useDecisionId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "selectionReferenceDigest": {
+          "description": "Exact previously authorized draft reference version under which the capture selection was protected.",
+          "$ref": "#/$defs/ContentHash"
+        }
+      }
+    },
+    "ResearchPageRevisionSourceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "researchProjectId",
+        "sourceId",
+        "pageId",
+        "revision",
+        "revisionHash",
+        "captureId",
+        "rasterDigest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "kind": {
+          "const": "research_page_revision"
+        },
+        "researchProjectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pageId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revision": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "revisionHash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "captureId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "ResearchSavedPageSourceV2": {
+      "description": "One exact long page saved in Research. savedPageDigest covers its sizes, strips and words. The raster is a small registered overview for provenance; a Build draws from the strips.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "researchProjectId",
+        "sourceId",
+        "savedPageId",
+        "savedPageDigest",
+        "pictureWidth",
+        "pictureHeight",
+        "rasterDigest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "kind": {
+          "const": "research_saved_page"
+        },
+        "researchProjectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "savedPageId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "savedPageDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "pictureWidth": {
+          "description": "The joined strips, in whole picture pixels. Camera and framing coordinates are on this grid.",
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "pictureHeight": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "PagePlacementPinV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "placementId",
+        "pageId",
+        "revision",
+        "revisionHash",
+        "captureId",
+        "cuedGroupIds",
+        "placementVersion"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vera.page-placement-pin.v1"
+        },
+        "placementId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pageId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revision": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "revisionHash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "captureId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "cuedGroupIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/EntityId"
+          }
+        },
+        "placementVersion": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "PageSpotlightCueV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "anchor",
+        "changes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "anchor": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "groupId",
+              "direction"
+            ],
+            "properties": {
+              "groupId": {
+                "$ref": "#/$defs/EntityId"
+              },
+              "direction": {
+                "enum": [
+                  "on",
+                  "off"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "PageFramingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startPercent",
+        "endPercent",
+        "target"
+      ],
+      "properties": {
+        "startPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "endPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "target": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "auto"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "groupId"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "group"
+                },
+                "groupId": {
+                  "$ref": "#/$defs/EntityId"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "rect"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "box"
+                },
+                "rect": {
+                  "$ref": "#/$defs/PageRasterRectV2"
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -1060,6 +1480,324 @@
         }
       ]
     },
+    "YouTubePresentationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "capture",
+        "template",
+        "frames",
+        "groups"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "capture": {
+          "$ref": "#/$defs/YouTubePresentationCapturePinV2"
+        },
+        "template": {
+          "$ref": "#/$defs/YouTubePresentationTemplatePinV2"
+        },
+        "player": {
+          "$ref": "#/$defs/YouTubePresentationPlayerV2"
+        },
+        "topComment": {
+          "$ref": "#/$defs/YouTubePresentationCommentRectV2"
+        },
+        "frames": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationFrameV2"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationHighlightV2"
+          }
+        }
+      },
+      "description": "Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority."
+    },
+    "YouTubePresentationPlayerV2": {
+      "description": "Where the clip plays on the page. Absent uses the template rectangle. A measurement never replaces a writer's correction for the same revision.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "measured": { "$ref": "#/$defs/YouTubePresentationPlayerRectV2" },
+        "correction": { "$ref": "#/$defs/YouTubePresentationPlayerRectV2" }
+      }
+    },
+    "YouTubePresentationPlayerRectV2": {
+      "description": "Page units (1280 by 2880), checked against one immutable capture revision.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revisionId", "x", "y", "width", "height"],
+      "properties": {
+        "revisionId": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+        "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 }
+      }
+    },
+    "YouTubePresentationCommentRectV2": {
+      "description": "The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revisionId", "x", "y", "width", "height"],
+      "properties": {
+        "revisionId": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+        "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 },
+        "textRight": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 }
+      }
+    },
+    "YouTubePresentationCapturePinV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "captureId",
+        "revisionId",
+        "rasterDigest"
+      ],
+      "properties": {
+        "captureId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revisionId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        }
+      }
+    },
+    "YouTubePresentationTemplatePinV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectRevisionId",
+        "packageDigest"
+      ],
+      "properties": {
+        "projectRevisionId": {
+          "type": "string",
+          "pattern": "^revision_[a-f0-9]{24}$"
+        },
+        "packageDigest": {
+          "$ref": "#/$defs/ContentHash"
+        }
+      }
+    },
+    "YouTubePresentationWordRefV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transcriptVersionId",
+        "trackId",
+        "trackVersion",
+        "tokenId"
+      ],
+      "properties": {
+        "transcriptVersionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        },
+        "trackVersion": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "tokenId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "YouTubePresentationWordV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "text",
+        "ordinal"
+      ],
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/YouTubePresentationWordRefV2"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000,
+          "pattern": "\\S"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/NonNegativeSafeInteger",
+          "description": "Original zero-based order in the full verified logged cut; integrity witness only, never a playback clock or a fallback word selector."
+        }
+      }
+    },
+    "YouTubePresentationCropV2": {
+      "description": "Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width"
+      ],
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": -2560,
+          "maximum": 1280
+        },
+        "y": {
+          "type": "number",
+          "minimum": -1440,
+          "maximum": 2880
+        },
+        "width": {
+          "type": "number",
+          "minimum": 160,
+          "maximum": 2560
+        }
+      }
+    },
+    "YouTubePresentationFrameV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "first",
+        "last",
+        "crop",
+        "outgoing"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "first": {
+          "$ref": "#/$defs/YouTubePresentationWordV2"
+        },
+        "last": {
+          "$ref": "#/$defs/YouTubePresentationWordV2"
+        },
+        "crop": {
+          "$ref": "#/$defs/YouTubePresentationCropV2"
+        },
+        "outgoing": {
+          "type": "string",
+          "enum": [
+            "ease",
+            "linear",
+            "cut"
+          ]
+        },
+        "preset": {
+          "description": "The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.",
+          "type": "string",
+          "enum": ["whole_player", "video", "details", "top_comment"]
+        }
+      }
+    },
+    "YouTubePresentationBoxV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1280
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2880
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1280
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 2880
+        }
+      }
+    },
+    "YouTubePresentationHighlightV2": {
+      "description": "Absent off word means the highlight remains on through the end.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "on",
+        "fadeInSeconds",
+        "fadeOutSeconds",
+        "boxes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "on": {
+          "$ref": "#/$defs/YouTubePresentationWordV2"
+        },
+        "off": {
+          "$ref": "#/$defs/YouTubePresentationWordV2"
+        },
+        "fadeInSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "fadeOutSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "boxes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationBoxV2"
+          }
+        }
+      }
+    },
     "NarratedVisualPayloadV2": {
       "type": "object",
       "additionalProperties": false,
@@ -1077,6 +1815,9 @@
         },
         "payloadId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "youtubePresentation": {
+          "$ref": "#/$defs/YouTubePresentationV2"
         },
         "displayName": {
           "type": "string",
@@ -1115,6 +1856,9 @@
             "quiet"
           ]
         },
+        "pagePin": { "$ref": "#/$defs/PagePlacementPinV2" },
+        "pageCues": { "type": "array", "items": { "$ref": "#/$defs/PageSpotlightCueV2" } },
+        "pageFraming": { "$ref": "#/$defs/PageFramingV2" },
         "framingPolicy": {
           "type": "string",
           "enum": [
@@ -1260,7 +2004,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "research_saved_page", "url"]
                   }
                 },
                 "required": [
@@ -1466,7 +2210,16 @@
                 "wide",
                 "tight"
               ]
+            },
+            "framingBy": {
+              "description": "Who chose an explicit framing. Omission with framing means set by hand, including every value saved before this field; vera marks a piece nobody set by hand, which VERA may change.",
+              "const": "vera"
             }
+          },
+          "dependentRequired": {
+            "framingBy": [
+              "framing"
+            ]
           }
         },
         {
@@ -1724,6 +2477,187 @@
         }
       ]
     },
+    "LowerThirdValuesV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "country",
+        "topLineOverride",
+        "bottomLineOverride",
+        "badgeOverrideAssetId"
+      ],
+      "properties": {
+        "country": {
+          "type": "string",
+          "enum": [
+            "albania",
+            "andorra",
+            "armenia",
+            "australia",
+            "austria",
+            "azerbaijan",
+            "belarus",
+            "belgium",
+            "bosnia-and-herzegovina",
+            "bulgaria",
+            "canada",
+            "croatia",
+            "cyprus",
+            "czechia",
+            "denmark",
+            "estonia",
+            "finland",
+            "france",
+            "georgia",
+            "germany",
+            "greece",
+            "hungary",
+            "iceland",
+            "ireland",
+            "israel",
+            "italy",
+            "latvia",
+            "lithuania",
+            "luxembourg",
+            "malta",
+            "moldova",
+            "monaco",
+            "montenegro",
+            "morocco",
+            "netherlands",
+            "north-macedonia",
+            "norway",
+            "poland",
+            "portugal",
+            "romania",
+            "russia",
+            "san-marino",
+            "serbia",
+            "serbia-and-montenegro",
+            "slovakia",
+            "slovenia",
+            "spain",
+            "sweden",
+            "switzerland",
+            "turkiye",
+            "ukraine",
+            "united-kingdom",
+            "yugoslavia",
+            "otis"
+          ]
+        },
+        "year": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "topLineOverride": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "bottomLineOverride": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "badgeOverrideAssetId": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^asset_[A-Za-z0-9_-]+$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "country": {
+            "const": "otis"
+          }
+        },
+        "required": [
+          "country"
+        ]
+      },
+      "then": {
+        "properties": {
+          "year": false
+        }
+      },
+      "else": {
+        "properties": {
+          "year": {}
+        },
+        "required": [
+          "year"
+        ]
+      }
+    },
+    "LowerThirdV2": {
+      "description": "An editable occurrence of the pinned EV24 Lower Third.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["templateRevision", "values"],
+      "properties": {
+        "templateRevision": { "$ref": "#/$defs/ContentHash" },
+        "values": { "$ref": "#/$defs/LowerThirdValuesV2" }
+      }
+    },
+    "TableV2": {
+      "description": "An editable occurrence of the pinned EV24 Table graphic. Box Width and Panel Opacity stay at template defaults and are not stored.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["templateRevision", "values"],
+      "properties": {
+        "templateRevision": {
+          "description": "The accepted EV24 Table .setting hash (#1040).",
+          "const": "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274"
+        },
+        "values": { "$ref": "#/$defs/TableValuesV2" }
+      }
+    },
+    "TableValuesV2": {
+      "description": "Template column and row limits depend on the layout and are checked by semantic validation, which reports what does not fit.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "tableData", "layout", "highlightRows", "tableTextSize", "shrinkToFit"],
+      "properties": {
+        "title": { "type": "string" },
+        "tableData": {
+          "description": "The pasted rectangle: header row first, every cell plain text, blank cells kept as empty strings.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+        },
+        "layout": { "type": "string", "enum": ["auto", "single", "two_groups"] },
+        "highlightRows": {
+          "description": "One-based data row numbers; the header row cannot be highlighted.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        },
+        "tableTextSize": { "type": "number", "exclusiveMinimum": 0 },
+        "shrinkToFit": { "type": "boolean" },
+        "columnWidths": {
+          "description": "Optional, one positive width per column.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number", "exclusiveMinimum": 0 }
+        },
+        "highlightWord": {
+          "description": "A word token inside the overlay's own range, anchored by token id like a visual cue.",
+          "$ref": "#/$defs/WordInpointAnchor"
+        }
+      }
+    },
     "QuoteBoxV2": {
       "type": "object",
       "additionalProperties": false,
@@ -1792,12 +2726,23 @@
             }
           ]
         },
+        "templateProjectRevisionId": {
+          "type": "string",
+          "pattern": "^revision_[a-f0-9]{24}$",
+          "description": "Immutable authorized project template revision paired with the raw setting SHA."
+        },
         "templateRevision": {
           "type": "string",
           "minLength": 1
         },
         "backgroundPayloadId": {
           "$ref": "#/$defs/EntityId"
+        }
+      },
+      "dependentSchemas": {
+        "templateProjectRevisionId": {
+          "type": "object",
+          "properties": { "templateRevision": { "$ref": "#/$defs/ContentHash" } }
         }
       }
     },
@@ -2257,6 +3202,12 @@
         "quoteBox": {
           "$ref": "#/$defs/QuoteBoxV2"
         },
+        "lowerThird": {
+          "$ref": "#/$defs/LowerThirdV2"
+        },
+        "table": {
+          "$ref": "#/$defs/TableV2"
+        },
         "version": {
           "$ref": "#/$defs/EntityVersion"
         }
@@ -2264,14 +3215,20 @@
       "allOf": [
         {
           "if": {
-            "properties": {
-              "quoteBox": {}
-            },
-            "required": [
-              "quoteBox"
+            "anyOf": [
+              { "properties": { "quoteBox": {} }, "required": ["quoteBox"] },
+              { "properties": { "lowerThird": {} }, "required": ["lowerThird"] },
+              { "properties": { "table": {} }, "required": ["table"] }
             ]
           },
           "then": {
+            "not": {
+              "anyOf": [
+                { "properties": { "quoteBox": {}, "lowerThird": {} }, "required": ["quoteBox", "lowerThird"] },
+                { "properties": { "quoteBox": {}, "table": {} }, "required": ["quoteBox", "table"] },
+                { "properties": { "lowerThird": {}, "table": {} }, "required": ["lowerThird", "table"] }
+              ]
+            },
             "properties": {
               "payload": {
                 "type": "object",
@@ -2305,6 +3262,154 @@
         }
       ]
     },
+    "ResolveCutV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clips"],
+      "properties": {
+        "narrationFrames": { "type": "integer", "minimum": 1 },
+        "narrationSourceStartFrame": { "type": "integer", "minimum": 0 },
+        "narrationAudioHash": {
+          "$ref": "#/$defs/ContentHash",
+          "description": "The recording narrationFrames and narrationSourceStartFrame were measured on. They apply to no other recording."
+        },
+        "clips": { "type": "array", "items": { "$ref": "#/$defs/ResolveClipV2" } },
+        "fulfilsRequest": { "type": "boolean" }
+      }
+    },
+    "ResolveClipV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trackKind", "trackIndex", "offset", "durationFrames", "mediaId"],
+      "properties": {
+        "trackKind": { "enum": ["audio", "video"] },
+        "trackIndex": { "type": "integer", "minimum": 1 },
+        "offset": { "type": "integer" },
+        "durationFrames": { "type": "integer", "minimum": 1 },
+        "sourceStartFrame": { "type": "integer", "minimum": 0 },
+        "sourceEndFrame": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "mediaId": { "type": "string", "minLength": 1 },
+        "dormant": { "type": "boolean" },
+        "framing": {
+          "anyOf": [
+            { "type": "string" },
+            { "type": "object", "additionalProperties": { "anyOf": [{ "type": "number" }, { "type": "boolean" }] } }
+          ]
+        }
+      }
+    },
+    "PresenterWordMarksV2": {
+      "description": "Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.",
+      "type": "string",
+      "minLength": 4,
+      "pattern": "^(?:[0-9a-z]{4}|----)+$"
+    },
+    "PresenterReadingWordsV2": {
+      "description": "A run of script words and the words of the reading they use. One value, so a live merge never mixes two people's edges. A word ID missing from the script means the words changed since; it is never invalid.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startTokenId", "endTokenId", "from", "to", "wordMarks"],
+      "properties": {
+        "startTokenId": { "$ref": "#/$defs/EntityId" },
+        "endTokenId": { "$ref": "#/$defs/EntityId" },
+        "from": { "$ref": "#/$defs/NonNegativeSafeInteger", "description": "First position used in the reading's words." },
+        "to": { "$ref": "#/$defs/NonNegativeSafeInteger", "description": "Last position used, included." },
+        "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2", "description": "One mark for each position from from to to." }
+      }
+    },
+    "PresenterReadingChoiceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "readingId", "words", "chosenBy"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "readingId": { "$ref": "#/$defs/EntityId", "description": "A reading in the project's presenter recordings catalogue." },
+        "words": { "$ref": "#/$defs/PresenterReadingWordsV2" },
+        "chosenBy": { "enum": ["editor", "suggestion"] },
+        "timingAccepted": { "description": "The editor listened to uncertain timing and accepted it.", "const": true }
+      }
+    },
+    "PresenterPickupV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "words", "note"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "words": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["startTokenId", "endTokenId", "wordMarks"],
+          "properties": {
+            "startTokenId": { "$ref": "#/$defs/EntityId" },
+            "endTokenId": { "$ref": "#/$defs/EntityId" },
+            "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2" }
+          }
+        },
+        "note": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "PresenterCutV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "at": {
+          "description": "The word the cut leads into and the reading on each side; null is no reading. When the script no longer has this cut, the record waits and does not apply.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tokenId", "fromReadingId", "toReadingId"],
+          "properties": {
+            "tokenId": { "$ref": "#/$defs/EntityId" },
+            "fromReadingId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] },
+            "toReadingId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
+          }
+        },
+        "flag": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note", "clearedTiming"],
+          "properties": {
+            "note": { "type": "string", "maxLength": 500 },
+            "clearedTiming": { "type": "boolean", "description": "Flagging this cut also cleared an uncertain timing warning, which returns with the flag's removal." }
+          }
+        },
+        "keptJumpCut": { "description": "The editor chose to keep this jump cut.", "const": true },
+        "coverPayloadId": { "$ref": "#/$defs/EntityId", "description": "The visual added to cover this jump cut." }
+      }
+    },
+    "PresenterShortlistedTakeV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId", "description": "The take's ID in the presenter recordings catalogue." }
+      }
+    },
+    "PresenterRemovedSentenceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "text", "wordMarks", "place", "readings"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "text": { "anyOf": [{ "type": "string" }, { "type": "null" }], "description": "The sentence as it stood. Null when it had already lost words before the last of it was deleted, such as by backspacing; the readings then say what it was." },
+        "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2" },
+        "place": {
+          "description": "The nearest surviving words of this row on each side when the sentence was deleted.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["afterTokenId", "beforeTokenId"],
+          "properties": {
+            "afterTokenId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] },
+            "beforeTokenId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
+          }
+        },
+        "readings": { "type": "array", "items": { "$ref": "#/$defs/PresenterReadingChoiceV2" } },
+        "pickups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterPickupV2" } },
+        "cuts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterCutV2" } }
+      }
+    },
     "NarrationBlockV2": {
       "type": "object",
       "additionalProperties": false,
@@ -2321,6 +3426,7 @@
         "version"
       ],
       "properties": {
+        "resolveCut": { "$ref": "#/$defs/ResolveCutV2" },
         "type": {
           "const": "narration"
         },
@@ -2405,6 +3511,36 @@
           "items": {
             "$ref": "#/$defs/UnattachedVisualV2"
           }
+        },
+        "presenterReadings": {
+          "description": "The take chosen for each run of words, in the order chosen. Omitted when empty. Where a live merge leaves two items on one word, the later item applies.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterReadingChoiceV2" }
+        },
+        "presenterPickups": {
+          "description": "Words marked to be recorded again. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterPickupV2" }
+        },
+        "presenterCuts": {
+          "description": "What was decided about individual cuts. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterCutV2" }
+        },
+        "presenterShortlist": {
+          "description": "Takes shortlisted for this row. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterShortlistedTakeV2" }
+        },
+        "presenterRemoved": {
+          "description": "Deleted sentences that had take choices, kept so the choices are not lost. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterRemovedSentenceV2" }
         }
       },
       "allOf": [
@@ -2599,6 +3735,9 @@
         "payloadId": {
           "$ref": "#/$defs/EntityId"
         },
+        "youtubePresentation": {
+          "$ref": "#/$defs/YouTubePresentationV2"
+        },
         "displayName": {
           "type": "string",
           "minLength": 1,
@@ -2631,6 +3770,9 @@
             "full"
           ]
         },
+        "pagePin": { "$ref": "#/$defs/PagePlacementPinV2" },
+        "pageCues": { "type": "array", "items": { "$ref": "#/$defs/PageSpotlightCueV2" } },
+        "pageFraming": { "$ref": "#/$defs/PageFramingV2" },
         "framingPolicy": {
           "type": "string",
           "enum": [
@@ -2755,7 +3897,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "research_saved_page", "url"]
                   }
                 },
                 "required": [
@@ -2893,6 +4035,7 @@
         "version"
       ],
       "properties": {
+        "resolveCut": { "$ref": "#/$defs/ResolveCutV2" },
         "type": {
           "const": "visual_only"
         },
@@ -3201,6 +4344,16 @@
         },
         "originalGap": {
           "$ref": "#/$defs/RowGapV2"
+        },
+        "originalFollowingSection": {
+          "description": "Historical next section heading immediately after the original last parked row.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rowId", "sectionId"],
+          "properties": {
+            "rowId": { "$ref": "#/$defs/EntityId" },
+            "sectionId": { "$ref": "#/$defs/EntityId" }
+          }
         }
       }
     },
@@ -3581,7 +4734,7 @@
       "type": "object",
       "additionalProperties": false,
       "if": { "required": ["role"], "properties": { "role": { "const": "dialogue" } } },
-      "then": { "required": ["timing"], "properties": { "timing": { "type": "object", "minProperties": 4 } } },
+      "then": { "required": ["timing"], "properties": { "timing": { "type": "object" } } },
       "else": { "properties": { "timing": { "type": "object", "maxProperties": 3 } } },
       "required": [
         "id",
@@ -3606,12 +4759,20 @@
         "role": { "$ref": "#/$defs/RowAudioRoleV2" },
         "settings": {
           "type": "object",
-          "description": "Per-cue gain and optional fade-out duration. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
+          "description": "Per-cue Full gain, optional Low choice and independent fade durations. Legacy probe settings can still be saved; the compiler checks which settings it can deliver.",
           "properties": {
             "gainDb": {
               "type": "number",
               "minimum": -60,
               "maximum": 0
+            },
+            "level": {
+              "description": "Save low to apply the Low attenuation relative to gainDb or the role nominal. Omit for Full.",
+              "const": "low"
+            },
+            "fadeInMs": {
+              "description": "Explicit fade-in in milliseconds, including zero. Omit for the legacy short fade.",
+              "$ref": "#/$defs/NonNegativeSafeInteger"
             },
             "fadeOutMs": {
               "description": "Explicit fade-out in milliseconds, including zero. Omit for the legacy short fade.",
@@ -3630,7 +4791,7 @@
     },
     "MusicCueTimingV2": {
       "type": "object",
-      "description": "Music and Effects fix three points at normal playback speed. Dialogue retains both source bounds and both requested word bounds. Source points are frame boundaries on the build's timeline rate.",
+      "description": "Fix three points at normal playback speed. Legacy Dialogue can retain all four. Source points are frame boundaries on the build's timeline rate.",
       "additionalProperties": false,
       "minProperties": 3,
       "maxProperties": 4,

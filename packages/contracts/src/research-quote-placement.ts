@@ -265,6 +265,7 @@ function addQuoteOverlay(
     citationText: quote.citationText,
     italicSpan: structuredClone(quote.italicSpan),
     templateRevision: quote.templateRevision,
+    ...(quote.templateProjectRevisionId ? { templateProjectRevisionId: quote.templateProjectRevisionId } : {}),
     backgroundPayloadId,
     ...(quote.citationOverridden ? { citationOverridden: true as const } : {}),
   };

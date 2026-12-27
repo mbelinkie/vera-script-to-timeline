@@ -11,8 +11,8 @@ const fake = vi.hoisted(() => {
 });
 vi.mock("pg", () => ({ default: { Pool: fake.Pool } }));
 
-import { createQaPgPool } from "../src/pg-pool.js";
-import type { QaConfig } from "../src/qa-config.js";
+import { createQaPgPool, createSharedCatalogPgPool } from "../src/pg-pool.js";
+import type { QaConfig, SharedCatalogConfig } from "../src/qa-config.js";
 
 const config = {
   databaseUrl: "postgresql://qa:secret@127.0.0.1/vera_stt_qa_test",
@@ -49,5 +49,36 @@ describe("PostgreSQL SQL pool adapter", () => {
     expect(listener).toBeTypeOf("function");
     listener?.(new Error("secret connection failed"));
     expect(onIdleError).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("shared catalog connection identity", () => {
+  const shared: SharedCatalogConfig = {
+    deploymentMode: "shared-catalog", bindHost: "127.0.0.1", port: 38429,
+    sourceSha: "a".repeat(40), databaseUrl: "postgresql://vera_authoring_runtime:synthetic@127.0.0.1/catalog_synthetic",
+    databaseName: "catalog_synthetic", databaseUser: "vera_authoring_runtime", databaseOid: "16384",
+    systemIdentifier: "7654321098765432100",
+  };
+  const identity = { db: shared.databaseName, role: shared.databaseUser, login: shared.databaseUser,
+    oid: shared.databaseOid, systemIdentifier: shared.systemIdentifier };
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it("attests every checkout and destroys a mismatched session before returning it", async () => {
+    const pool = createSharedCatalogPgPool(shared);
+    fake.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [identity] });
+    const client = await pool.connect();
+    expect(fake.query.mock.calls[1]?.[0]).toContain("pg_catalog.pg_control_system()");
+    client.release?.();
+    for (const rows of [[{ ...identity, oid: "16385" }], [{ ...identity, systemIdentifier: "7654321098765432101" }],
+      [{ ...identity, db: "other" }], [{ ...identity, login: "other" }], [{ ...identity, role: "other" }], [], [identity, identity]]) {
+      fake.query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows });
+      await expect(pool.connect()).rejects.toThrow("shared database connection refused");
+      expect(fake.release).toHaveBeenLastCalledWith(true);
+    }
+    fake.query.mockResolvedValueOnce({ rows: [] }).mockRejectedValueOnce(new Error("attestation unavailable"));
+    await expect(pool.connect()).rejects.toThrow("attestation unavailable");
+    expect(fake.release).toHaveBeenLastCalledWith(true);
+    await pool.close();
   });
 });

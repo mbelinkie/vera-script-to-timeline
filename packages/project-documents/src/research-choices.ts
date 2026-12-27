@@ -85,7 +85,12 @@ export function updateResearchOccurrence(
   let changed = 0;
   const unresolved = { kind: "unresolved_visual" as const,
     description: "Research clip lacks verified Timeline media/frame binding" };
+  const protectPresentation = (payload: { youtubePresentation?: unknown }): void => {
+    if (payload.youtubePresentation) throw new ProjectDocumentError("version_conflict", 409,
+      { operationCode: "YOUTUBE_PRESENTATION_REVIEW_REQUIRED" });
+  };
   const replaceClip = (clip: VisualOnlyAdditionalV2): void => {
+    protectPresentation(clip.payload);
     if (!clip.researchClip) throw new ProjectDocumentError("version_conflict", 409);
     clip.researchClip = structuredClone(latest);
     delete clip.frameBinding;
@@ -125,6 +130,7 @@ export function updateResearchOccurrence(
     for (const slot of row.primaryVisualSequence?.slots ?? []) {
       if (slot.kind !== "content" || slot.payload.kind !== "visual" ||
           slot.payload.payloadId !== occurrenceId) continue;
+      protectPresentation(slot.payload);
       if (!slot.payload.researchClip) throw new ProjectDocumentError("version_conflict", 409);
       slot.payload.researchClip = structuredClone(latest);
       delete slot.payload.frameBinding;
@@ -139,6 +145,7 @@ export function updateResearchOccurrence(
     }
     for (const waiting of row.unattachedVisuals ?? []) {
       if (waiting.payload.payloadId !== occurrenceId) continue;
+      protectPresentation(waiting.payload);
       if (!waiting.payload.researchClip) throw new ProjectDocumentError("version_conflict", 409);
       waiting.payload.researchClip = structuredClone(latest);
       delete waiting.payload.frameBinding;
@@ -153,6 +160,7 @@ export function updateResearchOccurrence(
     }
     for (const event of row.overlayEvents) {
       if (event.payload.payloadId !== occurrenceId) continue;
+      protectPresentation(event.payload);
       if (!event.payload.researchClip) throw new ProjectDocumentError("version_conflict", 409);
       event.payload.researchClip = structuredClone(latest);
       delete event.payload.frameBinding;

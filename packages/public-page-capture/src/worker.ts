@@ -8,7 +8,6 @@ import type {
   FailAttemptResponse,
   LeaseAssignment,
   LeaseProof,
-  PublicPageCaptureProvenanceV1,
   StagedObjectDescriptor,
   StagingGrant,
 } from "@vera/contracts";
@@ -17,11 +16,13 @@ import {
   type Browser,
   type BrowserContext,
   type Page,
+  type Request,
   type Route,
 } from "playwright";
 
-import { validateProvenance } from "./contracts.js";
+import { validateCaptureObservationProvenance } from "./contracts.js";
 import { canonicalJson, sha256, type JsonValue } from "./crypto.js";
+import { captureFailureRecovery } from "./errors.js";
 import { captureConfigurationVersionId } from "./identities.js";
 import type { StagedObject } from "./object-store.js";
 import {
@@ -35,8 +36,12 @@ import {
   CAPTURE_PROFILE_V2_DIGEST,
   OUTPUT_HEIGHT,
   OUTPUT_WIDTH,
+  YOUTUBE_WATCH_CAPTURE_PROFILE,
 } from "./profile.js";
 import { locatePassage, type PassageRect } from "./passage.js";
+import { observationProfileName, observationSchemaVersion, type CaptureObservationProvenance } from "./observation-provenance.js";
+import { qualifiedWatchVideoId, youTubeWatchAdapter } from "./youtube-watch.js";
+import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
 import type { CaptureService } from "./service.js";
 
 export type CaptureWorkerProtocolPort = Pick<
@@ -67,6 +72,7 @@ export interface LocalCaptureWorkerDependencies {
   readonly guardFactory: (profile: CaptureProfileV1) => PublicEgressGuard;
   readonly protocol: CaptureWorkerProtocolPort;
   readonly runtime: CaptureWorkerRuntime;
+  readonly youtubePdfQualification?: PdfObservationQualification;
   readonly browserType?: typeof chromium;
   readonly delay?: (milliseconds: number) => Promise<void>;
   readonly id?: () => string;
@@ -104,6 +110,7 @@ export type CaptureWorkerRunResult =
 interface BrowserObservation {
   readonly highlightRects: readonly PassageRect[];
   readonly raster: Buffer;
+  readonly pdfObservation?: PdfObservation;
   readonly title: string | null;
   readonly warnings: readonly string[];
 }
@@ -163,7 +170,8 @@ function leaseProof(
   };
 }
 
-function stagedDescriptor(staged: StagedObject): StagedObjectDescriptor {
+function stagedDescriptor(staged: StagedObject, profile?: CaptureProfileV1): StagedObjectDescriptor {
+  if (staged.purpose === "pdf") throw new Error("PDF staging requires the internal representation path.");
   if (staged.purpose === "raster") {
     return {
       stagingObjectId: staged.stagingObjectId,
@@ -172,8 +180,8 @@ function stagedDescriptor(staged: StagedObject): StagedObjectDescriptor {
       digest: staged.digest,
       byteLength: staged.byteLength,
       mimeType: "image/png",
-      width: OUTPUT_WIDTH,
-      height: OUTPUT_HEIGHT,
+      width: profile ? profile.render.viewportWidth * profile.render.deviceScaleFactor : OUTPUT_WIDTH,
+      height: profile ? profile.render.viewportHeight * profile.render.deviceScaleFactor : OUTPUT_HEIGHT,
       encoding: "png",
       color: "srgb",
       alpha: "opaque",
@@ -257,7 +265,7 @@ function workerAuthorization(
   runtime: CaptureWorkerRuntime,
   decisionId: string,
   at: Date,
-): PublicPageCaptureProvenanceV1["authorization"] {
+): CaptureObservationProvenance["authorization"] {
   return {
     principal: {
       principalKind: "service",
@@ -276,13 +284,10 @@ function workerAuthorization(
 function workerRequest(
   assignment: LeaseAssignment,
   at: Date,
-): PublicPageCaptureProvenanceV1["request"] {
+): CaptureObservationProvenance["request"] {
   const inspected = inspectPublicUrl(assignment.exactRequestedUrl);
   const regionIntent = assignment.regionIntent ?? { kind: "full_viewport" };
-  const profileName =
-    assignment.profile.profileVersion === 2
-      ? "vera-public-page-capture-v2"
-      : "vera-public-page-capture-v1";
+  const profileName = observationProfileName(assignment.profile.profileVersion);
   return {
     triggerKind: "now",
     requestedUrl: inspected.canonicalUrl,
@@ -308,11 +313,8 @@ function runtimeRecord(
   runtime: CaptureWorkerRuntime,
   profile: CaptureProfileV1,
   cleanProfileId: string,
-): PublicPageCaptureProvenanceV1["runtime"] {
-  const profileName =
-    profile.profileVersion === 2
-      ? "vera-public-page-capture-v2"
-      : "vera-public-page-capture-v1";
+): CaptureObservationProvenance["runtime"] {
+  const profileName = observationProfileName(profile.profileVersion);
   return {
     workerBuildId: runtime.workerBuildId,
     workerBuildDigest: runtime.workerBuildDigest,
@@ -332,8 +334,8 @@ function runtimeRecord(
     locale: "en-US",
     timezone: "UTC",
     userAgentProfile: profileName,
-    viewport: { width: 1920, height: 1080 },
-    deviceScaleFactor: 2,
+    viewport: { width: profile.render.viewportWidth, height: profile.render.viewportHeight },
+    deviceScaleFactor: profile.render.deviceScaleFactor,
     colorProfile: "srgb",
     outputFormat: "png",
     blockedCapabilities: [...blockedCapabilities],
@@ -370,7 +372,7 @@ function elapsedMilliseconds(startedMonotonic: number): number {
 
 function revisionNetwork(
   input: RevisionProvenanceInput,
-): PublicPageCaptureProvenanceV1["network"] {
+): CaptureObservationProvenance["network"] {
   const { finishedAt, network, observation, runtime } = input;
   const top = network.topLevel;
   const dnsAdmissions = network.responses
@@ -407,7 +409,7 @@ function revisionNetwork(
       status: hop.status,
       locationDigest: null,
       admitted: hop.admitted,
-    })) as PublicPageCaptureProvenanceV1["network"]["redirectChain"],
+    })) as CaptureObservationProvenance["network"]["redirectChain"],
     finalUrl: top.finalUrl,
     redactedFinalUrl: top.redactedFinalUrl,
     response: {
@@ -421,7 +423,7 @@ function revisionNetwork(
     subresourceManifestDigest: sha256(network.subresources),
     actualConnectionCount: peerConnections.length,
     denial: null,
-  } as unknown as PublicPageCaptureProvenanceV1["network"];
+  } as unknown as CaptureObservationProvenance["network"];
 }
 
 function provenanceTiming(
@@ -430,7 +432,7 @@ function provenanceTiming(
   finishedAt: Date,
   durationMilliseconds: number,
   terminal: boolean,
-): PublicPageCaptureProvenanceV1["timing"] {
+): CaptureObservationProvenance["timing"] {
   return {
     serverStartedAt: assignment.issuedAt,
     workerStartedAt: assignment.issuedAt,
@@ -445,7 +447,7 @@ function provenanceTiming(
     jobDeadlineMilliseconds:
       assignment.profile.stability.hardDeadlineMilliseconds,
     retryNumber: assignment.leaseEpoch - 1,
-    retryBudget: 2,
+    retryBudget: assignment.profile.limits.retries,
     leaseHistory: [
       {
         event: "claimed",
@@ -480,7 +482,7 @@ function provenanceTiming(
 
 function buildRevisionProvenance(
   input: RevisionProvenanceInput,
-): PublicPageCaptureProvenanceV1 {
+): CaptureObservationProvenance {
   const {
     assignment,
     attemptId,
@@ -498,7 +500,7 @@ function buildRevisionProvenance(
     message: "The capture policy blocked or bounded a page behavior.",
   }));
   const value = {
-    schemaVersion: "public-page-capture-provenance/v1",
+    schemaVersion: observationSchemaVersion(assignment.profile.profileVersion),
     recordType: "revision_observation",
     identity: {
       projectId: assignment.projectId,
@@ -532,13 +534,13 @@ function buildRevisionProvenance(
         mediaType: "image/png",
       },
       encoding: "png",
-      width: OUTPUT_WIDTH,
-      height: OUTPUT_HEIGHT,
+      width: assignment.profile.render.viewportWidth * assignment.profile.render.deviceScaleFactor,
+      height: assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor,
       capturedRegion: {
         x: 0,
         y: 0,
-        width: OUTPUT_WIDTH,
-        height: OUTPUT_HEIGHT,
+        width: assignment.profile.render.viewportWidth * assignment.profile.render.deviceScaleFactor,
+        height: assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor,
       },
       highlightRects: observation.highlightRects,
       decoder: "pngjs-7",
@@ -577,14 +579,14 @@ function buildRevisionProvenance(
       redactionPolicyVersion: "vera-url-redaction-v1",
     },
     terminal: null,
-  } as unknown as PublicPageCaptureProvenanceV1;
-  validateProvenance(value);
+  } as unknown as CaptureObservationProvenance;
+  validateCaptureObservationProvenance(value);
   return value;
 }
 
 function buildTerminalProvenance(
   input: TerminalProvenanceInput,
-): PublicPageCaptureProvenanceV1 {
+): CaptureObservationProvenance {
   const {
     assignment,
     attemptId,
@@ -596,7 +598,8 @@ function buildTerminalProvenance(
     startedMonotonic,
   } = input;
   const inspected = inspectPublicUrl(assignment.exactRequestedUrl);
-  const outcome = denial.phase === "response" ? "failed" : "denied";
+  const outcome = denial.phase === "response" || captureFailureRecovery(denial.code) === "retry"
+    ? "failed" : "denied";
   const terminalPhase =
     denial.phase === "url_parse"
       ? "policy"
@@ -608,7 +611,7 @@ function buildTerminalProvenance(
           ? "render"
           : denial.phase;
   const value = {
-    schemaVersion: "public-page-capture-provenance/v1",
+    schemaVersion: observationSchemaVersion(assignment.profile.profileVersion),
     recordType: "terminal_attempt_evidence",
     identity: {
       projectId: assignment.projectId,
@@ -690,12 +693,12 @@ function buildTerminalProvenance(
       code: denial.code,
       sanitizedMessage: denial.safeMessage,
       phase: terminalPhase,
-      retryable: denial.code === "browser_failure",
+      retryable: captureFailureRecovery(denial.code) === "retry",
       navigationStarted: denial.navigationStarted,
       leaseDisposition: "consumed",
     },
-  } as unknown as PublicPageCaptureProvenanceV1;
-  validateProvenance(value);
+  } as unknown as CaptureObservationProvenance;
+  validateCaptureObservationProvenance(value);
   return value;
 }
 
@@ -717,7 +720,7 @@ export class LocalPublicPageCaptureWorker {
   }
 
   async runOnce(): Promise<CaptureWorkerRunResult> {
-    if (this.active >= 2) {
+    if (this.active >= (this.dependencies.youtubePdfQualification ? 1 : 2)) {
       throw new Error("The worker concurrency limit is already reached.");
     }
     this.active += 1;
@@ -730,6 +733,10 @@ export class LocalPublicPageCaptureWorker {
 
   private async executeOnce(): Promise<CaptureWorkerRunResult> {
     const { protocol, runtime } = this.dependencies;
+    // Watch provenance v2 is synthetic only, so a live worker never offers the
+    // profile. The PDF is a further opt-in; without it the capture keeps its PNG.
+    const watchAdmitted = runtime.evidenceClass === "synthetic" && runtime.sandbox === "synthetic_fixture";
+    const qualification = watchAdmitted ? this.dependencies.youtubePdfQualification : undefined;
     const claimed = await protocol.claimLease({
       schemaVersion: "public-page-capture-worker/v1",
       messageType: "claim_lease",
@@ -738,12 +745,14 @@ export class LocalPublicPageCaptureWorker {
       supportedProfileDigests: [
         CAPTURE_PROFILE_V1_DIGEST,
         CAPTURE_PROFILE_V2_DIGEST,
+        ...(watchAdmitted ? [YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest] : []),
       ],
     });
     const assignment = claimed.assignment;
     if (
       assignment.profile.profileDigest !== CAPTURE_PROFILE_V1_DIGEST &&
-      assignment.profile.profileDigest !== CAPTURE_PROFILE_V2_DIGEST
+      assignment.profile.profileDigest !== CAPTURE_PROFILE_V2_DIGEST &&
+      !(watchAdmitted && assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest)
     ) {
       throw new Error("The claimed capture profile is not supported.");
     }
@@ -785,11 +794,24 @@ export class LocalPublicPageCaptureWorker {
     heartbeat.unref();
 
     try {
+      const watch = assignment.profile.profileDigest === YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest;
+      const videoId = watch ? qualifiedWatchVideoId(assignment.exactRequestedUrl) : null;
+      if (watch && !videoId) throw new CaptureDenied("invalid_url", "The watch qualification URL is not admitted.", "url_parse");
+      const adapter = videoId ? youTubeWatchAdapter(videoId, () => undefined, qualification) : undefined;
       const guard = this.dependencies.guardFactory(assignment.profile);
       // Fetch and validate every redirect before untrusted bytes reach Chromium.
       const topLevel = await guard.fetch(assignment.exactRequestedUrl);
       if (runtime.evidenceClass === "live") {
         realConnectionCount += topLevel.trace.actualConnectionCount;
+      }
+      // A verified top-level authentication/access refusal is not a rendered
+      // page or a transport timeout. Do not launch Chromium or publish a raster.
+      if (topLevel.status === 401 || topLevel.status === 403) {
+        throw new CaptureDenied(
+          "origin_capture_refused",
+          "The public page refused capture. A supplied picture may be used instead.",
+          "response",
+        );
       }
       this.assertWithinDeadline(startedMonotonic, assignment.profile);
       if (heartbeatFailure) {
@@ -798,58 +820,26 @@ export class LocalPublicPageCaptureWorker {
           : new Error("Lease heartbeat failed.");
       }
 
-      browser = await this.browserType.launch({
-        chromiumSandbox: true,
-        env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", TZ: "UTC" },
-        args: [
-          "--disable-background-networking",
-          "--disable-component-update",
-          "--disable-default-apps",
-          "--disable-extensions",
-          "--disable-features=MediaRouter",
-          "--disable-sync",
-          "--force-color-profile=srgb",
-          "--no-default-browser-check",
-          "--no-first-run",
-          "--renderer-process-limit=6",
-        ],
-      });
+      browser = await launchCaptureBrowser(this.browserType);
       browserLaunched = true;
-      context = await browser.newContext({
-        acceptDownloads: false,
-        bypassCSP: false,
-        colorScheme: "light",
-        deviceScaleFactor: assignment.profile.render.deviceScaleFactor,
-        javaScriptEnabled:
-          assignment.profile.render.javaScript === "sandboxed_bounded",
-        locale: "en-US",
-        permissions: [],
-        reducedMotion: "reduce",
-        serviceWorkers: "block",
-        timezoneId: "UTC",
-        userAgent: assignment.profile.render.userAgent,
-        viewport: {
-          width: assignment.profile.render.viewportWidth,
-          height: assignment.profile.render.viewportHeight,
-        },
+      context = await newCaptureContext(browser, assignment.profile);
+      const captured = await new PublicPageBrowserCapture(
+        assignment.profile,
+        this.delay, undefined, adapter,
+        startedMonotonic + assignment.profile.stability.hardDeadlineMilliseconds,
+      ).capture(context, guard, topLevel, assignment.regionIntent, async () => {
+        await protocol.recordNavigationStart({
+          schemaVersion: "public-page-capture-worker/v1",
+          messageType: "record_navigation_start",
+          clientRequestId: this.id(),
+          lease: proof,
+          navigationStartedAt: this.now().toISOString(),
+          initialUrlDigest: sha256(
+            inspectPublicUrl(assignment.exactRequestedUrl).canonicalUrl,
+          ),
+        });
+        navigationStarted = true;
       });
-      if ((await context.cookies()).length !== 0) {
-        throw new CaptureDenied(
-          "ambient_state_detected",
-          "The disposable browser did not start empty.",
-          "response",
-        );
-      }
-      const captured = await this.captureInBrowser(
-        context,
-        guard,
-        assignment,
-        proof,
-        topLevel,
-        () => {
-          navigationStarted = true;
-        },
-      );
       if (runtime.evidenceClass === "live") {
         realConnectionCount += captured.network.responses
           .slice(1)
@@ -903,14 +893,14 @@ export class LocalPublicPageCaptureWorker {
         clientRequestId: this.id(),
         lease: proof,
         commitNonce: assignment.commitNonce,
-        raster: stagedDescriptor(rasterStaged),
+        raster: stagedDescriptor(rasterStaged, assignment.profile),
         provenanceObject: stagedDescriptor(provenanceStaged),
         warningCodes: [...captured.observation.warnings],
         reviewClassification:
           captured.observation.warnings.length === 0
             ? "ready"
             : "review_required",
-      });
+      }, watch ? captured.observation.pdfObservation ?? { outcome: "raster_only", reason: "not_qualified" } : undefined);
       return {
         kind: "committed",
         response,
@@ -958,18 +948,254 @@ export class LocalPublicPageCaptureWorker {
     }
   }
 
-  private async captureInBrowser(
-    context: BrowserContext,
-    guard: PublicEgressGuard,
+  private revisionProvenance(
+    assignment: LeaseAssignment,
+    attemptId: string,
+    cleanProfileId: string,
+    observation: BrowserObservation,
+    network: NetworkObservation,
+    startedMonotonic: number,
+    finishedAt: Date,
+  ): CaptureObservationProvenance {
+    return buildRevisionProvenance({
+      assignment,
+      attemptId,
+      cleanProfileId,
+      decisionId: this.id(),
+      finishedAt,
+      network,
+      observation,
+      runtime: this.dependencies.runtime,
+      startedMonotonic,
+      revisionId: this.id(),
+    });
+  }
+
+  private async reportFailure(
     assignment: LeaseAssignment,
     proof: LeaseProof,
+    cleanProfileId: string,
+    denial: CaptureDenied,
+    startedMonotonic: number,
+  ): Promise<FailAttemptResponse | AbandonAttemptResponse> {
+    const provenance = buildTerminalProvenance({
+      assignment,
+      attemptId: proof.attemptId!,
+      cleanProfileId,
+      decisionId: this.id(),
+      denial,
+      finishedAt: this.now(),
+      runtime: this.dependencies.runtime,
+      startedMonotonic,
+    });
+    const grants = await this.dependencies.protocol.requestStagingGrants({
+      schemaVersion: "public-page-capture-worker/v1",
+      messageType: "request_staging_grants",
+      clientRequestId: this.id(),
+      lease: proof,
+      purposes: ["raster", "provenance"],
+    });
+    const staged = await this.dependencies.protocol.stageObject(
+      grantFor(grants.grants, "provenance").rawGrant,
+      this.dependencies.runtime.installationId,
+      Buffer.from(canonicalJson(provenance as unknown as JsonValue), "utf8"),
+    );
+    return await this.dependencies.protocol.failAttempt({
+      schemaVersion: "public-page-capture-worker/v1",
+      messageType: "fail_attempt",
+      clientRequestId: this.id(),
+      lease: proof,
+      terminalCode: denial.code,
+      navigationStarted: denial.navigationStarted,
+      retryable: captureFailureRecovery(denial.code) === "retry",
+      terminalEvidenceObject: stagedDescriptor(staged),
+    });
+  }
+
+  private assertWithinDeadline(
+    startedMonotonic: number,
+    profile: CaptureProfileV1,
+  ): void {
+    if (
+      performance.now() - startedMonotonic >=
+      profile.stability.hardDeadlineMilliseconds
+    ) {
+      throw new CaptureDenied(
+        "attempt_deadline",
+        "The capture exceeded its hard deadline.",
+        "response",
+      );
+    }
+  }
+
+  private isolationReceipt(
+    browserLaunched: boolean,
+    navigationStarted: boolean,
+    realConnectionCount: number,
+  ): WorkerIsolationReceipt {
+    return {
+      browserLaunched,
+      directNetworkFallback: false,
+      finalCookieCount: 0,
+      importedState: false,
+      initialCookieCount: 0,
+      navigationStarted,
+      persistedStateDiscarded: true,
+      realConnectionCount,
+    };
+  }
+}
+
+export async function launchCaptureBrowser(
+  browserType = chromium,
+  timeout?: number,
+): Promise<Browser> {
+  return await browserType.launch({
+    chromiumSandbox: true,
+    ...(timeout === undefined ? {} : { timeout }),
+    env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", TZ: "UTC" },
+    args: [
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-default-apps",
+      "--disable-extensions",
+      "--disable-features=MediaRouter",
+      "--disable-sync",
+      "--force-color-profile=srgb",
+      "--no-default-browser-check",
+      "--no-first-run",
+      "--renderer-process-limit=6",
+    ],
+  });
+}
+
+export async function newCaptureContext(
+  browser: Browser,
+  profile: CaptureProfileV1,
+): Promise<BrowserContext> {
+  const context = await browser.newContext({
+    acceptDownloads: false,
+    bypassCSP: false,
+    colorScheme: "light",
+    deviceScaleFactor: profile.render.deviceScaleFactor,
+    javaScriptEnabled:
+      profile.render.javaScript === "sandboxed_bounded",
+    locale: "en-US",
+    permissions: [],
+    reducedMotion: "reduce",
+    serviceWorkers: "block",
+    timezoneId: "UTC",
+    userAgent: profile.render.userAgent,
+    viewport: {
+      width: profile.render.viewportWidth,
+      height: profile.render.viewportHeight,
+    },
+  });
+  if ((await context.cookies()).length !== 0) {
+    throw new CaptureDenied(
+      "ambient_state_detected",
+      "The disposable browser did not start empty.",
+      "response",
+    );
+  }
+  return context;
+}
+
+/** One browser request and what the guard did with it. No query, headers or body. */
+export interface CaptureRequestLogEntry {
+  readonly method: string;
+  readonly host: string;
+  readonly path: string;
+  readonly resourceType: string;
+  outcome: "pending" | "allowed" | "blocked";
+  reason: string | null;
+  status: number | null;
+  bytes: number | null;
+}
+
+/**
+ * Provider-specific steps for one capture. The leased worker never supplies one,
+ * so its captures keep the fixed GET/HEAD behavior.
+ */
+export interface CapturePageAdapter {
+  readonly prepareViewport: (page: Page) => Promise<void>;
+  /** Internal opt-in, called only after the guarded PNG from this same Page. */
+  readonly capturePdf?: (page: Page, raster: Buffer) => Promise<PdfObservation>;
+  /** Separate opt-in for the settled passage viewport; watch adapters never use it. */
+  readonly capturePassagePdf?: (page: Page, raster: Buffer) => Promise<PdfObservation>;
+  /** Absent means every POST is blocked. The returned URL and body are what is sent. */
+  readonly admitPost?: (
+    request: Request,
+  ) => { readonly url: string; readonly body: Buffer } | { readonly refused: string };
+  /** Another size limit for this response. Absent or undefined keeps the profile's. */
+  readonly maxResponseBytes?: (request: Request, url: URL) => number | undefined;
+  /** Another download limit for the whole capture. Absent keeps the profile's. */
+  readonly maxTotalBytes?: number;
+  /** Other request-count limits for the whole capture. Absent keeps the profile's. */
+  readonly maxSubresourceRequests?: number;
+  readonly maxTotalRequests?: number;
+  /** Another attempt deadline, applied by whoever times the capture. */
+  readonly attemptMilliseconds?: number;
+  readonly onRequest?: (entry: CaptureRequestLogEntry) => void;
+  readonly onFailure?: (page: Page) => Promise<void>;
+}
+
+function requestLogEntry(request: Request): CaptureRequestLogEntry {
+  const url = new URL(request.url());
+  const web = url.protocol === "https:" || url.protocol === "http:";
+  return {
+    method: request.method(),
+    host: web ? url.hostname : url.protocol,
+    path: web ? url.pathname : "",
+    resourceType: request.resourceType(),
+    outcome: "pending",
+    reason: null,
+    status: null,
+    bytes: null,
+  };
+}
+
+/** The PNG is already taken. A print or inspection that hangs must not cost it. */
+const PDF_MILLISECONDS = 12_000;
+/** Kept back from the PDF step to finish the attempt with the PNG. */
+const PDF_RESERVE_MILLISECONDS = 2_000;
+const PDF_TIME_LIMIT: PdfObservation = { outcome: "raster_only", reason: "resource_limit", failureCode: "pdf_time_limit" };
+/** After a PDF step that ran out of time, the page itself may never answer. */
+const STUCK_PAGE_MILLISECONDS = 500;
+
+async function atMost<T, U>(milliseconds: number, work: Promise<T>, otherwise: U): Promise<T | U> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<U>((resolve) => {
+      timer = setTimeout(() => resolve(otherwise), milliseconds);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Shared renderer. Only the leased worker can publish to the capture service. */
+export class PublicPageBrowserCapture {
+  constructor(
+    private readonly profile: CaptureProfileV1,
+    private readonly delay: (milliseconds: number) => Promise<void>,
+    private readonly signal?: AbortSignal,
+    private readonly adapter?: CapturePageAdapter,
+    /** When the attempt ends, on the `performance.now()` clock. */
+    private readonly attemptEndsAt = Number.POSITIVE_INFINITY,
+  ) {}
+
+  async capture(
+    context: BrowserContext,
+    guard: PublicEgressGuard,
     topLevel: GuardedResponse,
-    markNavigationStarted: () => void,
+    regionIntent: LeaseAssignment["regionIntent"],
+    beforeNavigation: () => Promise<void>,
   ): Promise<{
     readonly network: NetworkObservation;
     readonly observation: BrowserObservation;
   }> {
-    const { profile } = assignment;
+    const { profile } = this;
     const page = await context.newPage();
     page.setDefaultNavigationTimeout(profile.limits.navigationMilliseconds);
     page.setDefaultTimeout(profile.limits.scriptCpuMilliseconds);
@@ -1027,34 +1253,36 @@ export class LocalPublicPageCaptureWorker {
       });
     });
 
-    await this.installRoutes(
-      context,
-      guard,
-      assignment,
-      topLevel,
-      state,
-    );
+    await this.installRoutes(context, guard, topLevel, state);
 
-    return await this.finishBrowserCapture(
-      context,
-      page,
-      assignment,
-      proof,
-      state,
-      markNavigationStarted,
-    );
+    try {
+      return await this.finishBrowserCapture(
+        context,
+        page,
+        regionIntent,
+        state,
+        beforeNavigation,
+      );
+    } catch (error) {
+      await this.adapter?.onFailure?.(page).catch(() => undefined);
+      throw error;
+    }
   }
 
   private async installRoutes(
     context: BrowserContext,
     guard: PublicEgressGuard,
-    assignment: LeaseAssignment,
     topLevel: GuardedResponse,
     state: BrowserRouteState,
   ): Promise<void> {
     await context.route("**/*", async (route) => {
+      let log: CaptureRequestLogEntry | undefined;
+      if (this.adapter?.onRequest) {
+        log = requestLogEntry(route.request());
+        this.adapter.onRequest(log);
+      }
       state.tail = state.tail.then(
-        async () => await this.handleRoute(route, guard, assignment, topLevel, state),
+        async () => await this.handleRoute(route, guard, topLevel, state, log),
       );
       await state.tail;
     });
@@ -1063,33 +1291,45 @@ export class LocalPublicPageCaptureWorker {
   private async handleRoute(
     route: Route,
     guard: PublicEgressGuard,
-    assignment: LeaseAssignment,
     topLevel: GuardedResponse,
     state: BrowserRouteState,
+    log?: CaptureRequestLogEntry,
   ): Promise<void> {
     const request = route.request();
     const kind = routeKind(route);
     const resourceType = request.resourceType();
+    const blocked = async (reason: string): Promise<void> => {
+      if (log) Object.assign(log, { outcome: "blocked", reason });
+      await route.abort("blockedbyclient");
+    };
     try {
       if (state.fatal) {
-        await route.abort("blockedbyclient");
+        await blocked(state.fatal.code);
         return;
       }
+      let post: { readonly url: string; readonly body: Buffer } | undefined;
       if (request.method() !== "GET" && request.method() !== "HEAD") {
-        state.warnings.add("blocked_mutation_method");
-        await route.abort("blockedbyclient");
-        return;
+        const admission =
+          request.method() === "POST" && kind === "subresource"
+            ? this.adapter?.admitPost?.(request)
+            : undefined;
+        if (!admission || "refused" in admission) {
+          state.warnings.add("blocked_mutation_method");
+          await blocked(admission?.refused ?? "blocked_mutation_method");
+          return;
+        }
+        post = admission;
       }
       if (resourceType === "font" || resourceType === "media") {
-        state.warnings.add(
-          resourceType === "font" ? "blocked_web_font" : "blocked_media",
-        );
-        await route.abort("blockedbyclient");
+        const reason =
+          resourceType === "font" ? "blocked_web_font" : "blocked_media";
+        state.warnings.add(reason);
+        await blocked(reason);
         return;
       }
       if (
         kind === "frame" &&
-        routeFrameDepth(route) > assignment.profile.limits.frameDepth
+        routeFrameDepth(route) > this.profile.limits.frameDepth
       ) {
         throw new CaptureDenied(
           "resource_limit",
@@ -1105,6 +1345,13 @@ export class LocalPublicPageCaptureWorker {
           inspectPublicUrl(topLevel.finalUrl).canonicalUrl;
       if (initialTopLevel) {
         state.consumedTopLevel = true;
+        if (log) {
+          Object.assign(log, {
+            outcome: "allowed",
+            status: topLevel.status,
+            bytes: topLevel.body.byteLength,
+          });
+        }
         await route.fulfill({
           status: topLevel.status,
           headers: safeResponseHeaders(topLevel.headers),
@@ -1116,13 +1363,22 @@ export class LocalPublicPageCaptureWorker {
       if (kind === "top_level") state.counters.topLevelRequests += 1;
       else if (kind === "frame") state.counters.frameRequests += 1;
       else state.counters.subresourceRequests += 1;
-      this.assertRouteCounters(state.counters, assignment.profile);
+      this.assertRouteCounters(state.counters, this.profile);
+      if (post) state.warnings.add("allowed_provider_read_post");
+      const responseLimit = this.adapter?.maxResponseBytes;
       const response = await guard.fetch(
-        request.url(),
-        request.method() as "GET" | "HEAD",
+        post?.url ?? request.url(),
+        request.method() as "GET" | "HEAD" | "POST",
+        {
+          ...(this.signal ? { signal: this.signal } : {}),
+          ...(post ? { jsonBody: post.body, accept: "application/json" } : {}),
+          ...(responseLimit
+            ? { maxResponseBytes: (url: URL) => responseLimit(request, url) }
+            : {}),
+        },
       );
       state.counters.totalBytes += response.body.byteLength;
-      this.assertRouteCounters(state.counters, assignment.profile);
+      this.assertRouteCounters(state.counters, this.profile);
       state.responses.push(response);
       const record = {
         digest: sha256(request.url()),
@@ -1132,6 +1388,13 @@ export class LocalPublicPageCaptureWorker {
       } as unknown as JsonValue;
       if (kind === "frame") state.frames.push(record);
       else if (kind === "subresource") state.subresources.push(record);
+      if (log) {
+        Object.assign(log, {
+          outcome: "allowed",
+          status: response.status,
+          bytes: response.body.byteLength,
+        });
+      }
       await route.fulfill({
         status: response.status,
         headers: safeResponseHeaders(response.headers),
@@ -1149,7 +1412,7 @@ export class LocalPublicPageCaptureWorker {
             );
       if (
         kind === "top_level" ||
-        assignment.profile.warningPolicy.hardFailureCodes.includes(denial.code)
+        this.profile.warningPolicy.hardFailureCodes.includes(denial.code)
       ) {
         state.fatal = denial;
       } else {
@@ -1157,38 +1420,26 @@ export class LocalPublicPageCaptureWorker {
           kind === "frame" ? "blocked_frame" : "blocked_subresource",
         );
       }
-      await route.abort("blockedbyclient");
+      await blocked(denial.code);
     }
   }
 
   private async finishBrowserCapture(
     context: BrowserContext,
     page: Page,
-    assignment: LeaseAssignment,
-    proof: LeaseProof,
+    regionIntent: LeaseAssignment["regionIntent"],
     state: BrowserRouteState,
-    markNavigationStarted: () => void,
+    beforeNavigation: () => Promise<void>,
   ): Promise<{
     readonly network: NetworkObservation;
     readonly observation: BrowserObservation;
   }> {
-    const { profile } = assignment;
-    const regionIntent = assignment.regionIntent ?? { kind: "full_viewport" };
+    const { profile } = this;
     const topLevel = state.responses[0];
     if (!topLevel) {
       throw new Error("The admitted top-level response is unavailable.");
     }
-    await this.dependencies.protocol.recordNavigationStart({
-      schemaVersion: "public-page-capture-worker/v1",
-      messageType: "record_navigation_start",
-      clientRequestId: this.id(),
-      lease: proof,
-      navigationStartedAt: this.now().toISOString(),
-      initialUrlDigest: sha256(
-        inspectPublicUrl(assignment.exactRequestedUrl).canonicalUrl,
-      ),
-    });
-    markNavigationStarted();
+    await beforeNavigation();
     try {
       await page.goto(topLevel.finalUrl, {
         waitUntil: "domcontentloaded",
@@ -1198,25 +1449,27 @@ export class LocalPublicPageCaptureWorker {
       if (state.fatal !== null) throw state.fatal;
       throw error;
     }
-    await state.tail;
-    if (state.fatal !== null) throw state.fatal;
+    await this.drainRoutes(state);
     await page.addStyleTag({
       content:
         "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}",
     });
     await this.delay(profile.stability.settleMilliseconds);
+    const region = regionIntent ?? { kind: "full_viewport" };
     const highlightRects =
-      regionIntent.kind === "passage"
-        ? await locatePassage(page, regionIntent)
-        : [];
-    if (regionIntent.kind === "full_viewport") {
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          ),
-      );
+      region.kind === "passage" ? await locatePassage(page, region) : [];
+    if (region.kind === "full_viewport") {
+      if (this.adapter) {
+        await this.adapter.prepareViewport(page);
+      } else {
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+            ),
+        );
+      }
     }
     const title = safeTitle(await page.title());
     const screenshot = await page.screenshot({
@@ -1227,11 +1480,46 @@ export class LocalPublicPageCaptureWorker {
       scale: "device",
       type: "png",
     });
+    const capturePdf = region.kind === "full_viewport" ? this.adapter?.capturePdf
+      : region.kind === "passage" ? this.adapter?.capturePassagePdf
+      : undefined;
+    if (this.signal || capturePdf) {
+      // A request started during rasterization can still invalidate the proof.
+      await this.drainRoutes(state);
+      this.signal?.throwIfAborted();
+    }
+    let pdfObservation: PdfObservation | undefined;
+    let pdfTimedOut = false;
+    if (capturePdf) {
+      const beforePrint = state.counters.totalRequests;
+      try {
+        const milliseconds = Math.min(PDF_MILLISECONDS,
+          this.attemptEndsAt - PDF_RESERVE_MILLISECONDS - performance.now());
+        pdfObservation = milliseconds > 0
+          ? await atMost(milliseconds, capturePdf.call(this.adapter, page, Buffer.from(screenshot)), PDF_TIME_LIMIT)
+          : PDF_TIME_LIMIT;
+        pdfTimedOut = pdfObservation === PDF_TIME_LIMIT;
+      } catch {
+        pdfObservation = { outcome: "raster_only", reason: "print_failed" };
+      }
+      // Do not publish PDF from a changed network observation. A fatal guard
+      // refusal still fails the whole attempt, never hides behind PNG fallback.
+      await this.drainRoutes(state);
+      this.signal?.throwIfAborted();
+      if (state.counters.totalRequests !== beforePrint) {
+        const printed = pdfObservation.outcome === "pdf" ? pdfObservation : pdfObservation.printed;
+        pdfObservation = { outcome: "raster_only", reason: "layout_changed", failureCode: "network_changed",
+          ...(printed && { printed: { byteLength: printed.byteLength, printMilliseconds: printed.printMilliseconds } }) };
+      }
+    }
     await context.clearCookies();
-    await page.evaluate(() => {
+    const storageCleared = page.evaluate(() => {
       localStorage.clear();
       sessionStorage.clear();
     });
+    // The disposable context drops its storage when it closes in any case.
+    if (pdfTimedOut) await atMost(STUCK_PAGE_MILLISECONDS, storageCleared.catch(() => undefined), undefined);
+    else await storageCleared;
     if ((await context.cookies()).length !== 0) {
       throw new CaptureDenied(
         "ambient_state_detected",
@@ -1250,74 +1538,16 @@ export class LocalPublicPageCaptureWorker {
       observation: {
         highlightRects,
         raster: Buffer.from(screenshot),
+        ...(pdfObservation && { pdfObservation }),
         title,
         warnings: [...state.warnings].sort(),
       },
     };
   }
 
-  private revisionProvenance(
-    assignment: LeaseAssignment,
-    attemptId: string,
-    cleanProfileId: string,
-    observation: BrowserObservation,
-    network: NetworkObservation,
-    startedMonotonic: number,
-    finishedAt: Date,
-  ): PublicPageCaptureProvenanceV1 {
-    return buildRevisionProvenance({
-      assignment,
-      attemptId,
-      cleanProfileId,
-      decisionId: this.id(),
-      finishedAt,
-      network,
-      observation,
-      runtime: this.dependencies.runtime,
-      startedMonotonic,
-      revisionId: this.id(),
-    });
-  }
-
-  private async reportFailure(
-    assignment: LeaseAssignment,
-    proof: LeaseProof,
-    cleanProfileId: string,
-    denial: CaptureDenied,
-    startedMonotonic: number,
-  ): Promise<FailAttemptResponse | AbandonAttemptResponse> {
-    const provenance = buildTerminalProvenance({
-      assignment,
-      attemptId: proof.attemptId!,
-      cleanProfileId,
-      decisionId: this.id(),
-      denial,
-      finishedAt: this.now(),
-      runtime: this.dependencies.runtime,
-      startedMonotonic,
-    });
-    const grants = await this.dependencies.protocol.requestStagingGrants({
-      schemaVersion: "public-page-capture-worker/v1",
-      messageType: "request_staging_grants",
-      clientRequestId: this.id(),
-      lease: proof,
-      purposes: ["raster", "provenance"],
-    });
-    const staged = await this.dependencies.protocol.stageObject(
-      grantFor(grants.grants, "provenance").rawGrant,
-      this.dependencies.runtime.installationId,
-      Buffer.from(canonicalJson(provenance as unknown as JsonValue), "utf8"),
-    );
-    return await this.dependencies.protocol.failAttempt({
-      schemaVersion: "public-page-capture-worker/v1",
-      messageType: "fail_attempt",
-      clientRequestId: this.id(),
-      lease: proof,
-      terminalCode: denial.code,
-      navigationStarted: denial.navigationStarted,
-      retryable: denial.code === "browser_failure",
-      terminalEvidenceObject: stagedDescriptor(staged),
-    });
+  private async drainRoutes(state: BrowserRouteState): Promise<void> {
+    await state.tail;
+    if (state.fatal !== null) throw state.fatal;
   }
 
   private assertRouteCounters(
@@ -1328,9 +1558,11 @@ export class LocalPublicPageCaptureWorker {
     if (
       counters.topLevelRequests > limits.topLevelRequests ||
       counters.frameRequests > limits.frameRequests ||
-      counters.subresourceRequests > limits.subresourceRequests ||
-      counters.totalRequests > limits.totalRequests ||
-      counters.totalBytes > limits.totalBytes
+      counters.subresourceRequests >
+        (this.adapter?.maxSubresourceRequests ?? limits.subresourceRequests) ||
+      counters.totalRequests >
+        (this.adapter?.maxTotalRequests ?? limits.totalRequests) ||
+      counters.totalBytes > (this.adapter?.maxTotalBytes ?? limits.totalBytes)
     ) {
       throw new CaptureDenied(
         "resource_limit",
@@ -1339,38 +1571,5 @@ export class LocalPublicPageCaptureWorker {
         true,
       );
     }
-  }
-
-  private assertWithinDeadline(
-    startedMonotonic: number,
-    profile: CaptureProfileV1,
-  ): void {
-    if (
-      performance.now() - startedMonotonic >=
-      profile.stability.hardDeadlineMilliseconds
-    ) {
-      throw new CaptureDenied(
-        "attempt_deadline",
-        "The capture exceeded its hard deadline.",
-        "response",
-      );
-    }
-  }
-
-  private isolationReceipt(
-    browserLaunched: boolean,
-    navigationStarted: boolean,
-    realConnectionCount: number,
-  ): WorkerIsolationReceipt {
-    return {
-      browserLaunched,
-      directNetworkFallback: false,
-      finalCookieCount: 0,
-      importedState: false,
-      initialCookieCount: 0,
-      navigationStarted,
-      persistedStateDiscarded: true,
-      realConnectionCount,
-    };
   }
 }

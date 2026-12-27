@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "capture-viewport-qualification/v1",
+  "profileId": "33333333-3333-4333-8333-333333333333",
+  "profileVersion": 1,
+  "profileDigest": "sha256:a1a16a44163b45d787fcbf5d4a7d5712613ba134aea992a026ff3416f6f28c24",
+  "adapterVersion": "playwright_v1",
+  "securityPolicyVersion": "egress_v1",
+  "browserVersion": "153.0.8010.12",
+  "capturedAt": "2026-12-04T03:10:27.703Z",
+  "requestedUrl": "https://capture.example.org/tall-article",
+  "finalUrl": "https://capture.example.org/tall-article",
+  "status": 200,
+  "responseCount": 1,
+  "durationMilliseconds": 3929,
+  "viewport": {
+    "width": 1920,
+    "height": 1080,
+    "deviceScaleFactor": 2
+  },
+  "capturedRegion": {
+    "x": 0,
+    "y": 0,
+    "width": 3840,
+    "height": 2160
+  },
+  "output": {
+    "width": 3840,
+    "height": 2160,
+    "encoding": "png",
+    "color": "srgb",
+    "alpha": "opaque",
+    "byteLength": 63522,
+    "digest": "sha256:dad821b754282a08a25843ee7cec4e470519dd13e76bc1a0da3adc6646a838e1",
+    "verifierProfile": "png_strict",
+    "verifierVersion": 1
+  },
+  "warnings": []
+}

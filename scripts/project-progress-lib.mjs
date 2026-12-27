@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { isRateLimited, limitGraphql } from "./github-graphql-limit.mjs";
 import { parseDependencies } from "./roadmap.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -102,11 +103,14 @@ export function requiredGraphqlReadBudget(projectConfigs, itemCounts) {
     + pageCount * GRAPHQL_POINTS_PER_PAGE;
 }
 
-function onePrefixedLabel(labels, prefix, issueNumber, allowUnassigned = false) {
+// A wrong label count is recorded on that one issue. Throwing here used to reject the whole
+// Project, so a single mislabelled issue stopped every board refresh.
+function onePrefixedLabel(labels, prefix, problems, allowUnassigned = false) {
   const matches = labels.filter((label) => label.startsWith(prefix));
   if (allowUnassigned && matches.length === 0) return "unassigned";
   if (matches.length !== 1) {
-    throw new Error(`Project issue #${issueNumber} must have exactly one ${prefix.slice(0, -1)} label`);
+    problems.push(`needs exactly one ${prefix.slice(0, -1)} label (has ${matches.join(", ") || "none"})`);
+    return "invalid";
   }
   return matches[0].slice(prefix.length);
 }
@@ -179,6 +183,10 @@ function parseItem(item) {
   const labels = Array.isArray(item.labels) ? item.labels : [];
   const queue = readQueueOrder(item);
   const queueControl = url === "https://github.com/mbelinkie/vera-script-to-timeline/issues/361";
+  const labelProblems = [];
+  const type = queueControl ? "operations-control" : onePrefixedLabel(labels, "type:", labelProblems);
+  const model = queueControl ? "n/a" : onePrefixedLabel(labels, "model:", labelProblems, true);
+  const effort = queueControl ? "n/a" : onePrefixedLabel(labels, "effort:", labelProblems, true);
   return {
     number,
     title,
@@ -196,10 +204,11 @@ function parseItem(item) {
     // Optional fixture-only dependencies; real data comes from the GitHub API.
     blockedBy: Array.isArray(item.blockedBy) ? item.blockedBy : null,
     status: item.status ?? "Unknown",
-    ...(item.status == null ? { evidenceConflict: true } : {}),
-    type: queueControl ? "operations-control" : onePrefixedLabel(labels, "type:", number),
-    model: queueControl ? "n/a" : onePrefixedLabel(labels, "model:", number, true),
-    effort: queueControl ? "n/a" : onePrefixedLabel(labels, "effort:", number, true),
+    ...(item.status == null || labelProblems.length ? { evidenceConflict: true } : {}),
+    ...(labelProblems.length ? { labelProblem: labelProblems.join("; ") } : {}),
+    type,
+    model,
+    effort,
     priority: optionalText(item.priority),
     size: optionalText(item.size),
     workstream: optionalText(item.workstream),
@@ -482,14 +491,31 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
       errors.push(`Conflicting dependency declarations across Projects for ${item.owner}/${item.repo}#${item.number}.`);
     } else items.push(item);
   }
-  const fetchGraphql = options.queryGraphql ?? (async (query) => {
+  const queryGraphql = options.queryGraphql ?? (async (query) => {
     const { stdout } = await execFileAsync("gh", ["api", "graphql", "-f", `query=${query}`],
       { cwd: repositoryRoot, maxBuffer: 10 * 1024 * 1024 });
-    return JSON.parse(stdout);
+    const data = JSON.parse(stdout);
+    if (data.errors?.some((entry) => entry?.type === "RATE_LIMITED")) {
+      throw Object.assign(new Error("GitHub GraphQL RATE_LIMITED"), { stdout });
+    }
+    return data;
   });
-  // Keep individual GraphQL documents small, and do not silently claim to have
-  // audited issues if a request fails or returns a partial dependency list.
-  const BATCH_SIZE = 15;
+  const limit = options.graphqlLimit ?? limitGraphql;
+  // Once GitHub keeps refusing after every retry, the rest of this pass fails fast
+  // (rows show as not verified) instead of queueing more doomed calls.
+  let refused = null;
+  const fetchGraphql = async (query) => {
+    if (refused) throw refused;
+    try {
+      return await limit(() => queryGraphql(query));
+    } catch (error) {
+      if (isRateLimited(error)) refused = error;
+      throw error;
+    }
+  };
+  // Do not silently claim to have audited issues if a request fails or returns a
+  // partial dependency list. 50 issues per document keeps a refresh to a few calls.
+  const BATCH_SIZE = 50;
   // Issue states already read in this pass. Many queued issues share the same blockers, so
   // looking each one up once per pass, in bulk, costs far fewer GraphQL points than one
   // lookup query per issue.
@@ -517,7 +543,12 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
       `i${index}: repository(owner:${JSON.stringify(item.owner)},name:${JSON.stringify(item.repo)}) { issue(number:${item.number}) { url body blockedBy(first:50) { totalCount pageInfo { hasNextPage } nodes { url state } } } }`);
     try {
       const data = await fetchGraphql(`query VeraQueueDependencies { ${fields.join(" ")} }`);
-      if (data.errors?.length) throw new Error(data.errors.map((entry) => entry.message).join("; "));
+      // An error tied to one issue (e.g. a transferred issue) leaves only that row unverified below.
+      const rowErrors = (data.errors ?? []).filter((entry) => /^i\d+$/.test(entry?.path?.[0] ?? ""));
+      if (!data.data || rowErrors.length !== (data.errors?.length ?? 0)) {
+        throw new Error(data.errors?.map((entry) => entry.message).join("; ") || "No data");
+      }
+      for (const entry of rowErrors) if (data.data[entry.path[0]]) data.data[entry.path[0]] = null;
       const wanted = new Set();
       for (const [index, item] of batch.entries()) {
         const issue = data.data?.[`i${index}`]?.issue;
@@ -707,10 +738,10 @@ export async function loadProgressModel(repositoryRoot, options = {}) {
   }
   if (!projectDocument) {
     try {
-      const { stdout } = await (options.execFile ?? execFileAsync)("gh", [
+      const { stdout } = await (options.graphqlLimit ?? limitGraphql)(() => (options.execFile ?? execFileAsync)("gh", [
         "project", "item-list", String(projectConfig.projectNumber),
         "--owner", projectConfig.owner, "--limit", String(ITEM_READ_LIMIT), "--format", "json",
-      ], { cwd: repositoryRoot, maxBuffer: 32 * 1024 * 1024 });
+      ], { cwd: repositoryRoot, maxBuffer: 32 * 1024 * 1024 }));
       projectDocument = JSON.parse(stdout);
     } catch (error) {
       throw new Error(

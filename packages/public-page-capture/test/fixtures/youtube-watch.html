@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Controlled watch page</title>
+<style>
+  /* Laid out for the 640x1440 viewport of the 300% zoom capture. */
+  body { margin: 0; min-height: 1600px; }
+  ytd-watch-metadata { display: block; position: absolute; top: 360px; left: 16px; }
+  #info span { display: block; width: 120px; height: 16px; background: #f0c060; }
+  #description-inline-expander { display: block; width: 600px; background: #1864ab; color: white; }
+  #snippet { height: 40px; }
+  #expand { display: block; height: 20px; margin: 0; padding: 0; border: 0; background: none; color: inherit; }
+  #expanded { height: 200px; background: #c92a2a; }
+  /* The one-column layout: suggested videos sit above the comments. */
+  #below { position: absolute; top: 1200px; left: 16px; width: 600px; }
+  #related, ytd-watch-next-secondary-results-renderer { display: block; height: 200px; background: #c92a2a; }
+  ytd-comments { display: block; height: 48px; }
+  ytd-comment-thread-renderer { display: block; height: 48px; background: #96d8aa; }
+</style>
+<ytd-watch-metadata>
+  <ytd-watch-info-text>
+    <div id="info-container"><div id="info"><span>1,234 views</span></div></div>
+  </ytd-watch-info-text>
+  <ytd-text-inline-expander id="description-inline-expander">
+    <div id="snippet">First paragraph.</div>
+    <button id="expand">…more</button>
+    <div id="expanded" hidden>First paragraph.<br>Last paragraph.</div>
+  </ytd-text-inline-expander>
+</ytd-watch-metadata>
+<div id="below">
+  <div id="related">Suggested video</div>
+  <ytd-watch-next-secondary-results-renderer>Another suggested video</ytd-watch-next-secondary-results-renderer>
+  <ytd-comments id="comments"></ytd-comments>
+</div>
+<script>
+  document.querySelector("#expand").addEventListener("click", (event) => {
+    event.target.hidden = true;
+    document.querySelector("#expanded").hidden = false;
+  }, { once: true });
+  // Like the real page, comments arrive from a POST to the watch-next endpoint.
+  // The cookie and authorization header must never reach the transport.
+  addEventListener("scroll", async () => {
+    document.cookie = "SID=fixture-cookie";
+    const response = await fetch("/youtubei/v1/next?key=fixture-key&prettyPrint=false", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "SAPISIDHASH fixture" },
+      body: JSON.stringify({ context: { client: { clientName: "WEB" } }, continuation: "comments" }),
+    });
+    if (!response.ok) return;
+    const { comment } = await response.json();
+    const thread = document.createElement("ytd-comment-thread-renderer");
+    thread.innerHTML = '<p id="content-text" style="margin:0"></p>';
+    thread.firstChild.textContent = comment;
+    document.querySelector("#comments").replaceChildren(thread);
+  }, { once: true });
+</script>

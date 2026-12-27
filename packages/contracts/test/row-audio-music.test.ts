@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
 import type { CompilerDependenciesV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
-import { planMusicSpanFrames, resolveMusicFadeOutFrames, type MusicRowBounds } from "../src/row-audio-music.js";
+import { assignSoundLanes, availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, type MusicRowBounds } from "../src/row-audio-music.js";
 
 const rows: MusicRowBounds[] = [
   { id: "A", startFrame: 0, endFrame: 48, sectionId: "first", active: true },
@@ -86,7 +86,54 @@ describe("music row-span frame placement", () => {
   });
 });
 
-describe("#730 ordinary music bed overlap at compile time", () => {
+describe("#658 exact music source/timeline mapping at the standard rates", () => {
+  const rates = [
+    { label: "23.976", rate: { numerator: 24000, denominator: 1001 }, samplesPerFrame: 2002 },
+    { label: "24", rate: { numerator: 24, denominator: 1 }, samplesPerFrame: 2000 },
+    { label: "25", rate: { numerator: 25, denominator: 1 }, samplesPerFrame: 1920 },
+    { label: "30", rate: { numerator: 30, denominator: 1 }, samplesPerFrame: 1600 },
+  ] as const;
+
+  it.each(rates)("counts whole $label fps frames from the 48 kHz sample clock", ({ rate, samplesPerFrame }) => {
+    expect(availableMusicFrames(samplesPerFrame * 96, 48000, rate)).toBe(96);
+    expect(availableMusicFrames(samplesPerFrame * 96 - 1, 48000, rate)).toBe(95);
+    expect(availableMusicFrames(samplesPerFrame * 96 + samplesPerFrame - 1, 48000, rate)).toBe(96);
+    expect(availableMusicFrames(48000 * 5, 48000, rate)).toBe(Math.floor((5 * rate.numerator) / rate.denominator));
+  });
+
+  it.each(rates)("keeps a nonzero source trim exact at $label fps", ({ rate, samplesPerFrame }) => {
+    const sourceLength = availableMusicFrames(samplesPerFrame * 150, 48000, rate);
+    expect(sourceLength).toBe(150);
+    const plan = planAnchoredMusicFrames(24, 120, 12, undefined, sourceLength, 400);
+    expect(plan.sourceRange).toEqual({ startFrame: 24, endFrame: 120 });
+    expect(plan.recordRange).toEqual({ startFrame: 12, endFrame: 108 });
+    expect(plan.requestedEndFrame).toBe(108);
+    // Ending at the final whole source frame is allowed; one frame more is not.
+    expect(planAnchoredMusicFrames(24, 150, 0, undefined, sourceLength, 400).sourceRange).toEqual({ startFrame: 24, endFrame: 150 });
+    expect(() => planAnchoredMusicFrames(24, 151, 0, undefined, sourceLength, 400)).toThrow(/outside the source/);
+  });
+
+  it.each(rates)("refuses invalid or out-of-bounds music windows at $label fps", ({ rate, samplesPerFrame }) => {
+    const sourceLength = availableMusicFrames(samplesPerFrame * 150, 48000, rate);
+    expect(() => planAnchoredMusicFrames(120, 24, 0, undefined, sourceLength, 400)).toThrow(RangeError);
+    expect(() => planAnchoredMusicFrames(24, 24, 0, undefined, sourceLength, 400)).toThrow(RangeError);
+    expect(() => planAnchoredMusicFrames(-1, 24, 0, undefined, sourceLength, 400)).toThrow(RangeError);
+    expect(() => planAnchoredMusicFrames(24, 120, -1, undefined, sourceLength, 400)).toThrow(/outside the built timeline/);
+    expect(() => planAnchoredMusicFrames(24, 120, 330, undefined, sourceLength, 400)).toThrow(/outside the built timeline/);
+    expect(() => planAnchoredMusicFrames(24, 120, undefined, undefined, sourceLength, 400)).toThrow(/exactly three/);
+    expect(() => availableMusicFrames(samplesPerFrame * 96, 48000, { numerator: rate.numerator, denominator: 0 })).toThrow(RangeError);
+    expect(() => availableMusicFrames(0, 48000, rate)).toThrow(RangeError);
+    // A short cue still ends early and never loops: the row spans more than the source.
+    const short = planMusicSpanFrames(
+      [{ id: "A", startFrame: 0, endFrame: 200, sectionId: "s", active: true }],
+      "A", "A", samplesPerFrame * 96 + 1, 48000, rate,
+    );
+    expect(short?.recordRange).toEqual({ startFrame: 0, endFrame: 96 });
+    expect(short?.shorterThanRows).toBe(true);
+  });
+});
+
+describe("#1194 overlapping sounds at compile time", () => {
   const id = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
   const digest = (value: string): string => `sha256:${createHash("sha256").update(value).digest("hex")}`;
   function fixture() {
@@ -125,20 +172,61 @@ describe("#730 ordinary music bed overlap at compile time", () => {
     return result;
   }
 
-  it("blocks overlapping A–B and B–C beds with a deterministic cue-specific diagnostic", () => {
+  it("keeps the first of two overlapping sounds on its own track and adds one for the second", () => {
     const { doc, deps } = fixture();
     const result = compile(doc, deps);
     expect(result.manifest.events.filter((event) => event.kind === "music").map((event) => event.recordRange))
       .toEqual([{ startFrame: 0, endFrame: 192 }, { startFrame: 96, endFrame: 288 }]);
-    expect(result.report.status).toBe("blocked");
-    const collisions = result.report.diagnostics.filter((item) => item.code === "MUSIC_SPAN_INVALID");
-    expect(collisions).toHaveLength(1);
-    expect(collisions[0]).toMatchObject({ severity: "blocking", entity: { id: id(41), path: `rowAudioSpans/${id(41)}` } });
-    expect(collisions[0]!.message).toContain(id(40));
-    expect(collisions[0]!.message).toContain(id(41));
+    expect(result.report.status).toBe("ready");
+    expect(result.report.diagnostics).toEqual([]);
+    expect(result.manifest.events.filter((event) => event.kind === "music").map((event) => event.trackId))
+      .toEqual(["music-a5", "sound-a6"]);
+    expect(result.manifest.tracks).toEqual([...deps.tracks, { id: "sound-a6", kind: "audio", index: 6, name: "A6 Sound" }]);
+    expect(result.manifest.roles).toEqual(deps.roles);
     doc.rowAudioSpans!.reverse();
     deps.musicBindings!.reverse();
-    expect(compile(doc, deps).report.diagnostics).toEqual(result.report.diagnostics);
+    expect(compile(doc, deps).manifest.events).toEqual(result.manifest.events);
+  });
+
+  function crowd(count: number) {
+    const { doc, deps } = fixture();
+    const [span] = doc.rowAudioSpans!;
+    const [binding] = deps.musicBindings!;
+    doc.rowAudioSpans = Array.from({ length: count }, (_, i) => ({ ...structuredClone(span!), id: id(140 + i) }));
+    deps.musicBindings = doc.rowAudioSpans.map(({ id: spanId }, i) => ({ ...structuredClone(binding!), spanId, displayFilename: `sound-${i}.wav` }));
+    return { doc, deps };
+  }
+
+  it("builds four sounds at once and refuses only the fifth, without naming a type", () => {
+    const four = crowd(4);
+    const built = compile(four.doc, four.deps);
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.events.filter((event) => event.kind === "music").map((event) => event.trackId).sort())
+      .toEqual(["music-a5", "sound-a6", "sound-a7", "sound-a8"]);
+    const five = crowd(5);
+    const refused = compile(five.doc, five.deps);
+    expect(refused.report.status).toBe("blocked");
+    expect(refused.manifest.events.filter((event) => event.kind === "music")).toHaveLength(4);
+    const problems = refused.report.diagnostics.filter((item) => item.severity === "blocking");
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatchObject({ code: "MUSIC_SPAN_INVALID", entity: { id: id(144) } });
+    expect(problems[0]!.message).toBe("More than 4 sounds play at once at timeline frame 0, so sound-4.wav has no free track. Move, trim or remove one of the sounds there.");
+    expect(problems[0]!.message).not.toMatch(/music|ambience|effect|speech|dialogue/i);
+  });
+
+  it("never uses a track that another part of the build already holds", () => {
+    const { doc, deps } = fixture();
+    deps.tracks.push({ id: "guide", kind: "audio", index: 6, name: "Guide" });
+    expect(compile(doc, deps).manifest.events.filter((event) => event.kind === "music").map((event) => event.trackId))
+      .toEqual(["music-a5", "sound-a7"]);
+  });
+
+  it("keeps every sound on its own track when that track is free, and touching ranges share one", () => {
+    const lanes = [5, 6, 7, 8];
+    const sound = (home: number, startFrame: number, endFrame: number) => ({ home, startFrame, endFrame });
+    expect(assignSoundLanes([sound(8, 0, 10), sound(5, 0, 10), sound(7, 5, 9), sound(5, 10, 20), sound(8, 10, 12)], lanes)).toEqual([8, 5, 7, 5, 8]);
+    expect(assignSoundLanes([sound(5, 0, 10), sound(5, 2, 4), sound(6, 3, 8), sound(5, 4, 6)], lanes)).toEqual([5, 6, 7, 6]);
+    expect(assignSoundLanes(Array.from({ length: 5 }, () => sound(7, 0, 10)), lanes)).toEqual([7, 5, 6, 8, null]);
   });
 
   it("keeps touching A and B–C beds ready", () => {

@@ -9,6 +9,7 @@ import {
 } from "./authoring-v2-coverage.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { movePresenterChoicesV2 } from "./presenter-choices.js";
 import { preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
 
 /**
@@ -16,7 +17,8 @@ import { preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
  *
  * Words move between rows with their token IDs, so everything anchored to a
  * word follows it: visuals (by the On Camera coverage rule), overlays,
- * pronunciation and performance notes, supporting items and word comments.
+ * pronunciation and performance notes, take choices, supporting items and word
+ * comments. A take choice that spans the boundary divides; nothing is refused.
  *
  * What moves
  * - Split at the cursor: the words from the cursor on go to a new row below.
@@ -317,7 +319,8 @@ function setList<K extends "annotations" | "performanceBeats" | "unattachedVisua
 function unmovableWordlessSlot(row: NarrationBlockV2) {
   return row.primaryVisualSequence?.slots.find((slot) => slot.kind === "content" && (
     slot.payload.kind === "undefined" ||
-    slot.payload.kind === "on_camera" && (slot.payload.presenterChoiceId !== null || slot.payload.framing !== undefined)
+    slot.payload.kind === "on_camera" && (slot.payload.presenterChoiceId !== null ||
+      slot.payload.framing !== undefined && slot.payload.framingBy !== "vera")
   ));
 }
 
@@ -330,6 +333,8 @@ function moveEntities(
   remaining: NarrationBlockV2 | null,
   destination: NarrationBlockV2,
   side: "append" | "prepend",
+  /** Whether a take shortlisted for the source row is also shortlisted where part of its words go. */
+  shortlist: "both" | "stay",
   recipient?: NarrationBlockV2,
 ): Problem | null {
   const source = move.source;
@@ -377,6 +382,7 @@ function moveEntities(
       ]),
       destination.unattachedVisuals !== undefined);
   }
+  movePresenterChoicesV2(source, move.movedTokenIds, remaining, destination, side, shortlist);
   return null;
 }
 
@@ -393,7 +399,7 @@ export function moveWordAnchoredEntitiesToStashV2(
     source, destinationId: saved.id,
     movedTokenIds: new Set(saved.tokens.map((token) => token.id)), removed: false,
   };
-  return moveEntities(move, remaining, saved, "append");
+  return moveEntities(move, remaining, saved, "append", "stay");
 }
 
 /**
@@ -456,7 +462,8 @@ function follow(map: Map<string, Edge>, rowId: string | null | undefined): strin
 }
 
 /** Move row-level references so each still means the same place in the script. */
-function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move: Move, targets: NarrationBlockV2[]): Problem | null {
+function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move: Move, targets: NarrationBlockV2[],
+  joinedGap?: { beforeBlockId: string; afterBlockId: string }): Problem | null {
   const refuse = (message: string, entityId?: string): Problem => problem("ROW_REFERENCE_REVIEW_REQUIRED", message, move.source.id, entityId);
 
   for (const pair of working.rowTransitions ?? []) {
@@ -467,17 +474,15 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     pair.toRowId = to as string;
   }
   for (const span of working.rowAudioSpans ?? []) {
-    if (span.role === "effects" && span.timing?.timelineIn?.kind === "word") {
-      retargetAnchors(span.timing.timelineIn.anchor, move);
-      span.startRowId = span.endRowId = span.timing.timelineIn.anchor.blockId;
-      continue;
-    }
-    if ((span.role === "ambience" || span.role === "dialogue") &&
-        span.timing?.timelineIn?.kind === "word" && span.timing.timelineOut?.kind === "word") {
-      retargetAnchors(span.timing.timelineIn.anchor, move);
-      retargetAnchors(span.timing.timelineOut.anchor, move);
-      span.startRowId = span.timing.timelineIn.anchor.blockId;
-      span.endRowId = span.timing.timelineOut.anchor.blockId;
+    const first = span.timing?.timelineIn;
+    const last = span.timing?.timelineOut;
+    if (span.role && span.role !== "music" && (first?.kind === "word" || last?.kind === "word")) {
+      const start = first?.kind === "word" ? first.anchor : undefined;
+      const end = last?.kind === "word" ? last.anchor : undefined;
+      if (start) retargetAnchors(start, move);
+      if (end) retargetAnchors(end, move);
+      span.startRowId = (start ?? end)!.blockId;
+      span.endRowId = (end ?? start)!.blockId;
       continue;
     }
     const start = follow(edges.leading, span.startRowId);
@@ -508,17 +513,22 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     bundle.originalGap.beforeRowId = before as string | null;
   }
 
-  const gaps = (value: unknown): boolean => {
+  const gaps = (value: unknown, parked = false): boolean => {
     if (!value || typeof value !== "object") return true;
     const item = value as Record<string, unknown>;
     if (!Array.isArray(value) && typeof item.afterBlockId === "string" && typeof item.beforeBlockId === "string") {
       const after = follow(edges.leading, item.afterBlockId);
       const before = follow(edges.trailing, item.beforeBlockId);
-      if (isProblem(after) || isProblem(before)) return false;
-      item.afterBlockId = after;
-      item.beforeBlockId = before;
+      if (isProblem(after) || isProblem(before)) {
+        if (!parked || !joinedGap ||
+          (item.beforeBlockId === joinedGap.beforeBlockId && item.afterBlockId === joinedGap.afterBlockId)) return false;
+        // An unrelated historical gap is not the live boundary being removed.
+        // Keep its interior endpoint rather than inventing a different timing.
+      }
+      if (!isProblem(after)) item.afterBlockId = after;
+      if (!isProblem(before)) item.beforeBlockId = before;
     }
-    return Object.values(item).every(gaps);
+    return Object.values(item).every((child) => gaps(child, parked));
   };
   for (const item of working.activeDraft.supportingItems) {
     if (!gaps(item.placement) || !gaps(item.displayAttachment)) {
@@ -526,6 +536,15 @@ function retargetReferences(working: ScriptDocumentV2, edges: EdgeChanges, move:
     }
     const reason = retargetAnchors(item.placement, move) ?? retargetAnchors(item.displayAttachment, move);
     if (reason) return refuse(`A supporting item cannot follow its words. ${reason}`, item.id);
+  }
+  // A parked overlay can time itself at the gap to a former neighbour; that gap moves with the neighbour's edge.
+  for (const bundle of working.stash ?? []) {
+    for (const row of bundle.rows) {
+      if (row.type !== "narration") continue;
+      for (const event of row.overlayEvents) {
+        if (!gaps(event.timing, true)) return refuse("A saved Stash row times an overlay at the gap between these two rows. Restore or delete it before joining them.", event.id);
+      }
+    }
   }
 
   for (const reference of working.rowReferences ?? []) {
@@ -632,7 +651,7 @@ function split(working: ScriptDocumentV2, command: SplitRowCommandV2): Problem |
   kept.text = remainder.text;
   kept.tokens = remainder.tokens;
   const move: Move = { source: stored, destinationId: made.id, movedTokenIds: new Set(made.tokens.map((token) => token.id)), removed: false };
-  const entities = moveEntities(move, kept, made, "append");
+  const entities = moveEntities(move, kept, made, "append", "both");
   if (entities) return entities;
   const spoken = made.tokens.some((token) => token.spoken !== false);
   const pictures = recover([stored], above ? [made, kept] : [kept, made], spoken);
@@ -700,7 +719,7 @@ function join(working: ScriptDocumentV2, command: JoinRowsCommandV2): Problem | 
     remaining.tokens = remainder.tokens;
   }
   const move: Move = { source: stored, destinationId: target.id, movedTokenIds: new Set(moving.tokens.map((token) => token.id)), removed };
-  const entities = moveEntities(move, remaining, grown, previous ? "append" : "prepend", target);
+  const entities = moveEntities(move, remaining, grown, previous ? "append" : "prepend", "stay", target);
   if (entities) return entities;
   const edges: EdgeChanges = !removed
     ? { trailing: new Map(), leading: new Map() }
@@ -711,7 +730,11 @@ function join(working: ScriptDocumentV2, command: JoinRowsCommandV2): Problem | 
   const spoken = moving.tokens.some((token) => token.spoken !== false);
   const pictures = recover(previous ? [target, stored] : [stored, target], targets, spoken);
   if (pictures) return pictures;
-  const references = retargetReferences(working, edges, move, targets);
+  const joinedGap = removed ? {
+    beforeBlockId: previous ? target.id : stored.id,
+    afterBlockId: previous ? stored.id : target.id,
+  } : undefined;
+  const references = retargetReferences(working, edges, move, targets, joinedGap);
   if (references) return references;
   const first = Math.min(index, neighbourIndex);
   blocks.splice(first, 2, ...targets);

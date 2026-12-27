@@ -1,0 +1,1 @@
+{"inbound":{"blocked":false,"blockedReason":null,"choices":["Accept Resolve","Keep current script","Defer"],"rows":["r4b"],"state":"resolve_changed","summary":"1 to decide"},"note":"Added after r14 from the Producer's decision on TL#1895 (Dec 21, 2026); the design has no screen for it.","story":"Two clips stacked on V1 and V2 in one gap, one new row"}

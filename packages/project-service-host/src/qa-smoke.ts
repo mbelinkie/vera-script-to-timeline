@@ -19,7 +19,7 @@ import { ProjectAuthorizationService } from "@vera/project-authorization";
 import type { SqlClient } from "@vera/project-authorization";
 
 import { loadQaIdentity } from "./qa-identity.js";
-import { assertQaDatabaseTarget } from "./migrate.js";
+import { assertQaDatabaseTarget, EXPECTED_MIGRATIONS } from "./migrate.js";
 import { createQaPgPool } from "./pg-pool.js";
 import { parseQaConfig, type QaConfig } from "./qa-config.js";
 import {
@@ -291,7 +291,7 @@ function verifySnapshot(value: Snapshot): void {
   requireTrue(rows("project").length === 1 && rows("head").length === 1 &&
     rows("revisions").length === 3 && rows("settings").length === 1 &&
     rows("settingsHistory").length === 2 && rows("audit").length === 4 &&
-    rows("sessions").length === 1 && rows("migrations").length === 4);
+    rows("sessions").length === 1 && rows("migrations").length === EXPECTED_MIGRATIONS.length);
   requireTrue(Number(rows("head")[0]?.revision) === 2 &&
     Number(rows("settings")[0]?.settings_revision) === 2 &&
     Number(rows("project")[0]?.project_version) === 2);
@@ -320,7 +320,18 @@ async function readback(config: QaConfig, tokens: Tokens, projectId: string,
   const viewer = await checkedHttp(config, tokens.viewer, p + "/document", 200);
   requireEqual(viewer, head);
   const settings = await checkedHttp(config, tokens.viewer, p + "/settings", 200);
-  requireEqual(settings.settings, expectedSettings);
+  requireEqual(settings.settings, { ...expectedSettings, schemaVersion: "authoring-project-settings/v2" });
+  requireEqual(settings.effective, {
+    narrationPace: { source: "manual", manualWordsPerMinute: 150 },
+    narratorVoice: { profileId: "inworld-arthur-tts-2-en-us-v1" },
+    videoFormat: { frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000 },
+    imageBackground: { mode: "black" },
+    highlightAppearance: { dimPercent: 55, featherPageUnits: 5 },
+    framingProfile: {
+      wide: { zoomPercent: 100, centerX: 0.5, centerY: 0.5 },
+      tight: { zoomPercent: 240, centerX: 0.48, centerY: 0.27 },
+    },
+  });
   requireTrue(settings.settingsRevision === 2);
   const project = await checkedHttp(config, tokens.producer, p, 200);
   requireTrue(safeObject(project.project).projectVersion === 2 &&
@@ -547,8 +558,8 @@ async function run(): Promise<void> {
       .status === "waiting_reconcile");
     requireEqual(await snapshot(source, projectId), before);
     cases.push("source-restart");
-    // Startup re-applies all four checksum-verified migrations to populated data.
-    requireTrue((before.migrations as unknown[]).length === 4);
+    // Startup re-applies all checksum-verified migrations to populated data.
+    requireTrue((before.migrations as unknown[]).length === EXPECTED_MIGRATIONS.length);
     cases.push("populated-migration");
     stage = "backup";
     await stop(running); running = undefined;

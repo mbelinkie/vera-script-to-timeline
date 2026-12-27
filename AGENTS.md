@@ -4,7 +4,7 @@ These rules supersede older plans and issues. See [D-0018](DECISIONS.md).
 
 ## How we work
 
-**Agents own technical decisions** (briefs, issue splits, routing, recovery).
+Agents decide engineering. Follow [Zodex routing](docs/SUPERVISED_ZODEX.md) before assignment.
 **Matthew decides product and taste.** Keep `main` green and fix bugs forward.
 
 Ask Matthew only about unspecified product behaviour, taste (look, sound,
@@ -13,7 +13,7 @@ sharing his media or data, and steps only he can physically do. Batch plain
 questions with a recommendation. Choose the more reversible technical option
 and note it in one PR line.
 
-If blocked, name the missing capability and smallest action.
+Report blockers and the smallest remedy.
 
 ## Operating principles
 

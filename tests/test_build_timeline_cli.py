@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import wave
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from issue177_package_fixture import make_package_case
-from vera_timeline_agent import build_timeline_cli, build_timeline_once, studio_spike
+from issue177_package_fixture import PackageCase, make_package_case
+from vera_timeline_agent import (
+    build_timeline_cli,
+    build_timeline_once,
+    quote_box_inputs,
+    studio_spike,
+)
 from vera_timeline_agent.build_compiler_bridge import BlockedBuildReport, BridgeOutput
 from vera_timeline_agent.build_jobs import (
     BuildJobError,
@@ -370,7 +377,10 @@ def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
     assert placed["recordRange"] == {"startFrame": 0, "endFrame": 6}
     assert placed["music"]["audioHash"] == effect["source"]["contentHash"]
     assert placed["music"]["gainDb"] == -12
-    assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 1
+    # The Producer's defaults: an effect has no fade; a short bed fades at half.
+    assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 0
+    bed = events["music"]["music"]
+    assert bed["fadeInFrames"] == bed["fadeOutFrames"] == 12
     assert placed["eventId"] != events["music"]["eventId"]
     source_id = placed["provenance"]["sourceId"]
     verified = next(s for s in package.view["sources"] if s["id"] == source_id)
@@ -400,14 +410,14 @@ def test_compiles_prepared_input_offline_without_provider_or_resolve(
 
 
 @pytest.mark.slow
-def test_build_cli_explains_an_out_of_range_anchored_music_cue(
+def test_build_cli_explains_a_music_pin_outside_the_verified_source(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     options = _inputs(tmp_path / "inputs")
     _add_music(options)
     doc = json.loads(options.script.read_bytes())
     doc["rowAudioSpans"][0]["timing"] = {
-        "sourceOutFrame": 1,
+        "sourceOutFrame": 240,
         "timelineIn": {"kind": "frame", "frame": 0},
         "timelineOut": {"kind": "frame", "frame": 12},
     }
@@ -420,7 +430,7 @@ def test_build_cli_explains_an_out_of_range_anchored_music_cue(
         )
         == 2
     )
-    assert "Adjust a source trim or move a timeline pin" in capsys.readouterr().err
+    assert "A pinned audio point falls outside the source" in capsys.readouterr().err
     assert options.script.read_bytes() == frozen
 
 
@@ -661,6 +671,31 @@ def test_standalone_build_with_music_warnings_remains_successful(
     assert "saved and independently verified" in output.out
 
 
+def test_build_says_when_an_accepted_narration_trim_was_left_out(
+    tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    options = _inputs(tmp_path / "inputs")
+
+    def delivered(_options: BuildOptions, *, timings: StageTimings) -> DeliveryResult:
+        return DeliveryResult(
+            "Studio Project",
+            "New Timeline",
+            25,
+            25,
+            1,
+            narration_trim_warnings=("row row-2: It plays in full.",),
+        )
+
+    monkeypatch.setattr(build_timeline_cli, "build_once", delivered)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    code = build_timeline_cli.main(
+        ["--script", str(options.script), "--output", str(options.output)]
+    )
+    assert code == 0
+    said = capsys.readouterr().out
+    assert "Narration trim not used: row row-2: It plays in full." in said
+
+
 def test_cli_publishes_latest_report_when_local_authoring_is_configured(
     tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -890,8 +925,11 @@ def test_timing_span_records_elapsed_on_success_and_failure() -> None:
     assert lines[-1] == "Resolve step + check: FAIL (2.00s)"
 
 
-def _package_inputs(tmp_path: Path, *, rate: str = "25fps") -> CompileResult:
-    case = make_package_case(tmp_path / "fixture", rate=rate)
+def _package_inputs(
+    tmp_path: Path, *, rate: str = "25fps", case: PackageCase | None = None
+) -> CompileResult:
+    if case is None:
+        case = make_package_case(tmp_path / "fixture", rate=rate)
     companions = tmp_path / "companions"
     companions.mkdir()
     preparation_file = companions / "preparation-paths.json"
@@ -1054,6 +1092,62 @@ def test_real_package_and_attestation_precede_external_preflight_and_native_buil
     assert {key: created[key] for key in first_snapshot} == first_snapshot
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "research", [False, True], ids=["onscreen-placeholder", "research-need-to-find"]
+)
+def test_prepared_quote_placeholder_attests_before_resolve_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, research: bool
+) -> None:
+    from test_quote_box_package import _compile_intentional_quote_case
+
+    monkeypatch.setattr(
+        quote_box_inputs,
+        "verify_installed_quote_box_setting",
+        lambda path=None: tmp_path / "EV24 Quote Box.setting",
+    )
+    case = make_package_case(tmp_path / "fixture", scenario="quote-background")
+    result = _compile_intentional_quote_case(case, research=research)
+    compiled = _package_inputs(tmp_path, case=case)
+    report = result["report"]
+    assert len(report["diagnostics"]) == 3
+    assert {row["code"] for row in report["diagnostics"]} == {"VISUAL_UNDEFINED"}
+    assert [row["kind"] for row in report["recoveryActions"]] == ["repair_document"]
+    assert report["manualCompletionItems"] == []
+    connections: list[str] = []
+    stages: list[str] = []
+
+    def connect() -> object:
+        package = compiled.output / "package"
+        attestation = compiled.output / "v2-attestation.json"
+        verified = verify_v2_package(package)
+        assert verified.event_count == len(result["manifest"]["events"])
+        checked = load_verified_package_v2(
+            attestation, hash_file(attestation).removeprefix("sha256:")
+        )
+        assert checked.attestation["status"] == "ready_to_import"
+        assert checked.manifest == result["manifest"]
+        retained = package / "Builds" / verified.build_id / "build-report.json"
+        assert retained.read_bytes() == compiled.report.read_bytes()
+        assert stages[:2] == ["package", "attest"]
+        connections.append("verified")
+        raise NeedsAction("controlled connector: no Resolve")
+
+    def native_workflow(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("native workflow must not run")
+
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", connect)
+    monkeypatch.setattr(
+        build_timeline_once, "run_workflow_delivery_v2", native_workflow
+    )
+    with pytest.raises(NeedsAction, match="controlled connector: no Resolve"):
+        deliver_compiled(
+            compiled,
+            timings=StageTimings(emit=lambda line: stages.append(line.split(":")[0])),
+        )
+    assert connections == ["verified"]
+
+
 def test_resolve_step_plus_check_includes_preflight_and_readback_not_packaging(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1186,6 +1280,56 @@ def test_named_existing_project_is_used_only_by_explicit_opt_in(
     assert calls == [("preflight", "Review Project"), ("build", "Review Project")]
 
 
+def test_failed_existing_build_publishes_receipt_and_explicit_retry_passes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compiled = _package_inputs(tmp_path)
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
+    monkeypatch.setattr(
+        build_timeline_once,
+        "package_compiled",
+        lambda *_args, **_kwargs: (None, tmp_path / "attestation.json", "digest"),
+    )
+    receipt = {"assemblyBinId": "created-bin"}
+    calls: list[tuple[str, Any]] = []
+
+    def fake_workflow(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(
+            (kwargs.get("action", "preflight"), kwargs.get("assembly_recovery"))
+        )
+        if kwargs.get("action") == "build":
+            if kwargs.get("assembly_recovery") is not None:
+                return {"status": "mutation_failed", "partialTargetRetained": True}
+            return {
+                "status": "mutation_failed",
+                "partialTargetRetained": True,
+                "failedAssemblyRecovery": receipt,
+            }
+        return {"status": "preflight_passed"}
+
+    monkeypatch.setattr(build_timeline_once, "run_workflow_delivery_v2", fake_workflow)
+    with pytest.raises(UncertainResult, match="--recover-assembly"):
+        deliver_compiled(
+            compiled,
+            timings=StageTimings(emit=lambda _: None),
+            existing_project="Review Project",
+        )
+    receipt_path = compiled.output / "failed-assembly-recovery.json"
+    assert json.loads(receipt_path.read_text()) == receipt
+    assert calls == [("preflight", None), ("build", None)]
+    compiled = replace(compiled, output=tmp_path / "retry")
+    compiled.output.mkdir()
+    with pytest.raises(UncertainResult, match="named existing project retained"):
+        deliver_compiled(
+            compiled,
+            timings=StageTimings(emit=lambda _: None),
+            existing_project="Review Project",
+            recover_assembly=receipt_path,
+        )
+    assert calls[-2:] == [("preflight", receipt), ("build", receipt)]
+    assert not (compiled.output / receipt_path.name).exists()
+
+
 def test_cli_existing_project_output_and_bad_name(
     tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1206,11 +1350,27 @@ def test_cli_existing_project_output_and_bad_name(
     assert "New timeline in named Studio project" in output.out
     assert "PASS: 250 frames" in output.out
     assert observed[0].existing_project == "Review Project"
+    receipt = tmp_path / "failed-assembly-recovery.json"
+    assert (
+        build_timeline_cli.main(
+            [
+                *arguments,
+                "--existing-project",
+                "Review Project",
+                "--recover-assembly",
+                str(receipt),
+            ]
+        )
+        == 0
+    )
+    assert observed[1].recover_assembly == receipt
+    with pytest.raises(SystemExit):
+        build_timeline_cli.main([*arguments, "--recover-assembly", str(receipt)])
     assert (
         build_timeline_cli.main([*arguments, "--existing-project", " Review Project "])
         == 2
     )
-    assert len(observed) == 1
+    assert len(observed) == 2
     assert "invalid existing project name" in capsys.readouterr().err
 
 
@@ -1436,9 +1596,20 @@ def test_row_map_publishes_only_once_after_verified_native_readback(
     assert not (compiled.output / "row-timeline-map.json").exists()
 
 
+def _temporary_resolve_app(tmp_path: Path) -> tuple[Path, Path]:
+    app = tmp_path.resolve() / "DaVinci Resolve.app"
+    library = app / "Contents/Libraries/Fusion/fusionscript.so"
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b"inert test library")
+    return app, library
+
+
 def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    app, _ = _temporary_resolve_app(tmp_path)
+    monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
     sdk_resolve = object()
     facts = SimpleNamespace(
         app_installed=True,
@@ -1454,7 +1625,7 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
     monkeypatch.setattr(
         studio_spike,
         "load_resolve_adapter",
-        lambda observed: (
+        lambda observed, *, scripting_library: (
             SimpleNamespace(
                 resolve=sdk_resolve,
                 connected_facts=lambda: studio_spike.ConnectedFacts(
@@ -1462,6 +1633,9 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
                 ),
             )
             if observed is facts
+            and scripting_library
+            == studio_spike.DEFAULT_APP_PATH
+            / "Contents/Libraries/Fusion/fusionscript.so"
             else None
         ),
     )
@@ -1469,12 +1643,87 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
     monkeypatch.setattr(
         studio_spike,
         "load_resolve_adapter",
-        lambda _facts: (_ for _ in ()).throw(RuntimeError("closed SDK")),
+        lambda _facts, **_kwargs: (_ for _ in ()).throw(RuntimeError("closed SDK")),
     )
     with pytest.raises(NeedsAction, match="DaVinci Resolve Studio is not running"):
         build_timeline_once._external_resolve()
 
 
+def _set_scripting_preference(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str | None
+) -> Path:
+    preferences = tmp_path / "resolve-config.dat"
+    if mode is not None:
+        preferences.write_text(
+            f"Local.GPU.Scopes = 1\nSystem.Scripting.Mode = {mode}\n"
+        )
+    monkeypatch.setattr(build_timeline_once, "RESOLVE_PREFERENCES_FILE", preferences)
+    return preferences
+
+
+@pytest.mark.parametrize(
+    ("version", "bundle_build", "runtime_version", "runtime_build", "mode", "allowed"),
+    [
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "1", True),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "2", False),  # Network
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "0", False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "bogus", False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", None, False),  # unreadable
+        ("21.1.1", "21.1.10010", "21.1.1", "10", "2", True),  # 21.1.1 unchanged
+        ("21.1.1", "21.1.10010", "21.1.1", "10", None, True),
+    ],
+)
+def test_studio_212_requires_local_scripting_preference_before_any_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    bundle_build: str,
+    runtime_version: str,
+    runtime_build: str,
+    mode: str | None,
+    allowed: bool,
+) -> None:
+    app, _ = _temporary_resolve_app(tmp_path)
+    monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
+    resolve = object()
+    facts = SimpleNamespace(
+        app_installed=True,
+        scripting_module_installed=True,
+        bundle_identifier=studio_spike.BLACKMAGIC_BUNDLE_ID,
+        bundle_version=version,
+        bundle_build=bundle_build,
+        mas_receipt=False,
+    )
+    monkeypatch.setattr(
+        studio_spike, "detect_local_capabilities", lambda **_kwargs: facts
+    )
+    monkeypatch.setattr(
+        studio_spike,
+        "load_resolve_adapter",
+        lambda _facts, **_kwargs: SimpleNamespace(
+            resolve=resolve,
+            connected_facts=lambda: studio_spike.ConnectedFacts(
+                "DaVinci Resolve Studio", "studio", runtime_version, runtime_build, True
+            ),
+        ),
+    )
+    _set_scripting_preference(monkeypatch, tmp_path, mode)
+    if allowed:
+        assert build_timeline_once._external_resolve() is resolve
+    else:
+        with pytest.raises(NeedsAction, match="External scripting set to Local"):
+            build_timeline_once._external_resolve()
+
+
+def test_scripting_preference_conflicting_values_are_not_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    preferences = _set_scripting_preference(monkeypatch, tmp_path, "1")
+    preferences.write_text("System.Scripting.Mode = 1\nSystem.Scripting.Mode = 2\n")
+    assert build_timeline_once._resolve_scripting_mode_is_local() is False
+
+
+@pytest.mark.parametrize("explicit_app", [False, True])
 @pytest.mark.parametrize(
     ("version", "bundle_build", "runtime_version", "runtime_build", "allowed"),
     [
@@ -1485,7 +1734,7 @@ def test_external_adapter_uses_raw_sdk_resolve_and_closed_app_refuses(
         ("21.2.0", "21.2.00006", "21.2.0", "7", False),
     ],
 )
-def test_explicit_resolve_app_routes_matching_library_and_refuses_mismatch(
+def test_resolve_app_routes_matching_library_and_refuses_mismatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     version: str,
@@ -1493,11 +1742,10 @@ def test_explicit_resolve_app_routes_matching_library_and_refuses_mismatch(
     runtime_version: str,
     runtime_build: str,
     allowed: bool,
+    explicit_app: bool,
 ) -> None:
-    app = tmp_path / "DaVinci Resolve.app"
-    library = app / "Contents/Libraries/Fusion/fusionscript.so"
-    library.parent.mkdir(parents=True)
-    library.write_bytes(b"fake test library")
+    app, library = _temporary_resolve_app(tmp_path)
+    monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
     facts = SimpleNamespace(
         app_installed=True,
         scripting_module_installed=True,
@@ -1530,18 +1778,101 @@ def test_explicit_resolve_app_routes_matching_library_and_refuses_mismatch(
         )
 
     monkeypatch.setattr(studio_spike, "load_resolve_adapter", load)
+    _set_scripting_preference(monkeypatch, tmp_path, "1")
+    selected = app if explicit_app else None
     if allowed:
-        assert build_timeline_once._external_resolve(app) is resolve
+        assert build_timeline_once._external_resolve(selected) is resolve
     else:
         with pytest.raises(NeedsAction, match="does not match selected app"):
-            build_timeline_once._external_resolve(app)
+            build_timeline_once._external_resolve(selected)
     assert seen == [app]
+
+
+@pytest.mark.parametrize("explicit_app", [False, True])
+@pytest.mark.parametrize(
+    "kind", ["outside", "outside-parent", "missing", "dangling", "directory"]
+)
+def test_resolve_app_refuses_invalid_library_before_loading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit_app: bool, kind: str
+) -> None:
+    app, library = _temporary_resolve_app(tmp_path)
+    library.unlink()
+    if kind == "outside":
+        other = tmp_path.resolve() / "outside.so"
+        other.write_bytes(b"inert fixture")
+        library.symlink_to(other)
+    elif kind == "outside-parent":
+        other_dir = tmp_path.resolve() / "outside"
+        other_dir.mkdir()
+        (other_dir / library.name).write_bytes(b"inert fixture")
+        library.parent.rmdir()
+        library.parent.symlink_to(other_dir, target_is_directory=True)
+    elif kind == "dangling":
+        library.symlink_to(tmp_path.resolve() / "missing.so")
+    elif kind == "directory":
+        library.mkdir()
+
+    monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
+    monkeypatch.setattr(
+        studio_spike,
+        "detect_local_capabilities",
+        lambda **_kwargs: SimpleNamespace(
+            app_installed=True,
+            scripting_module_installed=True,
+            bundle_identifier=studio_spike.BLACKMAGIC_BUNDLE_ID,
+            bundle_version="21.1.1",
+            bundle_build="21.1.10010",
+            mas_receipt=False,
+        ),
+    )
+    monkeypatch.setattr(
+        studio_spike,
+        "load_resolve_adapter",
+        lambda *_args, **_kwargs: pytest.fail("invalid library must not reach loader"),
+    )
+    with pytest.raises(NeedsAction, match="no matching Fusion scripting library"):
+        build_timeline_once._external_resolve(app if explicit_app else None)
+
+
+@pytest.mark.parametrize("explicit_app", [False, True])
+def test_default_and_explicit_app_refuse_library_from_another_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, explicit_app: bool
+) -> None:
+    """A RESOLVE_SCRIPT_LIB pointing at another bridge never earns the token."""
+    app, _ = _temporary_resolve_app(tmp_path)
+    other = tmp_path / "other-bundle-fusionscript.so"
+    other.write_bytes(b"another bridge")
+    script = tmp_path / "DaVinciResolveScript.py"
+    script.write_text(
+        "import sys, types\n"
+        "bridge = types.ModuleType('bridge')\n"
+        f"bridge.__file__ = {str(other)!r}\n"
+        "bridge.scriptapp = lambda name: object()\n"
+        "sys.modules[__name__] = bridge\n"
+    )
+    facts = SimpleNamespace(
+        app_installed=True,
+        scripting_module_installed=True,
+        scripting_module_path=str(script),
+        bundle_identifier=studio_spike.BLACKMAGIC_BUNDLE_ID,
+        bundle_version="21.2.0",
+        bundle_build="21.2.00006",
+        mas_receipt=False,
+    )
+    monkeypatch.setattr(
+        studio_spike, "detect_local_capabilities", lambda **_kwargs: facts
+    )
+    monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
+    monkeypatch.setenv("RESOLVE_SCRIPT_LIB", str(other))
+    with pytest.raises(NeedsAction, match="not running or external scripting"):
+        build_timeline_once._external_resolve(app if explicit_app else None)
+    assert os.environ["RESOLVE_SCRIPT_LIB"] == str(other)
 
 
 def test_explicit_resolve_app_refuses_untrusted_bundle_before_connect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    app = tmp_path / "Resolve.app"
+    app = tmp_path.resolve() / "Resolve.app"
     app.mkdir()
     monkeypatch.setattr(
         studio_spike,
@@ -1563,7 +1894,7 @@ def test_explicit_resolve_app_refuses_untrusted_bundle_before_connect(
     with pytest.raises(NeedsAction, match="invalid Studio bundle identity"):
         build_timeline_once._external_resolve(app)
     with pytest.raises(NeedsAction, match="non-symlink"):
-        link = tmp_path / "other.app"
+        link = tmp_path.resolve() / "other.app"
         link.symlink_to(app)
         build_timeline_once._external_resolve(link)
 

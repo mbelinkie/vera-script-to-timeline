@@ -38,6 +38,11 @@
       "$ref": "#/$defs/ImageMotionV1",
       "description": "Configured automatic image motion for new builds; older settings without this field retain legacy still behavior."
     },
+    "quoteTemplateProjectRevisionId": {
+      "type": "string",
+      "pattern": "^revision_[a-f0-9]{24}$",
+      "description": "Exact validated project template revision for new quote uses; absent means legacy EV24."
+    },
     "hideEncodedBars": {
       "type": "boolean",
       "description": "Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off."

@@ -3,27 +3,48 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
+from contextlib import nullcontext
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from issue177_package_fixture import make_package_case
-from test_v2_package import _music_package_case
-from vera_timeline_agent import workflow_v2
+from issue177_package_fixture import _refresh_document_closure, make_package_case
+from test_prep_media_research import _generated_audio_cut, _snapshot
+from test_v2_package import _music_package_case, _overlapping_music_case
+from vera_timeline_agent import (
+    build_timeline_cli,
+    build_timeline_once,
+    prep_media_inputs,
+    workflow_v2,
+)
+from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.media_preparation import MediaTools, _prepare_media
+from vera_timeline_agent.narration.models import canonical_json_bytes
+from vera_timeline_agent.prep_media import prepare_project
+from vera_timeline_agent.research_cut_binding import bind_research_cut
 from vera_timeline_agent.studio_spike import (
     StudioSpikeError,
     _still_source_frame_duration,
 )
 from vera_timeline_agent.transition_delivery_v2 import (
+    QUALIFIED_EDGE_WIPE,
+    QUALIFIED_EFFECT,
     TransitionRefusal,
     apply_guarded_transition,
+    verify_edge_wipe_otio,
 )
-from vera_timeline_agent.v2_package import verify_v2_package
+from vera_timeline_agent.v2_package import (
+    _build_otio,
+    _compiler_hash,
+    verify_v2_package,
+)
 from vera_timeline_agent.workflow_package import SOURCE_PINS, sha256
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
 
@@ -34,6 +55,7 @@ def _issue88_live_boundary(
     """Small mutable live adapter; adding a transition never changes audio/markers."""
     plan: dict[str, Any] = {
         "id": "transition-88",
+        "effectIdentity": QUALIFIED_EFFECT,
         "outgoingEventId": "out-88",
         "incomingEventId": "in-88",
         "boundaryFrame": 96,
@@ -702,22 +724,35 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             return 0
 
     class Folder:
-        def __init__(self) -> None:
-            self.names: list[str] = []
+        def __init__(self, name: str = "Root", uid: str = "root-bin") -> None:
+            self.name, self.uid = name, uid
+            self.children: list[Any] = []
+            self.clips: list[Any] = []
+
+        @property
+        def names(self) -> list[str]:
+            return [child.GetName() for child in self.children]
+
+        def GetName(self) -> str:
+            return self.name
 
         def GetUniqueId(self) -> str:
-            return "root-bin"
+            return self.uid
 
         def GetSubFolderList(self) -> list[Any]:
-            return [
-                SimpleNamespace(GetName=lambda name=name: name) for name in self.names
-            ]
+            return list(self.children)
+
+        def GetClipList(self) -> list[Any]:
+            return list(self.clips)
 
     class Pool:
         def __init__(self) -> None:
             self.creates = 0
+            self.bin_creates = 0
+            self.moves = 0
             self.root = Folder()
             self.current_folder: Any = self.root
+            self.fail_import = True
 
         def GetRootFolder(self) -> Folder:
             return self.root
@@ -730,9 +765,30 @@ def _existing_project_fixture() -> tuple[Any, Any, Any]:
             return True
 
         def AddSubFolder(self, parent: Any, name: str) -> Any:
-            if parent is self.root:
-                self.root.names.append(name)
-            return SimpleNamespace(GetName=lambda: name, GetUniqueId=lambda: name)
+            self.bin_creates += 1
+            folder = Folder(name, f"bin-{self.bin_creates}")
+            parent.children.append(folder)
+            return folder
+
+        def MoveFolders(self, folders: list[Any], destination: Any) -> bool:
+            self.moves += 1
+            for folder in folders:
+                self.root.children.remove(folder)
+                destination.children.append(folder)
+            return True
+
+        def ImportMedia(self, paths: list[str]) -> list[Any]:
+            items = [
+                SimpleNamespace(
+                    GetClipProperty=lambda _key, path=path: path,
+                    GetMediaId=lambda i=i, n=self.bin_creates: f"media-{n}-{i}",
+                )
+                for i, path in enumerate(paths)
+            ]
+            self.current_folder.clips.extend(items[:1] if self.fail_import else items)
+            if self.fail_import:
+                raise RuntimeError("fake media import failed after a partial import")
+            return items
 
         def CreateEmptyTimeline(self, name: str) -> Timeline:
             self.creates += 1
@@ -883,7 +939,7 @@ def test_existing_preflight_refuses_without_native_writes(failure: str) -> None:
     if failure == "name":
         target_name = "Prior A"
     if failure == "bin":
-        project.pool.root.names.append("VERA VERA New")
+        project.pool.AddSubFolder(project.pool.root, "VERA VERA New")
     if failure == "switched":
         project.GetName = lambda: "Another Project"
     with pytest.raises(ValueError):
@@ -987,6 +1043,211 @@ def test_existing_workflow_never_creates_project_or_changes_its_settings(
     assert "existing_preflight" in adapter.calls
     assert adapter.calls.index("existing_preflight") < adapter.calls.index("create_bin")
     assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+
+
+def test_failed_existing_build_can_explicitly_recover_its_assembly_bin(
+    tmp_path: Path,
+) -> None:
+    attestation, digest, details = _make_package(tmp_path)
+    adapter, project, manager = _existing_project_fixture()
+    unrelated = project.pool.AddSubFolder(project.pool.root, "Keep me")
+    old = adapter._timeline_inventory(project)
+
+    def build(**kwargs: Any) -> dict[str, Any]:
+        native = workflow_v2.PublicResolveAdapter(object())
+        native.manager = manager
+        fake = _FakeAdapter()
+        for name in (
+            "connected_facts",
+            "probe",
+            "configure_tracks",
+            "place_event",
+            "add_v2_marker",
+            "verify",
+            "reopened_row_observation",
+        ):
+            setattr(native, name, getattr(fake, name))
+        return workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            digest,
+            action="build",
+            authorize_new_nonproduction=True,
+            external_scripting="Local",
+            existing_project="Review Project",
+            adapter_factory=lambda _: native,
+            **kwargs,
+        )
+
+    failed = build()
+    assert failed["status"] == "mutation_failed"
+    assert failed["failureStage"] == "import package media"
+    assert adapter._timeline_inventory(project) == old
+    blocked = build()
+    assert blocked["refusal"] == "new VERA media bin name already exists"
+    assert project.pool.moves == 0
+    retained = project.pool.root.children[-1]
+    receipt = failed["failedAssemblyRecovery"]
+    assert receipt["assemblyBinId"] == retained.GetUniqueId()
+    assert retained.children[0].clips
+    # A forged/stale receipt must not grant permission to touch a same-name bin.
+    for key in ("projectId", "rootBinId", "assemblyBinId", "packageBinId"):
+        refused = build(assembly_recovery={**receipt, key: "wrong-id"})
+        assert refused["status"] == "stopped_safely"
+        assert refused["refusal"] == "failed assembly recovery is not safely verified"
+        assert project.pool.moves == 0
+    package = retained.children[0]
+    package.clips.append(SimpleNamespace(GetMediaId=lambda: "unrelated-media"))
+    refused = build(assembly_recovery=receipt)
+    assert refused["status"] == "stopped_safely"
+    assert project.pool.moves == 0
+    package.clips.pop()
+    assert unrelated in project.pool.root.children
+    assert retained in project.pool.root.children
+    project.pool.fail_import = False
+    repaired = build(assembly_recovery=receipt)
+    assert repaired["status"] == "verified", (
+        repaired.get("failureStage"),
+        repaired.get("failureType"),
+        repaired.get("refusal"),
+    )
+    assert project.pool.moves == 1
+    assert unrelated in project.pool.root.children
+    assert retained not in project.pool.root.children
+    assert retained.children[0].clips
+    assert adapter._timeline_inventory(project) == (
+        *old,
+        ("new-1", details["timelineName"]),
+    )
+
+
+def _failed_assembly_fixture(tmp_path: Path) -> tuple[Any, Any, Any, dict[str, Any]]:
+    adapter, project, manager = _existing_project_fixture()
+    adapter.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New"
+    )
+    adapter.create_bin("VERA VERA New")
+    adapter.create_bin("Package Media")
+    with pytest.raises(RuntimeError, match="fake media import failed"):
+        adapter.import_media([("source", tmp_path / "media.mov")])
+    receipt = adapter.failed_assembly_receipt()
+    assert receipt is not None
+    retry = workflow_v2.PublicResolveAdapter(object())
+    retry.manager = manager
+    return retry, project, adapter, receipt
+
+
+@pytest.mark.parametrize(
+    "changed", ["timeline", "extra-folder", "extra-media", "replaced-bin"]
+)
+def test_failed_assembly_recovery_refuses_changed_inventory(
+    tmp_path: Path, changed: str
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    assembly = project.pool.root.children[0]
+    if changed == "timeline":
+        project.timelines[0].name = "Renamed old timeline"
+    elif changed == "extra-folder":
+        project.pool.AddSubFolder(assembly, "Unrelated")
+    elif changed == "extra-media":
+        assembly.children[0].clips.append(SimpleNamespace(GetMediaId=lambda: "other"))
+    else:
+        assembly.uid = "replacement"
+    before = project.pool.bin_creates
+    with pytest.raises(ValueError, match="not safely verified"):
+        retry.preflight_existing_project(
+            "Review Project",
+            _existing_settings(),
+            "VERA New",
+            assembly_recovery=receipt,
+        )
+    assert project.pool.bin_creates == before
+    assert project.pool.moves == 0
+
+
+def test_failed_assembly_rechecks_source_after_creating_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    assembly = project.pool.root.children[0]
+    add = project.pool.AddSubFolder
+
+    def add_and_change(parent: Any, name: str) -> Any:
+        destination = add(parent, name)
+        assembly.children[0].clips.append(SimpleNamespace(GetMediaId=lambda: "other"))
+        return destination
+
+    monkeypatch.setattr(project.pool, "AddSubFolder", add_and_change)
+    with pytest.raises(ValueError, match="not safely verified"):
+        retry.recover_failed_assembly()
+    assert project.pool.moves == 0
+    assert assembly in project.pool.root.children
+
+
+@pytest.mark.parametrize("bad_move", ["no-op", "copied-not-moved", "lost-media"])
+def test_failed_assembly_requires_move_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_move: str
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    move = project.pool.MoveFolders
+
+    def incorrect_move(folders: list[Any], destination: Any) -> bool:
+        if bad_move == "no-op":
+            return True
+        if bad_move == "copied-not-moved":
+            destination.children.extend(folders)
+            return True
+        move(folders, destination)
+        folders[0].children[0].clips.clear()
+        return True
+
+    monkeypatch.setattr(project.pool, "MoveFolders", incorrect_move)
+    with pytest.raises(ValueError, match=r"still occupies|move could not be verified"):
+        retry.recover_failed_assembly()
+    assert project.pool.creates == 0
+
+
+def test_failed_assembly_receipt_refuses_unknown_import_content(tmp_path: Path) -> None:
+    _, project, adapter, _ = _failed_assembly_fixture(tmp_path)
+    project.pool.root.children[0].children[0].clips.append(
+        SimpleNamespace(
+            GetMediaId=lambda: "unexpected",
+            GetClipProperty=lambda _: str(tmp_path / "other.mov"),
+        )
+    )
+    assert adapter.failed_assembly_receipt() is None
+
+
+def test_failed_assembly_receipt_refuses_replaced_created_bin(tmp_path: Path) -> None:
+    _, project, adapter, _ = _failed_assembly_fixture(tmp_path)
+    project.pool.root.children[0].uid = "replacement"
+    assert adapter.failed_assembly_receipt() is None
+
+
+def test_failed_assembly_recovery_refuses_existing_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    retry, project, _, receipt = _failed_assembly_fixture(tmp_path)
+    retry.preflight_existing_project(
+        "Review Project", _existing_settings(), "VERA New", assembly_recovery=receipt
+    )
+    existing = project.pool.AddSubFolder(project.pool.root, "Unrelated")
+
+    def reused_destination(parent: Any, name: str) -> Any:
+        existing.name = name
+        return existing
+
+    monkeypatch.setattr(project.pool, "AddSubFolder", reused_destination)
+    with pytest.raises(ValueError, match=r"destination|identity is uncertain"):
+        retry.recover_failed_assembly()
+    assert project.pool.moves == 0
+    assert existing.children == []
 
 
 def test_existing_native_whole_otio_refuses_before_adapter_or_write(
@@ -1441,6 +1702,10 @@ def _native_music_fixture() -> tuple[Any, Any, dict[str, Any]]:
     }
     adapter.timeline.items_by_track = {("audio", 5): [item]}
     adapter.expected_fades = {}
+    # The music readback is rate-aware; these fixtures default to exact 24 fps.
+    rate = {"numerator": 24, "denominator": 1}
+    adapter._v2_timeline["frameRate"] = rate
+    view["timeline"]["frameRate"] = rate
     return adapter, item, view
 
 
@@ -1659,6 +1924,279 @@ def test_music_exclusive_end_requires_matching_source_times_and_speed() -> None:
     assert "event-source-end" in adapter.verify(view)
     with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
         adapter._configure_native_music(event)
+
+
+_MUSIC_RATES = [(24000, 1001), (24, 1), (25, 1), (30, 1)]
+
+
+_MUSIC_SOURCE_START = 5
+_MUSIC_SOURCE_FRAMES = 10
+
+
+def _music_at_rate(
+    rate: tuple[int, int],
+    *,
+    end_exclusive: bool,
+    start_seconds: Fraction | None = None,
+    end_seconds: Fraction | None = None,
+    speed: float = 100.0,
+) -> tuple[Any, Any, dict[str, Any]]:
+    """A source-bound A5 cue signed [5,15) whose reopened readback is controlled."""
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    frame_rate = {"numerator": rate[0], "denominator": rate[1]}
+    adapter._v2_timeline["frameRate"] = frame_rate
+    view["timeline"]["frameRate"] = frame_rate
+    event["sourceRange"] = {
+        "startFrame": _MUSIC_SOURCE_START,
+        "durationFrames": _MUSIC_SOURCE_FRAMES,
+    }
+    stop = _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES
+    item.source_start = _MUSIC_SOURCE_START
+    item.source_end = stop if end_exclusive else stop - 1
+    first = Fraction(_MUSIC_SOURCE_START * rate[1], rate[0])
+    last = Fraction(stop * rate[1], rate[0])
+    wrong_start, wrong_end = start_seconds or first, end_seconds or last
+    # Exact rational seconds, never a float quotient of the rate.
+    item.GetSourceStartTime = lambda: float(wrong_start)
+    item.GetSourceEndTime = lambda: float(wrong_end)
+    item.GetSpeed = lambda: {"Percentage": speed}
+    return adapter, item, view
+
+
+def _verify_music(adapter: Any, item: Any, view: dict[str, Any]) -> tuple[str, ...]:
+    event = view["events"][0]
+    adapter.expected_source_ranges[event["id"]] = (
+        _MUSIC_SOURCE_START,
+        _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES - 1,
+    )
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    return tuple(adapter.verify(view))
+
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+def test_music_source_range_is_exact_rational_at_each_measured_rate(
+    rate: tuple[int, int], end_exclusive: bool
+) -> None:
+    adapter, item, view = _music_at_rate(rate, end_exclusive=end_exclusive)
+    adapter._configure_native_music(view["events"][0])
+    assert _verify_music(adapter, item, view) == ()
+
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_non_24_source_clock_must_match_for_both_end_conventions(
+    rate: tuple[int, int], end_exclusive: bool
+) -> None:
+    stop = _MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES
+    wrong_clock: dict[str, dict[str, Any]] = {
+        # The 24 fps quotient for the same frames: right frames, wrong clock.
+        "wrong-end": {"end_seconds": Fraction(stop, 24)},
+        "wrong-start": {"start_seconds": Fraction(_MUSIC_SOURCE_START, 24)},
+        "wrong-speed": {"speed": 50.0},
+    }
+    expected = {
+        "wrong-end": "event-source-end",
+        "wrong-start": "event-source-start",
+        "wrong-speed": "event-source-end",
+    }
+    for name, drift in wrong_clock.items():
+        adapter, item, view = _music_at_rate(rate, end_exclusive=end_exclusive, **drift)
+        with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
+            adapter._configure_native_music(view["events"][0])
+        assert item.properties == {}
+        assert expected[name] in _verify_music(adapter, item, view)
+
+
+@pytest.mark.parametrize("end_exclusive", [True, False])
+def test_music_at_25_fps_refuses_inclusive_frames_with_a_24_fps_clock(
+    end_exclusive: bool,
+) -> None:
+    # The review reproduction: a 25 fps cue signed [24,120) read back as frames
+    # 24..119 with 24 fps times 1.0..5.0 must not verify.
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    rate = {"numerator": 25, "denominator": 1}
+    adapter._v2_timeline["frameRate"] = rate
+    view["timeline"]["frameRate"] = rate
+    event["sourceRange"] = {"startFrame": 24, "durationFrames": 96}
+    event["recordRange"] = {"startFrame": 0, "durationFrames": 96}
+    item.duration = 96
+    item.source_start = 24
+    item.source_end = 120 if end_exclusive else 119
+    item.GetSourceStartTime = lambda: 1.0
+    item.GetSourceEndTime = lambda: 5.0
+    item.GetSpeed = lambda: {"Percentage": 100.0}
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="source trim"):
+        adapter._configure_native_music(event)
+    adapter.expected_source_ranges[event["id"]] = (24, 119)
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    assert {"event-source-start", "event-source-end"} & set(adapter.verify(view))
+
+
+def test_music_24_fps_keeps_its_inclusive_end_without_source_times() -> None:
+    # #574/#576 behaviour is unchanged: the default fixture has no time getters.
+    adapter, _, view = _native_music_fixture()
+    adapter._configure_native_music(view["events"][0])
+
+
+@pytest.mark.parametrize("rate", [(30000, 1001), (50, 1), (60, 1), (48, 1)])
+def test_music_exclusive_end_is_refused_at_unmeasured_rates(
+    rate: tuple[int, int],
+) -> None:
+    _, item, _ = _native_music_fixture()
+    item.GetSourceStartTime = lambda: 0.0
+    item.GetSourceEndTime = lambda: float(Fraction(10 * rate[1], rate[0]))
+    item.GetSpeed = lambda: {"Percentage": 100.0}
+    assert not workflow_v2._music_exclusive_end_matches(item, rate, 0, 10, 10)
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("has_video", [False, True])
+@pytest.mark.parametrize("prepared", [False, True])
+def test_music_rate_admission_requires_the_measured_picture_profile(
+    rate: tuple[int, int], has_video: bool, prepared: bool
+) -> None:
+    kinds = ["video"] if has_video else ["still"]
+    view = {
+        "sources": [
+            {"id": "picture", "kind": kinds[0]},
+            {"id": "bed", "kind": "audio"},
+        ],
+        "events": [
+            {"kind": "primary_visual", "sourceId": "picture"},
+            {"kind": "music", "sourceId": "bed"},
+        ],
+    }
+    prepared_sources = frozenset({"picture"}) if prepared else frozenset()
+    admitted = workflow_v2._native_music_rate_qualified(rate, view, prepared_sources)
+    # 24 fps keeps its #574/#576 profile (moving picture or prepared stills);
+    # the other rates admit only prepared stills beside the music.
+    assert admitted is (rate == (24, 1) or (prepared and not has_video))
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("kind", ["still_credit", "quote_box", "lower_third"])
+def test_music_rate_admission_refuses_an_unmeasured_graphic(
+    rate: tuple[int, int], kind: str
+) -> None:
+    view = {
+        "sources": [
+            {"id": "picture", "kind": "still"},
+            {"id": "graphic", "kind": "still"},
+            {"id": "bed", "kind": "audio"},
+        ],
+        "events": [
+            {"kind": "still_frame", "sourceId": "picture"},
+            {"kind": kind, "sourceId": "graphic"},
+            {"kind": "music", "sourceId": "bed"},
+        ],
+    }
+    admitted = workflow_v2._native_music_rate_qualified(
+        rate, view, frozenset({"picture"})
+    )
+    assert admitted is (rate == (24, 1))
+
+
+@pytest.mark.parametrize("rate", [(30000, 1001), (50, 1), (60, 1)])
+def test_music_rate_admission_refuses_every_other_rate(rate: tuple[int, int]) -> None:
+    view = {
+        "sources": [{"id": "picture", "kind": "still"}],
+        "events": [{"kind": "music", "sourceId": "picture"}],
+    }
+    assert not workflow_v2._native_music_rate_qualified(
+        rate, view, frozenset({"picture"})
+    )
+
+
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("build", [("21.2.0", "6"), ("21.1.1", "10"), ("21.2.0", "7")])
+def test_music_beyond_24_fps_requires_the_measured_studio_build(
+    rate: tuple[int, int], build: tuple[str, str]
+) -> None:
+    assert workflow_v2._native_music_build_qualified(rate, build) is (
+        rate == (24, 1) or build == ("21.2.0", "6")
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "build", "verified"), [("21.2.0", "6", True), ("21.1.1", "10", False)]
+)
+def test_music_at_25_fps_build_reaches_resolve_only_on_the_measured_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
+    build: str,
+    verified: bool,
+) -> None:
+    # The default package fixture is a 25 fps timeline. Stand in only for the
+    # picture-profile checks that the unit tests above cover separately.
+    case, _, _ = _music_package_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "music-att.json")
+    digest = sha256(attestation)
+    original = workflow_v2.load_verified_package_v2
+
+    def prepared(path: Path, expected: str) -> Any:
+        return replace(
+            original(path, expected), prepared_motion_sources=frozenset({"x"})
+        )
+
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", prepared)
+    monkeypatch.setattr(workflow_v2, "_native_music_rate_qualified", lambda *_: True)
+    monkeypatch.setattr(
+        workflow_v2, "_native_otio_has_unqualified_plain_stills", lambda _view: False
+    )
+
+    class MusicAdapter(_FakeAdapter):
+        def connected_facts(self) -> Any:
+            self._call("connected_facts")
+            return _Connected(version=version, build=build)
+
+    adapter = MusicAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+    )
+    assert (result["status"] == "verified") is verified
+    assert ("import_verified_otio" in adapter.calls) is verified
+    if not verified:
+        # The guard is prewrite: the rejected build reaches no other adapter call.
+        assert adapter.calls == ["connected_facts"]
+        with pytest.raises(NeedsAction, match=r"needs measured Studio 21\.2 build 6"):
+            build_timeline_once._require_workflow_status(result, "verified")
+
+
+def test_music_at_25_fps_without_a_measured_picture_tells_the_user_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        workflow_v2, "_native_otio_has_unqualified_plain_stills", lambda _view: False
+    )
+    case, _, _ = _music_package_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "music-att.json")
+    adapter = _FakeAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        sha256(attestation),
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+    )
+    assert adapter.calls == []
+    with pytest.raises(NeedsAction, match="requires a measured Studio profile"):
+        build_timeline_once._require_workflow_status(result, "verified")
 
 
 @pytest.mark.parametrize(
@@ -1947,6 +2485,99 @@ def test_23976_verify_checks_reopened_timeline_rate(reopened_rate: str) -> None:
 
     expected = () if reopened_rate == "23.976" else ("timeline-frame-rate",)
     assert adapter.verify(view) == expected
+
+
+@pytest.mark.parametrize(
+    ("rate", "reopened_rate", "ok"),
+    [
+        ((25, 1), "25", True),
+        ((25, 1), "24", False),
+        ((25, 1), "30", False),
+        ((30, 1), "30", True),
+        ((30, 1), "24", False),
+        ((30, 1), "25", False),
+    ],
+)
+def test_integer_music_rates_verify_reopened_timeline_rate(
+    rate: tuple[int, int], reopened_rate: str, ok: bool
+) -> None:
+    adapter, _item, view = _native_audio_fixture(-18)
+    adapter.place_event(view["events"][0])
+    adapter.expected_settings = {"timelineFrameRate": str(rate[0])}
+    adapter.project.GetSetting = lambda _key: str(rate[0])
+    adapter.timeline.GetSetting = lambda _key: reopened_rate
+    expected = () if ok else ("timeline-frame-rate",)
+    assert adapter.verify(view) == expected
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_source_time_one_pcm_sample_off_is_refused(rate: tuple[int, int]) -> None:
+    sample = Fraction(1, 48_000)
+    first = Fraction(_MUSIC_SOURCE_START * rate[1], rate[0])
+    last = Fraction((_MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES) * rate[1], rate[0])
+    for start, end, expected in (
+        (first - sample, None, "event-source-start"),
+        (None, last + sample, "event-source-end"),
+    ):
+        adapter, item, view = _music_at_rate(
+            rate, end_exclusive=True, start_seconds=start, end_seconds=end
+        )
+        assert expected in _verify_music(adapter, item, view)
+
+
+@pytest.mark.parametrize(
+    ("shift", "stretch"), [(0.25, 0.0), (0.0, 0.25), (0.0, -0.001), (0.25, -0.25)]
+)
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+def test_music_record_range_between_frames_is_refused(
+    rate: tuple[int, int], shift: float, stretch: float
+) -> None:
+    # Resolve rounds these to whole frames unless asked for subframes (#658).
+    adapter, item, view = _music_at_rate(rate, end_exclusive=True)
+    start, duration = item.start, item.duration
+    item.GetStart = lambda subframe=False: start + shift if subframe else start
+    item.GetDuration = lambda subframe=False: (
+        duration + stretch if subframe else duration
+    )
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="between frames"):
+        adapter._configure_native_music(view["events"][0])
+    assert item.properties == {} and item.fades == {}
+    assert _verify_music(adapter, item, view) == ("event-record-range",)
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_music_source_start_frame_must_be_an_int_not_bool(
+    rate: tuple[int, int],
+) -> None:
+    adapter, item, view = _music_at_rate(rate, end_exclusive=True)
+    view["events"][0]["sourceRange"]["startFrame"] = 0
+    item.source_start = False
+    item.GetSourceStartTime = lambda: 0.0
+    stop = _MUSIC_SOURCE_FRAMES
+    item.GetSourceEndTime = lambda: float(Fraction(stop * rate[1], rate[0]))
+    item.source_end = stop
+    adapter.expected_source_ranges[view["events"][0]["id"]] = (0, stop - 1)
+    adapter.expected_stamps[view["events"][0]["id"]] = "bound-event-stamp"
+    item.AddMarker(
+        0, "Cyan", "VERA v2 event", view["events"][0]["id"], 1, "bound-event-stamp"
+    )
+    assert "event-source-start" in adapter.verify(view)
+
+
+def test_native_prepare_default_bed_is_five_seconds_only_23976_is_longer() -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "issue586_native_prepare",
+        Path(__file__).resolve().parents[1] / "scripts/issue586_native_prepare.py",
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._music_samples(Fraction(24, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(25, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(30, 1)) == 48_000 * 5
+    assert module._music_samples(Fraction(24000, 1001)) == 48_000 * 6
 
 
 def test_23976_native_rate_is_opt_in_and_defaults_to_refusal(
@@ -2653,7 +3284,12 @@ def test_unsupported_picture_treatment_fails_before_adapter(tmp_path: Path) -> N
     assert called is False
 
 
-def test_video_source_with_still_treatment_gets_still_composition_properties() -> None:
+@pytest.mark.parametrize(
+    "mode", ["legacy", "wide", "tight", "refused", "readback", "invalid", "bars"]
+)
+def test_video_source_with_still_treatment_gets_still_composition_properties(
+    mode: str,
+) -> None:
     calls: list[str] = []
 
     class Item:
@@ -2667,7 +3303,11 @@ def test_video_source_with_still_treatment_gets_still_composition_properties() -
         def SetProperties(self, properties: dict[str, Any]) -> bool:
             calls.append("scaling" if "Scaling" in properties else "properties")
             self.property_calls.append(dict(properties))
+            if mode == "refused" and "ZoomX" in properties:
+                return False
             self.properties.update(properties)
+            if mode == "readback" and "ZoomX" in properties:
+                self.properties["ZoomX"] = 1.0
             if "Scaling" in properties:
                 self.properties["AnchorPointX"] = 1119.12568
                 self.properties["AnchorPointY"] = 629.507
@@ -2699,13 +3339,17 @@ def test_video_source_with_still_treatment_gets_still_composition_properties() -
     adapter.pool = pool
     adapter._v2_sources = {"source": {"kind": "video"}}
     adapter._v2_tracks = ({"id": "video-track", "kind": "video", "index": 1},)
-    adapter._v2_timeline = {"width": 1920, "height": 1080}
+    adapter._v2_timeline = {
+        "width": 1920,
+        "height": 1080,
+        "frameRate": {"numerator": 24, "denominator": 1},
+    }
     adapter.expected_events = {}
     adapter.expected_stamps = {}
     adapter.expected_properties = {}
     adapter.expected_source_ranges = {}
     adapter.timeline_marker_stamps = {}
-    event = {
+    event: dict[str, Any] = {
         "id": "still-event",
         "kind": "primary_visual",
         "sourceId": "source",
@@ -2727,8 +3371,67 @@ def test_video_source_with_still_treatment_gets_still_composition_properties() -
         },
     }
 
+    marks: list[tuple[Any, ...]] = []
+    if mode != "legacy":
+        # The new crop cases exercise the real still-source Append branch,
+        # including its temporary source marks and cleanup.
+        def mark(*args: Any) -> bool:
+            marks.append(args)
+            return True
+
+        adapter.media_by_source["source"] = SimpleNamespace(
+            GetClipProperty=lambda name: "24" if name == "FPS" else None,
+            SetMarkInOut=mark,
+            ClearMarkInOut=mark,
+        )
+        adapter._v2_sources["source"]["kind"] = "still"
+        event["kind"] = "placeholder"
+        event["sourceRange"] = {"startFrame": 0, "durationFrames": 10}
+        crop: dict[str, Any] = {
+            "framing": "wide",
+            "zoomPercent": 100,
+            "centerX": 0.5,
+            "centerY": 0.5,
+        }
+        if mode != "wide":
+            crop = {
+                "framing": "tight",
+                "zoomPercent": 240,
+                "centerX": 0.48,
+                "centerY": 0.27,
+            }
+        event["pictureTreatment"]["reference"] = {"width": 1920, "height": 1080}
+        event["pictureTreatment"]["composition"]["presenterCrop"] = crop
+        if mode == "invalid":
+            crop["zoomPercent"] = 301
+        if mode == "bars":
+            event["barRemoval"] = {"decision": "apply", "zoom": 1.2}
+    failures = {
+        "refused": "rejected v2 event properties",
+        "readback": "did not retain v2 event properties",
+        "invalid": "invalid presenter crop geometry",
+        "bars": "cannot combine with bar removal",
+    }
+    if mode in failures:
+        with pytest.raises(workflow_v2.WorkflowV2Error, match=failures[mode]):
+            adapter.place_event(event)
+        if mode in {"invalid", "bars"}:
+            assert pool.infos == []
+        return
+
     adapter.place_event(event)
 
+    expected = (
+        {"ZoomX": 2.4, "ZoomY": 2.4, "Pan": 92.16, "Tilt": -596.16}
+        if mode == "tight"
+        else {"ZoomX": 1.0, "ZoomY": 1.0, "Pan": 0.0, "Tilt": 0.0}
+    )
+    assert {key: item.properties[key] for key in expected} == pytest.approx(expected)
+    assert {
+        key: adapter.expected_properties["still-event"][key] for key in expected
+    } == pytest.approx(expected)
+    if mode != "legacy":
+        assert marks == [(0, 10, "video"), ("video",)]
     assert pool.infos[0]["mediaType"] == 1
     assert item.properties["Scaling"] == "fit"
     assert item.properties["CompositeMode"] == "normal"
@@ -3919,3 +4622,1760 @@ def test_native_stage_observer_is_ordered_and_marks_uncertain_writes(
     assert seen == expected_stages
     assert result["status"] == ("verified" if failure is None else "mutation_failed")
     assert result["partialTargetRetained"] == (failure is not None)
+
+
+_ISSUE769_NATIVE_WRITES = {
+    "create_project",
+    "configure_project",
+    "create_bin",
+    "import_media",
+    "import_verified_otio",
+    "create_timeline",
+    "configure_tracks",
+    "place_event",
+    "add_marker",
+    "apply_v2_transition",
+    "save_close_reopen",
+}
+
+
+def _issue769_two_sided(
+    *, boundary: int = 72, duration: int = 24, alignment: str = "center"
+) -> dict[str, Any]:
+    left = {"left": duration, "center": duration // 2, "right": 0}[alignment]
+    return {
+        "id": f"cut-{boundary}",
+        "fromRowId": "row-a",
+        "toRowId": "row-b",
+        "disposition": "apply",
+        "trackId": "video-root",
+        "boundaryFrame": boundary,
+        "startFrame": boundary - left,
+        "endFrame": boundary - left + duration,
+        "requestedDurationFrames": duration,
+        "alignment": alignment,
+        "outgoingEventId": "out",
+        "incomingEventId": "in",
+    }
+
+
+def _issue769_opening(
+    *, duration: int = 24, alignment: str = "right"
+) -> dict[str, Any]:
+    return {
+        "id": "opening",
+        "toRowId": "row-a",
+        "disposition": "apply",
+        "trackId": "video-root",
+        "boundaryFrame": 0,
+        "startFrame": 0,
+        "endFrame": duration,
+        "requestedDurationFrames": duration,
+        "alignment": alignment,
+        "incomingEventId": "in",
+    }
+
+
+class _Issue769Adapter(_FakeAdapter):
+    """Strict fake: a placement is accepted only for real, distinct endpoints."""
+
+    _v2_transition_plans: tuple[dict[str, Any], ...]
+
+    def __init__(self, version: str, build: str, event_ids: tuple[str, ...]) -> None:
+        super().__init__()
+        self.identity = (version, build)
+        self.event_ids = event_ids
+        self.placed: list[tuple[str | None, str]] = []
+
+    def connected_facts(self) -> Any:
+        self._call("connected_facts")
+        return _Connected(version=self.identity[0], build=self.identity[1])
+
+    def preflight_existing_project(
+        self, project: str, settings: Any, name: str
+    ) -> None:
+        assert project == "Review Project"
+        assert name.startswith("VERA Delivery ")
+        assert settings["timelineFrameRate"] == "24"
+        self._call("existing_preflight")
+
+    def apply_v2_transition(self, plan: Any) -> None:
+        self._call("apply_v2_transition")
+        outgoing, incoming = plan.get("outgoingEventId"), plan.get("incomingEventId")
+        assert incoming in self.event_ids
+        assert outgoing is None or (outgoing in self.event_ids and outgoing != incoming)
+        assert (outgoing, incoming) not in self.placed
+        self.placed.append((outgoing, incoming))
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+class _GeneratedClipTools(MediaTools):
+    def fingerprint(self) -> dict[str, Any]:
+        return {"fixture": "generated Cross Dissolve clip"}
+
+
+@pytest.fixture
+def cross_dissolve_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    fixture = (
+        Path(__file__).parent
+        / "data/authoring_v2/issue_173/compiler/named-section-markers.input.golden.json"
+    )
+    frozen = json.loads(fixture.read_bytes())
+    document, dependencies = frozen["document"], frozen["dependencies"]
+    opening, first, second, section, third = document["activeDraft"]["blocks"]
+    assert opening["type"] == section["type"] == "section"
+    fourth = deepcopy(third)
+    fourth.update(id="00000000-0000-4000-8000-000000000999", orderKey="a3")
+    fourth["payload"]["payloadId"] = "00000000-0000-4000-8000-000000001999"
+    section["orderKey"] = "a2z"
+    # Each dissolve reserves handles on a separate pair of picture occurrences.
+    document["activeDraft"]["blocks"] = [first, second, third, section, fourth]
+
+    snapshot = _snapshot()
+    snapshot["video"].update(
+        canonicalUrl="https://youtu.be/dQw4w9WgXcQ", title="Synthetic picture"
+    )
+    snapshot["loggedSelection"].update(
+        firstSegmentId=snapshot["clipId"],
+        lastSegmentId=snapshot["clipId"],
+        transcriptStartMs=12000,
+        transcriptEndMs=15000,
+        timingPrecision="cue",
+        text="Synthetic picture",
+    )
+    snapshot["englishText"] = "Synthetic picture"
+    cut = _generated_audio_cut(tmp_path / "synthetic-cut", snapshot)
+    tools = _GeneratedClipTools()
+    for row in (first, second, third, fourth):
+        row["researchClip"] = snapshot
+        row["visualOnlyTiming"] = {
+            "kind": "visual_only",
+            "selectedSourceRange": {"startFrame": 12, "durationFrames": 48},
+        }
+        bind_research_cut(row, cut, tools)
+    document["rowTransitions"] = [
+        {
+            "id": f"00000000-0000-4000-8000-{index:012d}",
+            "fromRowId": outgoing["id"],
+            "toRowId": incoming["id"],
+            "state": "active",
+            "effect": "Cross Dissolve",
+            "settings": {"durationFrames": 24, "alignment": "center"},
+        }
+        for index, (outgoing, incoming) in enumerate(((first, second), (third, fourth)))
+    ]
+    del document["liveContentHash"]
+    document["liveContentHash"] = dependencies["document"]["contentHash"] = (
+        _compiler_hash(document)
+    )
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps(document))
+    (tmp_path / "compiler-dependencies.json").write_text(json.dumps(dependencies))
+    # Generated media exercises preparation and receipt reuse across FFmpeg builds.
+    monkeypatch.setattr(
+        prep_media_inputs,
+        "prepare_media",
+        partial(_prepare_media, qualification_run=True),
+    )
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    return prepare_project(
+        script,
+        tmp_path,
+        tmp_path,
+        acquire=lambda _: cut,
+        narration=lambda *_: None,
+        tools=tools,
+    )
+
+
+class _CrossDissolveAdapter(_FakeAdapter):
+    """In-memory Resolve inventory for the real transition placement and readback."""
+
+    _v2_manifest_sources: dict[str, dict[str, Any]]
+    _v2_preparation_bindings: dict[str, dict[str, Any]]
+    _v2_tracks: tuple[dict[str, Any], ...]
+    _v2_transition_plans: tuple[dict[str, Any], ...]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.clips: list[dict[str, Any]] = []
+        self.markers: list[dict[str, Any]] = []
+        self.items: list[Any] = []
+        self.reopened_clips: list[dict[str, Any]] = []
+        self.reopened_markers: list[dict[str, Any]] = []
+        self.native = cast(
+            Any,
+            workflow_v2.PublicResolveAdapter.__new__(workflow_v2.PublicResolveAdapter),
+        )
+        self.native.assert_current_target = self.assert_current_target
+        self.native.expected_events = {}
+        self.native.expected_stamps = {}
+        self.native.media_id_by_source = {}
+        self.native._v2_transition_uids = {}
+        self.native.timeline = SimpleNamespace(
+            GetItemListInTrack=lambda kind, index: (
+                self.items if (kind, index) == ("video", 1) else []
+            )
+        )
+
+    def connected_facts(self) -> Any:
+        self._call("connected_facts")
+        return _Connected(version="21.2.0", build="6")
+
+    def place_event(self, event: dict[str, Any]) -> None:
+        super().place_event(event)
+        self.clips.append(deepcopy(event))
+        start = event["recordRange"]["startFrame"]
+        duration = event["recordRange"]["durationFrames"]
+        end = start + duration
+        source = event["sourceRange"]
+        event_id, media_id = event["id"], event["sourceId"]
+        requirement = self._v2_manifest_sources[media_id]["preparationRequirementKey"]
+        binding = self._v2_preparation_bindings[requirement]
+        source_frames = binding["verification"]["decodedFrameCount"]
+
+        def add_transition(request: dict[str, Any]) -> bool:
+            assert request["position"] == "end" and request["alignment"] == "center"
+            frames = request["duration"]
+            uid = f"dissolve-after-{start}"
+            self.items.append(
+                SimpleNamespace(
+                    GetType=lambda: "transition",
+                    GetName=lambda: request["type"],
+                    GetFusionCompCount=lambda: 0,
+                    GetStart=lambda: end - frames // 2,
+                    GetEnd=lambda: end + frames // 2,
+                    GetDuration=lambda: frames,
+                    GetUniqueId=lambda: uid,
+                )
+            )
+            return True
+
+        self.native.expected_events[event_id] = event
+        self.native.expected_stamps[event_id] = event_id
+        self.native.media_id_by_source[media_id] = media_id
+        self.items.append(
+            SimpleNamespace(
+                GetType=lambda: "video",
+                GetStart=lambda _record=False: start,
+                GetEnd=lambda _record=False: end,
+                GetDuration=lambda _record=False: duration,
+                GetLeftOffset=lambda: source["startFrame"],
+                GetRightOffset=lambda: (
+                    source_frames - source["startFrame"] - source["durationFrames"]
+                ),
+                GetMarkerCustomData=lambda _frame: event_id,
+                GetMediaPoolItem=lambda: SimpleNamespace(GetMediaId=lambda: media_id),
+                AddTransition=add_transition,
+            )
+        )
+
+    def add_v2_marker(self, marker: dict[str, Any]) -> None:
+        super().add_v2_marker(marker)
+        self.markers.append(deepcopy(marker))
+
+    def apply_v2_transition(self, plan: dict[str, Any]) -> None:
+        self._call("apply_v2_transition")
+        self.native._v2_tracks = self._v2_tracks
+        self.native.apply_v2_transition(plan)
+
+    def save_close_reopen(self, name: str) -> None:
+        super().save_close_reopen(name)
+        self.items = deepcopy(self.items)
+        self.reopened_clips = deepcopy(self.clips)
+        self.reopened_markers = deepcopy(self.markers)
+        self.clips.clear()
+        self.markers.clear()
+
+    def verify(self, view: dict[str, Any]) -> tuple[str, ...]:
+        self._call("verify")
+        self.verified_view = {**view, "events": self.reopened_clips}
+        self.native._v2_transition_plans = self._v2_transition_plans
+        discrepancies: list[str] = []
+        self.native._verify_v2_transitions(discrepancies)
+        return tuple(discrepancies)
+
+
+@pytest.mark.slow
+def test_issue999_cli_delivers_signed_cross_dissolves(
+    cross_dissolve_inputs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output = tmp_path / "compiled"
+    original_script = tmp_path / "script.json"
+    saved_script = original_script.read_bytes()
+    resolve = object()
+    adapter = _CrossDissolveAdapter()
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", lambda: resolve)
+    monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
+    monkeypatch.setattr(workflow_v2, "PublicResolveAdapter", lambda _: adapter)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    exit_code = build_timeline_cli.main(
+        [
+            "--script",
+            str(cross_dissolve_inputs / "script.json"),
+            "--inputs",
+            str(cross_dissolve_inputs),
+            "--output",
+            str(output),
+            "--package-cache",
+            str(tmp_path / "cache"),
+        ]
+    )
+    assert exit_code == 0, capsys.readouterr().err
+    assert adapter.calls.count("connected_facts") == 2
+    assert [
+        call
+        for call in adapter.calls
+        if call in {"add_marker", "apply_v2_transition", "save_close_reopen", "verify"}
+    ] == [
+        "add_marker",
+        "apply_v2_transition",
+        "apply_v2_transition",
+        "save_close_reopen",
+        "verify",
+    ]
+
+    attestation = output / "v2-attestation.json"
+    digest = sha256(attestation)
+    signed = workflow_v2.load_verified_package_v2(attestation, digest)
+    manifest = signed.manifest
+    assert manifest["timeline"]["frameRate"] == {"numerator": 24, "denominator": 1}
+    assert manifest["timeline"]["durationFrames"] == 192
+    assert [
+        (
+            plan["disposition"],
+            plan["boundaryFrame"],
+            plan["startFrame"],
+            plan["endFrame"],
+        )
+        for plan in manifest["transitions"]
+    ] == [("apply", 48, 36, 60), ("apply", 144, 132, 156)]
+    assert [
+        (item.GetUniqueId(), item.GetStart(), item.GetEnd())
+        for item in adapter.items
+        if item.GetType() == "transition"
+    ] == [("dissolve-after-0", 36, 60), ("dissolve-after-96", 132, 156)]
+    assert [
+        (clip["recordRange"], clip["sourceRange"]) for clip in adapter.reopened_clips
+    ] == [
+        (
+            {"startFrame": start, "durationFrames": 48},
+            {"startFrame": 12, "durationFrames": 48},
+        )
+        for start in (0, 48, 96, 144)
+    ]
+    assert [
+        (marker["frame"], marker["name"]) for marker in adapter.reopened_markers
+    ] == [(144, "Closing")]
+    assert (output / "row-timeline-map.json").is_file()
+
+    saved_build = _tree_digest(output)
+    saved_inputs = _tree_digest(cross_dissolve_inputs)
+    unqualified = _Issue769Adapter("21.2.0", "6", ())
+    for action in ("preflight", "build"):
+        unqualified.calls.clear()
+        refused = workflow_v2.run_workflow_delivery_v2(
+            resolve,
+            attestation,
+            digest,
+            action=action,
+            authorize_new_nonproduction=action == "build",
+            external_scripting="Local",
+            adapter_factory=lambda _: unqualified,
+        )
+        assert refused["status"] == "stopped_safely"
+        assert "qualified CLI route" in refused["refusal"]
+        assert refused["partialTargetRetained"] is False
+        assert unqualified.calls == ["connected_facts"]
+        assert _tree_digest(output) == saved_build
+        assert _tree_digest(cross_dissolve_inputs) == saved_inputs
+        assert original_script.read_bytes() == saved_script
+
+
+def _issue769_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    plans: list[dict[str, Any]],
+    *,
+    rate: tuple[int, int] = (24, 1),
+    action: str = "build",
+    existing_project: str | None = None,
+    external_scripting: str | None = "Local",
+    qualified_route: bool = True,
+    bar_removal: bool = False,
+    source_audio: bool = False,
+    configure_package: Callable[[workflow_v2.VerifiedPackageV2], None] | None = None,
+    adapter_factory: Callable[
+        [str, str, tuple[str, ...]], _Issue769Adapter
+    ] = _Issue769Adapter,
+) -> tuple[dict[str, Any], _Issue769Adapter]:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=rate, visual_event_count=4, source_audio=source_audio
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    visual_ids = tuple(
+        event["eventId"]
+        for event in package.manifest["events"]
+        if event["kind"] == "primary_visual"
+    )
+    # Bind each plan to distinct real endpoints of the verified package.
+    bound: list[dict[str, Any]] = []
+    for plan in plans:
+        plan = dict(plan)
+        index = len(bound)
+        if "outgoingEventId" in plan:
+            plan["outgoingEventId"] = visual_ids[index]
+            plan["incomingEventId"] = visual_ids[index + 1]
+        else:
+            plan["incomingEventId"] = visual_ids[0]
+        bound.append(plan)
+    package.manifest["transitions"] = bound
+    if bar_removal:
+        package.view["events"][-1]["barRemoval"] = {
+            "decision": "apply",
+            "zoom": 1.25,
+        }
+    if configure_package is not None:
+        configure_package(package)
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+    adapter = adapter_factory(*identity, visual_ids)
+    before = _tree_digest(tmp_path / "package")
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action=action,
+        authorize_new_nonproduction=action == "build",
+        external_scripting=external_scripting,
+        existing_project=existing_project,
+        adapter_factory=lambda _: adapter,
+        allow_fractional_native=existing_project is None,
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE if qualified_route else None,
+    )
+    # The saved package is immutable on successful builds and refusals alike.
+    assert _tree_digest(tmp_path / "package") == before
+    return result, adapter
+
+
+@pytest.mark.parametrize("identity", [("21.1.1", "10"), ("21.2.0", "6")])
+@pytest.mark.parametrize("opening", [False, True])
+def test_issue769_build_places_measured_signed_transitions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    opening: bool,
+) -> None:
+    plans = [_issue769_two_sided(boundary=72), _issue769_two_sided(boundary=144)]
+    if opening:
+        plans.insert(0, _issue769_opening())
+    result, adapter = _issue769_run(tmp_path, monkeypatch, identity, plans)
+    assert result["status"] == "verified"
+    assert "refusal" not in result
+    assert adapter.calls.count("apply_v2_transition") == len(plans)
+    # Placement follows marker writes and precedes the save/close/reopen proof.
+    assert (
+        adapter.calls.index("add_marker")
+        < adapter.calls.index("apply_v2_transition")
+        < adapter.calls.index("save_close_reopen")
+    )
+
+
+def test_issue769_studio_211_keeps_its_unmeasured_rate_behavior(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.1.1", "10"),
+        [_issue769_two_sided()],
+        rate=(25, 1),
+        external_scripting="None",
+    )
+    assert result["status"] == "verified"
+    assert adapter.calls.count("apply_v2_transition") == 1
+
+
+_ISSUE769_21_2_REFUSALS = [
+    pytest.param(
+        {"rate": (25, 1)}, [_issue769_two_sided()], "only at 24 fps", id="25fps-cut"
+    ),
+    pytest.param(
+        {"rate": (25, 1)},
+        [_issue769_opening()],
+        "only at 24 fps",
+        id="25fps-opening",
+    ),
+    pytest.param(
+        {"rate": (24000, 1001)},
+        [_issue769_two_sided()],
+        "only at 24 fps",
+        id="23.976fps-cut",
+    ),
+    pytest.param(
+        {"existing_project": "Producer Project"},
+        [_issue769_two_sided()],
+        "only in a new project",
+        id="existing-project-cut",
+    ),
+    pytest.param(
+        {"existing_project": "Producer Project"},
+        [_issue769_opening(), _issue769_two_sided()],
+        "only in a new project",
+        id="existing-project-opening",
+    ),
+    pytest.param(
+        {"external_scripting": "None"},
+        [_issue769_two_sided()],
+        "Local external scripting",
+        id="scripting-none",
+    ),
+    pytest.param(
+        {"qualified_route": False},
+        [_issue769_two_sided()],
+        "qualified CLI route",
+        id="local-string-without-cli-route",
+    ),
+    pytest.param(
+        {"qualified_route": False},
+        [_issue769_opening(), _issue769_two_sided()],
+        "qualified CLI route",
+        id="local-string-without-cli-route-opening",
+    ),
+    pytest.param(
+        {},
+        [_issue769_two_sided(duration=12)],
+        "24-frame centered",
+        id="12-frame-cut",
+    ),
+    pytest.param(
+        {},
+        [_issue769_two_sided(alignment="left")],
+        "24-frame centered",
+        id="left-aligned-cut",
+    ),
+    pytest.param(
+        {},
+        [_issue769_opening(duration=12)],
+        "24-frame frame-zero",
+        id="12-frame-opening",
+    ),
+    pytest.param(
+        {},
+        [_issue769_opening(alignment="center")],
+        "24-frame frame-zero",
+        id="centered-opening",
+    ),
+]
+
+
+@pytest.mark.parametrize(("options", "plans", "message"), _ISSUE769_21_2_REFUSALS)
+@pytest.mark.parametrize("action", ["preflight", "build"])
+def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: dict[str, Any],
+    plans: list[dict[str, Any]],
+    message: str,
+    action: str,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, ("21.2.0", "6"), plans, action=action, **options
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert message in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    with pytest.raises(NeedsAction, match=message):
+        build_timeline_once._require_workflow_status(
+            result, "verified" if action == "build" else "preflight_passed"
+        )
+
+
+@pytest.mark.parametrize(
+    ("identity", "plans", "text"),
+    [
+        (
+            ("21.1.0", "14"),
+            [_issue769_opening(), _issue769_two_sided()],
+            "Opening fades at frame zero require "
+            "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6.",
+        ),
+        (
+            ("21.1.0", "14"),
+            [_issue769_two_sided()],
+            "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
+            "or 21.2.0 build 6",
+        ),
+        (
+            ("21.2.0", "7"),
+            [_issue769_opening()],
+            "unsupported connected Resolve edition or build",
+        ),
+        (
+            ("21.2.0", "7"),
+            [_issue769_two_sided()],
+            "unsupported connected Resolve edition or build",
+        ),
+    ],
+)
+def test_issue769_other_builds_carry_the_fixed_refusal_to_the_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    plans: list[dict[str, Any]],
+    text: str,
+) -> None:
+    result, adapter = _issue769_run(tmp_path, monkeypatch, identity, plans)
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == text
+    assert adapter.calls == ["connected_facts"]
+    with pytest.raises(NeedsAction) as raised:
+        build_timeline_once._require_workflow_status(result, "verified")
+    assert str(raised.value) == text
+
+
+@pytest.mark.parametrize("identity", [("21.1.1", "10"), ("21.2.0", "6")])
+def test_issue769_otio_incompatibility_text_reaches_the_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: tuple[str, str]
+) -> None:
+    # An opening fade next to a whole-timeline OTIO input (e.g. music) is refused
+    # by an early guard; its fixed text must survive to the CLI, not collapse to
+    # "package validation refused".
+    monkeypatch.setattr(workflow_v2, "_requires_native_otio", lambda _view: True)
+    text = "direct native transitions cannot mix with whole-timeline OTIO import"
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, identity, [_issue769_opening()]
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == text
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    with pytest.raises(NeedsAction) as raised:
+        build_timeline_once._require_workflow_status(result, "verified")
+    assert str(raised.value) == text
+
+
+@pytest.mark.parametrize(
+    ("identity", "qualified_route"),
+    [(("21.1.1", "10"), True), (("21.2.0", "6"), False), (("21.2.0", "7"), True)],
+)
+def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    qualified_route: bool,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [_issue1034_wipe()],
+        qualified_route=qualified_route,
+    )
+    assert result["status"] == "stopped_safely"
+    assert "Edge Wipe is unavailable" in result["refusal"]
+    assert "create_project" not in adapter.calls
+    assert "import_verified_otio" not in adapter.calls
+    assert "apply_v2_transition" not in adapter.calls
+
+
+def _issue1034_wipe() -> dict[str, Any]:
+    return {
+        **_issue769_two_sided(boundary=72),
+        "effectIdentity": QUALIFIED_EDGE_WIPE,
+        "angle": 180,
+    }
+
+
+@pytest.mark.parametrize(
+    "conflict", ["bar-removal", "direct-transition", "existing-project"]
+)
+def test_issue1034_conflicting_build_refuses_by_name_before_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conflict: str
+) -> None:
+    plans = [_issue1034_wipe()]
+    if conflict == "direct-transition":
+        plans.append(_issue769_two_sided(boundary=144))
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        plans,
+        bar_removal=conflict == "bar-removal",
+        existing_project="Current project" if conflict == "existing-project" else None,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    with pytest.raises(NeedsAction, match="Edge Wipe is unavailable"):
+        build_timeline_once._require_workflow_status(result, "verified")
+    if conflict == "bar-removal":
+        assert "black-bar removal" in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    "incompatible",
+    [
+        "still-source",
+        "intentional-placeholder",
+        "placeholder-kind",
+        "music",
+        "other-event-kind",
+        "gain",
+        "stereo-narration",
+        "nonzero-start",
+        "non-local-scripting",
+    ],
+)
+def test_issue1076_incompatible_applied_wipe_refuses_before_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    incompatible: str,
+) -> None:
+    def configure(package: workflow_v2.VerifiedPackageV2) -> None:
+        # Exercise dispatch after verification, not the package signing/schema
+        # boundary. Keep the unrelated route predicates compatible.
+        view, manifest = package.view, package.manifest
+        visual = view["events"][-1]
+        if incompatible in {"still-source", "intentional-placeholder"}:
+            view["sources"][0]["kind"] = "still"
+            if incompatible == "intentional-placeholder":
+                visual.update(
+                    kind="placeholder",
+                    pictureTreatment={
+                        "kind": "slate",
+                        "purpose": "intentional",
+                        "text": "Synthetic slate",
+                    },
+                )
+        elif incompatible in {"music", "stereo-narration"}:
+            # Reuse the verified synthetic audio sidecar as a narration/music
+            # event, not as source_audio (which has its own earlier guard).
+            audio = next(e for e in view["events"] if e["kind"] == "source_audio")
+            source = next(s for s in view["sources"] if s["id"] == audio["sourceId"])
+            kind = "music" if incompatible == "music" else "narration"
+            audio.update(kind=kind, gainDb=None)
+            audio["v2Event"].update(kind=kind, audio=None)
+            audio["v2Event"]["provenance"]["sourceId"] = source["id"]
+            manifest_source: dict[str, Any] = {
+                "id": source["id"],
+                "deliveredHash": source["contentHash"],
+            }
+            if incompatible == "stereo-narration":
+                manifest_source["narrationAudio"] = {
+                    "channels": 2,
+                    "sampleRate": 48000,
+                    "durationSamples": 20000,
+                    "audioHash": source["contentHash"],
+                }
+            manifest["sources"].append(manifest_source)
+        elif incompatible in {"placeholder-kind", "other-event-kind"}:
+            # No music/OTIO requirement, still source, or graphic setting:
+            # this is the independent event-kind predicate.
+            visual["kind"] = (
+                "placeholder" if incompatible == "placeholder-kind" else "child_visual"
+            )
+        elif incompatible == "gain":
+            visual["gainDb"] = -3
+        elif incompatible == "nonzero-start":
+            manifest["timeline"]["startFrame"] = view["timeline"]["startFrame"] = 24
+        assert workflow_v2._requires_native_otio(view) is (incompatible == "music")
+
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        [_issue1034_wipe()],
+        action=action,
+        external_scripting="None" if incompatible == "non-local-scripting" else "Local",
+        source_audio=incompatible in {"music", "stereo-narration"},
+        configure_package=configure,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["verified"] is False
+    assert result["partialTargetRetained"] is False
+    assert result["discrepancies"] == []
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    assert result["nativePictureTreatmentsQualified"] is True
+    assert result["nativeMusicRateQualified"] is True
+    assert result["sourceAudioPresent"] is False
+    assert result["nativeRateQualified"] is True
+    assert result["nativeOtioMixedStillsQualified"] is (
+        incompatible not in {"still-source", "intentional-placeholder"}
+    )
+    if action == "build" and incompatible in {
+        "still-source",
+        "intentional-placeholder",
+    }:
+        # The general whole-OTIO still guard precedes connection on Build.
+        assert result["nativeOtioMixedStillsQualified"] is False
+        assert result["failureStage"] == "package validation"
+        refusal = "native OTIO mixed plain-still composition is unqualified"
+        assert adapter.calls == []
+    else:
+        assert result["failureStage"] == "Resolve connection preflight"
+        refusal = (
+            "Edge Wipe is unavailable for this Build. It requires Studio 21.2.0 "
+            "build 6, Local scripting, and a fresh 24 fps picture-and-narration "
+            "timeline through the supported CLI route. Change to Cut to build."
+        )
+        assert adapter.calls == ["connected_facts"]
+    assert result["refusal"] == refusal
+    with pytest.raises(NeedsAction) as caught:
+        build_timeline_once._require_workflow_status(
+            result, "verified" if action == "build" else "preflight_passed"
+        )
+    assert str(caught.value) == refusal
+
+
+def _issue1076_cut_wipe(boundary: int = 10) -> dict[str, Any]:
+    plan = {
+        **_issue1034_wipe(),
+        **_issue769_two_sided(boundary=boundary),
+    }
+    # The fixture has adjacent ten-frame visuals; the requested centered wipe
+    # is too long. The real endpoint IDs are bound by _issue769_run.
+    return {
+        **plan,
+        "startFrame": max(0, boundary - 12),
+        "disposition": "cut_insufficient_handles",
+        "reason": (
+            f"Edge Wipe cut-{boundary} on row-a to row-b: insufficient handles; Cut."
+        ),
+    }
+
+
+class _Issue1076CutAdapter(_Issue769Adapter):
+    """Observe fake placements after reopening, not the expected plan."""
+
+    def __init__(
+        self,
+        version: str,
+        build: str,
+        event_ids: tuple[str, ...],
+        *,
+        unexpected_transition: bool = False,
+    ) -> None:
+        super().__init__(version, build, event_ids)
+        self.unexpected_transition = unexpected_transition
+        self.live_items: list[Any] = []
+        self.reopened_items: list[Any] | None = None
+        self.inventory_reads: list[int] = []
+
+    def place_event(self, event: Any) -> None:
+        super().place_event(event)
+        assert event["trackId"] == "video-root"
+        self.live_items.append(SimpleNamespace(GetType=lambda: "clip"))
+
+    def save_close_reopen(self, name: str) -> None:
+        super().save_close_reopen(name)
+        self.reopened_items = deepcopy(self.live_items)
+        if self.unexpected_transition:
+            self.reopened_items.append(
+                SimpleNamespace(
+                    GetType=lambda: "transition",
+                    GetUniqueId=lambda: "unexpected-reopened-transition",
+                )
+            )
+
+    def verify(self, view: Any) -> tuple[str, ...]:
+        discrepancies = list(super().verify(view))
+        assert self.reopened_items is not None
+        assert self.calls.index("save_close_reopen") < self.calls.index("verify")
+
+        def items(kind: str, index: int) -> list[Any]:
+            assert kind == "video"
+            self.inventory_reads.append(index)
+            return (self.reopened_items or []) if index == 1 else []
+
+        reader = workflow_v2.PublicResolveAdapter.__new__(
+            workflow_v2.PublicResolveAdapter
+        )
+        reader._v2_tracks = tuple(view["tracks"])
+        reader._v2_transition_plans = self._v2_transition_plans
+        reader.timeline = SimpleNamespace(GetItemListInTrack=items)
+        reader._verify_v2_transitions(discrepancies)
+        return tuple(discrepancies)
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    ("identity", "options"),
+    [
+        pytest.param(("21.1.1", "10"), {}, id="older-supported-studio"),
+        pytest.param(
+            ("21.2.0", "6"),
+            {"existing_project": "Review Project"},
+            id="existing-project",
+        ),
+        pytest.param(
+            ("21.2.0", "6"),
+            {"external_scripting": "None", "qualified_route": False},
+            id="ordinary-non-cli-route",
+        ),
+    ],
+)
+def test_issue1076_named_cut_uses_ordinary_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    options: dict[str, Any],
+    action: str,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [_issue1076_cut_wipe()],
+        action=action,
+        adapter_factory=_Issue1076CutAdapter,
+        **options,
+    )
+    assert isinstance(adapter, _Issue1076CutAdapter)
+    assert result["status"] == ("verified" if action == "build" else "preflight_passed")
+    assert result["partialTargetRetained"] is False
+    assert "refusal" not in result
+    assert result["nativeOtioMotionRoute"] is False
+    assert "import_verified_otio" not in adapter.calls
+    assert "apply_v2_transition" not in adapter.calls
+    if options.get("existing_project"):
+        assert result["projectName"] == "Review Project"
+        assert adapter.calls[:3] == ["connected_facts", "probe", "existing_preflight"]
+        assert not {"create_project", "configure_project", "collision"} & set(
+            adapter.calls
+        )
+    if action == "preflight":
+        assert adapter.calls == [
+            "connected_facts",
+            "probe",
+            "existing_preflight" if options.get("existing_project") else "collision",
+        ]
+        assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
+    else:
+        assert result["verified"] is True
+        assert "rowTimelineMap" in result
+        assert adapter.calls.count("place_event") == 4
+        assert adapter.inventory_reads == [1, 2]
+        assert result["discrepancies"] == []
+        assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+        if options.get("existing_project"):
+            assert adapter.calls.index("existing_preflight") < adapter.calls.index(
+                "create_bin"
+            )
+        assert (
+            adapter._v2_transition_plans[0]["disposition"] == "cut_insufficient_handles"
+        )
+
+
+def test_issue1076_named_cut_reopened_extra_transition_fails_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.1.1", "10"),
+        [_issue1076_cut_wipe()],
+        adapter_factory=lambda *args: _Issue1076CutAdapter(
+            *args, unexpected_transition=True
+        ),
+    )
+    assert isinstance(adapter, _Issue1076CutAdapter)
+    assert adapter.inventory_reads == [1, 2]
+    assert adapter.calls.count("place_event") == 4
+    assert "apply_v2_transition" not in adapter.calls
+    assert "import_verified_otio" not in adapter.calls
+    assert result["status"] == "verification_failed"
+    assert result["verified"] is False
+    assert result["partialTargetRetained"] is True
+    assert result["discrepancies"] == ["transition-inventory", "transition-extra"]
+    assert "rowTimelineMap" not in result
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+def test_issue1076_named_cut_does_not_bypass_existing_otio_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    monkeypatch.setattr(workflow_v2, "_requires_native_otio", lambda _: True)
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        ("21.2.0", "6"),
+        [_issue1076_cut_wipe()],
+        action=action,
+        existing_project="Review Project",
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["failureStage"] == "package validation"
+    assert (
+        result["refusal"]
+        == "whole-timeline native OTIO is unsafe inside an existing project"
+    )
+    assert adapter.calls == []
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+@pytest.mark.parametrize(
+    ("identity", "options"),
+    [
+        (("21.1.1", "10"), {}),
+        (("21.2.0", "6"), {"existing_project": "Review Project"}),
+        (("21.2.0", "6"), {"qualified_route": False}),
+    ],
+)
+def test_issue1076_mixed_applied_and_cut_wipes_still_require_qualified_route(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    options: dict[str, Any],
+    action: str,
+) -> None:
+    applied = {**_issue1034_wipe(), **_issue769_two_sided(boundary=20)}
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [_issue1076_cut_wipe(), applied],
+        action=action,
+        **options,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["failureStage"] == "Resolve connection preflight"
+    assert "Edge Wipe is unavailable" in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+
+
+@pytest.mark.parametrize("action", ["preflight", "build"])
+def test_issue1076_named_cut_still_refuses_unsupported_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, ("21.2.0", "7"), [_issue1076_cut_wipe()], action=action
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    assert result["refusal"] == "unsupported connected Resolve edition or build"
+    assert adapter.calls == ["connected_facts"]
+
+
+def test_issue1076_applied_wipe_dispatches_checked_host_otio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=(24, 1), visual_event_count=2
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    manifest, view = package.manifest, package.view
+    manifest["timeline"]["durationFrames"] = view["timeline"]["durationFrames"] = 144
+    outgoing, incoming = view["events"]
+    for event, row, start in ((outgoing, "row-a", 0), (incoming, "row-b", 72)):
+        event["recordRange"] = {"startFrame": start, "durationFrames": 72}
+        event["sourceRange"] = {"startFrame": 12, "durationFrames": 72}
+        original = event["v2Event"]
+        original["recordRange"] = {"startFrame": start, "endFrame": start + 72}
+        original["sourceRange"] = {"startFrame": 12, "endFrame": 84}
+        original["provenance"]["blockId"] = row
+        original["sourceTimeMapping"] = {"deliveredRate": view["timeline"]["frameRate"]}
+    by_id = {event["id"]: event["v2Event"] for event in view["events"]}
+    manifest["events"] = [
+        by_id.get(event["eventId"], event) for event in manifest["events"]
+    ]
+    wipe = {
+        **_issue1034_wipe(),
+        "outgoingEventId": outgoing["id"],
+        "incomingEventId": incoming["id"],
+    }
+    manifest["transitions"] = [wipe]
+    portable = package.root / "Builds" / manifest["buildId"] / "timeline.otio"
+    portable.write_text(
+        _build_otio(
+            view, manifest["id"], manifest["buildId"], manifest, {}, {}
+        ).to_json_string(),
+        encoding="utf-8",
+    )
+    # Post-verification fixture: only cryptographic admission is stubbed.
+    # The workflow still validates portable OTIO and derives the host import.
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+    before = _tree_digest(package.root)
+    portable_doc = json.loads(portable.read_bytes())
+    assert [
+        item["OTIO_SCHEMA"]
+        for item in portable_doc["tracks"]["children"][0]["children"]
+    ] == ["Clip.2", "Clip.2"]
+
+    class StrictImport(_Issue769Adapter):
+        imported_digest: str
+        imported_items: list[dict[str, Any]]
+        reopened_items: list[dict[str, Any]]
+
+        def import_verified_otio(
+            self, path: Path, imported_view: Any, name: str
+        ) -> None:
+            assert "import_verified_otio" not in self.calls
+            super().import_verified_otio(path, imported_view, name)
+            assert name == package.attestation["timelineName"]
+            assert imported_view == view
+            assert path.is_absolute() and not path.is_relative_to(package.root)
+            data = path.read_bytes()
+            self.imported_digest = hashlib.sha256(data).hexdigest()
+            document = json.loads(data)
+            verify_edge_wipe_otio(document, [wipe], 1)
+            left, effect, right = document["tracks"]["children"][0]["children"]
+            assert effect["metadata"]["Resolve_OTIO"]["Effects"]["Type"] == 13
+            assert [clip["metadata"]["vera"]["event_id"] for clip in (left, right)] == [
+                outgoing["id"],
+                incoming["id"],
+            ]
+            sources = {source["id"]: source for source in view["sources"]}
+            self.imported_items = []
+            for index, clip in enumerate((left, right)):
+                meta = clip["metadata"]["vera"]
+                source = sources[meta["source_id"]]
+                reference = clip["media_references"][clip["active_media_reference_key"]]
+                assert reference["target_url"] == str(package.root / source["path"])
+                self.imported_items.append(
+                    {
+                        "eventId": meta["event_id"],
+                        "resolveItemId": f"reopened-imported-{index}",
+                        "trackId": document["tracks"]["children"][0]["metadata"][
+                            "vera"
+                        ]["track_id"],
+                        "trackKind": "video",
+                        "trackIndex": 1,
+                        **meta["record_range"],
+                        "name": clip["name"],
+                        "mediaId": None,
+                        "sourceStartFrame": None,
+                        "sourceEndFrame": None,
+                    }
+                )
+
+        def save_close_reopen(self, name: str) -> None:
+            assert self.calls.count("import_verified_otio") == 1
+            assert self.calls.index("import_verified_otio") < self.calls.index(
+                "add_marker"
+            )
+            super().save_close_reopen(name)
+            self.reopened_items = deepcopy(self.imported_items)
+
+        def verify(self, reopened_view: Any) -> tuple[str, ...]:
+            assert self.calls.index("add_marker") < self.calls.index(
+                "save_close_reopen"
+            )
+            assert [item["eventId"] for item in self.reopened_items] == [
+                event["id"] for event in reopened_view["events"]
+            ]
+            return super().verify(reopened_view)
+
+        def reopened_row_observation(self) -> dict[str, Any]:
+            assert self.calls[-1] == "verify"
+            return {
+                "resolveProjectId": "reopened-project-uid",
+                "timelineId": "reopened-timeline-uid",
+                "observed": self.reopened_items,
+            }
+
+    adapter = StrictImport("21.2.0", "6", (outgoing["id"], incoming["id"]))
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        adapter_factory=lambda _: adapter,
+        allow_fractional_native=True,
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+    )
+    assert result["status"] == "verified", result
+    assert result["verified"] is True
+    assert result["partialTargetRetained"] is False
+    assert result["discrepancies"] == []
+    assert result["nativeOtioMotionRoute"] is True
+    assert result["nativeBoundOtioSha256"] == adapter.imported_digest
+    assert adapter.calls.count("import_verified_otio") == 1
+    assert not {
+        "place_event",
+        "apply_v2_transition",
+        "create_timeline",
+        "import_media",
+    } & set(adapter.calls)
+    assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+    assert adapter._v2_transition_plans == (wipe,)
+    row_map = result["rowTimelineMap"]
+    assert row_map["version"] == 2
+    assert row_map["timelineId"] == "reopened-timeline-uid"
+    assert [
+        (
+            row["rowId"],
+            row["startFrame"],
+            row["lengthFrames"],
+            row["items"][0]["eventId"],
+        )
+        for row in row_map["rows"]
+    ] == [("row-a", 0, 72, outgoing["id"]), ("row-b", 72, 72, incoming["id"])]
+    assert [row["items"][0]["resolveItemId"] for row in row_map["rows"]] == [
+        "reopened-imported-0",
+        "reopened-imported-1",
+    ]
+    assert _tree_digest(package.root) == before
+
+
+def test_issue1034_native_otio_binding_and_reopened_readback(tmp_path: Path) -> None:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=(24, 1), source_audio=True, visual_event_count=2
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    view = package.view
+    view["timeline"]["durationFrames"] = 144
+    outgoing, narration, incoming = view["events"]
+    for event, start in ((outgoing, 0), (incoming, 72), (narration, 0)):
+        event["recordRange"] = {"startFrame": start, "durationFrames": 72}
+        event["sourceRange"] = {"startFrame": 0, "durationFrames": 72}
+        event["v2Event"]["sourceTimeMapping"] = {
+            "deliveredRate": view["timeline"]["frameRate"]
+        }
+    narration.update(kind="narration", gainDb=None)
+    audio_track = next(track for track in view["tracks"] if track["kind"] == "audio")
+    audio_track.update(index=3, name="Narration")
+    wipe = {
+        **_issue1034_wipe(),
+        "outgoingEventId": outgoing["id"],
+        "incomingEventId": incoming["id"],
+    }
+    manifest = package.manifest
+    signed_path = package.root / "Builds" / manifest["buildId"] / "timeline.otio"
+    signed_path.write_text(
+        _build_otio(
+            view, manifest["id"], manifest["buildId"], manifest, {}, {}
+        ).to_json_string()
+    )
+    signed_bytes = signed_path.read_bytes()
+    bound_path, _ = workflow_v2._bind_native_otio_media_to_host(
+        package, signed_path, attestation, digest, [wipe]
+    )
+    assert signed_path.read_bytes() == signed_bytes
+    document = json.loads(bound_path.read_bytes())
+    root, _, a1, a2, a3 = document["tracks"]["children"]
+    left, effect, right = root["children"]
+    assert [clip["metadata"]["vera"]["event_id"] for clip in (left, right)] == [
+        outgoing["id"],
+        incoming["id"],
+    ]
+    verify_edge_wipe_otio(document, [wipe], 1)
+    for padding, index in ((a1, 1), (a2, 2)):
+        assert padding["name"] == f"Audio {index}"
+        assert "vera" not in padding["metadata"]
+        (gap,) = padding["children"]
+        assert gap["OTIO_SCHEMA"] == "Gap.1"
+        assert gap["source_range"]["duration"]["value"] == 144
+    assert a3["name"] == "Narration"
+    for track in (a1, a2, a3):
+        assert track["metadata"]["Resolve_OTIO"] == {
+            "Audio Type": "Stereo",
+            "Locked": False,
+            "SoloOn": False,
+        }
+    voice = a3["children"][0]
+    assert voice["metadata"]["Resolve_OTIO"]["Channels"] == [
+        {"Source Channel ID": 0, "Source Track ID": 0},
+    ]
+    media = {
+        source["id"]: SimpleNamespace(
+            GetMediaId=lambda source=source: source["id"],
+            GetClipProperty=lambda _, source=source: str(package.root / source["path"]),
+        )
+        for source in view["sources"]
+    }
+    for clip in (left, right, voice):
+        source_id = clip["metadata"]["vera"]["source_id"]
+        reference = clip["media_references"][clip["active_media_reference_key"]]
+        assert reference["target_url"] == media[source_id].GetClipProperty("File Path")
+
+    stamps: dict[str, str] = {}
+    mapping = {
+        "embedded_audio_channels": 1,
+        "linked_audio": {},
+        "track_mapping": {"1": {"channel_idx": [1], "mute": False, "type": "mono"}},
+    }
+    audio_state = {"stereo": True, "enabled": True}
+
+    def clip_item(event: dict[str, Any]) -> Any:
+        event_id = event["id"]
+
+        def stamp(*args: Any) -> bool:
+            assert event_id not in stamps
+            stamps[event_id] = args[-1]
+            return True
+
+        return SimpleNamespace(
+            GetUniqueId=lambda: event_id,
+            GetType=lambda: "clip",
+            GetStart=lambda _: event["recordRange"]["startFrame"],
+            GetDuration=lambda _: 72,
+            GetMediaPoolItem=lambda: media[event["sourceId"]],
+            AddMarker=stamp,
+            GetMarkerCustomData=lambda _: stamps.get(event_id),
+            GetSourceAudioChannelMapping=lambda: json.dumps(mapping),
+        )
+
+    transition = SimpleNamespace(
+        GetType=lambda: "transition",
+        GetName=lambda: "Edge Wipe",
+        GetProperties=lambda: {"TransitionCategory": "simple"},
+        GetFusionCompCount=lambda: 0,
+        GetStart=lambda *args: 72 if args else 60,
+        GetEnd=lambda: 84,
+        GetDuration=lambda: 24,
+        GetUniqueId=lambda: "imported-wipe",
+    )
+    items = {
+        ("video", 1): [clip_item(outgoing), transition, clip_item(incoming)],
+        ("audio", 3): [clip_item(narration)],
+    }
+    names = {(t["kind"], t["index"]): t["name"] for t in view["tracks"]}
+    calls: list[str] = []
+
+    def export(path: str, mode: str) -> bool:
+        assert calls[-1] == "reopen"
+        assert mode == "OTIO"
+        Path(path).write_text(json.dumps(document))
+        return True
+
+    timeline = SimpleNamespace(
+        GetUniqueId=lambda: "timeline",
+        GetName=lambda: "T",
+        GetMediaPoolItem=lambda: None,
+        GetStartFrame=lambda: 0,
+        GetEndFrame=lambda: 144,
+        GetTrackCount=lambda kind: {"audio": 3, "video": 2, "subtitle": 0}[kind],
+        GetTrackName=lambda kind, index: names[kind, index],
+        GetTrackSubType=lambda *_: "stereo" if audio_state["stereo"] else "mono",
+        GetIsTrackEnabled=lambda *_: audio_state["enabled"],
+        GetItemListInTrack=lambda kind, index: items.get((kind, index), []),
+        GetMarkers=lambda: {},
+        Export=export,
+    )
+    active: dict[str, Any] = {"timeline": None}
+
+    def import_timeline(path: str, options: Any) -> Any:
+        assert Path(path) == bound_path
+        assert options == {"timelineName": "T", "importSourceClips": True}
+        calls.append("import")
+        return timeline
+
+    def select(candidate: Any) -> bool:
+        active["timeline"] = candidate
+        return True
+
+    pool = SimpleNamespace(
+        ImportTimelineFromFile=import_timeline,
+        GetRootFolder=lambda: SimpleNamespace(
+            GetUniqueId=lambda: "root",
+            GetClipList=lambda: list(media.values()),
+            GetSubFolderList=lambda: [],
+        ),
+    )
+    project = SimpleNamespace(
+        GetUniqueId=lambda: "project",
+        GetTimelineCount=lambda: int("import" in calls),
+        SetCurrentTimeline=select,
+        GetCurrentTimeline=lambda: active["timeline"],
+        GetMediaPool=lambda: pool,
+    )
+    active["project"] = project
+
+    def save() -> bool:
+        calls.append("save")
+        return True
+
+    def close(candidate: Any) -> bool:
+        assert candidate is project
+        calls.append("close")
+        active.update(project=None, timeline=None)
+        return True
+
+    def reopen(name: str) -> Any:
+        assert name == "P" and active["project"] is None
+        calls.append("reopen")
+        active.update(project=project, timeline=deepcopy(timeline))
+        return project
+
+    manager = SimpleNamespace(
+        GetCurrentProject=lambda: active["project"],
+        SaveProject=save,
+        CloseProject=close,
+        LoadProject=reopen,
+    )
+    adapter = workflow_v2.PublicResolveAdapter(
+        SimpleNamespace(GetProjectManager=lambda: manager, EXPORT_OTIO="OTIO")
+    )
+    adapter.manager = manager
+    adapter.project, adapter.pool = project, pool
+    adapter.expected_project_id = "project"
+    adapter._v2_root = package.root
+    adapter._v2_tracks = tuple(view["tracks"])
+    adapter._v2_transition_plans = (wipe,)
+    adapter.import_verified_otio(bound_path, view, "T")
+    assert stamps == {
+        event["id"]: workflow_v2._stamp(event) for event in view["events"]
+    }
+    assert adapter._v2_transition_uids == {wipe["id"]: "imported-wipe"}
+    adapter.save_close_reopen("P")
+    assert calls == ["import", "save", "close", "reopen"]
+    assert adapter.timeline is not timeline
+
+    def discrepancies() -> list[str]:
+        found: list[str] = []
+        adapter._verify_v2_transitions(found)
+        return found
+
+    assert discrepancies() == []
+    angle = effect["metadata"]["Resolve_OTIO"]["Effects"]["Parameters"][1]
+    angle["Parameter Value"] = 90
+    assert discrepancies() == ["edge-wipe-angle"]
+    angle["Parameter Value"] = 180
+    transition.GetUniqueId = lambda: "changed-wipe"
+    assert "transition-uid" in discrepancies()
+    transition.GetUniqueId = lambda: "imported-wipe"
+    for key in audio_state:
+        audio_state[key] = False
+        assert discrepancies() == ["edge-wipe-audio-routing"]
+        audio_state[key] = True
+    mapping["embedded_audio_channels"] = 2
+    assert discrepancies() == ["edge-wipe-audio-routing"]
+
+
+@pytest.mark.parametrize(
+    ("drift", "expected_error"),
+    [
+        (None, None),
+        ("angle", "boundary or Angle"),
+        ("type", "identity"),
+        ("span", "duration"),
+        ("cut", "boundary or Angle"),
+    ],
+)
+def test_issue1034_export_checks_exact_effect_angle_and_span(
+    drift: str | None, expected_error: str | None
+) -> None:
+    clip = {
+        "OTIO_SCHEMA": "Clip.2",
+        "source_range": {"duration": {"value": 72, "rate": 24}},
+    }
+    wipe: dict[str, Any] = {
+        "OTIO_SCHEMA": "Transition.1",
+        "name": "Edge Wipe",
+        "transition_type": "Custom_Transition",
+        "in_offset": {"value": 12, "rate": 24},
+        "out_offset": {"value": 12, "rate": 24},
+        "metadata": {
+            "Resolve_OTIO": {
+                "Transition Type": "Edge Wipe",
+                "Effects": {
+                    "Type": 13,
+                    "Name": "Edge Wipe",
+                    "Effect Name": "Edge Wipe",
+                    "Enabled": True,
+                    "Parameters": [
+                        {
+                            "Parameter ID": "angle",
+                            "Variant Type": "Int",
+                            "Parameter Value": 180,
+                        }
+                    ],
+                },
+            }
+        },
+    }
+    document = {
+        "global_start_time": {"value": 0, "rate": 24},
+        "tracks": {
+            "children": [
+                {"kind": "Video", "children": [clip, wipe, clip]},
+            ]
+        },
+    }
+    plan = {"boundaryFrame": 73 if drift == "cut" else 72, "angle": 180}
+    effect = wipe["metadata"]["Resolve_OTIO"]["Effects"]
+    if drift == "angle":
+        effect["Parameters"][0]["Parameter Value"] = 90
+    elif drift == "type":
+        effect["Type"] = 12
+    elif drift == "span":
+        wipe["out_offset"]["value"] = 11
+    if expected_error is None:
+        verify_edge_wipe_otio(document, [plan], 1)
+    else:
+        with pytest.raises(TransitionRefusal, match=expected_error):
+            verify_edge_wipe_otio(document, [plan], 1)
+
+
+def test_fractional_narration_head_trim_requires_matching_source_start() -> None:
+    proof = _fractional_narration_proof(duration_frames=172)
+    event, _, _, _, observations = proof
+    event["sourceRange"]["startFrame"] = 12
+    event["v2Event"]["sourceRange"] = {"startFrame": 12, "endFrame": 184}
+    observations["actual_start"] = 12
+    observations["actual_end"] = 182
+    observations["source_times"]["GetSourceStartTime"] = 12 * 1001 / 24000
+    assert _fractional_source_range_matches(proof)
+    observations["actual_start"] = 0
+    assert not _fractional_source_range_matches(proof)
+
+
+_ROW_AUDIO_LANES = [("ambience", 6), ("effects", 7), ("dialogue", 8)]
+
+
+def _native_row_audio_fixture(role: str, lane: int) -> tuple[Any, Any, dict[str, Any]]:
+    adapter, item, view = _native_music_fixture()
+    event = view["events"][0]
+    event["kind"] = "row_audio"
+    event["v2Event"] = {**event.get("v2Event", {}), "trackRole": role}
+    fade = {"ambience": 5}.get(role, 0)
+    event["musicTreatment"].update({"fadeInFrames": fade, "fadeOutFrames": fade})
+    view["tracks"][0].update({"index": lane, "name": f"A{lane} {role.title()}"})
+    adapter._v2_tracks = tuple(view["tracks"])
+    adapter.timeline.track_counts["audio"] = lane
+    adapter.timeline.track_names = {
+        **{("audio", index): f"VERA Empty A{index}" for index in range(1, lane)},
+        ("audio", lane): f"A{lane} {role.title()}",
+    }
+    adapter.timeline.items_by_track = {("audio", lane): [item]}
+    return adapter, item, view
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+def test_row_audio_is_set_and_reread_on_its_own_track(role: str, lane: int) -> None:
+    adapter, item, view = _native_row_audio_fixture(role, lane)
+    event = view["events"][0]
+    adapter._configure_native_music(event)
+    fade = event["musicTreatment"]["fadeInFrames"]
+    assert item.properties == {"AudioVolumeEnabled": True, "AudioVolume": -12}
+    assert item.fades == {"FadeIn": fade, "FadeOut": fade}
+    adapter.expected_source_ranges[event["id"]] = (0, 9)
+    adapter.expected_stamps[event["id"]] = "bound-event-stamp"
+    item.AddMarker(0, "Cyan", "VERA v2 event", event["id"], 1, "bound-event-stamp")
+    assert adapter.verify(view) == ()
+    for attribute, value, expected in (
+        ("properties", {"AudioVolumeEnabled": True, "AudioVolume": 0}, "properties"),
+        ("fades", {"FadeIn": fade + 1, "FadeOut": fade}, "music-fades"),
+        ("source_start", 1, "source-start"),
+        ("source_end", 8, "source-end"),
+        ("start", 0.25, "record-range"),
+    ):
+        original = getattr(item, attribute)
+        setattr(item, attribute, value)
+        assert f"event-{expected}" in adapter.verify(view)
+        setattr(item, attribute, original)
+    assert adapter.verify(view) == ()
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+@pytest.mark.parametrize("violation", ["track", "role", "music", "trim", "source"])
+def test_row_audio_refuses_a_wrong_binding_before_writing(
+    role: str, lane: int, violation: str
+) -> None:
+    adapter, item, view = _native_row_audio_fixture(role, lane)
+    event = view["events"][0]
+    if violation == "track":
+        adapter._v2_tracks = ({**view["tracks"][0], "index": 5},)
+    elif violation in {"role", "music"}:
+        other = "music" if violation == "music" else "source_audio"
+        event["v2Event"]["trackRole"] = other
+    elif violation == "trim":
+        item.source_end = 8
+    else:
+        item.media.GetMediaId = lambda: "other"
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="native music"):
+        adapter._configure_native_music(event)
+    assert item.properties == {} and item.fades == {}
+
+
+def _row_audio_package(
+    tmp_path: Path, role: str, lane: int
+) -> tuple[Path, workflow_v2.VerifiedPackageV2]:
+    """A verified package whose only placed sound is one non-music cue."""
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    values = [json.loads(path.read_text()) for path in paths]
+    document, dependencies, manifest, report = values
+    span = document["rowAudioSpans"][0]
+    span["role"] = role
+    if role == "dialogue":
+        span["settings"]["narrationOverlapAcknowledged"] = True
+    track_id = f"{role}-a{lane}"
+    for payload in (dependencies, manifest):
+        del payload["roles"]["musicTrackId"]
+        payload["roles"][f"{role}TrackId"] = track_id
+        payload["tracks"][-1] = {
+            "id": track_id,
+            "kind": "audio",
+            "index": lane,
+            "name": f"A{lane} {role.title()}",
+        }
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    event.update({"kind": "row_audio", "trackId": track_id, "trackRole": role})
+    fade = {"ambience": 6, "effects": 1, "dialogue": 2}[role]
+    event["music"].update({"fadeInFrames": fade, "fadeOutFrames": fade})
+    result = next(row for row in report["eventResults"] if row["eventId"] == event_id)
+    result.update({"kind": "row_audio", "trackId": track_id})
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(paths, values, strict=True):
+        path.write_bytes(canonical_json_bytes(value))
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "sound-att.json")
+    return attestation, workflow_v2.load_verified_package_v2(
+        attestation, sha256(attestation)
+    )
+
+
+@pytest.mark.parametrize(("role", "lane"), _ROW_AUDIO_LANES)
+def test_row_audio_alone_reaches_only_a_new_project_on_the_qualified_build(
+    tmp_path: Path, role: str, lane: int
+) -> None:
+    attestation, package = _row_audio_package(tmp_path, role, lane)
+    assert not any(event["kind"] == "music" for event in package.view["events"])
+    assert workflow_v2._requires_native_otio(package.view)
+    assert workflow_v2._verify_native_otio_plan(package).is_file()
+
+    def run(identity: tuple[str, str], **extra: Any) -> tuple[dict[str, Any], Any]:
+        class Adapter(_FakeAdapter):
+            def connected_facts(self) -> Any:
+                self._call("connected_facts")
+                return _Connected(version=identity[0], build=identity[1])
+
+        adapter = Adapter()
+        result = workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            sha256(attestation),
+            authorize_new_nonproduction=True,
+            external_scripting="None",
+            adapter_factory=lambda _resolve: adapter,
+            **{"action": "build", **extra},
+        )
+        return result, adapter
+
+    built, adapter = run(("21.2.0", "6"))
+    assert built["status"] == "verified"
+    assert adapter.calls.count("import_verified_otio") == 1
+    assert "place_event" not in adapter.calls
+
+    old, adapter = run(("21.1.1", "10"))
+    assert old["status"] == "stopped_safely"
+    assert old["refusal"] == workflow_v2._ROW_AUDIO_BUILD_REFUSAL
+    assert adapter.calls == ["connected_facts"]
+
+    # A Build runs the preflight first, so it must give the same reasons.
+    for action in ("build", "preflight"):
+        existing, adapter = run(
+            ("21.2.0", "6"), existing_project="Existing", action=action
+        )
+        assert existing["refusal"] == workflow_v2._ROW_AUDIO_PROJECT_REFUSAL
+        assert adapter.calls == []
+    early, _ = run(("21.1.1", "10"), action="preflight")
+    assert early["refusal"] == workflow_v2._ROW_AUDIO_BUILD_REFUSAL
+    ready, _ = run(("21.2.0", "6"), action="preflight")
+    assert ready["status"] == "preflight_passed", ready
+
+
+@pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
+def test_row_audio_at_any_other_rate_refuses_before_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rate: tuple[int, int]
+) -> None:
+    attestation, _ = _row_audio_package(tmp_path, "effects", 7)
+    monkeypatch.setattr(workflow_v2, "_frame_rate", lambda _timeline: rate)
+    adapter = _FakeAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        sha256(attestation),
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+        allow_fractional_native=True,
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"] == workflow_v2._ROW_AUDIO_RATE_REFUSAL
+    assert adapter.calls == []
+
+
+def test_overlapping_music_needs_the_same_admission_as_other_sounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1194 puts the second bed on A6, which only #646's profile admits."""
+    case, _ = _overlapping_music_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "overlap-att.json")
+    package = workflow_v2.load_verified_package_v2(attestation, sha256(attestation))
+    assert workflow_v2._verify_native_otio_plan(package).is_file()
+    audio = {
+        track["index"]
+        for track in workflow_v2._native_otio_transport_tracks(package.view)
+        if track["kind"] == "audio"
+    }
+    assert audio == set(range(1, 7))
+
+    def run(**extra: Any) -> dict[str, Any]:
+        class Adapter(_FakeAdapter):
+            def connected_facts(self) -> Any:
+                return _Connected(version="21.2.0", build="6")
+
+        return workflow_v2.run_workflow_delivery_v2(
+            object(),
+            attestation,
+            sha256(attestation),
+            action="build",
+            authorize_new_nonproduction=True,
+            external_scripting="None",
+            adapter_factory=lambda _resolve: Adapter(),
+            **extra,
+        )
+
+    built = run()
+    assert built["status"] == "verified", built["refusal"]
+    refused = run(existing_project="Existing")
+    assert refused["refusal"] == workflow_v2._ROW_AUDIO_PROJECT_REFUSAL
+    monkeypatch.setattr(workflow_v2, "_frame_rate", lambda _timeline: (25, 1))
+    assert run()["refusal"] == workflow_v2._ROW_AUDIO_RATE_REFUSAL
+
+
+def test_row_audio_cannot_carry_a_picture(tmp_path: Path) -> None:
+    _, package = _row_audio_package(tmp_path, "dialogue", 8)
+    view, manifest = deepcopy(package.view), deepcopy(package.manifest)
+    cue = next(event for event in view["events"] if event["kind"] == "row_audio")
+    assert cue["pictureTreatment"] is None
+    assert not any(
+        event["sourceId"] == cue["sourceId"] and event["trackKind"] == "video"
+        for event in view["events"]
+    )
+    picture = {"kind": "still_frame", "framingPolicy": "contain"}
+    cue["pictureTreatment"] = cue["v2Event"]["pictureTreatment"] = picture
+    signed = next(e for e in manifest["events"] if e["eventId"] == cue["id"])
+    signed["pictureTreatment"] = picture
+    inventory = {item["path"]: item for item in package.attestation["packageFiles"]}
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="signed audio A5-A8"):
+        workflow_v2._validate_view(view, manifest, package.root, inventory)

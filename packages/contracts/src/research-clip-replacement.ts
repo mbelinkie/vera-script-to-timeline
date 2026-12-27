@@ -51,7 +51,8 @@ export function replaceResearchClipV2(
 ) {
   const updated = structuredClone(document);
   const owner = findFootageReplacementTargetV2(updated, target);
-  if (!owner) return null;
+  // A new source cannot inherit authored words or an immutable raster from a different clip.
+  if (!owner || (owner.kind === "anchored" ? owner.payload : owner.visual.payload).youtubePresentation) return null;
   const startFrame = binding.loggedStartFrame;
   const durationFrames = sourceFramesForDurationV2(duration, sourceRate);
   if (durationFrames > binding.loggedEndFrame - startFrame) return null;

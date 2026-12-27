@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,8 +40,13 @@ from .media_preparation import (
     _reuse,
     prepare_media,
 )
-from .prep_media_inputs import prepare_still_media
-from .quote_box_inputs import freeze_quote_box_inputs
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
+from .prep_media_inputs import (
+    frozen_still_background,
+    planned_still_backgrounds,
+    prepare_still_media,
+)
+from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .still_credit import freeze_still_credit_inputs
 
 
@@ -96,7 +102,9 @@ class MediaStagePort:
         ):
             raise BuildJobError("media output must be under frozen build write root")
         sources = [
-            path for name, path in snapshot.inputs.items() if name.startswith("source:")
+            path
+            for name, path in snapshot.inputs.items()
+            if name.startswith(("source:", "ordinary-pdf:"))
         ]
         for source in sources:
             if not any(
@@ -124,22 +132,24 @@ class MediaStagePort:
             raise BuildJobError("narration timing maps are not a list")
         return value
 
-    def _input_deps(
-        self, context: StageContext, snapshot: FrozenBuildSnapshot
-    ) -> dict[str, Any]:
+    @staticmethod
+    def _frozen_deps(snapshot: FrozenBuildSnapshot) -> dict[str, Any]:
         original = json.loads(snapshot.file("dependencies").read_bytes())
         if (
             not isinstance(original, dict)
             or original.get("schemaVersion") != "compiler-dependencies/v2"
         ):
             raise BuildJobError("frozen compiler dependencies have unknown schema")
-        result = copy.deepcopy(original)
-        freeze_quote_box_inputs(
-            json.loads(snapshot.file("document").read_bytes()), result
-        )
-        freeze_still_credit_inputs(
-            json.loads(snapshot.file("document").read_bytes()), result
-        )
+        return original
+
+    def _input_deps(
+        self, context: StageContext, snapshot: FrozenBuildSnapshot
+    ) -> dict[str, Any]:
+        result = copy.deepcopy(self._frozen_deps(snapshot))
+        document = json.loads(snapshot.file("document").read_bytes())
+        freeze_quote_box_inputs(document, result)
+        freeze_lower_third_inputs(document, result)
+        freeze_still_credit_inputs(document, result)
         result["narrationTimingMaps"] = self._narration_maps(context, snapshot)
         if result.get("compiler", {}).get("version") == "compiler/v2-speech-cuts":
             path = (
@@ -214,9 +224,13 @@ class MediaStagePort:
                 if descriptor.get("payloadId") == item.get("payloadId")
                 and descriptor.get("mediaReferenceId") == item.get("mediaReferenceId")
             ]
-            if (
-                len(matches) != 1
-                or matches[0].get("sourceSnapshot", {}).get("system") != "local_import"
+            if len(matches) != 1 or (
+                matches[0].get("sourceSnapshot", {}).get("system") != "local_import"
+                and not (
+                    matches[0].get("sourceSnapshot", {}).get("system")
+                    == "captured_frame"
+                    and matches[0].get("selectedPage")
+                )
             ):
                 continue
             descriptor = matches[0]
@@ -251,6 +265,7 @@ class MediaStagePort:
     ) -> Inspection:
         if context.stage != "resolving_media":
             raise BuildJobError("wrong media preparation stage")
+        self._frozen_deps(snapshot)
         paths = self.paths(context, snapshot)
         if not paths["preparations"].exists() or not paths["dependencies"].exists():
             if any(path.exists() for path in paths.values()):
@@ -267,6 +282,14 @@ class MediaStagePort:
                 EffectState.UNCERTAIN, reason="incomplete media preparation record"
             )
         authorization = self._authorized(snapshot)
+        # Every inspection rehashes each picture and mask. The receipt already
+        # binds them: the dependencies list each digest, and the snapshot pins
+        # each file. Naming up to 1,200 per move would overflow the receipt.
+        verify_ordinary_pdf_artifacts(
+            self._frozen_deps(snapshot),
+            snapshot.inputs,
+            authorization.read_roots,
+        )
         expected_input = canonical_json(self._input_deps(context, snapshot))
         if paths["needsInput"].read_bytes() != expected_input:
             raise BuildJobError(
@@ -279,6 +302,7 @@ class MediaStagePort:
         frozen_duration = final["timeline"]["durationFrames"]
         descriptors = final["occurrenceResolutions"]
         still_rows = self._still_rows(needs, descriptors, snapshot)
+        backgrounds = planned_still_backgrounds(needs, final, still_rows)
         if still_rows:
             final["timeline"]["durationFrames"] = needs["durationFrames"]
         rows = self._video_rows(needs, descriptors, still_rows)
@@ -303,6 +327,7 @@ class MediaStagePort:
                 authorization=authorization,
                 tools=self.tools,
                 verify_only=True,
+                still_background=backgrounds.get(item["payloadId"]),
             )
             key = checked.binding["requirementKey"]
             if published.get(key) != str(checked.receipt_path):
@@ -381,12 +406,31 @@ class MediaStagePort:
         authorization = self._authorized(snapshot)
         paths = self.paths(context, snapshot)
         source = self._input_deps(context, snapshot)
+        verify_ordinary_pdf_artifacts(source, snapshot.inputs, authorization.read_roots)
         context.renew_lease()
-        publish_immutable_output(paths["needsInput"], canonical_json(source))
-        needs = self._requirements(context, snapshot, needs_input=paths["needsInput"])
-        publish_immutable_output(paths["needs"], canonical_json(needs))
+        # Preflight background plans before publishing stage records, so a correctable
+        # mixed-framing refusal does not leave a partially published stage.
+        raw_input = canonical_json(source)
+        has_background = frozen_still_background(source) is not None
+        if has_background:
+            with tempfile.TemporaryDirectory(
+                prefix=".media-needs-", dir=snapshot.write_root
+            ) as attempt:
+                needs_input = Path(attempt) / "dependencies.json"
+                needs_input.write_bytes(raw_input)
+                needs = self._requirements(context, snapshot, needs_input=needs_input)
+        else:
+            publish_immutable_output(paths["needsInput"], raw_input)
+            needs = self._requirements(
+                context, snapshot, needs_input=paths["needsInput"]
+            )
+            publish_immutable_output(paths["needs"], canonical_json(needs))
         output = copy.deepcopy(source)
         still_rows = self._still_rows(needs, output["occurrenceResolutions"], snapshot)
+        backgrounds = planned_still_backgrounds(needs, output, still_rows)
+        if has_background:
+            publish_immutable_output(paths["needsInput"], raw_input)
+            publish_immutable_output(paths["needs"], canonical_json(needs))
         if still_rows:
             output["timeline"]["durationFrames"] = needs["durationFrames"]
         requirements = self._video_rows(
@@ -420,6 +464,7 @@ class MediaStagePort:
                 source["timeline"]["frameRate"],
                 authorization=authorization,
                 tools=self.tools,
+                still_background=backgrounds.get(item["payloadId"]),
             )
             key = result.binding["requirementKey"]
             descriptor["preparedMediaRequirementKey"] = key

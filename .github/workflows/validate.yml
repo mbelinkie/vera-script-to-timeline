@@ -1,20 +1,28 @@
 name: Validate
 
-# Every PR and every push to main runs the full suite, split across parallel
-# free runners. Plain-Markdown PRs take the fast "Docs only" route instead.
+# Main runs and manual runs take the ordinary full suite, split across parallel
+# free runners. main-validate.yml starts main's run every three hours when main
+# has moved, and at a merge while main is red or when the newest run started more
+# than three hours ago (not after every merge: that was a fifth of all CI time).
+# The advisory timezone matrix runs in timezones.yml.
+# Plain-Markdown PRs take the fast "Docs only" route.
+# Other PRs always run lint, types and the other TypeScript tests, and run the
+# Python, service-host and design jobs only when they change what those jobs
+# test (scripts/ci-areas.mjs; unknown or shared paths run everything).
+# Every other test job waits for the four-minute "Fast gate" and is skipped if
+# it fails; the required job then fails too.
 # Branch protection requires the final "TypeScript and Python" job.
 on:
   pull_request:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Keep one pending run per ref, without interrupting a running main validation.
+# PR pushes still cancel the previous run for that PR.
 concurrency:
-  group: validate-${{ github.event.pull_request.number || github.sha }}
+  group: validate-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -26,6 +34,11 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       route: ${{ steps.route.outputs.result }}
+      python: ${{ steps.areas.outputs.python }}
+      service_host: ${{ steps.areas.outputs.service_host }}
+      design: ${{ steps.areas.outputs.design }}
+      lift: ${{ steps.areas.outputs.lift }}
+      fidelity: ${{ steps.areas.outputs.fidelity }}
     steps:
       # The classifier always comes from the base branch, so a PR cannot
       # change the rule that decides how it is tested.
@@ -44,6 +57,25 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
+      # Compare with the commit the PR branched from, not main's tip: a PR that has
+      # not merged main yet removed nothing (#1856).
+      - name: Preserve existing composition coverage
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          VERA_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERA_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          file=design/fidelity/composition.json
+          fork=$(git -C candidate merge-base "$VERA_BASE_SHA" "$VERA_HEAD_SHA")
+          if git -C candidate cat-file -e "$fork:$file" 2>/dev/null; then
+            git -C candidate show "$fork:$file" > before.json
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { assertCoverageRetained } from "./trusted/scripts/df-lift/composition-coverage.mjs";
+              const read = file => JSON.parse(readFileSync(file, "utf8"));
+              assertCoverageRetained(read("before.json"), read("candidate/design/fidelity/composition.json"));
+            '
+          fi
       - name: Choose route
         id: route
         env:
@@ -55,12 +87,28 @@ jobs:
           else
             echo "result=full" >> "$GITHUB_OUTPUT"
           fi
+      - name: Choose areas
+        id: areas
+        env:
+          VERA_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERA_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # Also from the base branch. Until the base has the script (this
+        # change's own PR), or on main and manual runs, everything runs.
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -f trusted/scripts/ci-areas.mjs ]; then
+            cd candidate && node ../trusted/scripts/ci-areas.mjs
+          else
+            printf 'python=true\nservice_host=true\ndesign=true\nlift=true\nfidelity=true\n' | tee -a "$GITHUB_OUTPUT"
+          fi
 
   docs-only:
     name: Docs only
     needs: classify
     if: ${{ needs.classify.outputs.route == 'docs' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,13 +121,24 @@ jobs:
       # PR must not be able to merge over them and turn main red (#704).
       - name: Check session doc word budgets and links
         run: node --test scripts/session-docs.test.mjs
+      # Rule 6: docs get CI only, so CI is the review. Main requires this status.
+      - name: Mark docs-only PR as independently reviewed
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha }}" \
+            -f state=success -f context=independent-review \
+            -f description="Docs only: CI is the review (rule 6)"
 
-  checks:
-    name: Lint, types and TypeScript tests
-    needs: classify
-    if: ${{ needs.classify.outputs.route == 'full' }}
+  gate:
+    # Quick checks that need no test shards: generated contracts, lint, types
+    # and the root script tests. It does not wait for "Classify changes", so it
+    # costs the test jobs no extra turn in the line for a machine, and it runs
+    # on every route.
+    name: Fast gate (contracts, lint, types, root tests)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,17 +146,96 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           chromium: "true"
-      - name: Contracts, TypeScript lint, types and tests
-        run: VITEST_MAX_WORKERS=1 npm run check:contracts-generated && VITEST_MAX_WORKERS=1 npm run check:typescript
+      - name: Generated contracts
+        run: npm run check:contracts-generated
       - name: Python lint and types
         run: npm run lint:python && npm run typecheck:python
+      - name: Root script tests
+        run: VITEST_MAX_WORKERS=1 npm run test:typescript:root
+      - name: TypeScript lint
+        run: npm run lint:typescript
+      - name: TypeScript types
+        run: npm run typecheck:typescript
       - name: Lockfiles unchanged
         run: git diff --exit-code -- package-lock.json uv.lock
 
+  checks:
+    # Every workspace's tests except the service host's, which run in the sharded
+    # jobs below. Page capture is about 12 of the 30 minutes, so it runs on its own.
+    # The rest are chosen by exclusion (scripts/ci-workspace-tests.mjs).
+    name: Other TypeScript tests (${{ matrix.share }})
+    needs: [classify, gate]
+    if: ${{ needs.classify.outputs.route == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - share: page capture
+            run: npm run test -w @vera/public-page-capture
+          - share: everything else
+            run: npm run test:typescript:others -- --except @vera/public-page-capture
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install Poppler for synthetic PDF qualification tests
+        run: sudo apt-get install --yes -q --no-install-recommends -o Acquire::Retries=3 poppler-utils
+      - name: Run this share of the other workspaces' tests
+        run: VITEST_MAX_WORKERS=1 ${{ matrix.run }}
+      - name: Lockfiles unchanged
+        run: git diff --exit-code -- package-lock.json uv.lock
+
+  media-qualification:
+    # #1909: the Producer's Mac refuses new stills and picture clips when
+    # media_preparation.py changes without a new qualification. Red means rerun
+    # it on that Mac (docs/verification/issue-174/qualify.py); never edit the
+    # records or skip this job.
+    name: Media preparation qualification
+    needs: [classify, gate]
+    if: ${{ needs.classify.outputs.route == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: 0.12.5
+          python-version: 3.12.14
+          enable-cache: true
+      - name: Checked-in source matches a recorded qualification
+        run: uv run --frozen python scripts/check_media_qualification.py
+
+  service-host:
+    name: Service host tests (${{ matrix.shard }}/4)
+    needs: [classify, gate]
+    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.service_host == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Run this share of the service-host tests
+        run: VITEST_MAX_WORKERS=1 npm run test -w @vera/project-service-host -- --shard=${{ matrix.shard }}/4
+
   python:
     name: Python tests (${{ matrix.shard }}/6)
-    needs: classify
-    if: ${{ needs.classify.outputs.route == 'full' }}
+    needs: [classify, gate]
+    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.python == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -116,25 +254,393 @@ jobs:
           PYTEST_ADDOPTS: -n 2 --dist load --durations=0 --durations-min=1
         run: uv run --frozen pytest
 
+  fidelity:
+    # DF-01 (#1109) and DF-02 (#1110): renders every state in the state book
+    # twice and compares the app with the locked designs at 1280x800 and
+    # 1024x768 (design/fidelity/README.md). Pending regions only report; it
+    # fails on a drifted design file, a design state that does not render the
+    # same twice, missing Inter, or a locked region that no longer matches.
+    # Six shards: each viewport split three ways by render group.
+    # Pull requests skip it when no changed path can reach the pictures
+    # (scripts/ci-areas.mjs); main always runs it.
+    name: Design fidelity (${{ matrix.viewport }}, ${{ matrix.shard }}/3)
+    needs: [classify, gate]
+    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' && needs.classify.outputs.fidelity != 'false' }}
+    runs-on: ubuntu-24.04
+    # The seeded tests run in the separate "Design seed" jobs below (GitHub Pro, 2026-12-15).
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        viewport: [1280x800, 1024x768]
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install the bundled Inter
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Draw installed fonts without hinting, as the app's web fonts are
+        # The runner's default hintslight applies to the design's installed Inter
+        # but not to the app's served Inter, a 552 px difference in DF-20's heading
+        # (#1141). design/fidelity/fonts/no-hinting.conf says why.
+        run: |
+          mkdir -p ~/.config/fontconfig/conf.d
+          cp design/fidelity/fonts/no-hinting.conf ~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf
+          fc-cache -f
+          fc-match -v "Inter:weight=600" | grep -q "hintstyle: 0" || { echo "hinting is still on"; exit 1; }
+      - name: Locked designs match their hashes
+        run: npm run fidelity:verify
+      - name: Compare the app with the designs
+        env:
+          VIEWPORT: ${{ matrix.viewport }}
+          SHARD: ${{ matrix.shard }}
+        run: npm run fidelity:gate -- --viewport "$VIEWPORT" --shard "$SHARD/3" --workers 3
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          if [ -f out/fidelity/summary.md ]; then cat out/fidelity/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload the contact sheets and evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: design-fidelity-${{ matrix.viewport }}-${{ matrix.shard }}
+          path: out/fidelity
+          if-no-files-found: warn
+          retention-days: 30
+
+  seed:
+    # DF-03 and the /next/ seeded acceptance (#1220), split out of the first
+    # fidelity shard so it no longer sets the PR's wall time (GitHub Pro,
+    # 2026-12-15). Part "app" is the design-seed inventory plus DF-80's
+    # long-script budgets; the numbered parts split the /next/ seed checks
+    # (DF_NEXT_SEED_SHARD) evenly by the seconds recorded in
+    # scripts/df-lift/seed-durations.json. Locally, `npm run fidelity:seed`
+    # still runs everything in one go.
+    name: Design seed (${{ matrix.part }})
+    needs: [classify, gate]
+    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, 1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install the bundled Inter
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Draw installed fonts without hinting, as the app's web fonts are
+        # The runner's default hintslight applies to the design's installed Inter
+        # but not to the app's served Inter, a 552 px difference in DF-20's heading
+        # (#1141). design/fidelity/fonts/no-hinting.conf says why.
+        run: |
+          mkdir -p ~/.config/fontconfig/conf.d
+          cp design/fidelity/fonts/no-hinting.conf ~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf
+          fc-cache -f
+          fc-match -v "Inter:weight=600" | grep -q "hintstyle: 0" || { echo "hinting is still on"; exit 1; }
+      - name: Seed the design's script and check the inventory (DF-03)
+        if: ${{ matrix.part == 'app' }}
+        run: node --test --test-concurrency=1 scripts/design-seed-app.test.mjs
+      - name: Long-script input, Undo, scroll and paint budgets (DF-80)
+        if: ${{ matrix.part == 'app' }}
+        env:
+          DF_LOAD_DIAGNOSTIC: "1"
+          # Runner speed varies ~1.5x, so PRs and main report timing budgets; manual runs
+          # on other branches enforce them.
+          DF80_TIMINGS: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'enforce' || 'report' }}
+        run: |
+          node --test scripts/long-script.test.mjs
+          node scripts/long-script.mjs
+      - name: Seeded /next/ acceptance (${{ matrix.part }})
+        if: ${{ matrix.part != 'app' }}
+        env:
+          DF_NEXT_SEED_SHARD: ${{ matrix.part }}
+          VERA_COMPOSITION_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node --test --test-concurrency=1 scripts/df-lift/next-seed.test.mjs
+      - name: Upload actual whole-window composition evidence
+        if: ${{ always() && matrix.part != 'app' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: authoring-composition-${{ strategy.job-index }}
+          path: out/df-lift/next-seeded/composition
+          if-no-files-found: error
+          retention-days: 30
+      # The Harbor Lights #1857 regression captures the actual editor, not a
+      # locked design reference. Only the shard owning Z22 creates these files.
+      - name: Upload Harbor Lights range evidence
+        if: ${{ always() && matrix.part != 'app' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-lights-ranges-${{ strategy.job-index }}
+          path: out/df-lift/next-seeded/1857-*.png
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Preserve synthetic Authoring stress evidence (#1879)
+        if: ${{ always() && matrix.part != 'app' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: authoring-content-stress-${{ strategy.job-index }}
+          path: out/df-lift/next-seeded/authoring-content-stress-1879
+          if-no-files-found: ignore
+          retention-days: 30
+
+  df-lift-drift:
+    # DF-05 (#1136): every checked-in df-lift output (browser/next/*.generated.*)
+    # regenerates byte-identical from its recipe in scripts/df-lift/regions/.
+    # Fails on a stale or hand-edited file, and on structure output whose
+    # generated markup no longer reproduces the design. Regions listed in
+    # scripts/df-lift/ci-skip.json are not regenerated here (their bytes came
+    # from another platform); their file ownership is still checked.
+    # Sharded by whole region, six ways (GitHub Pro, 2026-12-15); every shard
+    # still checks the full inventory and ownership.
+    # Pull requests skip it when no changed path can affect a recipe's output
+    # (scripts/ci-areas.mjs); main always runs it.
+    name: Design lift drift (${{ matrix.shard }}/6)
+    needs: [classify, gate]
+    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}
+    runs-on: ubuntu-24.04
+    # The sequential recipe replay has grown past 45 minutes on hosted CI.
+    # Allow the full inventory to finish without skipping any drift checks.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install the bundled Inter
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Generated output matches its recipes
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: node scripts/df-lift/regenerate.mjs --check --ci --shard "$SHARD/6"
+
+  fidelity-r30-r36:
+    # DF-02 (#1110): r30 and r36 rendered in the same states, compared region
+    # by region and element by element. It reports; it fails only on a
+    # drifted design file or a state it cannot reach. It compares two designs,
+    # not the app, so pull requests skip it to free runners; main still runs it.
+    name: Design fidelity (r30 versus r36)
+    needs: [classify, gate]
+    if: ${{ github.event_name != 'pull_request' && needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Install the bundled Inter
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          fc-list | grep -q "Inter" || { echo "Inter is not installed"; exit 1; }
+      - name: Compare r30 with r36
+        run: npm run fidelity:compare-r30-r36 -- --workers 3
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          if [ -f out/fidelity-r30-r36/comparison.md ]; then cat out/fidelity-r30-r36/comparison.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Upload the comparison
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: design-fidelity-r30-r36
+          path: out/fidelity-r30-r36
+          if-no-files-found: warn
+          retention-days: 30
+
+  c0:
+    # DF-02 (#1110): the C0 check-in sheet for the Producer, built from the
+    # shards' reports. Download the c0-sheet artifact and open index.html.
+    name: Design fidelity (C0 sheet)
+    needs: [classify, gate, fidelity, fidelity-r30-r36]
+    if: ${{ always() && needs.gate.result == 'success' && github.event_name != 'pull_request' && needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Download the shards' evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: design-fidelity-*
+          path: out/shards
+      - name: Build the C0 sheet
+        run: |
+          reports=$(find out/shards -mindepth 2 -maxdepth 2 -name report.json -path '*design-fidelity-*x*' -exec dirname {} \; | sort | paste -sd, -)
+          [ -n "$reports" ] || { echo "no shard reports were downloaded"; exit 1; }
+          comparison=out/shards/design-fidelity-r30-r36
+          node scripts/visual-fidelity.mjs c0 --reports "$reports" --comparison "$comparison" --output out/c0
+          cat out/c0/c0.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the C0 sheet
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: c0-sheet
+          path: out/c0
+          if-no-files-found: warn
+          retention-days: 90
+
+  df-draft-guard:
+    # DFZ G (#1201): a PR linked to a `df-draft` issue may only add pending
+    # regions (and, for the foundation ticket, the /next/ server pieces). Any
+    # other PR passes with "not a df-draft PR". Skipped on push; `result`
+    # requires it on pull requests.
+    name: Zodex DF draft guard
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      # The guard comes from the base branch, so a draft cannot edit the rule
+      # that checks it. Until the base has the script (first PR), use the PR's.
+      - name: Check out base (trusted guard)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+      - name: Check out PR history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the draft's diff
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          guard="$PWD/trusted/scripts/df-draft-guard.mjs"
+          [ -f "$guard" ] || guard="$PWD/candidate/scripts/df-draft-guard.mjs"
+          cd candidate && node "$guard"
+      # Tells the reviewer which values the design rules don't have (#1952). It
+      # never fails the job. Like the guard, the script comes from the base branch.
+      - name: List new colors, text sizes and corners
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          VERA_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VERA_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          report="$PWD/trusted/scripts/design-values-report.mjs"
+          [ -f "$report" ] || report="$PWD/candidate/scripts/design-values-report.mjs"
+          cd candidate && node "$report"
+
   result:
     # The required check. Its name must stay "TypeScript and Python".
     name: TypeScript and Python
-    needs: [classify, docs-only, checks, python]
+    needs: [classify, gate, docs-only, checks, media-qualification, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
       - name: All selected jobs passed
         env:
           ROUTE: ${{ needs.classify.outputs.route }}
+          RUN_PYTHON: ${{ needs.classify.outputs.python }}
+          RUN_SERVICE_HOST: ${{ needs.classify.outputs.service_host }}
+          RUN_DESIGN: ${{ needs.classify.outputs.design }}
+          RUN_LIFT: ${{ needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}
+          RUN_FIDELITY: ${{ needs.classify.outputs.design == 'true' && needs.classify.outputs.fidelity != 'false' }}
           CLASSIFY: ${{ needs.classify.result }}
+          GATE: ${{ needs.gate.result }}
           DOCS: ${{ needs.docs-only.result }}
           CHECKS: ${{ needs.checks.result }}
+          MEDIA_QUALIFICATION: ${{ needs.media-qualification.result }}
+          SERVICE_HOST: ${{ needs.service-host.result }}
           PYTHON: ${{ needs.python.result }}
+          FIDELITY: ${{ needs.fidelity.result }}
+          REVISIONS: ${{ needs.fidelity-r30-r36.result }}
+          C0: ${{ needs.c0.result }}
+          DF_GUARD: ${{ needs.df-draft-guard.result }}
+          LIFT: ${{ needs.df-lift-drift.result }}
+          SEED: ${{ needs.seed.result }}
         run: |
-          echo "route=$ROUTE classify=$CLASSIFY docs=$DOCS checks=$CHECKS python=$PYTHON"
+          echo "route=$ROUTE areas: python=$RUN_PYTHON service_host=$RUN_SERVICE_HOST design=$RUN_DESIGN lift=$RUN_LIFT fidelity=$RUN_FIDELITY"
+          echo "classify=$CLASSIFY gate=$GATE docs=$DOCS checks=$CHECKS media_qualification=$MEDIA_QUALIFICATION service_host=$SERVICE_HOST python=$PYTHON fidelity=$FIDELITY r30-r36=$REVISIONS c0=$C0 df_draft_guard=$DF_GUARD lift=$LIFT seed=$SEED"
           [ "$CLASSIFY" = success ] || exit 1
-          case "$ROUTE" in
-            docs) [ "$DOCS" = success ] ;;
-            full) [ "$CHECKS" = success ] && [ "$PYTHON" = success ] ;;
+          # The gate always runs. If it fails, the jobs behind it are skipped,
+          # so this must fail here whatever they report.
+          [ "$GATE" = success ] || exit 1
+          # The draft guard runs on pull requests only: skipped on push is fine.
+          case "$DF_GUARD" in
+            success) ;;
+            skipped) [ "$GITHUB_EVENT_NAME" != pull_request ] || exit 1 ;;
             *) exit 1 ;;
           esac
+          # A gated job must pass when its area is selected and be skipped
+          # when it is not. Only pull requests may deselect an area.
+          expect() { # flag result
+            if [ "$1" = true ]; then [ "$2" = success ]
+            elif [ "$1" = false ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then [ "$2" = skipped ]
+            else false; fi
+          }
+          # The two design reports run on main only: skipped on a pull request.
+          report() { # result
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then [ "$1" = skipped ]
+            else expect "$RUN_DESIGN" "$1"; fi
+          }
+          case "$ROUTE" in
+            docs) [ "$DOCS" = success ] ;;
+            full) [ "$CHECKS" = success ] &&
+                  [ "$MEDIA_QUALIFICATION" = success ] &&
+                  expect "$RUN_SERVICE_HOST" "$SERVICE_HOST" &&
+                  expect "$RUN_PYTHON" "$PYTHON" &&
+                  expect "$RUN_FIDELITY" "$FIDELITY" &&
+                  report "$REVISIONS" &&
+                  report "$C0" &&
+                  expect "$RUN_LIFT" "$LIFT" &&
+                  expect "$RUN_DESIGN" "$SEED" ;;
+            *) exit 1 ;;
+          esac
+
+  cover-new-head:
+    # A red main run may finish behind the head. GitHub fires no workflow_run
+    # event for runs the scheduler started itself, so ask the scheduler here.
+    name: Start a run for a newer main head
+    needs: [result]
+    if: ${{ always() && needs.result.result == 'failure' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run main-validate.yml --ref main --repo "$GITHUB_REPOSITORY"

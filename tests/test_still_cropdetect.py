@@ -185,6 +185,28 @@ def test_refuses_picture_content_in_pillarbox_guard() -> None:
     )
 
 
+@pytest.mark.parametrize("transpose", [False, True], ids=["letterbox", "pillarbox"])
+@pytest.mark.parametrize("trailing", [False, True], ids=["leading", "trailing"])
+@pytest.mark.parametrize("depth", [1, 4], ids=["touching", "separated"])
+@pytest.mark.parametrize("width", [29, 30, 40], ids=["below", "at", "above-threshold"])
+def test_refuses_partial_line_intrusions(
+    transpose: bool, trailing: bool, depth: int, width: int
+) -> None:
+    rect = CropRect(0, 8, 160, 84)
+    pixels = _still(rect)
+    # At 128 luma, 30 of 160 pixels reach the line-mean threshold of 24.
+    row = rect.bottom + depth - 1 if trailing else rect.y - depth
+    pixels[row, :width] = 128
+    if transpose:
+        pixels = pixels.T
+
+    if width >= 30:
+        reason = "mixed_picture_boundary"
+    else:
+        reason = "edge_content_in_guard" if depth == 1 else "not_flat_black"
+    assert detect_still_crop(pixels, "pc") == StillCropAssessment(None, reason)
+
+
 @pytest.mark.parametrize(
     "rect",
     [CropRect(0, 16, 160, 68), CropRect(0, 8, 160, 70), CropRect(0, 55, 160, 36)],

@@ -1,0 +1,7 @@
+{
+  "commands": [
+    ["--design","s03-r36","--state","s03.default","--selector","[data-undolist]","--name","z50-undo-menu","--rules","2","--shell","--setup","[{\"action\":\"click\",\"target\":{\"selector\":\"[data-undomenu]\"}}]"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-undolist] > span","--name","z50-undo-heading","--rules","2","--setup","[{\"action\":\"click\",\"target\":{\"selector\":\"[data-undomenu]\"}}]"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-undolist] > [role=menuitem]:nth-child(2)","--name","z50-undo-item","--rules","2","--setup","[{\"action\":\"click\",\"target\":{\"selector\":\"[data-undomenu]\"}}]"]
+  ]
+}

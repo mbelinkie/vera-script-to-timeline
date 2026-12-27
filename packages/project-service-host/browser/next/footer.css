@@ -1,0 +1,33 @@
+/* r36's style-hover and style-focus for the runtime button (S03 Integrated Authoring r36.dc.html). */
+#next-footer [data-r34rt]:hover {
+  border-color: #5a616b;
+  background: #1c2028;
+}
+#next-footer [data-r34rt]:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+
+/* Project settings are not in /next/ yet. The button looks exactly as designed;
+   only on hover or keyboard focus does a note say so. It is a pseudo-element, so
+   nothing is added to the footer's elements. It keeps the button's left edge and
+   sits just above the footer (the positioned ancestor). */
+#next-footer [data-next-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  bottom: calc(100% + 4px);
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#next-footer [data-next-unwired]:hover::after,
+#next-footer [data-next-unwired]:focus-visible::after {
+  display: block;
+}

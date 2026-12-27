@@ -1,0 +1,120 @@
+import { createPageScroller } from "./page-scroller.js";
+import { createBodyRow, showSidebar } from "./body-row.js";
+import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
+import { sidebarClosed } from "./sidebar-navigation.js";
+
+export default {
+  id: "z12-shell",
+  // The side panel column stays in the page while the script beside it is redrawn, so
+  // nothing in it is moved, blurred or closed. Only the script's own page is replaced.
+  persistOnScriptRemount: true,
+  styleOrder: 10,
+  styles: [
+    "dfz-body-row.generated.css",
+    "dfz-side-divider.generated.css",
+    "dfz-side-panel.generated.css",
+    "dfz-page-scroller.generated.css",
+    "dfz-change-shell.generated.css",
+    "dfz-tabpanel-shell.generated.css",
+    "dfz-page-shell.generated.css",
+    "dfz-doc-body-shell.generated.css",
+    "dfz-footer.generated.css",
+    "footer.css",
+  ],
+  async read(ctx, get) {
+    const saved = ctx.savedProject;
+    saved.runtimePace = await readRuntimePace(get, saved.project.projectId);
+  },
+  mount(ctx) {
+    let mounted, saved = ctx.savedProject;
+    ctx.defer(() => {
+      mounted?.row.remove();
+      mounted?.footer.remove();
+      ctx.slots.delete("rowMount");
+      ctx.slots.delete("sidePanel");
+    });
+    // ctx.savedProject is empty while the script beside the footer is being redrawn.
+    const newFooter = viewport => createFooter(ctx.document, viewport,
+      { ...saved, head: { document: ctx.edits?.state()?.document ?? saved.head.document } },
+      () => (ctx.savedProject ?? saved).projectSettings);
+    const render = () => {
+      const viewport = ctx.viewport();
+      const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
+      const { row, splitter, panel } = createBodyRow(ctx.document, viewport,
+        sidebarClosed(saved.headerContext?.role, ctx.params));
+      row.append(root, splitter, panel);
+      const footer = newFooter(viewport);
+      if (mounted) {
+        const scrollTop = mounted.root.scrollTop;
+        // Moving a focused node blurs it. Put focus and the caret back at once, so a
+        // script row being typed in keeps its place across a resize (and its pending
+        // redraw sees focus still in the script).
+        const focused = ctx.document.activeElement;
+        const within = focused && mounted.row.contains(focused);
+        // Text controls have their own selection; restoring a document Range
+        // after moving them can collapse that selection (including Reply).
+        const textCaret = within && typeof focused.selectionStart === "number" &&
+          typeof focused.selectionEnd === "number"
+          ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+        const selection = textCaret ? null : ctx.document.getSelection?.();
+        const caret = within && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+        rowMount.append(...mounted.rowMount.childNodes);
+        panel.append(...mounted.panel.childNodes);
+        mounted.row.replaceWith(row);
+        mounted.footer.replaceWith(footer);
+        root.scrollTop = scrollTop;
+        if (textCaret && focused.isConnected) {
+          if (ctx.document.activeElement !== focused) focused.focus({ preventScroll: true });
+          focused.setSelectionRange(...textCaret);
+        } else if (caret && focused.isConnected && ctx.document.activeElement !== focused) {
+          focused.focus({ preventScroll: true });
+          selection.removeAllRanges();
+          selection.addRange(caret);
+        }
+      } else {
+        ctx.frame.append(row, footer);
+      }
+      mounted = { row, root, rowMount, splitter, panel, footer };
+      ctx.slots.set("rowMount", rowMount);
+      ctx.slots.set("sidePanel", panel);
+    };
+    render();
+    ctx.onResize(render);
+    ctx.onScriptRedraw?.(() => {
+      saved = ctx.savedProject;
+      const viewport = ctx.viewport();
+      const { root, rowMount } = createPageScroller(ctx.document, viewport, saved, ctx.params);
+      const footer = newFooter(viewport);
+      // The column stays, but a view opened in place can close or open it (#1982).
+      const closed = sidebarClosed(saved.headerContext?.role, ctx.params);
+      if (closed !== mounted.panel.hasAttribute("hidden")) showSidebar([mounted.splitter, mounted.panel], !closed);
+      mounted.root.replaceWith(root);
+      mounted.footer.replaceWith(footer);
+      mounted = { ...mounted, root, rowMount, footer };
+      ctx.slots.set("rowMount", rowMount);
+    });
+    const redrawRuntime = () => {
+      const latest = ctx.edits?.state()?.document ?? saved.head.document;
+      if (!latest || !mounted) return;
+      const { main, sub, aria } = runtimeText(latest, saved.runtimePace);
+      const button = mounted.footer.querySelector("[data-r34rt]");
+      const update = (selector, value) => {
+        // Update only the inner span of each lifted text binding; keep the button,
+        // focus, and surrounding status zone intact.
+        const node = button.querySelector(selector).firstElementChild;
+        if (node.textContent !== value) node.textContent = value;
+      };
+      update("[data-r34rt-main]", main);
+      update("[data-r34rt-sub]", sub);
+      button.setAttribute("aria-label", aria);
+    };
+    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(redrawRuntime));
+    // A saved narration pace changes the estimate at once.
+    const paceSaved = event => {
+      saved.runtimePace = event.detail;
+      redrawRuntime();
+    };
+    ctx.frame.addEventListener?.("vera-narration-pace", paceSaved);
+    ctx.defer(() => ctx.frame.removeEventListener?.("vera-narration-pace", paceSaved));
+  },
+};

@@ -154,7 +154,7 @@ export function addVisualOnSelectionV2(
   const version = row.primaryVisualSequence?.version;
   if (version === undefined) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no picture sequence.", row.id);
   // A command from JSON is not guaranteed to respect its TypeScript discriminant.
-  if (visualType !== "onscreen_placeholder" && visualType !== "need_to_find" && visualType !== "visual_undefined") {
+  if (visualType !== "onscreen_placeholder" && visualType !== "need_to_find" && visualType !== "visual_undefined" && visualType !== "web_capture") {
     return refusal("ADD_VISUAL_TYPE_INVALID", "Choose an available source-free visual type.", slotId);
   }
   if (version >= Number.MAX_SAFE_INTEGER) {
@@ -236,6 +236,10 @@ export function changeVisualTypeV2(row: NarrationBlockV2, slotId: string, to: Vi
     return refusal("ON_CAMERA_NOT_A_VISUAL", "On Camera fills the words no visual covers, so it has no type to change. Add a visual on those words instead.", slotId);
   }
   const current = (waiting?.payload ?? slot!.payload);
+  if (current.kind === "visual" && current.youtubePresentation) {
+    return refusal("YOUTUBE_PRESENTATION_REVIEW_REQUIRED",
+      "Move or explicitly delete this saved presentation placement before changing its picture type.", slotId);
+  }
 
   if (to.type === "on_camera") {
     // On Camera is not stored as a visual: choosing it means nothing covers these words any more.

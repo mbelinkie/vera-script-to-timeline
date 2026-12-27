@@ -137,6 +137,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
   let generation = 0;
   let draftResetGeneration = 0;
   let editNoteRow = null;
+  let editNoteText = null; // Unsaved edit buffer; survives closing and reopening Stash.
   let noteLocation = null;
   let rowEditor = null;
   try { hideCompleted.checked = localStorage.getItem("vera.authoring.stash-hide-completed") === "true"; } catch { /* Current tab preference still works. */ }
@@ -181,7 +182,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     cancelSaved();
     if (reset) {
       draftResetGeneration += 1;
-      input.value = ""; section.value = ""; noteLocation = null;
+      input.value = ""; section.value = ""; noteLocation = null; editNoteRow = null; editNoteText = null;
     }
     status.textContent = "";
     if (focus) toggle.focus();
@@ -320,6 +321,11 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     savedDestinations.focus();
   }
 
+  /** `notice` is what the host says the copy left out, if anything. */
+  function copied(notice) {
+    status.textContent = ["New copy placed; original kept in Stash.", ...(typeof notice === "string" ? [notice] : [])].join(" ");
+  }
+
   async function placeSaved() {
     if (readOnly() || pending || !savedChoice || savedDestinations.value === "") return;
     const selection = savedChoice;
@@ -372,8 +378,8 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     if (generation !== started) return;
     cancelSaved();
     update();
-    status.textContent = ok ? (selection.kind === "duplicate_stash_rows" ?
-      "New copy placed; original kept in Stash." : "Saved material placed in Draft.") :
+    if (ok && selection.kind === "duplicate_stash_rows") copied(ok);
+    else status.textContent = ok ? "Saved material placed in Draft." :
       "Placement not confirmed. Review saved references or script status before trying again.";
     focusOpener(selection.opener, selection.rowId, selection.kind);
   }
@@ -509,7 +515,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
 
   async function saveNote(rowId, text, opener) {
     const ok = await runMutation(() => actions.editNote(rowId, text), "Note saved.", "Note was not saved. See script status.");
-    if (ok) editNoteRow = null;
+    if (ok) { editNoteRow = null; editNoteText = null; }
     rendered = "";
     update();
     focusOpener(opener, rowId, "edit-note");
@@ -596,8 +602,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
         card.dataset.stashResearchKind = saved.kind;
         card.draggable = !readonly && !sorting();
         const payload = saved.kind === "quote" ? saved.quote : saved.kind === "still" ? saved.still : saved.source;
-        const roleLabel = { effects: "Sound effect", ambience: "Ambience", dialogue: "Dialogue", music: "Music" }[saved.role];
-        card.append(make(doc, "strong", saved.kind === "quote" ? "Quote" : saved.kind === "still" ? "Still Image" : roleLabel));
+        card.append(make(doc, "strong", saved.kind === "quote" ? "Quote" : saved.kind === "still" ? "Still Image" : "Audio"));
         const content = make(doc, saved.kind === "quote" ? "blockquote" : "p",
           saved.kind === "quote" ? payload.displayText : saved.kind === "still" ? payload.title :
             payload.researchSelection?.title ?? payload.researchClipAudio?.snapshot.video.title);
@@ -715,7 +720,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
             const edit = make(doc, "button", "Edit note");
             edit.type = "button";
             edit.dataset.savedAction = "edit-note";
-            edit.addEventListener("click", () => { editNoteRow = entry.rowId; rendered = ""; update(); entries.querySelector(`[data-stash-row-id="${entry.rowId}"] textarea`)?.focus(); });
+            edit.addEventListener("click", () => { editNoteRow = entry.rowId; editNoteText = null; rendered = ""; update(); entries.querySelector(`[data-stash-row-id="${entry.rowId}"] textarea`)?.focus(); });
             li.append(edit);
           }
         } else {
@@ -756,14 +761,16 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
           const editForm = make(doc, "form");
           editForm.className = "stash-note-edit";
           const editor = make(doc, "textarea");
-          editor.value = row.text ?? "";
+          editor.value = editNoteText ?? row.text ?? "";
+          editor.dataset.savedValue = row.text ?? "";
+          editor.addEventListener("input", () => { editNoteText = editor.value; });
           editor.rows = 3;
           editor.setAttribute("aria-label", `Edit note: ${label}`);
           const save = make(doc, "button", "Save note");
           save.type = "submit";
           const cancel = make(doc, "button", "Cancel");
           cancel.type = "button";
-          cancel.addEventListener("click", () => { editNoteRow = null; rendered = ""; update(); focusOpener(null, entry.rowId, "edit-note"); });
+          cancel.addEventListener("click", () => { editNoteRow = null; editNoteText = null; rendered = ""; update(); focusOpener(null, entry.rowId, "edit-note"); });
           editForm.append(editor, save, cancel);
           editForm.addEventListener("submit", (event) => { event.preventDefault(); void saveNote(entry.rowId, editor.value, null); });
           editForm.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") event.stopPropagation(); });
@@ -1185,5 +1192,5 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     cancelPlace();
     opener?.focus();
   });
-  return { open, close, update };
+  return { open, close, update, copied };
 }

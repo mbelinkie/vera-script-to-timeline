@@ -40,13 +40,17 @@ def parser() -> argparse.ArgumentParser:
     return command
 
 
-def _load_readback_package(root: Path) -> VerifiedPackageV2:
+def _load_readback_package(
+    root: Path, *, allow_missing_media: bool = False
+) -> VerifiedPackageV2:
     attestation_path = root / "v2-attestation.json"
     raw_attestation = _read_regular(
         attestation_path, "build attestation", max_bytes=16 * 1024 * 1024
     )
     return load_verified_package_v2(
-        attestation_path, hashlib.sha256(raw_attestation).hexdigest()
+        attestation_path,
+        hashlib.sha256(raw_attestation).hexdigest(),
+        allow_missing_media=allow_missing_media,
     )
 
 

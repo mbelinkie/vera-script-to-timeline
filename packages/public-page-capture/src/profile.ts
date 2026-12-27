@@ -139,6 +139,43 @@ export const CAPTURE_PROFILE_V2 = deepFreeze({
   profileDigest: CAPTURE_PROFILE_V2_DIGEST,
 }) as unknown as Readonly<CaptureProfileV1>;
 
+// Qualification only. Production admission and provenance still recognize
+// profiles 1 and 2 with their original geometry.
+const tallProfile = {
+  ...profileWithoutDigest,
+  profileVersion: 3,
+  render: {
+    ...profileWithoutDigest.render,
+    viewportHeight: 4320,
+    deviceScaleFactor: 1,
+  },
+  limits: { ...profileWithoutDigest.limits, retries: 0, workerConcurrency: 1 },
+} as const;
+
+export const TALL_CAPTURE_PROFILE = deepFreeze({
+  ...tallProfile,
+  profileDigest: sha256(tallProfile),
+}) as unknown as Readonly<CaptureProfileV1>;
+
+// The standard YouTube watch-page capture (Producer decision on #1032,
+// 2026-12-11): the tall profile's 1920x4320 output at 300% browser zoom.
+// Qualification only, like the tall profile.
+const youTubeWatchProfile = {
+  ...tallProfile,
+  profileVersion: 4,
+  render: {
+    ...tallProfile.render,
+    viewportWidth: 640,
+    viewportHeight: 1440,
+    deviceScaleFactor: 3,
+  },
+} as const;
+
+export const YOUTUBE_WATCH_CAPTURE_PROFILE = deepFreeze({
+  ...youTubeWatchProfile,
+  profileDigest: sha256(youTubeWatchProfile),
+}) as unknown as Readonly<CaptureProfileV1>;
+
 export const OUTPUT_WIDTH =
   profileWithoutDigest.render.viewportWidth *
   profileWithoutDigest.render.deviceScaleFactor;

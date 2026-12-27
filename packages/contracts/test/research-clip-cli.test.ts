@@ -12,7 +12,7 @@ import {
 } from "../src/research-clip-cli.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import type { QuoteBoxV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
-import { researchCandidate, researchId, researchNestedNote, researchNote, researchStashFixture, researchStillFixture, researchOccurrence } from "./issue-367-fixture.js";
+import { playerResearchCandidate, researchCandidate, researchId, researchNestedNote, researchNote, researchStashFixture, researchStillFixture, researchOccurrence } from "./issue-367-fixture.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const cliPath = join(root, "packages/contracts/src/research-clip-cli.ts");
@@ -48,14 +48,22 @@ function fakeService(options: {
 } = {}) {
   const calls: Array<{ pathname: string; init: RequestInit | undefined }> = [];
   const request: typeof fetch = (input, init) => {
-    const pathname = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+    const { pathname, searchParams } = new URL(input instanceof Request ? input.url : input.toString());
     calls.push({ pathname, init });
     if (options.outage) return Promise.reject(new Error(`Bearer ${SECRET}: connection refused`));
     if (options.status) return Promise.resolve(options.status === 302
       ? new Response(null, { status: 302, headers: { Location: `https://${SECRET}.example.net` } })
       : Response.json({ error: { message: SECRET } }, { status: options.status }));
     if (pathname === "/api/projects") return Promise.resolve(Response.json(options.projects ?? [{ id: PROJECT, name: "Field Research" }]));
-    if (pathname.endsWith("/clips")) return Promise.resolve(Response.json(options.clips ?? [researchCandidate()]));
+    if (pathname.endsWith("/clip-catalog")) {
+      const rows = options.clips ?? [researchCandidate()];
+      const cursor = searchParams.get("cursor");
+      const offset = cursor ? Number(cursor.slice("pageoffset".length)) : 0;
+      return Promise.resolve(Response.json({ projectId: PROJECT,
+        clips: Array.isArray(rows) ? rows.slice(offset, offset + 50) : rows,
+        nextCursor: Array.isArray(rows) && offset + 50 < rows.length ? "pageoffset" + (offset + 50) : null,
+        syncCursor: "123" }));
+    }
     return Promise.resolve(Response.json(options.clip ?? researchCandidate()));
   };
   return { request, calls };
@@ -103,13 +111,54 @@ describe("Research clip CLI", () => {
     expect(h.output.join("")).not.toContain(SECRET);
     expect(h.errors).toEqual([]);
     expect(h.calls.map((call) => call.pathname)).toEqual([
-      "/api/projects", `/api/projects/${PROJECT}/clips`,
+      "/api/projects", `/api/authoring/projects/${PROJECT}/clip-catalog`,
     ]);
     expect(h.calls.every((call) => call.init?.method === "GET" && call.init.redirect === "manual")).toBe(true);
     expect(h.calls.every((call) => (call.init?.headers as Record<string, string>).Authorization === `Bearer ${SECRET}`)).toBe(true);
     const empty = harness({ clips: [] });
     expect(await empty.run("clips", PROJECT)).toBe(0);
-    expect(empty.output).toEqual(["No logged clips in this Research project.\n"]);
+    expect(empty.output).toEqual(["No Timeline-supported logged clips in this Research project.\n"]);
+  });
+
+  it("lists only supported clips, distinguishes all-player results from refusals, and never inserts a player clip", async () => {
+    const supported = researchCandidate();
+    const player = playerResearchCandidate();
+    for (const clips of [[supported, player], [player, supported]]) {
+      const h = harness({ clips });
+      expect(await h.run("clips", PROJECT)).toBe(RESEARCH_CLI_EXIT.ok);
+      expect(h.output).toHaveLength(1);
+      expect(h.output[0]).toContain(`${CLIP} | Frozen research source | Frozen English text`);
+      expect(h.output[0]).not.toContain(player.id);
+      expect(h.errors).toEqual([]);
+    }
+    const allPlayer = harness({ clips: [player] });
+    expect(await allPlayer.run("clips", PROJECT)).toBe(RESEARCH_CLI_EXIT.ok);
+    expect(allPlayer.output).toEqual(["No Timeline-supported logged clips in this Research project.\n"]);
+    expect(allPlayer.errors).toEqual([]);
+    for (const options of [
+      { clips: [supported, { ...player, projectId: researchId(12345) }] },
+      { clips: [supported, { ...player, selection: { ...player.selection, exportEndMs: 0 } }] },
+      { clips: [supported, { ...player, id: supported.id.toUpperCase() }] },
+      { status: 403 },
+    ]) {
+      const h = harness(options);
+      expectSafeFailure(await h.run("clips", PROJECT), h);
+    }
+    const file = makeScript();
+    const detail = harness({ clip: player });
+    expectSafeFailure(await detail.run("add-clip", PROJECT, player.id, file.path, ANCHOR), detail, file);
+  });
+
+  it("lists the oldest supported clip after 500 and refuses late malformed rows without output", async () => {
+    const oldest = { ...researchCandidate(), id: researchId(990001), englishText: "Unique oldest testimony" };
+    const rows = Array.from({ length: 501 }, (_, i) => ({ ...researchCandidate(), id: researchId(991000 + i) }));
+    const h = harness({ clips: [...rows, playerResearchCandidate(), oldest] });
+    expect(await h.run("clips", PROJECT)).toBe(RESEARCH_CLI_EXIT.ok);
+    expect(h.output.join("")).toContain(oldest.id);
+    expect(h.output.join("")).not.toContain(playerResearchCandidate().id);
+    expect(h.calls).toHaveLength(11);
+    const bad = harness({ clips: [...rows, { ...oldest, projectId: researchId(990002) }] });
+    expectSafeFailure(await bad.run("clips", PROJECT), bad);
   });
 
   it("saves frozen clip source fields after the active row; a second use creates a different row", async () => {
@@ -149,7 +198,7 @@ describe("Research clip CLI", () => {
   it("uses the selected project UUID without relying on an unrelated project list", async () => {
     const h = harness({ projects: { invalid: "response" } });
     expect(await h.run("clips", PROJECT)).toBe(0);
-    expect(h.calls.map((call) => call.pathname)).toEqual([`/api/projects/${PROJECT}/clips`]);
+    expect(h.calls.map((call) => call.pathname)).toEqual([`/api/authoring/projects/${PROJECT}/clip-catalog`]);
     expect(h.errors).toEqual([]);
   });
 
@@ -273,7 +322,7 @@ catch { process.exitCode = 0; }`;
     writeFileSync(preloadPath, `globalThis.fetch = async (input, init) => {
   if (init?.method !== "GET" || init?.redirect !== "manual") throw Error("Unexpected request");
   const pathname = new URL(String(input)).pathname;
-  return Response.json(pathname === "/api/projects" ? [{ id: ${JSON.stringify(PROJECT)}, name: "Field Research" }] : pathname.endsWith("/clips") ? [${candidate}] : ${candidate});
+  return Response.json(pathname === "/api/projects" ? [{ id: ${JSON.stringify(PROJECT)}, name: "Field Research" }] : pathname.endsWith("/clip-catalog") ? { projectId: ${JSON.stringify(PROJECT)}, clips: [${candidate}], nextCursor: null, syncCursor: "123" } : ${candidate});
 };\n`);
     const env = {
       ...process.env, VERA_RESEARCH_BEARER: SECRET, VERA_RESEARCH_URL: "http://127.0.0.1:43111",

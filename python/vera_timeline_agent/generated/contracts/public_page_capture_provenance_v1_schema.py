@@ -360,7 +360,7 @@ class TerminalRecord(TypedDict):
 
 class AuthorizationRecord(TypedDict):
     principal: PrincipalRef
-    role: Literal["producer", "editor", "viewer", "service"]
+    role: Literal["producer", "editor", "researcher", "viewer", "service"]
     action: Literal[
         "capture.create",
         "capture.configure",

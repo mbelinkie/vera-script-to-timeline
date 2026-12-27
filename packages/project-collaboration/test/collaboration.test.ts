@@ -1,19 +1,23 @@
 import { randomUUID } from "node:crypto";
 
-import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import { ProjectDocumentError } from "@vera/project-documents";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { PageAuthoringService, ProjectDocumentError } from "@vera/project-documents";
+import { buildBaseHistory, ids } from "../../contracts/test/page-revision-scenario.js";
+import { applyRowEditV2, findYouTubePresentationOwnerV2 } from "@vera/contracts/authoring-v2";
+import { presentationTimeBase } from "@vera/contracts/research-presentation-timing";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
-import { CollaborationClient } from "../src/client.js";
+import { CollaborationClient, type RetainedRestoreDraft } from "../src/client.js";
 import { CLOSE_ACCESS_REMOVED } from "../src/hub.js";
-import { encodeMessage } from "../src/protocol.js";
-import { sameJson, type JsonObject } from "../src/tree.js";
-import { editRow, harness, link, narrationRow, rowText, server, settle } from "./helpers.js";
+import { decodeMessage, encodeMessage } from "../src/protocol.js";
+import { applyRootChange, findDraftRowText, readRoot, sameJson, type JsonObject } from "../src/tree.js";
+import { database, editRow, harness, link, narrationRow, rowText, server, settle } from "./helpers.js";
+import { researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 const clients: CollaborationClient[] = [];
-function client(): CollaborationClient {
-  const created = new CollaborationClient({ undoCaptureMs: 0 });
+function client(options: ConstructorParameters<typeof CollaborationClient>[0] = {}): CollaborationClient {
+  const created = new CollaborationClient({ undoCaptureMs: 0, ...options });
   clients.push(created);
   return created;
 }
@@ -33,7 +37,153 @@ function narrationOf(item: CollaborationClient, row: string): NarrationBlockV2 {
   return block;
 }
 
+describe("#1193 retained draft client", () => {
+  const stored: RetainedRestoreDraft = {
+    id: "stored", restoreRevision: 1, root: { document: { text: "previous draft" } },
+  };
+
+  it("reports failed reads independently of live sync and retries only storage", async () => {
+    const load = vi.fn<() => Promise<RetainedRestoreDraft[]>>()
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockRejectedValueOnce(new Error("read failed again"))
+      .mockResolvedValueOnce([stored]);
+    const save = vi.fn();
+    const item = client({ restoreDraftStore: { load, save } });
+    const send = vi.fn();
+    const remote = new Y.Doc();
+    const observed: unknown[] = [];
+    item.onChange(() => observed.push(item.restoreDraftReadState));
+    try {
+      item.attach({ send, close: () => undefined });
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) }));
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+      expect(observed).toContain("failed");
+      expect(item.state).toBe("synced");
+      expect(item.failure).toBeUndefined();
+      expect(item.retainedRestoreDrafts).toEqual([]);
+      send.mockClear();
+      observed.length = 0;
+      item.retryRestoreDraftLoad();
+      expect(item.restoreDraftReadState).toBe("loading");
+      item.retryRestoreDraftLoad();
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+      expect(observed).toEqual(["loading", "failed"]);
+      expect(load).toHaveBeenCalledTimes(2);
+      item.retryRestoreDraftLoad();
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+      expect(item.retainedRestoreDrafts).toEqual([stored]);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+      expect(item.state).toBe("synced");
+      expect(send).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+    } finally { remote.destroy(); }
+  });
+
+  it("distinguishes a synchronous read failure, an empty successful read and an absent store", async () => {
+    const load = vi.fn<() => RetainedRestoreDraft[]>()
+      .mockImplementationOnce(() => { throw new Error("unavailable"); })
+      .mockReturnValueOnce([]);
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const observed: unknown[] = [];
+    item.onChange(() => observed.push(item.restoreDraftReadState));
+    expect(item.restoreDraftReadState).toBe("loading");
+    await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+    expect(observed).toContain("failed");
+    item.retryRestoreDraftLoad();
+    await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+    expect(item.retainedRestoreDrafts).toEqual([]);
+    item.retryRestoreDraftLoad();
+    expect(load).toHaveBeenCalledTimes(2);
+    const noStore = client();
+    noStore.retryRestoreDraftLoad();
+    expect(noStore.restoreDraftReadState).toBe("idle");
+  });
+
+  it("merges a delayed load with the current retained draft exactly once", async () => {
+    let complete!: (drafts: RetainedRestoreDraft[]) => void;
+    const load = vi.fn(() => new Promise<RetainedRestoreDraft[]>((resolve) => { complete = resolve; }));
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const remote = new Y.Doc();
+    try {
+      item.attach({ send: () => undefined, close: () => undefined });
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) }));
+      item.doc.getMap("fixture").set("local", "in flight");
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote), restoreRevision: 1 }));
+      await vi.waitFor(() => expect(item.hasPendingRestoreDraft).toBe(false));
+      const current = item.retainedRestoreDrafts[0]!;
+      complete([stored, { ...current, root: {} }]);
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+      expect(item.retainedRestoreDrafts).toEqual([stored, current]);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+    } finally { remote.destroy(); }
+  });
+
+  it.each([false, true])("ignores a completed read after destroy (reject: %s)", async (reject) => {
+    let finish!: () => void;
+    const load = vi.fn(() => new Promise<RetainedRestoreDraft[]>((resolve, fail) => {
+      finish = () => reject ? fail(new Error("late failure")) : resolve([stored]);
+    }));
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const notify = vi.fn();
+    item.onChange(notify);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    item.destroy();
+    notify.mockClear();
+    finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(item.retainedRestoreDrafts).toEqual([]);
+    expect(item.restoreDraftReadState).toBe("loading");
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each(["restore_epoch_mismatch", "script_locked", "broadcast"] as const)(
+    "rejects waiters for locally retained edits (%s), but permits a fresh live sync", async (reason) => {
+      let finish!: () => void;
+      const item = client({ restoreDraftStore: {
+        load: () => [stored],
+        save: () => new Promise<void>((resolve) => { finish = resolve; }),
+      } });
+      const remote = new Y.Doc();
+      const transport = { send: () => undefined, close: () => undefined };
+      const update = encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) });
+      const result = () => item.whenSynced().then(() => "resolved", (error: Error) => error.message);
+      try {
+        item.attach(transport);
+        item.receive(update);
+        await expect(item.whenSynced()).resolves.toBeUndefined();
+        item.doc.getMap("fixture").set("local", "in flight");
+        const before = [result(), result()];
+        if (reason === "broadcast") {
+          item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote), restoreRevision: 1 }));
+        } else {
+          item.receive(encodeMessage({ type: "refused", body: { seq: 1, code: reason } }));
+        }
+        expect(item.hasPendingRestoreDraft).toBe(true);
+        const pending = result();
+        const refusal = reason === "broadcast" ? "restore_epoch_mismatch" : reason;
+        const settled = vi.fn();
+        void Promise.all([...before, pending]).then(settled);
+        // The server has refused the edit, even before local persistence completes.
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith([refusal, refusal, refusal]));
+        finish();
+        await vi.waitFor(() => expect(item.hasPendingRestoreDraft).toBe(false));
+        item.attach(transport);
+        item.receive(update);
+        expect(await Promise.all([...before, pending])).toEqual([refusal, refusal, refusal]);
+        await expect(item.whenSynced()).resolves.toBeUndefined();
+        expect(item.retainedRestoreDrafts).toHaveLength(2);
+      } finally { remote.destroy(); }
+    },
+  );
+});
+
 describe("live collaboration", () => {
+  // The first harness otherwise pays for cold PGlite startup and six migrations.
+  // Keep that fixture setup outside the lease-recovery test’s five-second budget.
+  beforeAll(async () => { await database(); }, 30_000);
+
   it("#957 tracks an applied handshake per transport, independently of pending edits", () => {
     const item = client();
     const transport = { send: () => undefined, close: () => undefined };
@@ -231,10 +381,10 @@ describe("live collaboration", () => {
       const ownerLink = await link(h.hub, h.projectId, h.owner, owner);
       const editorLink = await link(h.hub, h.projectId, h.editor, editor);
       await settle(ownerLink, editorLink);
-      const state = await h.collaboration.encodeState(h.projectId);
+      const state = await h.collaboration.encodeSyncState(h.projectId);
       let release!: () => void;
-      const pending = new Promise<Uint8Array>((resolve) => { release = () => { resolve(state); }; });
-      const encode = vi.spyOn(h.collaboration, "encodeState").mockReturnValueOnce(pending);
+      const pending = new Promise<typeof state>((resolve) => { release = () => { resolve(state); }; });
+      const encode = vi.spyOn(h.collaboration, "encodeSyncState").mockReturnValueOnce(pending);
       const request = encodeMessage({ type: "stateVector", stateVector: Uint8Array.of(0) });
       try {
         editorLink.connection.receive(request);
@@ -707,6 +857,20 @@ describe("live collaboration", () => {
     expect(runs.find((run) => run.text.includes("hello"))?.actorId).toBe(h.owner.principalId);
   });
 
+  it("lists live history in the order it happened past the ninth entry", async () => {
+    const h = await harness(["hello world"]);
+    const [row] = h.rowIds as [string];
+    const writer = client();
+    const connection = await link(h.hub, h.projectId, h.owner, writer);
+    await settle(connection);
+    for (let edit = 0; edit < 11; edit++) {
+      editRow(writer, row, (text) => text + "!");
+      await settle(connection);
+    }
+    const order = (await h.collaboration.history(h.projectId, h.owner)).map(({ liveSequence }) => liveSequence);
+    expect(order).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+
   it("keeps a merge that fails validation, reports it as not buildable, and loses no text", async () => {
     const h = await harness(["hello world", "second row"]);
     const [row, other] = h.rowIds as [string, string];
@@ -977,8 +1141,306 @@ describe("live collaboration", () => {
     forged.getMap("vera").set("forged", true);
     const session = await h.collaboration.open(h.projectId, h.editor);
     await expect(h.collaboration.applyUpdate(h.projectId, h.editor, session.writeSessionId!,
-      Y.encodeStateAsUpdate(forged, vector))).rejects.toMatchObject({ code: "client_identity_conflict" });
+      Y.encodeStateAsUpdate(forged, vector), session.status.restoreRevision ?? 0))
+      .rejects.toMatchObject({ code: "client_identity_conflict" });
     expect(a.read().forged).toBeUndefined();
+  });
+
+  it.each([0, 60_000])("reconciles exact Page cues in live row edits and history (delay %i)", async delay => {
+    const h = await harness(["one two one"], { materializeDelayMs: delay });
+    try {
+      const initial = await h.documents.getDocument(h.projectId, h.owner);
+      const seed = structuredClone(initial.document);
+      const rowId = h.rowIds[0]!;
+      const rowOf = (doc: ScriptDocumentV2) => doc.activeDraft.blocks.find(r => r.id === rowId) as NarrationBlockV2;
+      const payloadOf = (doc: ScriptDocumentV2) => (rowOf(doc).primaryVisualSequence!.slots[0] as ContentSlot).payload as NarratedVisualPayloadV2;
+      const row = rowOf(seed);
+      const occurrenceId = randomUUID();
+      row.primaryVisualSequence!.slots = [{ id: randomUUID(), kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval", version: 1,
+        payload: { kind: "visual", payloadId: occurrenceId, pictureKind: "capture", sourceUsage: null,
+          audioPolicy: "mute", framingPolicy: "contain", source: { kind: "url", url: "https://example.com/article" } } }];
+      await h.documents.putDocument(h.projectId, h.owner, {
+        expectedRevision: initial.revision, clientMutationId: randomUUID(), document: seed,
+      });
+      const revision = buildBaseHistory().revisions.at(-1)!;
+      const pages = new PageAuthoringService(h.documents, { readResearch: vi.fn().mockResolvedValue(revision),
+        stageLocal: vi.fn(), latestResearch: vi.fn().mockResolvedValue(revision) });
+      const head = () => h.documents.getDocument(h.projectId, h.owner);
+      const basis = async () => { const saved = await head(); return { occurrenceId,
+        expectedRevision: saved.revision, expectedDigest: saved.digest, clientMutationId: randomUUID() }; };
+      await pages.apply(h.projectId, h.owner, { ...await basis(), command: { kind: "insert_research",
+        target: { researchProjectId: randomUUID(), sourceId: revision.sourceId, pageId: revision.pageId,
+          revision: revision.revision, revisionHash: revision.revisionHash },
+        framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } } });
+      const pinned = payloadOf((await head()).document).pagePin!;
+      const cues = row.tokens.slice(0, 2).map((token, index) => ({ id: randomUUID(),
+        anchor: { blockId: rowId, tokenId: token.id, affinity: "before" as const, quotedWord: token.value, anchorVersion: 1 },
+        changes: [{ groupId: index === 0 ? ids.revenue : ids.qualification, direction: "on" as const }] as [{ groupId: string; direction: "on" }] }));
+      await pages.apply(h.projectId, h.owner, { ...await basis(), command: { kind: "cues", expectedPin: {
+        revision: pinned.revision, revisionHash: pinned.revisionHash, placementVersion: pinned.placementVersion,
+        cuedGroupIds: pinned.cuedGroupIds }, cues } });
+      const saved = await head();
+      const a = client(), la = await link(h.hub, h.projectId, h.owner, a);
+      await settle(la);
+      const applyText = (startOffset: number, endOffset: number, insertedText: string) => {
+        const doc = documentOf(a);
+        const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "edit_narration_text", rowId,
+          startOffset, endOffset, insertedText, editId: randomUUID() });
+        expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+        a.change(root => { (root as unknown as { document: ScriptDocumentV2 }).document = result.document; },
+          { rowId, startOffset, endOffset, insertedText });
+      };
+      applyText(0, 3, "new");
+      await settle(la);
+      expect(a.state).toBe("synced");
+      expect(a.status?.materialization).toBe("current");
+      const first = await head();
+      expect(payloadOf(first.document)).toMatchObject({ pageCues: [cues[1]], pagePin: {
+        placementVersion: 3, cuedGroupIds: [ids.qualification] } });
+      const session = await h.collaboration.open(h.projectId, h.editor);
+      const forged = new Y.Doc();
+      try {
+        Y.applyUpdate(forged, await h.collaboration.encodeState(h.projectId));
+        const vector = Y.encodeStateVector(forged);
+        const before = readRoot(forged), after = structuredClone(before);
+        const proposed = (after as unknown as { document: ScriptDocumentV2 }).document;
+        const edit = applyRowEditV2(proposed, proposed.rowEditRevision ?? 0, { kind: "edit_narration_text",
+          rowId, startOffset: 8, endOffset: 11, insertedText: "end", editId: randomUUID() });
+        expect(edit.ok).toBe(true);
+        (after as unknown as { document: ScriptDocumentV2 }).document = edit.document;
+        payloadOf(edit.document).pageCues = [];
+        payloadOf(edit.document).pagePin!.cuedGroupIds = [];
+        payloadOf(edit.document).pagePin!.placementVersion++;
+        forged.transact(() => applyRootChange(forged, before, after));
+        await expect(h.collaboration.applyUpdate(h.projectId, h.editor, session.writeSessionId!,
+          Y.encodeStateAsUpdate(forged, vector), session.status.restoreRevision ?? 0))
+          .rejects.toMatchObject({ code: "update_refused" });
+        expect(await head()).toEqual(first);
+      } finally {
+        forged.destroy();
+        await h.collaboration.closeWriteSession(h.projectId, session.writeSessionId!);
+      }
+      a.undo(); await settle(la);
+      expect(a.state).toBe("synced");
+      expect(payloadOf((await head()).document)).toEqual(payloadOf(saved.document));
+      a.redo(); await settle(la);
+      expect(a.state).toBe("synced");
+      expect(payloadOf((await head()).document)).toEqual(payloadOf(first.document));
+      applyText(4, 8, ""); await settle(la);
+      expect(a.state).toBe("synced");
+      expect(payloadOf((await head()).document)).toMatchObject({ pageCues: [], pagePin: {
+        placementVersion: 4, cuedGroupIds: [] } });
+      const second = await head();
+      expect(rowOf(second.document).text).toBe("new one");
+      // Ordinary repeated Undo must traverse intervening saved Redo states.
+      a.undo(); await settle(la);
+      expect(a.state).toBe("synced");
+      expect(payloadOf((await head()).document)).toEqual(payloadOf(first.document));
+      a.undo(); await settle(la);
+      expect(a.state).toBe("synced");
+      expect(payloadOf((await head()).document)).toEqual(payloadOf(saved.document));
+      // Actual grouped typing/Undo spans two independent pin advances.
+      a.undoManager.stopCapturing();
+      a.undoManager.captureTimeout = 60_000;
+      applyText(0, 3, "new"); await settle(la);
+      applyText(4, 8, ""); await settle(la);
+      expect(payloadOf((await head()).document)).toEqual(payloadOf(second.document));
+      a.undo(); await settle(la);
+      expect(a.state).toBe("synced");
+      expect(payloadOf((await head()).document)).toEqual(payloadOf(saved.document));
+      a.redo(); await settle(la);
+      expect(a.state).toBe("synced");
+      expect(payloadOf((await head()).document)).toEqual(payloadOf(second.document));
+    } finally { await h.hub.close(); }
+  }, 30_000);
+
+  it.each([0, 60_000])("restores a deleted exact Page through live Undo (delay %i)", async delay => {
+    const h = await harness(["hello world"], { materializeDelayMs: delay });
+    try {
+      const before = await h.documents.getDocument(h.projectId, h.owner);
+      const seed = structuredClone(before.document);
+      const clip: VisualOnlyBlockV2 = {
+        type: "visual_only", id: randomUUID(), orderKey: "z", version: 1,
+        payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "capture", audioPolicy: "mute",
+          framingPolicy: "contain", source: { kind: "url", url: "https://example.com/article" } },
+        visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      };
+      seed.activeDraft.blocks.push(clip);
+      await h.documents.putDocument(h.projectId, h.owner, {
+        expectedRevision: before.revision, clientMutationId: randomUUID(), document: seed,
+      });
+      const head = await h.documents.getDocument(h.projectId, h.owner);
+      const revision = buildBaseHistory().revisions.at(-1)!;
+      const pages = new PageAuthoringService(h.documents, { readResearch: vi.fn(), stageLocal: vi.fn(),
+        latestResearch: vi.fn().mockResolvedValue(revision) });
+      await pages.apply(h.projectId, h.owner, {
+        expectedRevision: head.revision, expectedDigest: head.digest, clientMutationId: randomUUID(),
+        occurrenceId: clip.payload.payloadId, command: { kind: "insert_research",
+          target: { researchProjectId: randomUUID(), sourceId: revision.sourceId, pageId: revision.pageId,
+            revision: revision.revision, revisionHash: revision.revisionHash },
+          framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } },
+      });
+      const saved = await h.documents.getDocument(h.projectId, h.owner);
+      const savedClip = saved.document.activeDraft.blocks.find(row => row.id === clip.id)!;
+      expect(savedClip).toMatchObject({ payload: { pagePin: { revisionHash: revision.revisionHash } } });
+      const a = client();
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      await settle(la);
+      a.change(root => {
+        const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+        document.activeDraft.blocks = document.activeDraft.blocks.filter(row => row.id !== clip.id);
+      });
+      await settle(la);
+      const deleted = await h.documents.getDocument(h.projectId, h.owner);
+      expect(documentOf(a).activeDraft.blocks.some(row => row.id === clip.id)).toBe(false);
+      expect(deleted.document.activeDraft.blocks.some(row => row.id === clip.id)).toBe(delay > 0);
+      expect(a.status?.materialization).toBe(delay > 0 ? "pending" : "current");
+      // A client cannot use the saved history to recreate this exact Page in a different row.
+      const malicious = new Y.Doc();
+      const session = await h.collaboration.open(h.projectId, h.editor);
+      try {
+        Y.applyUpdate(malicious, await h.collaboration.encodeState(h.projectId));
+        const vector = Y.encodeStateVector(malicious);
+        const previous = readRoot(malicious);
+        const next = structuredClone(previous);
+        (next as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks.push({
+          ...savedClip, id: randomUUID(),
+        });
+        malicious.transact(() => applyRootChange(malicious, previous, next));
+        const logCount = async () => (await h.db.query<{ n: number }>(
+          "SELECT count(*)::integer AS n FROM stt_live_updates WHERE project_id=$1", [h.projectId],
+        )).rows[0]!.n;
+        const count = await logCount();
+        await expect(h.collaboration.applyUpdate(h.projectId, h.editor, session.writeSessionId!,
+          Y.encodeStateAsUpdate(malicious, vector), session.status.restoreRevision ?? 0))
+          .rejects.toMatchObject({ code: "update_refused" });
+        expect(await logCount()).toBe(count);
+        expect(await h.documents.getDocument(h.projectId, h.owner)).toEqual(deleted);
+      } finally {
+        malicious.destroy();
+        await h.collaboration.closeWriteSession(h.projectId, session.writeSessionId!);
+      }
+      a.undo();
+      await settle(la);
+      expect(a.state).toBe("synced");
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      expect((await h.documents.getDocument(h.projectId, h.owner)).document.activeDraft.blocks)
+        .toEqual(saved.document.activeDraft.blocks);
+      a.redo();
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      expect((await h.documents.getDocument(h.projectId, h.owner)).document.activeDraft.blocks
+        .some(row => row.id === clip.id)).toBe(false);
+      a.undo();
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      expect((await h.documents.getDocument(h.projectId, h.owner)).document.activeDraft.blocks)
+        .toEqual(saved.document.activeDraft.blocks);
+    } finally { await h.hub.close(); }
+  }, 30_000);
+
+  it("materializes Undo and Redo of a deleted saved YouTube placement", async () => {
+    const h = await harness(["hello world"]);
+    try {
+      const before = await h.documents.getDocument(h.projectId, h.owner);
+      const seed = structuredClone(before.document);
+      const clip = researchOccurrence(990200);
+      seed.activeDraft.blocks.push(clip);
+      await h.documents.putDocument(h.projectId, h.owner, {
+        expectedRevision: before.revision, clientMutationId: randomUUID(), document: seed,
+      });
+      const head = await h.documents.getDocument(h.projectId, h.owner);
+      const placement = findYouTubePresentationOwnerV2(head.document, clip.id, clip.payload.payloadId)!;
+      const hash = "sha256:" + "a".repeat(64);
+      const t = (numerator: number, denominator = 1) => ({ numerator, denominator });
+      const track = { transcriptVersionId: "synthetic-v4", trackId: researchId(710005), trackVersion: 4 };
+      await h.documents.saveYouTubePresentation(h.projectId, h.owner, {
+        expectedRevision: head.revision, expectedDigest: head.digest,
+        expectedRowEditRevision: head.document.rowEditRevision ?? 0, clientMutationId: randomUUID(),
+        command: { kind: "edit_youtube_presentation", rowId: clip.id, payloadId: clip.payload.payloadId,
+          expectedRowVersion: placement.row.version, expectedSequenceVersion: null, expectedSlotVersion: null,
+          edit: { kind: "set_enabled", enabled: true } },
+        evidence: { documentId: head.document.id, rowEditRevision: head.document.rowEditRevision ?? 0,
+          rowId: clip.id, payloadId: clip.payload.payloadId, rowVersion: placement.row.version,
+          sequenceVersion: null, slotVersion: null, researchClip: placement.researchClip,
+          frameBinding: placement.frameBinding!, selectedSourceRange: placement.selectedSourceRange!,
+          capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+          template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash },
+          timing: { status: "word", sourceTrackRole: "original", sourceBasis: presentationTimeBase({
+            ...track, firstFrame: t(1), frameDuration: t(1, 24), frameCount: 108,
+            words: [{ tokenId: "a", segmentId: "one", text: "first", startMs: 1100, endMs: 1200 }],
+          }, t(0), placement.selectedSourceRange!) } },
+      });
+      const saved = await h.documents.getDocument(h.projectId, h.owner);
+      const savedClip = saved.document.activeDraft.blocks.find(row => row.id === clip.id);
+      expect(savedClip).toMatchObject({ payload: { youtubePresentation: { enabled: true } } });
+      const a = client();
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      await settle(la);
+      a.change(root => {
+        const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+        document.activeDraft.blocks = document.activeDraft.blocks.filter(row => row.id !== clip.id);
+      });
+      await settle(la);
+      const deleted = await h.documents.getDocument(h.projectId, h.owner);
+      expect(deleted.document.activeDraft.blocks.some(row => row.id === clip.id)).toBe(false);
+      a.undo();
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      const restored = await h.documents.getDocument(h.projectId, h.owner);
+      expect(restored.revision).toBeGreaterThan(deleted.revision);
+      expect(restored.document.activeDraft.blocks.find(row => row.id === clip.id)).toEqual(savedClip);
+      a.redo();
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      expect((await h.documents.getDocument(h.projectId, h.owner)).document.activeDraft.blocks
+        .some(row => row.id === clip.id)).toBe(false);
+      a.undo();
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      expect((await h.documents.getDocument(h.projectId, h.owner)).document.activeDraft.blocks
+        .find(row => row.id === clip.id)).toEqual(savedClip);
+    } finally { await h.hub.close(); }
+  });
+
+  it("keeps an unverified live presentation unstorable and recovers after correction", async () => {
+    const h = await harness(["hello world"], { materializeDelayMs: 60_000 });
+    try {
+      const before = await h.documents.getDocument(h.projectId, h.owner);
+      const seed = structuredClone(before.document);
+      const clip = researchOccurrence(990100);
+      seed.activeDraft.blocks.push(clip);
+      await h.documents.putDocument(h.projectId, h.owner, {
+        expectedRevision: before.revision, clientMutationId: randomUUID(), document: seed,
+      });
+      const a = client();
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      await settle(la);
+      const start = await h.documents.getDocument(h.projectId, h.owner);
+      const hash = "sha256:" + "a".repeat(64);
+      a.change(root => {
+        const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+        const row = document.activeDraft.blocks.find(item => item.id === clip.id) as VisualOnlyBlockV2;
+        row.payload.youtubePresentation = { enabled: true, frames: [], groups: [],
+          capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+          template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+      });
+      await settle(la);
+      const refused = await h.collaboration.flush(h.projectId);
+      expect(refused?.materialization).toBe("unstorable");
+      expect(refused?.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" }),
+      ]));
+      expect(await h.documents.getDocument(h.projectId, h.owner)).toEqual(start);
+      a.change(root => {
+        const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+        const row = document.activeDraft.blocks.find(item => item.id === clip.id) as VisualOnlyBlockV2;
+        delete row.payload.youtubePresentation;
+      });
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+    } finally { await h.hub.close(); }
   });
 
   it("checks a saved-head consumer in the transaction against pending and newer accepted work", async () => {
@@ -1007,13 +1469,263 @@ describe("live collaboration", () => {
     await expect(restore(saved.revision, saved.digest, oldSequence)).rejects.toMatchObject({
       status: 409, metadata: { liveHead: "conflict" },
     });
-    await expect(restore(saved.revision, saved.digest, a.status!.liveSequence)).resolves.toMatchObject({
-      revision: saved.revision + 1, digest: start.digest,
-    });
+    const staleEditor = await h.collaboration.open(h.projectId, h.editor);
+    const stale = new Y.Doc();
+    try {
+      Y.applyUpdate(stale, await h.collaboration.encodeState(h.projectId));
+      const basis = Y.encodeStateVector(stale);
+      findDraftRowText(stale, row)!.insert(0, "Unaccepted ");
+      await expect(restore(saved.revision, saved.digest, a.status!.liveSequence)).resolves.toMatchObject({
+        revision: saved.revision + 1, digest: start.digest,
+      });
+      // This update arrives before any flush or connection handshake has observed the Restore.
+      await expect(h.collaboration.applyUpdate(h.projectId, h.editor, staleEditor.writeSessionId!,
+        Y.encodeStateAsUpdate(stale, basis), staleEditor.status.restoreRevision ?? 0))
+        .rejects.toMatchObject({ code: "restore_epoch_mismatch" });
+    } finally { stale.destroy(); }
     await h.collaboration.flush(h.projectId);
     expect(rowText(a, row)).toBe("hello world");
     expect(a.undoManager.canUndo()).toBe(false);
     await h.hub.close();
+  });
+
+  it("#1184 sends edits kept from an earlier visit once, beside what others wrote, and only as their writer", async () => {
+    const h = await harness(["hello world", "second row"]);
+    const [row, other] = h.rowIds as [string, string];
+    const online = client(), before = client();
+    const owner = await link(h.hub, h.projectId, h.owner, online);
+    const first = await link(h.hub, h.projectId, h.editor, before);
+    await settle(owner, first);
+    expect(before.unsentUpdate()).toBeUndefined();
+    first.drop();
+    editRow(before, row, text => text + " offline");
+    const kept = before.unsentUpdate()!;
+    editRow(online, row, text => "Oh " + text);
+    editRow(online, other, text => text + " too");
+    await settle(owner);
+
+    // Somebody else's page could not send them even if it had them.
+    const stranger = client();
+    const intruding = await link(h.hub, h.projectId, h.owner, stranger);
+    await settle(owner, intruding);
+    const again = client();
+    const returned = await link(h.hub, h.projectId, h.editor, again);
+    await settle(owner, returned);
+    expect(again.adopt({ ...kept, restoreRevision: kept.restoreRevision + 1 })).toBe(false);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    expect(again.adopt(kept)).toBe(true);
+    expect(again.hasUnsyncedChanges).toBe(true);
+    await settle(owner, returned);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    expect(rowText(online, other)).toBe("second row too");
+    // Taking them twice, or the first page coming back as well, repeats nothing.
+    expect(again.adopt(kept)).toBe(true);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    const second = await link(h.hub, h.projectId, h.editor, before);
+    await settle(owner, returned, second);
+    expect(before.hasUnsyncedChanges).toBe(false);
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    // They are not this visit's edits to undo.
+    expect(again.undoManager.canUndo()).toBe(false);
+
+    first.drop();
+    second.drop();
+    editRow(before, row, text => text + " secret");
+    expect(stranger.adopt(before.unsentUpdate()!)).toBe(true);
+    await settle(owner, intruding);
+    expect(stranger.failure).toBe("client_identity_conflict");
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    await h.hub.close();
+  });
+
+  it.each([false, true])("#1095 keeps offline edits across Restore (first storage write fails: %s)", async (failFirstWrite) => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const online = client();
+    const savedDrafts: RetainedRestoreDraft[] = [];
+    let storageUnavailable = failFirstWrite;
+    let finishWrite: (() => void) | undefined;
+    const store = { load: () => [...savedDrafts], save: async (draft: RetainedRestoreDraft) => {
+      if (storageUnavailable) throw new Error("Quota exceeded");
+      if (failFirstWrite) await new Promise<void>((resolve) => { finishWrite = resolve; });
+      savedDrafts.push(draft);
+    } };
+    const offline = client({ restoreDraftStore: store });
+    const messages = vi.spyOn(offline, "receive");
+    try {
+      const owner = await link(h.hub, h.projectId, h.owner, online);
+      const editor = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, editor);
+      const checkpointId = randomUUID();
+      await h.documents.createCheckpoint(h.projectId, h.owner, {
+        checkpointId, clientMutationId: randomUUID(), name: "Before later edits",
+        sourceRevision: online.status!.documentRevision,
+      });
+      editRow(online, row, () => "hello world with later edits");
+      await settle(owner, editor);
+      expect(rowText(offline, row)).toBe("hello world with later edits");
+      editor.drop();
+      editRow(offline, row, (text) => text.replace("hello", "goodbye"));
+      const draftRoot = offline.read();
+      const waiter = offline.whenSynced().then(() => "resolved", (error: Error) => error.message);
+
+      const { documentRevision: revision, documentDigest: digest, liveSequence } = online.status!;
+      const restored = await h.documents.restoreCheckpoint(h.projectId, h.owner, checkpointId, {
+        expectedRevision: revision, clientMutationId: randomUUID(),
+      }, (db) => h.collaboration.assertSavedHead(db, { projectId: h.projectId, revision, digest: digest!, liveSequence }));
+
+      const returning = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, returning);
+      expect(messages.mock.calls.map(([bytes]) => decodeMessage(bytes))).toContainEqual({
+        type: "refused", body: { code: "restore_epoch_mismatch", seq: 1 },
+      });
+      if (failFirstWrite) {
+        expect(offline.failure).toBe("restore_draft_storage_failed");
+        expect(offline.read()).toEqual(draftRoot);
+        expect(offline.retainedRestoreDrafts).toHaveLength(1);
+        expect(offline.hasKeptOfflineRestoreDraft).toBe(false); // not kept until it is stored
+        offline.retry();
+        await settle(owner, returning);
+        expect(savedDrafts).toEqual([]);
+        storageUnavailable = false;
+        offline.retry();
+        expect(offline.hasPendingRestoreDraft).toBe(true);
+        expect(offline.read()).toEqual(draftRoot);
+        finishWrite!();
+        await settle(owner, returning);
+      }
+      expect(savedDrafts).toEqual([expect.objectContaining({
+        restoreRevision: 0, basis: { documentRevision: revision, liveSequence }, root: draftRoot,
+      })]);
+      expect(offline.hasUnsyncedChanges).toBe(false);
+      expect(offline.hasKeptOfflineRestoreDraft).toBe(true);
+      expect(online.hasKeptOfflineRestoreDraft).toBe(false);
+      expect(await h.documents.getDocument(h.projectId, h.owner)).toMatchObject({
+        revision: restored.revision, digest: restored.digest,
+      });
+      expect(rowText(online, row)).toBe("hello world");
+      expect(online.hasAcknowledgedDocument).toBe(true);
+
+      const resumed = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, resumed);
+      offline.retry();
+      expect(rowText(offline, row)).toBe("hello world");
+      expect(offline.hasAcknowledgedDocument).toBe(true);
+      expect(await waiter).toBe("restore_epoch_mismatch");
+      await expect(offline.whenSynced()).resolves.toBeUndefined();
+      expect(offline.retainedRestoreDrafts).toEqual(savedDrafts);
+      expect(offline.hasKeptOfflineRestoreDraft).toBe(true);
+      resumed.drop();
+      const reloaded = client({ restoreDraftStore: store });
+      const reloadedLink = await link(h.hub, h.projectId, h.editor, reloaded);
+      await settle(owner, reloadedLink);
+      expect(reloaded.retainedRestoreDrafts).toEqual(savedDrafts);
+      expect(reloaded.hasKeptOfflineRestoreDraft).toBe(false);
+      expect(rowText(reloaded, row)).toBe("hello world");
+      expect(await h.documents.getDocument(h.projectId, h.owner)).toMatchObject({
+        revision: restored.revision, digest: restored.digest,
+      });
+
+      editRow(online, row, (text) => text + " after Restore");
+      await settle(owner, reloadedLink);
+      expect(rowText(reloaded, row)).toBe("hello world after Restore");
+      expect(online.hasAcknowledgedDocument).toBe(true);
+      expect(online.retainedRestoreDrafts).toEqual([]);
+    } finally { await h.hub.close(); }
+  });
+
+  it("#1412 does not say a draft was kept after ordinary offline edits", async () => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const offline = client();
+    try {
+      const editor = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(editor);
+      editor.drop();
+      editRow(offline, row, (text) => text + " offline");
+      const waiter = offline.whenSynced();
+      await settle(await link(h.hub, h.projectId, h.editor, offline));
+      await expect(waiter).resolves.toBeUndefined();
+      expect(offline.state).toBe("synced");
+      expect(rowText(offline, row)).toBe("hello world offline");
+      expect(offline.retainedRestoreDrafts).toEqual([]);
+      expect(offline.hasKeptOfflineRestoreDraft).toBe(false);
+    } finally { await h.hub.close(); }
+  });
+
+  it("#1412 does not call an edit offline when a Restore lands while connected", async () => {
+    const item = client();
+    const remote = new Y.Doc();
+    try {
+      remote.getMap("fixture").set("seed", "before");
+      item.attach({ send: () => undefined, close: () => undefined });
+      item.receive(encodeMessage({ type: "stateVector", stateVector: Y.encodeStateVector(remote) }));
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) }));
+      item.doc.getMap("fixture").set("local", "in flight");
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote), restoreRevision: 1 }));
+      await vi.waitFor(() => { expect(item.hasPendingRestoreDraft).toBe(false); });
+      expect(item.retainedRestoreDrafts).toHaveLength(1);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+    } finally { remote.destroy(); }
+  });
+
+  it("#1095 re-enables Try again after a retried draft save fails twice, then succeeds", async () => {
+    const h = await harness();
+    const row = h.rowIds[0]!;
+    const online = client();
+    const savedDrafts: RetainedRestoreDraft[] = [];
+    let failures = 3; // the first save plus two retries
+    const store = { load: () => [...savedDrafts], save: (draft: RetainedRestoreDraft) => {
+      if (failures-- > 0) return Promise.reject(new Error("Quota exceeded"));
+      savedDrafts.push(draft);
+      return Promise.resolve();
+    } };
+    const offline = client({ restoreDraftStore: store });
+    try {
+      const owner = await link(h.hub, h.projectId, h.owner, online);
+      const editor = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, editor);
+      const checkpointId = randomUUID();
+      await h.documents.createCheckpoint(h.projectId, h.owner, {
+        checkpointId, clientMutationId: randomUUID(), name: "Before later edits",
+        sourceRevision: online.status!.documentRevision,
+      });
+      editRow(online, row, () => "hello world with later edits");
+      await settle(owner, editor);
+      editor.drop();
+      editRow(offline, row, (text) => text.replace("hello", "goodbye"));
+      const { documentRevision: revision, documentDigest: digest, liveSequence } = online.status!;
+      await h.documents.restoreCheckpoint(h.projectId, h.owner, checkpointId, {
+        expectedRevision: revision, clientMutationId: randomUUID(),
+      }, (db) => h.collaboration.assertSavedHead(db, { projectId: h.projectId, revision, digest: digest!, liveSequence }));
+      const returning = await link(h.hub, h.projectId, h.editor, offline);
+      await settle(owner, returning);
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+
+      // The panel keeps Try again disabled after a click until it sees a render with no retry offered.
+      let retryPending = false, enabled = true;
+      const render = () => {
+        const canRetry = offline.state === "sync failed" && offline.failure === "restore_draft_storage_failed";
+        if (!canRetry) retryPending = false;
+        enabled = canRetry && !retryPending;
+      };
+      offline.onChange(render);
+      render();
+      const clickTryAgain = async () => {
+        expect(enabled).toBe(true);
+        retryPending = true; enabled = false;
+        offline.retry();
+        await settle(owner, returning);
+      };
+      await clickTryAgain();
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+      await clickTryAgain(); // fails again; the button must be usable again
+      expect(offline.failure).toBe("restore_draft_storage_failed");
+      await clickTryAgain(); // storage has room now
+      expect(savedDrafts).toHaveLength(1);
+      expect(offline.hasPendingRestoreDraft).toBe(false);
+    } finally { await h.hub.close(); }
   });
 
   it("can delay writing saved revisions and still be current the moment something asks", async () => {

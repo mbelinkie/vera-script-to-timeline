@@ -1,0 +1,129 @@
+{
+  "commands": [
+    {
+      "family": "z22-cap-open",
+      "args": [
+        "--design",
+        "s03-r36",
+        "--selector",
+        "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-s01v1\"]"
+      ],
+      "states": [
+        {
+          "name": "default",
+          "args": [
+            "--state",
+            "s03.default"
+          ]
+        },
+        {
+          "name": "viewer",
+          "args": [
+            "--state",
+            "s03.role-viewer"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "z22-cap-close",
+      "args": [
+        "--design",
+        "s03-r36",
+        "--selector",
+        "[data-occ][data-logical=\"s01\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\"visual 1 ends\"]"
+      ],
+      "states": [
+        {
+          "name": "default",
+          "args": [
+            "--state",
+            "s03.default"
+          ]
+        },
+        {
+          "name": "viewer",
+          "args": [
+            "--state",
+            "s03.role-viewer"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "z22-clip-cap-open",
+      "args": [
+        "--design",
+        "s03-r36",
+        "--selector",
+        "[data-occ][data-logical=\"nrq30\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[id$=\"-v7b\"]",
+        "--shell",
+        "--setup",
+        "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+      ],
+      "states": [
+        {
+          "name": "default",
+          "args": [
+            "--state",
+            "s03.default"
+          ]
+        },
+        {
+          "name": "viewer",
+          "args": [
+            "--state",
+            "s03.role-viewer"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "z22-clip-cap-close",
+      "args": [
+        "--design",
+        "s03-r36",
+        "--selector",
+        "[data-occ][data-logical=\"nrq30\"] [data-prose] button[data-cap]:not([data-overlay-cap]):not([data-bed-cap])[aria-label*=\"visual 1 ends\"]"
+      ],
+      "states": [
+        {
+          "name": "default",
+          "args": [
+            "--state",
+            "s03.default"
+          ]
+        },
+        {
+          "name": "viewer",
+          "args": [
+            "--state",
+            "s03.role-viewer"
+          ]
+        }
+      ]
+    },
+    [
+      "--design",
+      "s03-r36",
+      "--selector",
+      "[data-occ][data-logical=\"s01\"] [data-prose] [data-cmt-hl=\"d9\"][role=\"button\"]",
+      "--state",
+      "s03.default",
+      "--name",
+      "z22-highlight-head"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--selector",
+      "[data-occ][data-logical=\"s19\"] [data-prose] [data-cmt-hl=\"d6\"]:not([role])",
+      "--state",
+      "s03.default",
+      "--name",
+      "z22-highlight-continuation",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+    ]
+  ]
+}

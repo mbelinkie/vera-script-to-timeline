@@ -78,6 +78,32 @@ function packageBytes(name: string): Uint8Array {
   return readFileSync(new URL(`../assets/ev24-lower-third/${name}`, import.meta.url));
 }
 
+/** Read the display lookup from the pinned graph without executing a Fusion expression. */
+export function readEv24AutomaticText() {
+  const bytes = packageBytes(SETTING);
+  if (sha256Bytes(bytes) !== SETTING_HASH) throw new TypeError("EV24 automatic text revision differs.");
+  const lines = new TextDecoder().decode(bytes).split("\n");
+  const read = (control: string) => {
+    const line = lines.find((candidate) => candidate.includes(`local m=ControlHub.${control}.Value if m==`));
+    if (!line) throw new TypeError("EV24 automatic text expression is missing.");
+    const expression = JSON.parse(line.slice(line.indexOf('"'), line.lastIndexOf('"') + 1)) as string;
+    const literal = String.raw`("(?:[^"\\]|\\.)*")`;
+    const decode = (json: string): string => JSON.parse(json) as string;
+    const entries = Object.fromEntries([...expression.matchAll(new RegExp(String.raw`\[${literal}\]=${literal}`, "gu"))]
+      .map((match) => [decode(match[1]!), decode(match[2]!)]));
+    const otis = expression.match(new RegExp(`if c==53 then m=${literal}`, "u"))?.[1];
+    if (!otis) throw new TypeError("EV24 Otis automatic text is missing.");
+    const countries = [...expression.matchAll(new RegExp(String.raw`\[(\d+)\]=${literal}`, "gu"))]
+      .map((match) => decode(match[2]!));
+    if (countries.length !== EV24_COUNTRY_IDS.length) throw new TypeError("EV24 country lookup differs.");
+    return { countries, entries, otis: decode(otis) };
+  };
+  const top = read("SongTitle");
+  const bottom = read("Singer");
+  return { countries: top.countries, top: { entries: top.entries, otis: top.otis },
+    bottom: { entries: bottom.entries, otis: bottom.otis } };
+}
+
 export function assembleEv24Package(approval: Ev24Approval): Ev24Package {
   const files = [SETTING, ATLAS, TEST_BADGE].map((path) => ({ path, bytes: packageBytes(path) }));
   const manifest: Ev24Manifest = {

@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createProjectBuildHttpHandler } from "../src/http-builds.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "../src/submission.js";
-import { type ProjectBuildStatusService } from "../src/status.js";
+import type { ProjectResolveInventoryService } from "../src/resolve-inventory.js";
+import { type LatestBuildDisplay, type ProjectBuildStatusService } from "../src/status.js";
 
 const projectId = randomUUID();
 const jobId = randomUUID();
@@ -23,21 +24,25 @@ function harness() {
   });
   const submit = vi.fn(async () => ({ jobId, status: "queued" }));
   const get = vi.fn(async () => ({ jobId, status: "queued" }));
+  const latestDisplay = vi.fn(async (): Promise<LatestBuildDisplay | null> => null);
   const latestMusicWarnings = vi.fn(async () => null);
   const publishMusicWarnings = vi.fn(async () => undefined);
   const cancel = vi.fn(async () => "cancelled");
+  const resume = vi.fn(async () => "queued");
   const pollQueued = vi.fn(async () => [jobId]);
   const claim = vi.fn(async () => ({ jobId, leaseEpoch: 1 }));
   const frozenForAgent = vi.fn(async () => ({ jobId, documentJson: "{}" }));
   const appendProgress = vi.fn(async () => "5");
   const inspectEvidence = vi.fn(async () => "6");
+  const reportBarResults = vi.fn(async () => undefined);
   const handler = createProjectBuildHttpHandler({
+    resolveInventory: {} as ProjectResolveInventoryService,
     identity: { authenticate: async () => ({ issuer: "test", subject: "synthetic" }) },
     authorization: { authenticateRequest } as unknown as ProjectAuthorizationService,
-    submissions: { submit } as unknown as ProjectBuildSubmissionService,
+    submissions: { submit, resume } as unknown as ProjectBuildSubmissionService,
     status: { get, cancel, pollQueued, claim, frozenForAgent, appendProgress,
-      latestMusicWarnings, publishMusicWarnings,
-      inspectEvidence } as unknown as ProjectBuildStatusService,
+      latestDisplay, latestMusicWarnings, publishMusicWarnings,
+      inspectEvidence, reportBarResults } as unknown as ProjectBuildStatusService,
   });
   function send(path: string, method = "GET", token = userToken, payload?: unknown,
     version = "1"): Promise<Response> {
@@ -48,8 +53,8 @@ function harness() {
       ...(body ? { body } : {}),
     }));
   }
-  return { send, authenticateRequest, submit, get, cancel, pollQueued, claim, frozenForAgent,
-    appendProgress, inspectEvidence, latestMusicWarnings, publishMusicWarnings };
+  return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent,
+    appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings };
 }
 
 describe("#382 private build transport boundary", () => {
@@ -76,6 +81,53 @@ describe("#382 private build transport boundary", () => {
     expect(h.cancel).toHaveBeenCalledWith(projectId, principal, jobId);
     expect((await h.send(`/v1/projects/${projectId}/builds/${jobId}?spoof=1`)).status).toBe(400);
     expect((await h.send(`/v1/projects/${projectId}/builds/${jobId}`, "GET", machineToken)).status).toBe(401);
+  });
+
+  it("retries a build only through an exact, authenticated, bodyless POST", async () => {
+    const h = harness();
+    const route = `/v1/projects/${projectId}/builds/${jobId}/resume`;
+    expect((await h.send(route, "POST", machineToken)).status).toBe(401);
+    expect((await h.send(route, "POST", "wrong")).status).toBe(401);
+    expect((await h.send(route)).status).toBe(404);
+    expect((await h.send(route, "POST", userToken, { force: true })).status).toBe(404);
+    expect((await h.send(route + "?force=1", "POST")).status).toBe(400);
+    expect(h.resume).not.toHaveBeenCalled();
+    const response = await h.send(route, "POST");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "queued" });
+    expect(h.resume).toHaveBeenCalledWith(projectId, principal, jobId);
+    h.resume.mockRejectedValueOnce(new BuildServiceError("submitter_access_changed", 409));
+    const refusal = await h.send(route, "POST");
+    expect(refusal.status).toBe(409);
+    expect(await refusal.json()).toEqual({ error: "submitter_access_changed" });
+    expect(h.cancel).not.toHaveBeenCalled();
+  });
+
+  it("routes only exact authorized GET to the passive display projection", async () => {
+    const h = harness();
+    const route = `/v1/projects/${projectId}/builds/latest-display`;
+    expect((await h.send(route, "GET", "wrong")).status).toBe(401);
+    expect((await h.send(route, "GET", machineToken)).status).toBe(401);
+    expect(h.latestDisplay).not.toHaveBeenCalled();
+    const response = await h.send(route);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ build: null });
+    expect(h.latestDisplay).toHaveBeenCalledWith(projectId, principal);
+    const ready: LatestBuildDisplay = { projectId, jobId, targetId: randomUUID(), revision: 1,
+      documentDigest: "sha256:" + "a".repeat(64), mode: "free", status: "verified_package",
+      stageKey: null, leaseEpoch: 1, buildElapsedMs: 8_123 };
+    h.latestDisplay.mockResolvedValueOnce(ready);
+    expect(await (await h.send(route)).json()).toEqual({ build: ready });
+    h.latestDisplay.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await h.send(route)).status).toBe(403);
+    expect((await h.send(route + "?jobId=" + jobId)).status).toBe(400);
+    expect((await h.send(route, "POST", userToken, {})).status).toBe(404);
+    expect((await h.send(route, "DELETE")).status).toBe(404);
+    expect(h.latestDisplay).toHaveBeenCalledTimes(3);
+    expect(h.get).not.toHaveBeenCalled();
+    expect(h.submit).not.toHaveBeenCalled();
+    expect(h.cancel).not.toHaveBeenCalled();
   });
 
   it("authorizes the latest music-warning projection through the project user boundary", async () => {
@@ -125,6 +177,19 @@ describe("#382 private build transport boundary", () => {
     h.inspectEvidence.mockRejectedValueOnce(new BuildServiceError("invalid_transition", 409));
     expect((await h.send(inspectRoute, "POST", userToken, inspectBody)).status).toBe(409);
     expect(h.inspectEvidence).toHaveBeenCalledTimes(3);
+    expect(h.authenticateRequest).not.toHaveBeenCalled();
+  });
+
+  it("routes bar projections through the scoped lease service", async () => {
+    const h = harness();
+    const route = `/v1/agent/projects/${projectId}/jobs/${jobId}/leases/1/bar-results`;
+    const report = { changed: [{ eventId: randomUUID(), sourceId: randomUUID(), zoom: 1.2 }], skipped: [] };
+    expect(await (await h.send(route, "POST", machineToken, report)).json()).toEqual({ recorded: true });
+    expect(h.reportBarResults).toHaveBeenCalledWith(
+      { projectId, agentToken: machineToken, credentialVersion: 1 }, jobId, 1, report);
+    expect((await h.send(route, "GET", machineToken)).status).toBe(404);
+    h.reportBarResults.mockRejectedValueOnce(new BuildServiceError("idempotency_conflict", 409));
+    expect((await h.send(route, "POST", machineToken, report)).status).toBe(409);
     expect(h.authenticateRequest).not.toHaveBeenCalled();
   });
 

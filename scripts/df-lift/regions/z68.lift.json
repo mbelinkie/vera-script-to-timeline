@@ -1,0 +1,12 @@
+{
+  "commands": [
+    {
+      "family": "z68-extras",
+      "args": ["--design", "tl1107-extras-r4", "--selector", "[data-cmt-stash]"],
+      "states": [
+        {"name": "few", "args": ["--state", "tl1107.few"]},
+        {"name": "empty", "args": ["--state", "tl1107.empty"]}
+      ]
+    }
+  ]
+}

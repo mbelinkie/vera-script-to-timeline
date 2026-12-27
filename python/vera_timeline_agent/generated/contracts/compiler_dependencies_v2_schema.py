@@ -46,6 +46,30 @@ class FrameRangeV2(TypedDict):
     endFrame: PositiveSafeInteger
 
 
+class SettingsImageBackgroundV2(TypedDict):
+    mode: Literal["black"]
+
+
+class SettingsImageBackgroundV26(TypedDict):
+    mode: Literal["blurred_copy"]
+
+
+class SettingsImageBackgroundV27(TypedDict):
+    mode: Literal["solid"]
+    color: str
+
+
+type SettingsImageBackgroundV24 = (
+    SettingsImageBackgroundV2 | SettingsImageBackgroundV26 | SettingsImageBackgroundV27
+)
+
+
+class CompilerStillCropV2(TypedDict):
+    zoomPercent: int
+    centerX: float
+    centerY: float
+
+
 class SourceAudioLevelPolicy(TypedDict):
     version: NonEmptyString
     quietGainDb: Literal[-18]
@@ -86,10 +110,67 @@ class TrackRolesV2(TypedDict):
     markerTrackId: str
 
 
+class DefaultFadeMs(TypedDict):
+    music: int
+    ambience: int
+    effects: int
+    dialogue: int
+
+
+class RowAudioTreatmentV2(TypedDict):
+    defaultFadeMs: DefaultFadeMs
+    speechOverNarration: Literal["warn"]
+
+
 class LogicalSourceBoundsV2(TypedDict):
     startFrame: NonNegativeSafeInteger
     endFrame: PositiveSafeInteger
     frameRate: RationalRate
+
+
+class OrdinaryPdfRectV1(TypedDict):
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class OrdinaryPdfGeometryV1(TypedDict):
+    source: OrdinaryPdfRectV1
+    compositor: OrdinaryPdfRectV1
+    footprint: OrdinaryPdfRectV1
+
+
+class OrdinaryPdfCameraFrameV1(TypedDict):
+    frame: NonNegativeSafeInteger
+    geometry: OrdinaryPdfGeometryV1
+
+
+class OrdinaryPdfSegmentV13(TypedDict):
+    firstFrame: NonNegativeSafeInteger
+    endFrame: NonNegativeSafeInteger
+    kind: Literal["fill"]
+    frames: list[OrdinaryPdfCameraFrameV1]
+
+
+Clock = TypedDict(
+    "Clock",
+    {
+        "in": RationalTime,
+        "out": RationalTime,
+        "fps": RationalRate,
+    },
+)
+
+
+class HighlightAppearanceV1(TypedDict):
+    dimPercent: int
+    featherPageUnits: int
+
+
+class PixelSizeV1(TypedDict):
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
 
 
 class RecognizedWord(TypedDict):
@@ -108,6 +189,36 @@ class SourceAudio(TypedDict):
     offset: RationalTime | None
     maxDrift: NonNegativeRationalTime | None
     sampleRate: PositiveSafeInteger | None
+
+
+class SolidStillBackgroundV1(TypedDict):
+    mode: Literal["solid"]
+    color: str
+
+
+class BlurredCopyStillBackgroundV1(TypedDict):
+    mode: Literal["blurred_copy"]
+
+
+type StillBackgroundV1 = SolidStillBackgroundV1 | BlurredCopyStillBackgroundV1
+
+
+class PreparedSolidStillBackgroundV1(TypedDict):
+    mode: Literal["solid"]
+    color: str
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+class PreparedBlurredCopyStillBackgroundV1(TypedDict):
+    mode: Literal["blurred_copy"]
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+type PreparedStillBackgroundV1 = (
+    PreparedSolidStillBackgroundV1 | PreparedBlurredCopyStillBackgroundV1
+)
 
 
 class Ev24SemanticInputs(TypedDict):
@@ -210,6 +321,46 @@ type EntityId = script_document_v2_schema.EntityId
 type ContentHash = script_document_v2_schema.ContentHash
 
 
+class Anchor(TypedDict):
+    kind: Literal["text"]
+    blockId: EntityId
+    startTokenId: EntityId
+    endTokenId: EntityId
+
+
+class Anchor1(TypedDict):
+    kind: Literal["card"]
+    blockId: EntityId
+    cardId: EntityId
+
+
+class Anchor2(TypedDict):
+    kind: Literal["block"]
+    blockId: EntityId
+
+
+class Anchor3(TypedDict):
+    kind: Literal["between_blocks"]
+    afterBlockId: EntityId
+    beforeBlockId: EntityId
+
+
+class FrozenProductionNoteV2(TypedDict):
+    threadId: EntityId
+    note: str
+    status: Literal["attached", "stale"]
+    anchor: Anchor | Anchor1 | Anchor2 | Anchor3
+
+
+class QuoteBoxTemplateBindingV2(TypedDict):
+    projectId: EntityId
+    projectRevisionId: str
+    settingSha256: str
+    packageDigest: str
+    profileDigest: str
+    receiptDigest: str
+
+
 class BuildIdentityV2(TypedDict):
     buildId: EntityId
     manifestId: EntityId
@@ -233,6 +384,12 @@ class CompilerIdentityV2(TypedDict):
     sourceHash: ContentHash
     profileHash: ContentHash
     reportCitationText: NotRequired[Literal["report-citation-text/v1"]]
+
+
+class PresenterFramingV2(TypedDict):
+    stillContentHash: NotRequired[ContentHash]
+    wide: CompilerStillCropV2
+    tight: CompilerStillCropV2
 
 
 class NarrationAudioBindingV2(TypedDict):
@@ -280,7 +437,7 @@ class SourceAudioStreamMappingV1(TypedDict):
     streamIndex: NonNegativeSafeInteger
     sampleRate: PositiveSafeInteger
     packagePtsOrigin: NonNegativeRationalTime
-    loggedTimeAtPackageOrigin: NonNegativeRationalTime
+    loggedTimeAtPackageOrigin: RationalTime
     audioHash: ContentHash
     probeHash: ContentHash
 
@@ -295,6 +452,96 @@ class SourceFrameMapV1(TypedDict):
     sourceAudioStreamMappings: list[SourceAudioStreamMappingV1]
     descriptorHash: ContentHash
     probeHash: ContentHash
+
+
+type SelectedPageIdentityV2 = (
+    script_document_v2_schema.LocalPageCaptureIdentityV2
+    | script_document_v2_schema.ResearchPageRevisionSourceV2
+    | script_document_v2_schema.ResearchSavedPageSourceV2
+)
+
+
+class OrdinaryPdfArtifactV1(TypedDict):
+    digest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+class OrdinaryPdfMatteV1(TypedDict):
+    firstFrame: NonNegativeSafeInteger
+    endFrame: NonNegativeSafeInteger
+    pictureDigest: ContentHash
+    receiptDigest: ContentHash
+    artifact: OrdinaryPdfArtifactV1
+
+
+class OrdinaryPdfSequenceFrameV1(TypedDict):
+    frame: NonNegativeSafeInteger
+    geometry: OrdinaryPdfGeometryV1
+    picture: OrdinaryPdfArtifactV1
+
+
+class OrdinaryPdfSegmentV11(TypedDict):
+    firstFrame: NonNegativeSafeInteger
+    endFrame: NonNegativeSafeInteger
+    kind: Literal["still"]
+    picture: OrdinaryPdfArtifactV1
+    cameraBaked: Literal[True]
+    frames: list[OrdinaryPdfCameraFrameV1]
+    mattes: list[OrdinaryPdfMatteV1]
+
+
+class OrdinaryPdfSegmentV12(TypedDict):
+    firstFrame: NonNegativeSafeInteger
+    endFrame: NonNegativeSafeInteger
+    kind: Literal["sequence"]
+    cameraBaked: Literal[True]
+    manifestDigest: ContentHash
+    frames: list[OrdinaryPdfSequenceFrameV1]
+    mattes: list[OrdinaryPdfMatteV1]
+
+
+type OrdinaryPdfSegmentV1 = (
+    OrdinaryPdfSegmentV11 | OrdinaryPdfSegmentV12 | OrdinaryPdfSegmentV13
+)
+
+
+class OrdinaryPdfPinV1(TypedDict):
+    projectId: EntityId
+    selectedPage: SelectedPageIdentityV2
+    rasterArtifactId: EntityId
+    pdfArtifactId: EntityId
+    pdfDigest: ContentHash
+    manifestDigest: ContentHash
+    pageIndex: int
+
+
+class OrdinarySavedPagePinV1(TypedDict):
+    projectId: EntityId
+    selectedPage: script_document_v2_schema.ResearchSavedPageSourceV2
+
+
+class OrdinaryPdfDeliveryV1(TypedDict):
+    payloadId: EntityId
+    pin: OrdinaryPdfPinV1 | OrdinarySavedPagePinV1
+    clock: Clock
+    output: PixelSizeV1
+    boundaryFill: Literal["black", "transparent"]
+    segments: list[OrdinaryPdfSegmentV1]
+
+
+class PageSpotlightInputV1(TypedDict):
+    payloadId: EntityId
+    revision: dict[str, Any]
+    appearance: HighlightAppearanceV1
+
+
+class YouTubePageInputV1(TypedDict):
+    payloadId: EntityId
+    capture: script_document_v2_schema.YouTubePresentationCapturePinV2
+    raster: PixelSizeV1
+    clip: PixelSizeV1
+    framing: NotRequired[script_document_v2_schema.YouTubePresentationCropV2]
 
 
 class SourceSnapshot(TypedDict):
@@ -373,6 +620,7 @@ class OriginalSource(TypedDict):
 class PreparedMediaBindingV1(TypedDict):
     requirementKey: NonEmptyString
     mode: Literal["verified_reuse", "derived_cfr"]
+    selectedPage: NotRequired[SelectedPageIdentityV2]
     originalSource: OriginalSource
     targetRate: RationalRate
     requestedRange: RequestedPreparationRangeV1
@@ -382,6 +630,7 @@ class PreparedMediaBindingV1(TypedDict):
     authorizationReference: NonEmptyString
     artifactLocator: str
     derivation: NotRequired[PreparationDerivationV1]
+    stillBackground: NotRequired[PreparedStillBackgroundV1]
 
 
 class TopmostAppearance(TypedDict):
@@ -581,6 +830,8 @@ class AuthoringDefaultsV2(TypedDict):
     presenterStill: script_document_v2_schema.PresenterStillReference | None
     imageMotionDefault: NotRequired[script_document_v2_schema.ImageMotionV1]
     hideEncodedBars: NotRequired[bool]
+    imageBackground: NotRequired[SettingsImageBackgroundV24]
+    presenterFraming: NotRequired[PresenterFramingV2]
     sourceAudioLevelPolicy: SourceAudioLevelPolicy
 
 
@@ -621,6 +872,7 @@ class OccurrenceMediaResolutionV2(TypedDict):
     payloadId: EntityId
     owner: OccurrenceOwnerV2
     mediaReferenceId: EntityId
+    selectedPage: NotRequired[SelectedPageIdentityV2]
     sourceSnapshot: SourceSnapshot
     logicalSourceBounds: LogicalSourceBoundsV2
     sourceFrameMap: SourceFrameMapV1
@@ -700,11 +952,20 @@ class CompilerDependenciesV2(TypedDict):
     tracks: list[TrackV2]
     roles: TrackRolesV2
     narrationTimingMaps: list[NarrationTokenTimingMapV2]
+    missingResolveTransitions: NotRequired[list[Literal["Cross Dissolve", "Edge Wipe"]]]
+    rowAudioLowAttenuationDb: NotRequired[float]
+    rowAudioTreatment: NotRequired[RowAudioTreatmentV2]
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]
+    ordinaryPdfDeliveries: NotRequired[list[OrdinaryPdfDeliveryV1]]
+    youtubePages: NotRequired[list[YouTubePageInputV1]]
+    pageSpotlights: NotRequired[list[PageSpotlightInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
+    lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
+    quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
+    productionNotes: NotRequired[list[FrozenProductionNoteV2]]
     narrationBoundaryEvidence: NotRequired[list[NarrationBoundaryEvidenceV1]]
     narrationQuietGapEvidence: NotRequired[list[NarrationQuietGapEvidenceV1]]
     graphicProvenanceSnapshots: NotRequired[list[GraphicProvenanceSnapshot]]

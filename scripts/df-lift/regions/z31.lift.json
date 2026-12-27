@@ -1,0 +1,69 @@
+{
+  "commands": [
+    {
+      "family": "z31-footage",
+      "args": [
+        "--design",
+        "s03-r36",
+        "--setup",
+        "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"
+      ],
+      "states": [
+        {
+          "name": "narrated",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
+          ]
+        },
+        {
+          "name": "viewer-narrated",
+          "args": [
+            "--state",
+            "s03.role-viewer",
+            "--selector",
+            "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
+          ]
+        },
+        {
+          "name": "wordless-comment",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-scroller] [data-occ][data-logical=\"k1\"] [data-anchor] > [data-slot$=\"-k1v1\"]"
+          ]
+        },
+        {
+          "name": "viewer-wordless-comment",
+          "args": [
+            "--state",
+            "s03.role-viewer",
+            "--selector",
+            "[data-scroller] [data-occ][data-logical=\"k1\"] [data-anchor] > [data-slot$=\"-k1v1\"]"
+          ]
+        },
+        {
+          "name": "wordless",
+          "args": [
+            "--state",
+            "s03.default",
+            "--selector",
+            "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]"
+          ]
+        },
+        {
+          "name": "viewer-wordless",
+          "args": [
+            "--state",
+            "s03.role-viewer",
+            "--selector",
+            "[data-scroller] [data-occ][data-logical=\"fpr1\"] [data-anchor] > [data-slot$=\"-fpv1\"]"
+          ]
+        }
+      ]
+    }
+  ]
+}

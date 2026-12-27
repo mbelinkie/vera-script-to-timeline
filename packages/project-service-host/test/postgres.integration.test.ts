@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
 import { describe, expect, it, vi } from "vitest";
 
-import { applyQaMigrations } from "../src/migrate.js";
+import { applyQaMigrations, EXPECTED_MIGRATIONS } from "../src/migrate.js";
 import { createQaPgPool } from "../src/pg-pool.js";
 import { parseQaConfig } from "../src/qa-config.js";
 
@@ -41,7 +41,7 @@ postgres("real PostgreSQL QA migrations", () => {
         const migrations = await db.query<{ n: number }>(
           "SELECT count(*)::integer AS n FROM vera_schema_migrations",
         );
-          expect(migrations.rows[0]?.n).toBe(4);
+        expect(migrations.rows[0]?.n).toBe(EXPECTED_MIGRATIONS.length);
       } finally {
         db.release?.();
       }

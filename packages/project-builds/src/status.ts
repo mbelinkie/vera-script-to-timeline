@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
 
+import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
+import { checkedStoredSettings, effectiveSettings, sha256, type ProjectSettings } from "@vera/project-documents";
 
 import {
-  type ProjectAuthorizationService, type SqlClient, type SqlPool,
+  ProjectAuthError, type ProjectAuthorizationService, type SqlClient, type SqlPool,
 } from "@vera/project-authorization";
 
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
-  appendEvent, BuildServiceError, checkedNow, loadFrozen, retrySerializable, safeNumber,
+  appendEvent, assertReleaseSource, assertSubmitter, authorizeSubmitter, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
   stillCurrent, type AcceptedSourceAuthority, type BuildStatus, verifiedPins,
+  withBuildParticipants,
 } from "./submission.js";
 
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -26,7 +29,7 @@ interface DispatchRow {
   lease_expires_at: string | Date | null;
 }
 const MUSIC_WARNING_CODES = new Set([
-  "MUSIC_FILE_MISSING", "MUSIC_SOURCE_SHORTER", "MUSIC_SPAN_INVALID", "MUSIC_SETTINGS_UNSUPPORTED", "MORE_MUSIC_WARNINGS",
+  "MUSIC_FILE_MISSING", "MUSIC_SOURCE_SHORTER", "MUSIC_SPAN_INVALID", "MUSIC_SETTINGS_UNSUPPORTED", "SPEECH_OVER_NARRATION", "MORE_MUSIC_WARNINGS",
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 function hasControlCharacter(value: string): boolean {
@@ -81,6 +84,62 @@ function parseMusicWarningsInput(projectId: string, value: unknown): MusicWarnin
   };
 }
 
+export interface BarResults {
+  changed: { eventId: string; sourceId: string; zoom: number }[];
+  skipped: { eventId: string; sourceId: string; reason: string }[];
+}
+
+function parseBarResults(raw: unknown): BarResults {
+  function fields(value: unknown, keys: string[]): Record<string, unknown> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
+    const row = value as Record<string, unknown>;
+    if (Object.keys(row).length !== keys.length || keys.some((key) => !Object.hasOwn(row, key))) return invalid();
+    return row;
+  }
+  const input = fields(raw, ["changed", "skipped"]);
+  const seen = new Set<string>();
+  function identity(row: Record<string, unknown>) {
+    if (typeof row.eventId !== "string" || !UUID.test(row.eventId) ||
+        typeof row.sourceId !== "string" || !UUID.test(row.sourceId) ||
+        seen.has(row.eventId.toLowerCase())) return invalid();
+    seen.add(row.eventId.toLowerCase());
+    return { eventId: row.eventId, sourceId: row.sourceId };
+  }
+  if (!Array.isArray(input.changed) || input.changed.length > 1000 ||
+      !Array.isArray(input.skipped) || input.skipped.length > 1000) return invalid();
+  const changed = input.changed.map((value) => {
+    const row = fields(value, ["eventId", "sourceId", "zoom"]);
+    if (typeof row.zoom !== "number" || !Number.isFinite(row.zoom) || row.zoom <= 1 || row.zoom > 1.4) return invalid();
+    return { ...identity(row), zoom: row.zoom };
+  });
+  const skipped = input.skipped.map((value) => {
+    const row = fields(value, ["eventId", "sourceId", "reason"]);
+    if (typeof row.reason !== "string" || !/^[a-z][a-z0-9_]{0,63}$/u.test(row.reason)) return invalid();
+    return { ...identity(row), reason: row.reason };
+  });
+  return { changed, skipped };
+}
+
+/** Small browser-only projection; never drives the build state machine. */
+export interface LatestBuildDisplay {
+  readonly projectId: string;
+  readonly jobId: string;
+  readonly targetId: string | null;
+  readonly revision: number;
+  readonly documentDigest: string;
+  readonly mode: "free" | "studio";
+  readonly status: BuildStatus;
+  readonly stageKey: string | null;
+  readonly leaseEpoch: number;
+  readonly buildElapsedMs: number | null;
+}
+
+function verifiedElapsedMs(submitted: Date | string | null, verified: Date | string | null): number | null {
+  if (submitted == null || verified == null) return null;
+  const elapsed = new Date(verified).getTime() - new Date(submitted).getTime();
+  return Number.isSafeInteger(elapsed) && elapsed >= 0 ? elapsed : null;
+}
+
 export interface StageProgress {
   readonly leaseEpoch: number;
   readonly status: "running" | "needs_action" | "waiting_reconcile" | "failed";
@@ -130,12 +189,6 @@ async function dispatchForUpdate(db: SqlClient, projectId: string, jobId: string
   )).rows[0];
   if (!row) throw new BuildServiceError("not_found", 404);
   return row;
-}
-async function checkSubmitter(db: SqlClient, auth: ProjectAuthorizationService,
-  projectId: string, actorId: string, buildClass: "preview" | "release"): Promise<void> {
-  await auth.authorizeInTransaction(db, projectId,
-    { principalKind: "user", principalId: actorId },
-    buildClass === "preview" ? "preview_build" : "release_build");
 }
 async function checkLease(db: SqlClient, projectId: string, jobId: string,
   agentId: string, epoch: number, now: string): Promise<DispatchRow> {
@@ -204,13 +257,72 @@ export class ProjectBuildStatusService {
     });
   }
 
+  /** Observe the newest submission, including terminal ones, without reconciling
+   * leases or reading frozen script/settings content. A single statement binds
+   * dispatch and stage to the same project, job and lease epoch. */
+  async latestDisplay(projectId: string, viewer: UserPrincipal): Promise<LatestBuildDisplay | null> {
+    if (!validId(projectId)) return invalid();
+    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
+      const row = (await db.query<{
+        project_id: string; job_id: string; target_id: string;
+        expected_revision: number | string; document_digest: string;
+        mode: LatestBuildDisplay["mode"]; status: BuildStatus;
+        lease_epoch: number | string; lease_expires_at: Date | string | null;
+        stage_key: string | null; submitted_at: Date | string | null; verified_at: Date | string | null;
+      }>(
+        "SELECT s.project_id,s.id AS job_id,s.target_id,s.expected_revision,s.document_digest,s.mode," +
+          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key,s.submitted_at,v.verified_at " +
+          "FROM (SELECT project_id,id,target_id,expected_revision,document_digest,mode,submitted_at " +
+          "FROM stt_build_submissions WHERE project_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1) s " +
+          "JOIN stt_build_dispatches d ON d.project_id=s.project_id AND d.job_id=s.id " +
+          "LEFT JOIN LATERAL (SELECT stage_key FROM stt_build_events " +
+          "WHERE project_id=s.project_id AND job_id=s.id AND lease_epoch=d.lease_epoch " +
+          "ORDER BY id DESC LIMIT 1) e ON true " +
+          "LEFT JOIN LATERAL (SELECT created_at AS verified_at FROM stt_build_events " +
+          "WHERE project_id=s.project_id AND job_id=s.id AND lease_epoch=d.lease_epoch " +
+          "AND ((s.mode='free' AND status='verified_package' AND evidence_kind='verified_package') " +
+          "OR (s.mode='studio' AND status='verified_native' AND evidence_kind='native_readback')) " +
+          "ORDER BY id DESC LIMIT 1) v ON true",
+        [projectId],
+      )).rows[0];
+      if (!row) return null;
+      const active = row.status === "leased" || row.status === "running";
+      const expired = active && (row.lease_expires_at === null ||
+        new Date(row.lease_expires_at).getTime() <= Date.parse(checkedNow(this.clock)));
+      const status = expired ? "waiting_reconcile" : row.status;
+      const ready = (row.mode === "free" && status === "verified_package") ||
+        (row.mode === "studio" && status === "verified_native");
+      return {
+        projectId: row.project_id, jobId: row.job_id, targetId: ready ? row.target_id : null,
+        revision: safeNumber(row.expected_revision), documentDigest: row.document_digest,
+        mode: row.mode, status, leaseEpoch: safeNumber(row.lease_epoch),
+        stageKey: status === "running" && validStage(row.stage_key) ? row.stage_key : null,
+        buildElapsedMs: ready ? verifiedElapsedMs(row.submitted_at, row.verified_at) : null,
+      };
+    });
+  }
+
   /** Scoped discovery only; discovering a job never assigns or authorizes an effect. */
   async pollQueued(input: AgentCredentialInput): Promise<readonly string[]> {
     return await this.agents.withAuthenticatedAgent(input, async (db) => {
       const rows = await db.query<{ job_id: string }>(
-        "SELECT job_id FROM stt_build_dispatches WHERE project_id=$1 " +
-          "AND status='queued' AND assigned_agent_id IS NULL AND lease_expires_at IS NULL " +
-          "ORDER BY updated_at,job_id LIMIT 50",
+        // An old Release without a recorded approval can never be claimed.
+        "SELECT d.job_id FROM stt_build_dispatches d " +
+          "JOIN stt_build_submissions s ON s.project_id=d.project_id AND s.id=d.job_id " +
+          "WHERE d.project_id=$1 AND (s.build_class='preview' OR s.source_kind='approved_checkpoint') " +
+          "AND d.status='queued' AND d.assigned_agent_id IS NULL AND d.lease_expires_at IS NULL " +
+          // Nor can a build whose submitter's membership has changed. Listing one
+          // would hide newer work behind it.
+          (this.auth.sharedCatalog
+            ? "AND EXISTS (SELECT 1 FROM public.project_members m JOIN public.users u ON u.id=m.user_id " +
+              "WHERE m.project_id=s.project_id AND m.user_id=s.submitted_by AND u.admission_disabled=false " +
+              "AND m.version=s.submitter_membership_version " +
+              "AND u.admission_generation=s.submitter_admission_generation) "
+            : "AND EXISTS (SELECT 1 FROM vera_project_members m JOIN vera_identity_actors a ON a.id=m.actor_id " +
+              "WHERE m.project_id=s.project_id AND m.actor_id=s.submitted_by AND m.active=true " +
+              "AND a.disabled_at IS NULL " +
+              "AND (s.submitter_membership_version IS NULL OR m.version=s.submitter_membership_version)) ") +
+          "ORDER BY d.updated_at,d.job_id LIMIT 50",
         [input.projectId],
       );
       return rows.rows.map(({ job_id }) => job_id);
@@ -222,6 +334,14 @@ export class ProjectBuildStatusService {
     if (!validId(projectId) || !validId(jobId)) return invalid();
     return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
       const frozen = await loadFrozen(db, projectId, jobId);
+      // History describes the submitted snapshot, not today's project head or qualification list.
+      const raw = (() => {
+        try {
+          return checkedStoredSettings(JSON.parse(frozen.row.settings_json), projectId).settings;
+        } catch {
+          throw new BuildServiceError("tampered_snapshot", 409);
+        }
+      })();
       const dispatch = await dispatchForUpdate(db, projectId, jobId);
       // A crashed/offline worker must not appear indefinitely "running" after
       // its transport lease expires. Reconcile once on authorized readback;
@@ -263,12 +383,36 @@ export class ProjectBuildStatusService {
           "FROM stt_build_evidence WHERE project_id=$1 AND job_id=$2 ORDER BY created_at,id",
         [projectId, jobId],
       )).rows;
+      const effective = effectiveSettings(raw);
+      const appliedSettings = {
+        videoFormat: effective.videoFormat,
+        imageBackground: effective.imageBackground,
+        presenterImage: {
+          stillContentHash: raw.schemaVersion === "authoring-project-settings/v2"
+            ? raw.framingProfile?.stillContentHash ?? null : null,
+          wide: effective.framingProfile.wide,
+          tight: effective.framingProfile.tight,
+        },
+        hideEncodedBars: raw.hideEncodedBars === true,
+        imageMotionDefault: raw.imageMotionDefault ?? null,
+        visualOnlyStillDurationMs: raw.visualOnlyStillDurationMs ?? null,
+      };
+      const barHiding = appliedSettings.hideEncodedBars ? (await db.query<BarResults>(
+        "SELECT b.changed,b.skipped FROM stt_build_bar_results b WHERE b.project_id=$1 AND b.job_id=$2 " +
+          "AND EXISTS (SELECT 1 FROM stt_build_evidence e JOIN stt_build_events v ON v.id=e.event_id " +
+          "WHERE e.project_id=b.project_id AND e.job_id=b.job_id AND e.receipt_digest=b.receipt_digest " +
+          "AND e.stage_key='verifying_import_package' AND e.evidence_kind='verified_package' " +
+          "AND v.lease_epoch=b.lease_epoch)",
+        [projectId, jobId],
+      )).rows[0] ?? null : null;
       return {
         jobId, targetId: frozen.row.target_id, buildClass: frozen.row.build_class,
         mode: frozen.row.mode, revision: safeNumber(frozen.row.expected_revision),
         documentDigest: frozen.row.document_digest,
+        source: frozenSource(frozen.row),
         settingsRevision: safeNumber(frozen.row.settings_revision),
         settingsDigest: frozen.row.settings_digest,
+        appliedSettings, barHiding,
         snapshotDigest: frozen.row.snapshot_digest,
         selectedSources: frozen.pins,
         status: dispatch.status, reasonCode: dispatch.reason_code,
@@ -291,7 +435,7 @@ export class ProjectBuildStatusService {
           dispatch.lease_expires_at !== null) {
         throw new BuildServiceError("invalid_transition", 409);
       }
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      await assertSubmitter(db, this.auth, frozen.row);
       const available = await stillCurrent(db, frozen.row);
       const sourcesVerified = available && await verifiedPins(db, projectId, frozen.pins, this.sources);
       if (!available || !sourcesVerified) {
@@ -325,7 +469,7 @@ export class ProjectBuildStatusService {
       await appendEvent(db, projectId, jobId, "leased", epoch, now, null, agentId);
       return { jobId, leaseEpoch: epoch, leaseExpiresAt: expires,
         snapshotDigest: frozen.row.snapshot_digest };
-    });
+    }, { jobId });
     if ("refused" in outcome) {
       throw new BuildServiceError(outcome.refused === "stale_snapshot" ? "stale_snapshot" : "source_unverified", 409);
     }
@@ -339,7 +483,7 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      await assertSubmitter(db, this.auth, frozen.row);
       // Recheck mutable head + selected accepted pins immediately before worker materialization.
       if (!await stillCurrent(db, frozen.row) ||
           !await verifiedPins(db, projectId, frozen.pins, this.sources)) {
@@ -352,16 +496,32 @@ export class ProjectBuildStatusService {
           safeNumber(dispatch.lease_epoch), now, "stale_snapshot", agentId);
         return { refused: "stale_snapshot" } as const;
       }
+      // An item absent from a partial inventory has unknown availability.
+      const missing = await db.query<{ item_id: string }>(
+        "SELECT item_id FROM stt_resolve_items WHERE project_id=$1 AND agent_id=$2 " +
+          "AND item_id IN ($3,$4) AND missing_since IS NOT NULL ORDER BY item_id",
+        [projectId, agentId, CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID],
+      );
+      const missingResolveTransitions = missing.rows.flatMap(({ item_id }) => {
+        const effect = transitionMenuDescriptorV2(item_id)?.effect;
+        return effect ? [effect] : [];
+      });
       return {
+        ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
         jobId, targetId: frozen.row.target_id, projectId,
         documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
         documentRevision: safeNumber(frozen.row.expected_revision),
+        source: frozenSource(frozen.row),
         settingsJson: frozen.row.settings_json, settingsDigest: frozen.row.settings_digest,
         settingsRevision: safeNumber(frozen.row.settings_revision),
         selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
         buildClass: frozen.row.build_class, mode: frozen.row.mode,
+        ...(frozen.row.production_notes_json !== null && {
+          productionNotesJson: frozen.row.production_notes_json,
+          productionNotesDigest: sha256(frozen.row.production_notes_json),
+        }),
       };
-    });
+    }, { jobId });
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
     return outcome;
   }
@@ -377,7 +537,11 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, report.leaseEpoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      // Trouble may be recorded; only provable work may go on.
+      if (report.status === "running") {
+        await assertSubmitter(db, this.auth, frozen.row);
+        await assertReleaseSource(db, frozen.row);
+      } else await authorizeSubmitter(db, this.auth, frozen.row);
       const expires = report.status === "running"
         ? new Date(new Date(now).getTime() + LEASE_MS).toISOString() : null;
       await db.query(
@@ -387,7 +551,46 @@ export class ProjectBuildStatusService {
       );
       return await appendEvent(db, projectId, jobId, report.status, report.leaseEpoch,
         now, report.reasonCode, agentId, report.stageKey, report.receiptDigest);
-    });
+    }, { jobId });
+  }
+
+  /** Stage an immutable projection against the current lease's package receipt.
+   * It is not itself proof, and remains hidden until independent inspection. */
+  async reportBarResults(input: AgentCredentialInput, jobId: string, epoch: number, raw: unknown): Promise<void> {
+    if (!validId(input.projectId) || !validId(jobId) || !validEpoch(epoch)) return invalid();
+    const report = parseBarResults(raw);
+    await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
+      const projectId = input.projectId as string;
+      await checkLease(db, projectId, jobId, agentId, epoch, now);
+      const frozen = await loadFrozen(db, projectId, jobId);
+      await assertSubmitter(db, this.auth, frozen.row);
+      await assertReleaseSource(db, frozen.row);
+      const settings = JSON.parse(frozen.row.settings_json) as ProjectSettings;
+      if (settings.hideEncodedBars !== true) throw new BuildServiceError("invalid_transition", 409);
+      const receipt = (await db.query<{ receipt_digest: string }>(
+        "SELECT receipt_digest FROM stt_build_events WHERE project_id=$1 AND job_id=$2 " +
+          "AND agent_id=$3 AND lease_epoch=$4 AND stage_key='verifying_import_package' " +
+          "AND status='running' AND evidence_kind='untrusted_report' AND receipt_digest IS NOT NULL " +
+          "ORDER BY id DESC LIMIT 1", [projectId, jobId, agentId, epoch],
+      )).rows[0];
+      if (!receipt) throw new BuildServiceError("invalid_transition", 409);
+      const changed = JSON.stringify(report.changed);
+      const skipped = JSON.stringify(report.skipped);
+      const existing = (await db.query<{ matches: boolean }>(
+        "SELECT (lease_epoch=$3 AND receipt_digest=$4 AND changed=$5::jsonb AND skipped=$6::jsonb) AS matches " +
+          "FROM stt_build_bar_results WHERE project_id=$1 AND job_id=$2",
+        [projectId, jobId, epoch, receipt.receipt_digest, changed, skipped],
+      )).rows[0];
+      if (existing) {
+        if (!existing.matches) throw new BuildServiceError("idempotency_conflict", 409);
+        return;
+      }
+      await db.query(
+        "INSERT INTO stt_build_bar_results(project_id,job_id,lease_epoch,receipt_digest,changed,skipped,recorded_at) " +
+          "VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)",
+        [projectId, jobId, epoch, receipt.receipt_digest, changed, skipped, now],
+      );
+    }, { jobId });
   }
 
   /** Independent verifier is mandatory; raw agent attestations cannot upgrade evidence tier. */
@@ -399,7 +602,7 @@ export class ProjectBuildStatusService {
       const projectId = input.projectId as string;
       await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
-      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      await assertSubmitter(db, this.auth, frozen.row);
       // Revalidate the authority that the local agent was required to retain
       // before every stage. Revoked sources or an advanced head cannot elevate
       // an old untrusted receipt, even if an inspector is installed later.
@@ -418,6 +621,15 @@ export class ProjectBuildStatusService {
         [projectId, jobId, agentId, epoch, stageKey, receiptDigest],
       );
       if (reported.rows.length !== 1) throw new BuildServiceError("invalid_transition", 409);
+      if (stageKey === "verifying_import_package") {
+        const prior = (await db.query<{ event_id: string }>(
+          "SELECT e.event_id::text FROM stt_build_evidence e JOIN stt_build_events v ON v.id=e.event_id " +
+            "WHERE e.project_id=$1 AND e.job_id=$2 AND e.stage_key=$3 AND e.receipt_digest=$4 " +
+            "AND e.evidence_kind='verified_package' AND v.lease_epoch=$5 AND v.agent_id=$6",
+          [projectId, jobId, stageKey, receiptDigest, epoch, agentId],
+        )).rows[0];
+        if (prior) return prior.event_id;
+      }
       if (!this.evidenceInspector) throw new BuildServiceError("invalid_transition", 409);
       const proof = await this.evidenceInspector.inspect(db, projectId, jobId, stageKey, receiptDigest);
       if (!proof || proof.stageKey !== stageKey || proof.receiptDigest !== receiptDigest ||
@@ -449,18 +661,23 @@ export class ProjectBuildStatusService {
         );
       }
       return eventId;
-    });
+    }, { jobId });
   }
 
   /** Cancelling leased/running work requires reconciliation, never another native mutation. */
   async cancel(projectId: string, user: UserPrincipal, jobId: string): Promise<BuildStatus> {
     if (!validId(projectId) || !validId(jobId)) return invalid();
     return await retrySerializable(async () =>
-      await this.auth.withAuthorizedMutation(projectId, user, "view_build_results", async (db) => {
+      await withBuildParticipants(this.pool, this.auth, projectId, user, jobId, async (db) => {
+        const { role } = await this.auth.authorizeInTransaction(db, projectId, user, "preview_build");
         const frozen = await loadFrozen(db, projectId, jobId);
-        await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
-        await this.auth.authorizeInTransaction(db, projectId, user,
-          frozen.row.build_class === "preview" ? "preview_build" : "release_build");
+        if (role !== "producer") {
+          if (user.principalId !== frozen.row.submitted_by &&
+              !(frozen.row.build_class === "preview" && frozen.row.mode === "free")) {
+            throw new ProjectAuthError("action_not_allowed", 403);
+          }
+          await authorizeSubmitter(db, this.auth, frozen.row);
+        }
         const dispatch = await dispatchForUpdate(db, projectId, jobId);
         if (!["blocked", "queued", "leased", "running", "needs_action",
           "stale_snapshot", "failed"].includes(dispatch.status)) {

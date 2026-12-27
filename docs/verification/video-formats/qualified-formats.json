@@ -1,0 +1,9 @@
+[
+  {
+    "format": {"frameRate":"23.976","resolution":"1920x1080","audioSampleRateHz":48000},
+    "status":"passed",
+    "resolveVersion":"21.1.1 build 10",
+    "evidence":"docs/verification/issue-209/STUDIO_SMOKE.md",
+    "recordedAt":"2026-10-16"
+  }
+]

@@ -28,6 +28,7 @@ import {
 import { RestrictedRequestCipher } from "../src/envelope.js";
 import { CaptureServiceError } from "../src/errors.js";
 import { MemoryImmutableObjectStore } from "../src/object-store.js";
+import { acquireAuthoringCapture } from "../src/authoring-capture.js";
 import { requestPublicPagePictures } from "../src/page-pictures.js";
 import { CAPTURE_PROFILE_V1 } from "../src/profile.js";
 import { CaptureService } from "../src/service.js";
@@ -618,3 +619,20 @@ describe("public page pictures", () => {
     expect(pageOnly.top.jobId).toBe(first.top.jobId);
   }, 30_000);
 });
+
+it("replays explicit authoring acquisition and refresh commands without auto-selecting", async () => {
+  const { service, authorization } = await harness();
+  const input = { commandId: randomUUID(), url: "https://example.org/article", regionIntent: { kind: "full_viewport" as const } };
+  const first = await acquireAuthoringCapture(service, PROJECT_ID, PRINCIPAL, input);
+  const replay = await acquireAuthoringCapture(service, PROJECT_ID, PRINCIPAL, input);
+  expect(replay.jobId).toBe(first.jobId);
+  expect(first.trigger).toMatchObject({ selectionIntent: { kind: "none" } });
+  const { capture } = await service.getCapture(PROJECT_ID, first.captureId, PRINCIPAL);
+  const refresh = { commandId: randomUUID(), captureId: capture.captureId, expectedCaptureRowVersion: capture.rowVersion };
+  const second = await acquireAuthoringCapture(service, PROJECT_ID, PRINCIPAL, refresh);
+  expect(second.jobId).not.toBe(first.jobId);
+  expect((await acquireAuthoringCapture(service, PROJECT_ID, PRINCIPAL, refresh)).jobId).toBe(second.jobId);
+  await expect(acquireAuthoringCapture(service, PROJECT_ID, PRINCIPAL, { ...input, url: "https://example.org/changed" })).rejects.toMatchObject({ code: "idempotency_key_reused" });
+  authorization.failure = new CaptureServiceError("action_not_allowed", "Denied");
+  await expect(acquireAuthoringCapture(service, PROJECT_ID, PRINCIPAL, input)).rejects.toMatchObject({ code: "action_not_allowed" });
+}, 30000);

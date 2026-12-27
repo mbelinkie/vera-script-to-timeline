@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+a{color:#2b8290}a:hover{color:#1d5f69}
+</style>
+</helmet>
+<div style="box-sizing: border-box; min-height: 100vh; padding: 16px; background: #eceef1; display: grid; gap: 14px; justify-items: start; align-content: start; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+<div data-harness="1" role="region" aria-label="Review harness" style="box-sizing: border-box; width: 100%; max-width: 1280px; display: grid; gap: 10px; padding: 12px 14px; background: #d9dbde; border: 1px solid #b4b9c0; border-radius: 8px; color: #16181c; font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+<div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap"><span style="font: 700 12px/1.3 ui-monospace, Menlo, monospace; letter-spacing: 0.04em">TL1108 · CLIP BREAKER AT 1024 × 768 · r2</span><span style="color: #3f4650">Review harness, not part of the app. Approved 1280 files are read from approved-clipbreaker/.</span></div>
+<div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap"><span style="width: 64px; font: 600 12px/1.3 ui-monospace, Menlo, monospace; color: #3f4650">Viewport</span><sc-for list="{{ vps }}" as="b" hint-placeholder-count="2"><button type="button" aria-pressed="{{ b.on }}" onClick="{{ b.pick }}" style="{{ b.style }}">{{ b.label }}</button></sc-for></div>
+<div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap"><span style="width: 64px; font: 600 12px/1.3 ui-monospace, Menlo, monospace; color: #3f4650">Screen</span><sc-for list="{{ screens }}" as="b" hint-placeholder-count="5"><button type="button" aria-pressed="{{ b.on }}" onClick="{{ b.pick }}" style="{{ b.style }}">{{ b.label }}<span style="font: 400 10.5px/1 ui-monospace, Menlo, monospace; opacity: 0.7">{{ b.id }}</span></button></sc-for></div>
+<div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap"><button type="button" onClick="{{ runChecks }}" disabled="{{ running }}" style="height: 28px; padding: 0 12px; border: 1px solid #16181c; border-radius: 6px; background: #ffffff; color: #16181c; font: 700 12px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; cursor: pointer">{{ runLabel }}</button><span style="color: #3f4650; text-wrap: pretty">Both sizes, all five screens: fits the frame with no scrolling, nothing outside the frame or clipped, no brick text cut, 1280 identical to the approved files apart from the approved fixes, every control named, no animation, no extra network.</span></div>
+<div style="padding: 8px 10px; background: #eceef1; border-radius: 6px; color: #16181c; text-wrap: pretty">{{ note }}</div>
+<sc-if value="{{ hasReport }}" hint-placeholder-val="{{ false }}"><pre data-cb-report="1" style="margin: 0; max-height: 320px; overflow: auto; padding: 8px 10px; background: #ffffff; border: 1px solid #b4b9c0; border-radius: 6px; font: 400 11px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap">{{ report }}</pre></sc-if>
+</div>
+<div style="display: flex; gap: 24px; align-items: flex-start">
+<div data-cb-frame="main" style="display: grid; gap: 6px; flex: none">
+<span style="font: 600 12px/1.3 ui-monospace, Menlo, monospace; color: #3f4650">{{ mainLabel }}</span>
+<div data-cb-app="1" data-screen-label="{{ screenLabel }}" style="width: {{ fw }}; height: {{ fh }}; position: relative; overflow: hidden; flex: none">
+<sc-if value="{{ isMain }}" hint-placeholder-val="{{ false }}">
+<div style="width: 100%; min-height: {{ minH }}; background: #f1f2f4; color: #1d2026; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 14px">
+<header style="min-height: 56px; background: #20242b; display: flex; align-items: center; gap: 16px; padding: 0 24px; flex-wrap: wrap; color: #e1e4e8">
+<strong style="font-size: 15px; color: #ffffff">VERA</strong>
+<span style="color: #b5bcc6">The Keeper of Carrow Point</span>
+<span style="margin-left: auto; font-size: 13px; color: #b5bcc6">Saved</span>
+</header>
+<div style="display: flex; flex-wrap: wrap; gap: 24px; padding: 24px; max-width: 1280px; margin: 0 auto">
+<main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+<h1 style="margin: 0 0 6px; font-size: 22px">Script</h1>
+<div style="background: #ffffff; border: 1px solid #dce0e4; border-radius: 8px; padding: 14px 16px; display: flex; gap: 14px"><span style="flex: 0 0 auto; padding: 2px 8px; border-radius: 4px; background: #f2f5f6; border: 1px solid #c7d3d7; font-size: 12px; font-weight: 650">Graphic</span><span>Carrow Point, 1961</span></div>
+<div style="background: #ffffff; border: 1px solid #dce0e4; border-radius: 8px; padding: 14px 16px; display: flex; gap: 14px"><span style="flex: 0 0 auto; padding: 2px 8px; border-radius: 4px; background: #eef7f7; border: 1px solid #b9d9dc; font-size: 12px; font-weight: 650; color: #1d4f57">Voiceover</span><span>For forty years, one keeper climbed the hundred and twelve steps of the Carrow Point light, every night at dusk, whatever the weather.</span></div>
+<div style="background: #ffffff; border: 1px solid #dce0e4; border-radius: 8px; padding: 14px 16px; display: flex; gap: 14px"><span style="flex: 0 0 auto; padding: 2px 8px; border-radius: 4px; background: #fff8e9; border: 1px solid #e5ca91; font-size: 12px; font-weight: 650; color: #604719">Quote</span><span style="font-style: italic">“You don't get lonely. You get busy.”</span></div>
+<div style="background: #ffffff; border: 1px solid #dce0e4; border-radius: 8px; padding: 14px 16px; display: flex; gap: 14px"><span style="flex: 0 0 auto; padding: 2px 8px; border-radius: 4px; background: #eef7f7; border: 1px solid #b9d9dc; font-size: 12px; font-weight: 650; color: #1d4f57">Voiceover</span><span>She kept a logbook in a careful, slanting hand: wind, sea state, ships passed, and the oil she burned.</span></div>
+<p style="margin: 8px 0 0; font-size: 13px; color: #5f6670">Sample script text.</p>
+</main>
+<aside style="flex: 1 1 300px; min-width: 0">
+<section aria-labelledby="lb" style="background: #ffffff; border: 1px solid #dce0e4; border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 12px">
+<h2 id="lb" style="margin: 0; font-size: 16px">Latest build</h2>
+<p style="margin: 0; color: #4b515b">Building your timeline. Stage 2 of 5: reading the script.</p>
+<div style="height: 6px; background: #e1e5e8; border-radius: 3px; overflow: hidden"><div style="width: 31%; height: 6px; background: #2b8290"></div></div>
+<a href="Play-long-script.dc.html" onClick="{{ toPlayLong }}" style="display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 10px 12px; border: 1px solid #e5ca91; border-radius: 8px; background: #fff8e9; color: #604719; text-decoration: none; font-weight: 650">
+<svg width="30" height="22" viewBox="0 0 30 22" aria-hidden="true"><rect x="0" y="0" width="9" height="5" rx="1.5" fill="#2b8290"></rect><rect x="10.5" y="0" width="9" height="5" rx="1.5" fill="#c89b45"></rect><rect x="21" y="0" width="9" height="5" rx="1.5" fill="#2b8290"></rect><rect x="5" y="6.5" width="9" height="5" rx="1.5" fill="#c89b45"></rect><circle cx="19" cy="14" r="2.2" fill="#604719"></circle><rect x="9" y="19" width="12" height="3" rx="1.5" fill="#604719"></rect></svg>
+<span style="display: flex; flex-direction: column"><span>Play while you wait</span><span style="font-weight: 400; font-size: 13px; color: #6b5220">Break your own script, one line at a time</span></span>
+</a>
+<p style="margin: 0; font-size: 13px; color: #5f6670">Appears only once a build has run for a few seconds.</p>
+</section>
+</aside>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ isEmpty }}" hint-placeholder-val="{{ false }}">
+<div style="position: relative; width: 100%; min-height: {{ minH }}; background: #f1f2f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d2026; overflow: hidden">
+<div style="height: 56px; background: #20242b"></div>
+<div style="display: flex; gap: 24px; padding: 24px; opacity: 0.6">
+<div style="flex: 3 1 0; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="flex: 1 1 0; height: 240px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(20,22,27,0.55); display: flex; align-items: center; justify-content: center; padding: {{ ovPad }}">
+<section aria-label="Clip Breaker" style="width: min(100%, 940px); background: #20242b; border: 1px solid #454b55; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,0.4); padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; color: #e1e4e8">
+<header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px">
+<h2 style="margin: 0; font-size: 20px; color: #ffffff; letter-spacing: -0.01em">Clip Breaker</h2>
+<span style="font-size: 14px; color: #b5bcc6">Level 1 · Warm-up</span>
+</div>
+<div style="display: flex; gap: 18px; font-size: 14px; color: #b5bcc6">
+<span>Score <strong style="color: #ffffff; font-size: 16px">60</strong></span>
+<span>Best <strong style="color: #ffffff; font-size: 16px">2,310</strong></span>
+<span>Streak <strong style="color: #f3cf86; font-size: 16px">×1</strong></span>
+</div>
+<button type="button" aria-label="Close Clip Breaker (Esc)" style="min-height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #4b515b; border-radius: 6px; background: transparent; color: #dfe2e6; font-size: 13px; cursor: pointer">
+<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>Esc
+</button>
+</header>
+<div style="position: relative; height: 470px; background: #1b1e24; border-radius: 10px; padding: 16px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ emptyRows }}" as="row" hint-placeholder-count="3">
+<div style="display: flex; gap: 8px">
+<sc-for list="{{ row.cells }}" as="b" hint-placeholder-count="6">
+<div style="{{ b.style }}">{{ b.text }}</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 42%; top: 62%; width: 8px; height: 8px; border-radius: 50%; background: rgba(225,180,94,0.25)"></div>
+<div style="position: absolute; left: 44.5%; top: 58.5%; width: 11px; height: 11px; border-radius: 50%; background: rgba(225,180,94,0.5)"></div>
+<div style="position: absolute; left: 47%; top: 55%; width: 14px; height: 14px; border-radius: 50%; background: #f3cf86; box-shadow: 0 0 14px rgba(243,207,134,0.8)"></div>
+<div style="position: absolute; left: 40%; bottom: 22px; width: 136px; height: 26px">
+<svg width="136" height="26" viewBox="0 0 136 26" aria-hidden="true"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"></path><rect x="0" y="17" width="136" height="8" rx="4" fill="#c89b45"></rect><rect x="0" y="17" width="136" height="3" rx="1.5" fill="#e5ca91"></rect></svg>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c9ced5; flex-wrap: wrap">
+<span>Building your timeline · Stage 1 of 5: checking the script</span><span style="white-space: nowrap">15%</span>
+</div>
+<div style="height: 6px; background: #343a43; border-radius: 3px; overflow: hidden"><div style="width: 15%; height: 6px; background: #3fa3b2; border-radius: 3px"></div></div>
+</div>
+<footer style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #9aa1ab">
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #eef7f7; border: 1px solid #b9d9dc"></span>Voiceover</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #fff8e9; border: 1px solid #e5ca91"></span>Quote</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f2f5f6; border: 1px solid #c7d3d7"></span>On-screen graphic</span>
+<span style="margin-left: auto">Empty or near-empty script: the built-in VERA wall.</span>
+</footer>
+</section>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ isShort }}" hint-placeholder-val="{{ false }}">
+<div style="position: relative; width: 100%; min-height: {{ minH }}; background: #f1f2f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d2026; overflow: hidden">
+<div style="height: 56px; background: #20242b"></div>
+<div style="display: flex; gap: 24px; padding: 24px; opacity: 0.6">
+<div style="flex: 3 1 0; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="flex: 1 1 0; height: 240px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(20,22,27,0.55); display: flex; align-items: center; justify-content: center; padding: {{ ovPad }}">
+<section aria-label="Clip Breaker" style="width: min(100%, 940px); background: #20242b; border: 1px solid #454b55; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,0.4); padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; color: #e1e4e8">
+<header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px">
+<h2 style="margin: 0; font-size: 20px; color: #ffffff; letter-spacing: -0.01em">Clip Breaker</h2>
+<span style="font-size: 14px; color: #b5bcc6">Level 1 · Cold open</span>
+</div>
+<div style="display: flex; gap: 18px; font-size: 14px; color: #b5bcc6">
+<span>Score <strong style="color: #ffffff; font-size: 16px">380</strong></span>
+<span>Best <strong style="color: #ffffff; font-size: 16px">2,310</strong></span>
+<span>Streak <strong style="color: #f3cf86; font-size: 16px">×1</strong></span>
+</div>
+<button type="button" aria-label="Close Clip Breaker (Esc)" style="min-height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #4b515b; border-radius: 6px; background: transparent; color: #dfe2e6; font-size: 13px; cursor: pointer">
+<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>Esc
+</button>
+</header>
+<div style="position: relative; height: 470px; background: #1b1e24; border-radius: 10px; padding: 16px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ shortRows }}" as="row" hint-placeholder-count="6">
+<div style="display: flex; gap: 8px">
+<sc-for list="{{ row.cells }}" as="b" hint-placeholder-count="9">
+<div style="{{ b.style }}">{{ b.text }}</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 26%; top: 71%; width: 8px; height: 8px; border-radius: 50%; background: rgba(225,180,94,0.25)"></div>
+<div style="position: absolute; left: 28.5%; top: 67.5%; width: 11px; height: 11px; border-radius: 50%; background: rgba(225,180,94,0.5)"></div>
+<div style="position: absolute; left: 31%; top: 64%; width: 14px; height: 14px; border-radius: 50%; background: #f3cf86; box-shadow: 0 0 14px rgba(243,207,134,0.8)"></div>
+<div style="position: absolute; left: 22%; bottom: 22px; width: 136px; height: 26px">
+<svg width="136" height="26" viewBox="0 0 136 26" aria-hidden="true"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"></path><rect x="0" y="17" width="136" height="8" rx="4" fill="#c89b45"></rect><rect x="0" y="17" width="136" height="3" rx="1.5" fill="#e5ca91"></rect></svg>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c9ced5; flex-wrap: wrap">
+<span>Building your timeline · Stage 2 of 5: reading the script</span><span style="white-space: nowrap">28%</span>
+</div>
+<div style="height: 6px; background: #343a43; border-radius: 3px; overflow: hidden"><div style="width: 28%; height: 6px; background: #3fa3b2; border-radius: 3px"></div></div>
+</div>
+<footer style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #9aa1ab">
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #eef7f7; border: 1px solid #b9d9dc"></span>Voiceover</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #fff8e9; border: 1px solid #e5ca91"></span>Quote</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f2f5f6; border: 1px solid #c7d3d7"></span>On-screen graphic</span>
+<span style="margin-left: auto">A 9-word script, one word a brick, repeated to fill the wall.</span>
+</footer>
+</section>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ isLong }}" hint-placeholder-val="{{ false }}">
+<div style="position: relative; width: 100%; min-height: {{ minH }}; background: #f1f2f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d2026; overflow: hidden">
+<div style="height: 56px; background: #20242b"></div>
+<div style="display: flex; gap: 24px; padding: 24px; opacity: 0.6">
+<div style="flex: 3 1 0; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="flex: 1 1 0; height: 240px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(20,22,27,0.55); display: flex; align-items: center; justify-content: center; padding: {{ ovPad }}">
+<section aria-label="Clip Breaker" style="width: min(100%, 940px); background: #20242b; border: 1px solid #454b55; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,0.4); padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; color: #e1e4e8">
+<header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px">
+<h2 style="margin: 0; font-size: 20px; color: #ffffff; letter-spacing: -0.01em">Clip Breaker</h2>
+<span style="font-size: 14px; color: #b5bcc6">Level 1 · Opening</span>
+</div>
+<div style="display: flex; gap: 18px; font-size: 14px; color: #b5bcc6">
+<span>Score <strong style="color: #ffffff; font-size: 16px">1,240</strong></span>
+<span>Best <strong style="color: #ffffff; font-size: 16px">2,310</strong></span>
+<span>Streak <strong style="color: #f3cf86; font-size: 16px">×3</strong></span>
+</div>
+<button type="button" aria-label="Close Clip Breaker (Esc)" style="min-height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #4b515b; border-radius: 6px; background: transparent; color: #dfe2e6; font-size: 13px; cursor: pointer">
+<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>Esc
+</button>
+</header>
+<div style="position: relative; height: 470px; background: #1b1e24; border-radius: 10px; padding: 16px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ longRows }}" as="row" hint-placeholder-count="6">
+<div style="display: flex; gap: 8px">
+<sc-for list="{{ row.cells }}" as="b" hint-placeholder-count="5">
+<div style="{{ b.style }}">{{ b.text }}</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 53%; top: 79%; width: 8px; height: 8px; border-radius: 50%; background: rgba(225,180,94,0.25)"></div>
+<div style="position: absolute; left: 55.5%; top: 75.5%; width: 11px; height: 11px; border-radius: 50%; background: rgba(225,180,94,0.5)"></div>
+<div style="position: absolute; left: 58%; top: 72%; width: 14px; height: 14px; border-radius: 50%; background: #f3cf86; box-shadow: 0 0 14px rgba(243,207,134,0.8)"></div>
+<div style="position: absolute; left: 50%; bottom: 22px; width: 136px; height: 26px">
+<svg width="136" height="26" viewBox="0 0 136 26" aria-hidden="true"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"></path><rect x="0" y="17" width="136" height="8" rx="4" fill="#c89b45"></rect><rect x="0" y="17" width="136" height="3" rx="1.5" fill="#e5ca91"></rect></svg>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c9ced5; flex-wrap: wrap">
+<span>Building your timeline · Stage 3 of 5: placing footage</span><span style="white-space: nowrap">62%</span>
+</div>
+<div style="height: 6px; background: #343a43; border-radius: 3px; overflow: hidden"><div style="width: 62%; height: 6px; background: #3fa3b2; border-radius: 3px"></div></div>
+</div>
+<footer style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #9aa1ab">
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #eef7f7; border: 1px solid #b9d9dc"></span>Voiceover</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #fff8e9; border: 1px solid #e5ca91"></span>Quote</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f2f5f6; border: 1px solid #c7d3d7"></span>On-screen graphic</span>
+<span style="margin-left: auto">Sample script text. Next level: the next passage.</span>
+</footer>
+</section>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ isReady }}" hint-placeholder-val="{{ false }}">
+<div style="position: relative; width: 100%; min-height: {{ minH }}; background: #f1f2f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d2026; overflow: hidden">
+<div style="height: 56px; background: #20242b"></div>
+<div style="display: flex; gap: 24px; padding: 24px; opacity: 0.6">
+<div style="flex: 3 1 0; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="flex: 1 1 0; height: 240px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(20,22,27,0.55); display: flex; align-items: center; justify-content: center; padding: {{ ovPad }}">
+<section aria-label="Clip Breaker" style="width: min(100%, 940px); background: #20242b; border: 1px solid #454b55; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,0.4); padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; color: #e1e4e8">
+<header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px">
+<h2 style="margin: 0; font-size: 20px; color: #ffffff; letter-spacing: -0.01em">Clip Breaker</h2>
+<span style="font-size: 14px; color: #b5bcc6">Level 3 · The storm</span>
+</div>
+<div style="display: flex; gap: 18px; font-size: 14px; color: #b5bcc6">
+<span>Score <strong style="color: #ffffff; font-size: 16px">2,480</strong></span>
+<span>Best <strong style="color: #ffffff; font-size: 16px">2,480</strong></span>
+<span>Streak <strong style="color: #f3cf86; font-size: 16px">×5</strong></span>
+</div>
+<button type="button" aria-label="Close Clip Breaker (Esc)" style="min-height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #4b515b; border-radius: 6px; background: transparent; color: #dfe2e6; font-size: 13px; cursor: pointer">
+<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>Esc
+</button>
+</header>
+<div style="position: relative; height: 470px; background: #1b1e24; border-radius: 10px; padding: 16px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ readyRows }}" as="row" hint-placeholder-count="6">
+<div style="display: flex; gap: 8px">
+<sc-for list="{{ row.cells }}" as="b" hint-placeholder-count="5">
+<div style="{{ b.style }}">{{ b.text }}</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 46%; bottom: 22px; width: 136px; height: 26px">
+<svg width="136" height="26" viewBox="0 0 136 26" aria-hidden="true"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"></path><rect x="0" y="17" width="136" height="8" rx="4" fill="#c89b45"></rect><rect x="0" y="17" width="136" height="3" rx="1.5" fill="#e5ca91"></rect></svg>
+</div>
+<div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(27,30,36,0.84); border-radius: 10px; padding: 16px">
+<div style="width: min(100%, 400px); background: #ffffff; border-radius: 12px; padding: 28px; display: flex; flex-direction: column; gap: 14px; color: #1d2026; box-shadow: 0 18px 40px rgba(0,0,0,0.35)">
+<div style="display: flex; align-items: center; gap: 12px">
+<svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="17" fill="#2b8290"></circle><path d="M10 18.5l5.2 5.2L26.5 12" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<h2 style="margin: 0; font-size: 28px; line-height: 1.1">Timeline ready</h2>
+</div>
+<p style="margin: 0; color: #4b515b; font-size: 15px">Built in 2 min 14 s. 47 rows, 6 min 32 s runtime.</p>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(max-content, 1fr)); gap: 8px; padding: 12px 0; border-top: 1px solid #e1e5e8; border-bottom: 1px solid #e1e5e8">
+<div><div style="font-size: 13px; color: #5f6670">Score</div><div style="font-size: 22px; font-weight: 750">2,480</div></div>
+<div><div style="font-size: 13px; color: #5f6670">Best</div><div style="font-size: 22px; font-weight: 750; color: #8a6420">2,480 new</div></div>
+<div><div style="font-size: 13px; color: #5f6670">Reached</div><div style="font-size: 22px; font-weight: 750">Level 3</div></div>
+</div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap">
+<button type="button" style="flex: 1 1 160px; min-height: 44px; border: 0; border-radius: 8px; background: #c89b45; color: #1d2026; font-weight: 750; font-size: 15px; cursor: pointer">Open timeline</button>
+<button type="button" style="flex: 1 1 120px; min-height: 44px; border: 1px solid #c7d3d7; border-radius: 8px; background: #ffffff; color: #1d2026; font-weight: 650; font-size: 15px; cursor: pointer">Keep playing</button>
+</div>
+</div>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c9ced5; flex-wrap: wrap">
+<span>Your timeline is built</span><span style="white-space: nowrap">100%</span>
+</div>
+<div style="height: 6px; background: #343a43; border-radius: 3px; overflow: hidden"><div style="width: 100%; height: 6px; background: #3fa3b2; border-radius: 3px"></div></div>
+</div>
+<footer style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #9aa1ab">
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #eef7f7; border: 1px solid #b9d9dc"></span>Voiceover</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #fff8e9; border: 1px solid #e5ca91"></span>Quote</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f2f5f6; border: 1px solid #c7d3d7"></span>On-screen graphic</span>
+<span style="margin-left: auto">The game pauses the moment the build finishes.</span>
+</footer>
+</section>
+</div>
+</div>
+</sc-if>
+</div>
+</div>
+<sc-if value="{{ hasBefore }}" hint-placeholder-val="{{ false }}"><div data-cb-frame="before" style="display: grid; gap: 6px; flex: none">
+<span style="font: 600 12px/1.3 ui-monospace, Menlo, monospace; color: #8f3540">{{ beforeLabel }}</span>
+<div data-cb-app="1" data-screen-label="{{ beforeScreenLabel }}" style="width: 1280px; height: 800px; position: relative; overflow: hidden; flex: none">
+<sc-if value="{{ isEmpty }}" hint-placeholder-val="{{ false }}">
+<div style="position: relative; width: 100%; min-height: 800px; background: #f1f2f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d2026; overflow: hidden">
+<div style="height: 56px; background: #20242b"></div>
+<div style="display: flex; gap: 24px; padding: 24px; opacity: 0.6">
+<div style="flex: 3 1 0; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="flex: 1 1 0; height: 240px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(20,22,27,0.55); display: flex; align-items: center; justify-content: center; padding: 24px">
+<section aria-label="Clip Breaker" style="width: min(100%, 940px); background: #20242b; border: 1px solid #454b55; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,0.4); padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; color: #e1e4e8">
+<header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px">
+<h2 style="margin: 0; font-size: 20px; color: #ffffff; letter-spacing: -0.01em">Clip Breaker</h2>
+<span style="font-size: 14px; color: #b5bcc6">Level 1 · Warm-up</span>
+</div>
+<div style="display: flex; gap: 18px; font-size: 14px; color: #b5bcc6">
+<span>Score <strong style="color: #ffffff; font-size: 16px">60</strong></span>
+<span>Best <strong style="color: #ffffff; font-size: 16px">2,310</strong></span>
+<span>Streak <strong style="color: #f3cf86; font-size: 16px">×1</strong></span>
+</div>
+<button type="button" aria-label="Close Clip Breaker (Esc)" style="min-height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #4b515b; border-radius: 6px; background: transparent; color: #dfe2e6; font-size: 13px; cursor: pointer">
+<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>Esc
+</button>
+</header>
+<div style="position: relative; height: 470px; background: #1b1e24; border-radius: 10px; padding: 16px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ emptyRowsB }}" as="row" hint-placeholder-count="3">
+<div style="display: flex; gap: 8px">
+<sc-for list="{{ row.cells }}" as="b" hint-placeholder-count="6">
+<div style="{{ b.style }}">{{ b.text }}</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 42%; top: 62%; width: 8px; height: 8px; border-radius: 50%; background: rgba(225,180,94,0.25)"></div>
+<div style="position: absolute; left: 44.5%; top: 58.5%; width: 11px; height: 11px; border-radius: 50%; background: rgba(225,180,94,0.5)"></div>
+<div style="position: absolute; left: 47%; top: 55%; width: 14px; height: 14px; border-radius: 50%; background: #f3cf86; box-shadow: 0 0 14px rgba(243,207,134,0.8)"></div>
+<div style="position: absolute; left: 40%; bottom: 22px; width: 136px; height: 26px">
+<svg width="136" height="26" viewBox="0 0 136 26" aria-hidden="true"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"></path><rect x="0" y="17" width="136" height="8" rx="4" fill="#c89b45"></rect><rect x="0" y="17" width="136" height="3" rx="1.5" fill="#e5ca91"></rect></svg>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c9ced5; flex-wrap: wrap">
+<span>Building your timeline · Stage 1 of 5: checking the script</span><span style="white-space: nowrap">15%</span>
+</div>
+<div style="height: 6px; background: #343a43; border-radius: 3px; overflow: hidden"><div style="width: 15%; height: 6px; background: #3fa3b2; border-radius: 3px"></div></div>
+</div>
+<footer style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #9aa1ab">
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #eef7f7; border: 1px solid #b9d9dc"></span>Voiceover</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #fff8e9; border: 1px solid #e5ca91"></span>Quote</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f2f5f6; border: 1px solid #c7d3d7"></span>On-screen graphic</span>
+<span style="margin-left: auto">Empty or near-empty script: the built-in VERA wall.</span>
+</footer>
+</section>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ isShort }}" hint-placeholder-val="{{ false }}">
+<div style="position: relative; width: 100%; min-height: 800px; background: #f1f2f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d2026; overflow: hidden">
+<div style="height: 56px; background: #20242b"></div>
+<div style="display: flex; gap: 24px; padding: 24px; opacity: 0.6">
+<div style="flex: 3 1 0; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="flex: 1 1 0; height: 240px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(20,22,27,0.55); display: flex; align-items: center; justify-content: center; padding: 24px">
+<section aria-label="Clip Breaker" style="width: min(100%, 940px); background: #20242b; border: 1px solid #454b55; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,0.4); padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; color: #e1e4e8">
+<header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px">
+<h2 style="margin: 0; font-size: 20px; color: #ffffff; letter-spacing: -0.01em">Clip Breaker</h2>
+<span style="font-size: 14px; color: #b5bcc6">Level 1 · Cold open</span>
+</div>
+<div style="display: flex; gap: 18px; font-size: 14px; color: #b5bcc6">
+<span>Score <strong style="color: #ffffff; font-size: 16px">380</strong></span>
+<span>Best <strong style="color: #ffffff; font-size: 16px">2,310</strong></span>
+<span>Streak <strong style="color: #f3cf86; font-size: 16px">×1</strong></span>
+</div>
+<button type="button" aria-label="Close Clip Breaker (Esc)" style="min-height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #4b515b; border-radius: 6px; background: transparent; color: #dfe2e6; font-size: 13px; cursor: pointer">
+<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>Esc
+</button>
+</header>
+<div style="position: relative; height: 470px; background: #1b1e24; border-radius: 10px; padding: 16px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ shortRowsB }}" as="row" hint-placeholder-count="6">
+<div style="display: flex; gap: 8px">
+<sc-for list="{{ row.cells }}" as="b" hint-placeholder-count="9">
+<div style="{{ b.style }}">{{ b.text }}</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 26%; top: 71%; width: 8px; height: 8px; border-radius: 50%; background: rgba(225,180,94,0.25)"></div>
+<div style="position: absolute; left: 28.5%; top: 67.5%; width: 11px; height: 11px; border-radius: 50%; background: rgba(225,180,94,0.5)"></div>
+<div style="position: absolute; left: 31%; top: 64%; width: 14px; height: 14px; border-radius: 50%; background: #f3cf86; box-shadow: 0 0 14px rgba(243,207,134,0.8)"></div>
+<div style="position: absolute; left: 22%; bottom: 22px; width: 136px; height: 26px">
+<svg width="136" height="26" viewBox="0 0 136 26" aria-hidden="true"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"></path><rect x="0" y="17" width="136" height="8" rx="4" fill="#c89b45"></rect><rect x="0" y="17" width="136" height="3" rx="1.5" fill="#e5ca91"></rect></svg>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c9ced5; flex-wrap: wrap">
+<span>Building your timeline · Stage 2 of 5: reading the script</span><span style="white-space: nowrap">28%</span>
+</div>
+<div style="height: 6px; background: #343a43; border-radius: 3px; overflow: hidden"><div style="width: 28%; height: 6px; background: #3fa3b2; border-radius: 3px"></div></div>
+</div>
+<footer style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #9aa1ab">
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #eef7f7; border: 1px solid #b9d9dc"></span>Voiceover</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #fff8e9; border: 1px solid #e5ca91"></span>Quote</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f2f5f6; border: 1px solid #c7d3d7"></span>On-screen graphic</span>
+<span style="margin-left: auto">A 9-word script, one word a brick, repeated to fill the wall.</span>
+</footer>
+</section>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ isLong }}" hint-placeholder-val="{{ false }}">
+<div style="position: relative; width: 100%; min-height: 800px; background: #f1f2f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d2026; overflow: hidden">
+<div style="height: 56px; background: #20242b"></div>
+<div style="display: flex; gap: 24px; padding: 24px; opacity: 0.6">
+<div style="flex: 3 1 0; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="flex: 1 1 0; height: 240px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(20,22,27,0.55); display: flex; align-items: center; justify-content: center; padding: 24px">
+<section aria-label="Clip Breaker" style="width: min(100%, 940px); background: #20242b; border: 1px solid #454b55; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,0.4); padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; color: #e1e4e8">
+<header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px">
+<h2 style="margin: 0; font-size: 20px; color: #ffffff; letter-spacing: -0.01em">Clip Breaker</h2>
+<span style="font-size: 14px; color: #b5bcc6">Level 1 · Opening</span>
+</div>
+<div style="display: flex; gap: 18px; font-size: 14px; color: #b5bcc6">
+<span>Score <strong style="color: #ffffff; font-size: 16px">1,240</strong></span>
+<span>Best <strong style="color: #ffffff; font-size: 16px">2,310</strong></span>
+<span>Streak <strong style="color: #f3cf86; font-size: 16px">×3</strong></span>
+</div>
+<button type="button" aria-label="Close Clip Breaker (Esc)" style="min-height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #4b515b; border-radius: 6px; background: transparent; color: #dfe2e6; font-size: 13px; cursor: pointer">
+<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>Esc
+</button>
+</header>
+<div style="position: relative; height: 470px; background: #1b1e24; border-radius: 10px; padding: 16px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ longRowsB }}" as="row" hint-placeholder-count="6">
+<div style="display: flex; gap: 8px">
+<sc-for list="{{ row.cells }}" as="b" hint-placeholder-count="5">
+<div style="{{ b.style }}">{{ b.text }}</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 53%; top: 79%; width: 8px; height: 8px; border-radius: 50%; background: rgba(225,180,94,0.25)"></div>
+<div style="position: absolute; left: 55.5%; top: 75.5%; width: 11px; height: 11px; border-radius: 50%; background: rgba(225,180,94,0.5)"></div>
+<div style="position: absolute; left: 58%; top: 72%; width: 14px; height: 14px; border-radius: 50%; background: #f3cf86; box-shadow: 0 0 14px rgba(243,207,134,0.8)"></div>
+<div style="position: absolute; left: 50%; bottom: 22px; width: 136px; height: 26px">
+<svg width="136" height="26" viewBox="0 0 136 26" aria-hidden="true"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"></path><rect x="0" y="17" width="136" height="8" rx="4" fill="#c89b45"></rect><rect x="0" y="17" width="136" height="3" rx="1.5" fill="#e5ca91"></rect></svg>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c9ced5; flex-wrap: wrap">
+<span>Building your timeline · Stage 3 of 5: placing footage</span><span style="white-space: nowrap">62%</span>
+</div>
+<div style="height: 6px; background: #343a43; border-radius: 3px; overflow: hidden"><div style="width: 62%; height: 6px; background: #3fa3b2; border-radius: 3px"></div></div>
+</div>
+<footer style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #9aa1ab">
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #eef7f7; border: 1px solid #b9d9dc"></span>Voiceover</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #fff8e9; border: 1px solid #e5ca91"></span>Quote</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f2f5f6; border: 1px solid #c7d3d7"></span>On-screen graphic</span>
+<span style="margin-left: auto">Sample script text. Next level: the next passage.</span>
+</footer>
+</section>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ isReady }}" hint-placeholder-val="{{ false }}">
+<div style="position: relative; width: 100%; min-height: 800px; background: #f1f2f4; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1d2026; overflow: hidden">
+<div style="height: 56px; background: #20242b"></div>
+<div style="display: flex; gap: 24px; padding: 24px; opacity: 0.6">
+<div style="flex: 3 1 0; display: flex; flex-direction: column; gap: 10px">
+<div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div><div style="height: 56px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="flex: 1 1 0; height: 240px; background: #ffffff; border-radius: 8px"></div>
+</div>
+<div style="position: absolute; inset: 0; background: rgba(20,22,27,0.55); display: flex; align-items: center; justify-content: center; padding: 24px">
+<section aria-label="Clip Breaker" style="width: min(100%, 940px); background: #20242b; border: 1px solid #454b55; border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,0.4); padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 14px; color: #e1e4e8">
+<header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<div style="display: flex; align-items: baseline; gap: 12px; flex: 1 1 260px">
+<h2 style="margin: 0; font-size: 20px; color: #ffffff; letter-spacing: -0.01em">Clip Breaker</h2>
+<span style="font-size: 14px; color: #b5bcc6">Level 3 · The storm</span>
+</div>
+<div style="display: flex; gap: 18px; font-size: 14px; color: #b5bcc6">
+<span>Score <strong style="color: #ffffff; font-size: 16px">2,480</strong></span>
+<span>Best <strong style="color: #ffffff; font-size: 16px">2,480</strong></span>
+<span>Streak <strong style="color: #f3cf86; font-size: 16px">×5</strong></span>
+</div>
+<button type="button" aria-label="Close Clip Breaker (Esc)" style="min-height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid #4b515b; border-radius: 6px; background: transparent; color: #dfe2e6; font-size: 13px; cursor: pointer">
+<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"></path></svg>Esc
+</button>
+</header>
+<div style="position: relative; height: 470px; background: #1b1e24; border-radius: 10px; padding: 16px; overflow: hidden">
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{ readyRowsB }}" as="row" hint-placeholder-count="6">
+<div style="display: flex; gap: 8px">
+<sc-for list="{{ row.cells }}" as="b" hint-placeholder-count="5">
+<div style="{{ b.style }}">{{ b.text }}</div>
+</sc-for>
+</div>
+</sc-for>
+</div>
+<div style="position: absolute; left: 46%; bottom: 22px; width: 136px; height: 26px">
+<svg width="136" height="26" viewBox="0 0 136 26" aria-hidden="true"><path d="M60 2h16v8l-8 7-8-7z" fill="#c89b45"></path><rect x="0" y="17" width="136" height="8" rx="4" fill="#c89b45"></rect><rect x="0" y="17" width="136" height="3" rx="1.5" fill="#e5ca91"></rect></svg>
+</div>
+<div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(27,30,36,0.84); border-radius: 10px; padding: 16px">
+<div style="width: min(100%, 400px); background: #ffffff; border-radius: 12px; padding: 28px; display: flex; flex-direction: column; gap: 14px; color: #1d2026; box-shadow: 0 18px 40px rgba(0,0,0,0.35)">
+<div style="display: flex; align-items: center; gap: 12px">
+<svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="17" fill="#2b8290"></circle><path d="M10 18.5l5.2 5.2L26.5 12" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<h2 style="margin: 0; font-size: 28px; line-height: 1.1">Timeline ready</h2>
+</div>
+<p style="margin: 0; color: #4b515b; font-size: 15px">Built in 2 min 14 s. 47 rows, 6 min 32 s runtime.</p>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 12px 0; border-top: 1px solid #e1e5e8; border-bottom: 1px solid #e1e5e8">
+<div><div style="font-size: 13px; color: #5f6670">Score</div><div style="font-size: 22px; font-weight: 750">2,480</div></div>
+<div><div style="font-size: 13px; color: #5f6670">Best</div><div style="font-size: 22px; font-weight: 750; color: #8a6420">2,480 new</div></div>
+<div><div style="font-size: 13px; color: #5f6670">Reached</div><div style="font-size: 22px; font-weight: 750">Level 3</div></div>
+</div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap">
+<button type="button" style="flex: 1 1 160px; min-height: 44px; border: 0; border-radius: 8px; background: #c89b45; color: #1d2026; font-weight: 750; font-size: 15px; cursor: pointer">Open timeline</button>
+<button type="button" style="flex: 1 1 120px; min-height: 44px; border: 1px solid #c7d3d7; border-radius: 8px; background: #ffffff; color: #1d2026; font-weight: 650; font-size: 15px; cursor: pointer">Keep playing</button>
+</div>
+</div>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c9ced5; flex-wrap: wrap">
+<span>Your timeline is built</span><span style="white-space: nowrap">100%</span>
+</div>
+<div style="height: 6px; background: #343a43; border-radius: 3px; overflow: hidden"><div style="width: 100%; height: 6px; background: #3fa3b2; border-radius: 3px"></div></div>
+</div>
+<footer style="display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: #9aa1ab">
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #eef7f7; border: 1px solid #b9d9dc"></span>Voiceover</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #fff8e9; border: 1px solid #e5ca91"></span>Quote</span>
+<span style="display: inline-flex; gap: 6px; align-items: center"><span style="width: 12px; height: 12px; border-radius: 3px; background: #f2f5f6; border: 1px solid #c7d3d7"></span>On-screen graphic</span>
+<span style="margin-left: auto">The game pauses the moment the build finishes.</span>
+</footer>
+</section>
+</div>
+</div>
+</sc-if>
+</div>
+</div></sc-if>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:1400,&quot;height&quot;:1000}}">
+const SCREENS = [["main", "Main"], ["play-empty", "Play-empty-script"], ["play-short", "Play-short-script"], ["play-long", "Play-long-script"], ["timeline-ready", "Timeline-ready"]];
+const K = {"vo":"background:#eef7f7;border:1px solid #b9d9dc;color:#1d4f57","quote":"background:#fff8e9;border:1px solid #e5ca91;color:#604719;font-style:italic","gfx":"background:#f2f5f6;border:1px solid #c7d3d7;color:#252a30;font-weight:650","vera":"background:#c89b45;border:1px solid #d5aa55;color:#1d2026;font-weight:800;letter-spacing:.04em","gone":"background:transparent;border:1px dashed #3a414b;color:transparent"};
+const BASE = "height: 40px; display: flex; align-items: center; padding: 0 10px; border-radius: 6px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; ";
+const ROWS = {
+  "play-empty": [[["vera","V"],["vera","E"],["vera","R"],["vera","A"]],[["gfx","Write"],["vo","a"],["vo","script"],["gfx","and"],["vo","this"],["vo","wall"]],[["vo","becomes"],["quote","your"],["vo","words"]]],
+  "play-short": [[["vo","Cold",0],["vo","open:",0],["vo","the",0],["vo","harbour",1],["vo","at",0],["vo","dawn.",0],["vo","Fade",0],["vo","in",1],["vo","title.",0]],[["vo","Cold",0],["vo","open:",0],["vo","the",0],["vo","harbour",1],["vo","at",0],["vo","dawn.",0],["vo","Fade",0],["vo","in",0],["vo","title.",0]],[["vo","Cold",0],["vo","open:",0],["gfx","the",0],["vo","harbour",0],["vo","at",1],["vo","dawn.",1],["vo","Fade",0],["vo","in",0],["vo","title.",0]],[["vo","Cold",0],["vo","open:",0],["vo","the",0],["vo","harbour",0],["vo","at",1],["vo","dawn.",0],["vo","Fade",0],["vo","in",0],["vo","title.",0]],[["vo","Cold",0],["vo","open:",0],["vo","the",0],["vo","harbour",0],["vo","at",0],["vo","dawn.",0],["quote","Fade",0],["vo","in",0],["vo","title.",0]],[["vo","Cold",0],["vo","open:",0],["vo","the",0],["vo","harbour",0],["vo","at",0],["vo","dawn.",0],["vo","Fade",0],["vo","in",0],["vo","title.",0]]],
+  "play-long": [[["gfx","Carrow Point, 1961"],["vo","For forty years,",1],["vo","one keeper climbed"],["vo","the hundred and twelve steps"],["vo","of the Carrow Point light"]],[["vo","every night at dusk,",1],["vo","whatever the weather.",1],["quote","“You don't get lonely. You get busy.”"],["vo","She kept a logbook"]],[["vo","in a careful, slanting hand:"],["vo","wind, sea state,",1],["vo","ships passed,"],["gfx","MAP: the northern coast"],["vo","and the oil she burned."]],[["vo","Most entries are three words.",1],["quote","“Calm. Clear. Two trawlers.”"],["vo","Some run for pages,"],["vo","like the storm of '74"]],[["vo","when the lamp failed"],["vo","and she turned the lens",1],["vo","by hand until dawn."],["gfx","Logbook, 9 March 1974"],["vo","Nobody asked her to."]],[["quote","“The ships didn't know it was me.”"],["vo","The light was automated"],["vo","in 1999."],["vo","She was there to switch it off."]]],
+  "timeline-ready": [[["gfx","Carrow Point, 1961",1],["vo","For forty years,",1],["vo","one keeper climbed",1],["vo","the hundred and twelve steps",null],["vo","of the Carrow Point light",1]],[["vo","every night at dusk,",1],["vo","whatever the weather.",1],["quote","“You don't get lonely. You get busy.”",1],["vo","She kept a logbook",null]],[["vo","in a careful, slanting hand:",1],["vo","wind, sea state,",1],["vo","ships passed,",1],["gfx","MAP: the northern coast",null],["vo","and the oil she burned.",1]],[["vo","Most entries are three words.",1],["quote","“Calm. Clear. Two trawlers.”",null],["vo","Some run for pages,",1],["vo","like the storm of '74",null]],[["vo","when the lamp failed",1],["vo","and she turned the lens",1],["vo","by hand until dawn.",1],["gfx","Logbook, 9 March 1974",null],["vo","Nobody asked her to.",1]],[["quote","“The ships didn't know it was me.”",1],["vo","The light was automated",null],["vo","in 1999.",1],["vo","She was there to switch it off.",null]]]
+};
+// fixed: each brick starts from its own text width (flex-basis auto), then shares the rest by letter count as approved
+const bricks = (rows, fixed) => rows.map(r => ({ cells: r.map(c => ({ text: c[1], style: BASE + "flex: " + Math.max(2, c[1].length) + " 1 " + (fixed ? "auto" : "0") + "; " + K[c[2] ? "gone" : c[0]] })) }));
+const NOTES = {
+  "main": "1024: frame 1024 × 768; the page’s minimum height is 768 (800 at 1280). Script and Latest build stay in one row; Latest build is 300 wide as at 1280, so it is unchanged; the second Voiceover card wraps to two lines. “Play while you wait” opens play-long in this harness.",
+  "play-empty": "1024: frame 1024 × 768; the page’s minimum height is 768. The Clip Breaker modal is identical to 1280 (982 wide outside, 940 inside; the dimmed backdrop keeps 21 px each side instead of 24); only the dimmed page behind it reflows. Both sizes: each brick starts from its own text width (brick fix, approved).",
+  "play-short": "1024: as play-empty. Modal identical to 1280. Both sizes: brick fix (approved).",
+  "play-long": "1024: as play-empty. Modal identical to 1280. Both sizes: brick fix, so no brick label is cut (approved).",
+  "timeline-ready": "1024: as play-empty. Modal identical to 1280. Both sizes: brick fix, and the Score/Best/Reached columns are never narrower than their values, so “2,480 new” stays on one line (approved)."
+};
+const FIXNAME = { "play-empty": "brick fix", "play-short": "brick fix", "play-long": "brick fix", "timeline-ready": "brick and stats-column fixes" };
+const initState = () => {
+  const s = { screen: "main", vp: "1024", report: "", running: false };
+  try {
+    const q = new URLSearchParams(window.location.search);
+    if (SCREENS.some(x => x[0] === q.get("screen"))) s.screen = q.get("screen");
+    if (q.get("viewport") === "1280" || q.get("viewport") === "1024") s.vp = q.get("viewport");
+  } catch (e) {}
+  return s;
+};
+const r1 = n => Math.round(n * 2) / 2;
+const norm = h => String(h || "").replace(/ data-(dc|om)-[a-z-]+="[^"]*"/g, "");
+const unfix = h => h.replace(/(flex: \d+ 1 )(auto|0px|0%|0)(?=[;"])/g, "$1B").replace(/minmax\((max-content|0px|0), 1fr\)/g, "minmax(X, 1fr)");
+const desc = e => (e.tagName.toLowerCase() + " “" + ((e.getAttribute("aria-label") || e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 38)) + "”");
+const isBrick = e => e.style.height === "40px" && e.style.whiteSpace === "nowrap";
+
+class Component extends DCLogic {
+  state = initState();
+  go(p) {
+    this.setState(p, () => {
+      try {
+        const q = new URLSearchParams(window.location.search);
+        q.set("screen", this.state.screen); q.set("viewport", this.state.vp);
+        window.history.replaceState(null, "", window.location.pathname + "?" + q.toString());
+      } catch (e) {}
+    });
+  }
+  frames() { return Array.prototype.slice.call(document.querySelectorAll("[data-cb-app]")); }
+  geometry(root) {
+    const R = root.getBoundingClientRect();
+    return Array.prototype.map.call(root.querySelectorAll("*"), e => { const r = e.getBoundingClientRect(); return [r1(r.left - R.left), r1(r.top - R.top), r1(r.width), r1(r.height)]; });
+  }
+  cutBricks(root) {
+    return Array.prototype.filter.call(root.querySelectorAll("div"), d => isBrick(d) && getComputedStyle(d).color !== "rgba(0, 0, 0, 0)" && d.scrollWidth > d.clientWidth).map(d => "“" + d.textContent + "” " + d.scrollWidth + ">" + d.clientWidth);
+  }
+  statLines(root) {
+    const g = Array.prototype.find.call(root.querySelectorAll("div"), d => d.style.display === "grid" && /repeat\(3/.test(d.style.gridTemplateColumns));
+    if (!g) return null;
+    return Array.prototype.map.call(g.children, c => { const v = c.children[1], lh = parseFloat(getComputedStyle(v).fontSize) * 1.6; return { text: v.textContent, two: v.getBoundingClientRect().height > lh }; });
+  }
+  loadApproved(file) {
+    return new Promise(resolve => {
+      const f = document.createElement("iframe");
+      f.setAttribute("aria-hidden", "true"); f.tabIndex = -1;
+      f.style.cssText = "position:fixed;left:-20000px;top:0;width:1280px;height:800px;border:0;visibility:hidden";
+      let tries = 0;
+      const done = v => { f.remove(); resolve(v); };
+      f.onload = () => {
+        const poll = () => {
+          const d = f.contentDocument;
+          const root = d && Array.prototype.find.call(d.querySelectorAll("div"), x => x.style.minHeight === "800px");
+          const ready = root && (file === "Main" ? /Latest build/.test(root.textContent) : Array.prototype.filter.call(root.querySelectorAll("div"), isBrick).length > 3);
+          if (ready) { (d.fonts ? d.fonts.ready : Promise.resolve()).then(() => setTimeout(() => done({ html: norm(root.outerHTML), geo: this.geometry(root), cut: this.cutBricks(root), stats: this.statLines(root) }), 150)); return; }
+          if (++tries > 80) done(null); else setTimeout(poll, 100);
+        };
+        poll();
+      };
+      f.src = "approved-clipbreaker/" + file + ".dc.html";
+      document.body.appendChild(f);
+    });
+  }
+  accName(e) {
+    const al = e.getAttribute("aria-label"); if (al && al.trim()) return al.trim();
+    const lb = e.getAttribute("aria-labelledby");
+    if (lb) { const t = lb.split(/\s+/).map(id => { const x = document.getElementById(id); return x ? x.textContent : ""; }).join(" ").trim(); if (t) return t; }
+    return (e.textContent || "").trim() || (e.getAttribute("title") || "").trim();
+  }
+  audit(frame, W, H) {
+    const root = frame.firstElementChild, F = frame.getBoundingClientRect();
+    const res = { size: Math.round(F.width) === W && Math.round(F.height) === H, fits: !!root && Math.round(root.getBoundingClientRect().height) === H && root.scrollHeight <= H + 0.5 && frame.scrollHeight <= H + 0.5 && frame.scrollWidth <= W + 0.5, rootH: root ? Math.round(root.getBoundingClientRect().height) : 0, overflow: [], clip: [], unnamed: [] };
+    Array.prototype.forEach.call(frame.querySelectorAll("*"), e => {
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && (r.left < F.left - 0.5 || r.top < F.top - 0.5 || r.right > F.right + 0.5 || r.bottom > F.bottom + 0.5)) res.overflow.push(desc(e) + " ends x" + Math.round(r.right - F.left) + " y" + Math.round(r.bottom - F.top));
+      if (isBrick(e)) return;
+      const cs = getComputedStyle(e);
+      if (cs.overflowX !== "visible" && e.clientWidth && e.scrollWidth > e.clientWidth + 1) res.clip.push(desc(e) + " " + e.scrollWidth + ">" + e.clientWidth + " wide");
+      if (cs.overflowY !== "visible" && e.clientHeight && e.scrollHeight > e.clientHeight + 1) res.clip.push(desc(e) + " " + e.scrollHeight + ">" + e.clientHeight + " tall");
+    });
+    frame.querySelectorAll("button, input, select, textarea, summary, a[href], [role=button], [tabindex]").forEach(e => { if (!this.accName(e)) res.unnamed.push(desc(e)); });
+    res.anim = (document.getAnimations ? document.getAnimations() : []).filter(a => a.effect && a.effect.target && frame.contains(a.effect.target)).length;
+    return res;
+  }
+  async runChecks() {
+    if (this.state.running) return;
+    const start = { screen: this.state.screen, vp: this.state.vp };
+    this.setState({ running: true, report: "Running checks…" });
+    const L = []; let pass = 0, fail = 0, warn = 0;
+    const ok = (c, msg) => { if (c) pass++; else { fail++; L.push("FAIL · " + msg); } };
+    const note = msg => { warn++; L.push("NOTE · " + msg); };
+    const set = p => new Promise(r => this.setState(p, () => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+    try {
+      if (document.fonts) await document.fonts.ready;
+      const appr = {}, modal1280 = {};
+      const got = await Promise.all(SCREENS.map(([id, file]) => this.loadApproved(file)));
+      SCREENS.forEach(([id, file], i) => { appr[id] = got[i]; ok(!!appr[id], file + ": approved file loads for comparison"); });
+      SCREENS.forEach(([id, file]) => { if (appr[id] && appr[id].cut.length) note(file + " (approved, 1280): brick labels cut: " + appr[id].cut.join("; ")); });
+      SCREENS.forEach(([id, file]) => { const s = appr[id] && appr[id].stats; if (s && s.some(x => x.two)) note(file + " (approved, 1280): stats value on two lines: " + s.filter(x => x.two).map(x => "“" + x.text + "”").join(", ")); });
+      for (const vp of ["1280", "1024"]) for (const [id, file] of SCREENS) {
+        await set({ screen: id, vp });
+        const W = vp === "1280" ? 1280 : 1024, H = vp === "1280" ? 800 : 768, tag = file + " @ " + W + "×" + H;
+        const frames = this.frames(), frame = frames[0], root = frame && frame.firstElementChild;
+        if (!root) { ok(false, tag + ": frame renders"); continue; }
+        const a = this.audit(frame, W, H);
+        ok(a.size, tag + ": frame is " + W + "×" + H);
+        ok(a.fits, tag + ": fits the frame with no scrolling (page " + a.rootH + " tall, content " + root.scrollHeight + ")");
+        ok(!a.overflow.length, tag + ": nothing outside the frame" + (a.overflow.length ? " (" + a.overflow.length + "): " + a.overflow.slice(0, 4).join("; ") : ""));
+        ok(!a.clip.length, tag + ": nothing clipped" + (a.clip.length ? ": " + a.clip.slice(0, 4).join("; ") : ""));
+        if (id !== "main") { const cut = this.cutBricks(root); ok(!cut.length, tag + ": no visible brick label is cut" + (cut.length ? ": " + cut.join("; ") : "")); }
+        const st = this.statLines(root);
+        if (st) ok(!st.some(x => x.two), tag + ": Score, Best and Reached values each on one line" + (st.some(x => x.two) ? ": " + st.filter(x => x.two).map(x => x.text).join(", ") : ""));
+        ok(!a.unnamed.length, tag + ": every control has an accessible name" + (a.unnamed.length ? ": " + a.unnamed.join("; ") : ""));
+        ok(a.anim === 0, tag + ": no animation at rest");
+        const sec = root.querySelector("section[aria-label='Clip Breaker']");
+        if (sec && vp === "1280") modal1280[id] = this.geometry(sec);
+        if (sec && vp === "1024" && modal1280[id]) { const g = this.geometry(sec), b = modal1280[id]; const moved = g.filter((x, i) => !b[i] || x.some((v, k) => Math.abs(v - b[i][k]) > 0.5)).length; ok(moved === 0 && g.length === b.length, tag + ": Clip Breaker modal identical to 1280 (940 wide)" + (moved ? " (" + moved + " elements differ)" : "")); }
+        if (id === "main" && vp === "1024") { const m = root.querySelector("main"), s = root.querySelector("aside"); ok(!!m && !!s && Math.abs(m.getBoundingClientRect().top - s.getBoundingClientRect().top) < 1 && Math.round(s.getBoundingClientRect().width) === Math.round(appr.main ? 300 : 300), tag + ": Script and Latest build in one row; Latest build " + (s ? Math.round(s.getBoundingClientRect().width) : "?") + " wide, script " + (m ? Math.round(m.getBoundingClientRect().width) : "?") + " wide"); }
+        if (vp === "1280" && appr[id]) {
+          const html = norm(root.outerHTML), geo = this.geometry(root);
+          const moved = geo.filter((g, i) => { const b = appr[id].geo[i]; return !b || g.some((v, k) => Math.abs(v - b[k]) > 0.5); }).length;
+          if (FIXNAME[id]) {
+            ok(unfix(html) === unfix(appr[id].html) && html !== appr[id].html, tag + ": markup differs from the approved file only by the approved " + FIXNAME[id]);
+            note(tag + ": approved " + FIXNAME[id] + " (2026-12-09) changes the 1280 render (" + moved + " elements moved); before/after shown side by side.");
+            const bf = frames[1], before = bf && bf.firstElementChild;
+            ok(!!before && norm(before.outerHTML) === appr[id].html, tag + " (before, comparison frame): identical markup to the approved file");
+            ok(!!before && this.geometry(before).every((g, i) => { const b = appr[id].geo[i]; return b && g.every((v, k) => Math.abs(v - b[k]) <= 0.5); }), tag + " (before, comparison frame): identical layout to the approved file");
+          } else {
+            ok(html === appr[id].html, tag + ": identical markup to the approved file (runtime data-dc-/data-om- attributes ignored)");
+            ok(moved === 0 && geo.length === appr[id].geo.length, tag + ": identical layout to the approved file" + (moved ? " (" + moved + " elements differ)" : ""));
+          }
+        }
+      }
+      const res = (performance.getEntriesByType ? performance.getEntriesByType("resource") : []).map(e => e.name);
+      const foreign = res.filter(u => { try { const h = new URL(u, window.location.href); return h.origin !== window.location.origin && !/^https:\/\/cdn\.jsdelivr\.net\/npm\/react(-dom)?@18\.3\.1\/umd\/react(-dom)?\.production\.min\.js$/.test(h.href); } catch (e) { return true; } });
+      ok(!foreign.length, "Network: only this folder and support.js’s own React load (the same requests as the approved files)" + (foreign.length ? ": " + foreign.slice(0, 3).join(", ") : ""));
+    } catch (err) { fail++; L.push("FAIL · checks stopped: " + (err && err.message)); }
+    const head = "TL1108 Clip Breaker r2 · Run checks · " + pass + " passed, " + fail + " failed, " + warn + " notes";
+    window.__cbChecks = { pass, fail, notes: warn, lines: L.slice() };
+    await set(start);
+    this.setState({ running: false, report: head + (L.length ? "\n" + L.join("\n") : "") });
+  }
+  renderVals() {
+    const s = this.state, is1280 = s.vp === "1280", file = (SCREENS.find(x => x[0] === s.screen) || SCREENS[0])[1];
+    const chip = on => ({ height: "28px", padding: "0 10px", border: "1px solid " + (on ? "#16181c" : "#9aa1ab"), borderRadius: "6px", background: on ? "#16181c" : "#f6f7f8", color: on ? "#ffffff" : "#16181c", font: "600 12px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "6px" });
+    const hasBefore = is1280 && !!FIXNAME[s.screen];
+    return {
+      vps: [["1280", "1280 × 800"], ["1024", "1024 × 768"]].map(([id, label]) => ({ label, on: s.vp === id ? "true" : "false", style: chip(s.vp === id), pick: () => this.go({ vp: id }) })),
+      screens: SCREENS.map(([id, label]) => ({ label, id, on: s.screen === id ? "true" : "false", style: chip(s.screen === id), pick: () => this.go({ screen: id }) })),
+      note: is1280 ? (FIXNAME[s.screen] ? "1280: approved file with the approved " + FIXNAME[s.screen] + " (2026-12-09); before and after shown side by side." : "1280: approved file, unchanged.") : NOTES[s.screen],
+      mainLabel: s.screen + " · " + (is1280 ? "1280 × 800" : "1024 × 768") + (hasBefore ? " · after: " + FIXNAME[s.screen] + " (approved)" : ""),
+      beforeLabel: "Before: approved " + file + " at 1280" + (s.screen === "timeline-ready" ? " (“Logbook, 9 March 1974” can be cut; “2,480 new” can wrap)" : s.screen === "play-long" ? " (“Logbook, 9 March 1974” can be cut)" : ""),
+      screenLabel: file + " " + s.vp, beforeScreenLabel: file + " 1280 before",
+      ovPad: is1280 ? "24px" : "24px 21px", fw: is1280 ? "1280px" : "1024px", fh: is1280 ? "800px" : "768px", minH: is1280 ? "800px" : "768px",
+      isMain: s.screen === "main", isEmpty: s.screen === "play-empty", isShort: s.screen === "play-short", isLong: s.screen === "play-long", isReady: s.screen === "timeline-ready",
+      hasBefore,
+      emptyRows: bricks(ROWS["play-empty"], true), shortRows: bricks(ROWS["play-short"], true), longRows: bricks(ROWS["play-long"], true), readyRows: bricks(ROWS["timeline-ready"], true),
+      emptyRowsB: bricks(ROWS["play-empty"], false), shortRowsB: bricks(ROWS["play-short"], false), longRowsB: bricks(ROWS["play-long"], false), readyRowsB: bricks(ROWS["timeline-ready"], false),
+      toPlayLong: e => { if (e && e.preventDefault) e.preventDefault(); this.go({ screen: "play-long" }); },
+      runChecks: () => this.runChecks(), runLabel: s.running ? "Running…" : "Run checks", running: s.running,
+      report: s.report, hasReport: !!s.report
+    };
+  }
+}
+</script>
+</body>
+</html>

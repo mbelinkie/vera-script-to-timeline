@@ -1,0 +1,14 @@
+{
+  "commands": [
+    {
+      "family": "z30-oc",
+      "args": ["--design", "s03-r36", "--setup", "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-r33view-btn]\"}}]"],
+      "states": [
+        {"name": "wide", "args": ["--state", "s03.default", "--selector", "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]"]},
+        {"name": "tight", "args": ["--state", "s03.default", "--selector", "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7a\"][aria-label=\"On Camera\"]"]},
+        {"name": "viewer-wide", "args": ["--state", "s03.role-viewer", "--selector", "[data-scroller] [data-occ][data-logical=\"s03\"] [data-anchor] > [data-slot$=\"-s03v1\"][aria-label=\"On Camera\"]"]},
+        {"name": "viewer-tight", "args": ["--state", "s03.role-viewer", "--selector", "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7a\"][aria-label=\"On Camera\"]"]}
+      ]
+    }
+  ]
+}

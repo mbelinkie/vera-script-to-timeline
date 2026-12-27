@@ -394,6 +394,27 @@ function expectSettingsInvalid(value: unknown): void {
 }
 
 describe("authoring v2 document and project-settings schemas", () => {
+  it("round trips optional ordered transition menu identities without default insertion", () => {
+    const cross = "resolve/native/simple/cross-dissolve";
+    const wipe = "resolve/native/simple/13";
+    const future = "resolve/native/simple/future-effect";
+    for (const settings of [undefined, {}, { transitionMenu: [] }, { transitionMenu: [wipe, future, cross] }]) {
+      const document = { ...documentWithBlock(), ...(settings === undefined ? {} : { scriptSettings: settings }) };
+      expectDocumentValid(document);
+      expect(validateScriptDocumentV2(document).valid).toBe(true);
+      const serialized = serializeAuthoringDocumentV2(document as Parameters<typeof serializeAuthoringDocumentV2>[0]);
+      const loaded = deserializeAuthoringDocumentV2(serialized);
+      expect(loaded.ok).toBe(true);
+      if (loaded.ok) {
+        expect(loaded.document.scriptSettings).toEqual(settings);
+        expect(serializeAuthoringDocumentV2(loaded.document)).toBe(serialized);
+      }
+    }
+    for (const transitionMenu of [null, "Cut", [cross, cross], ["cut"], ["Cross Dissolve"], ["resolve/fusion/cross-dissolve"], [42]]) {
+      expectDocumentInvalid({ ...documentWithBlock(), scriptSettings: { transitionMenu } });
+    }
+  });
+
   it("allows an omitted opening endpoint but rejects null and unknown outgoing rows", () => {
     const doc = documentWithBlock(narrationBlock());
     const fade = {
@@ -1299,6 +1320,24 @@ describe("authoring v2 document and project-settings schemas", () => {
     const unknownSettingsField = projectSettings();
     setAt(unknownSettingsField, ["schemaVersion"], "authoring-project-settings/v2");
     expectSettingsInvalid(unknownSettingsField);
+  });
+
+  it("accepts optional exact historical section-end evidence only on a Stash bundle", () => {
+    const document = documentWithBlock();
+    const bundle = {
+      id: "00000000-0000-4000-8000-000000009001",
+      rows: [narrationBlock()], supportingItems: [],
+      originalGap: { sectionId: null, afterRowId: null, beforeRowId: null },
+    };
+    const legacy = { ...document, stash: [bundle] };
+    expectDocumentValid(legacy);
+    const evidence = { rowId: ids.narration, sectionId: "00000000-0000-4000-8000-000000009002" };
+    expectDocumentValid({ ...document, stash: [{ ...bundle, originalFollowingSection: evidence }] });
+    for (const invalid of [null, {}, { rowId: evidence.rowId }, { sectionId: evidence.sectionId },
+      { ...evidence, rowId: "bad" }, { ...evidence, sectionId: null }, { ...evidence, extra: true }]) {
+      expectDocumentInvalid({ ...document, stash: [{ ...bundle, originalFollowingSection: invalid }] });
+    }
+    expectDocumentInvalid({ ...document, stash: [{ ...bundle, originalGap: { ...bundle.originalGap, originalFollowingSection: evidence } }] });
   });
 
   it("accepts optional reference-only Stash groups and rejects malformed group shapes without a schema bump", () => {

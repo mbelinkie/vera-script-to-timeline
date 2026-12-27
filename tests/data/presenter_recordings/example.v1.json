@@ -1,0 +1,3132 @@
+{
+  "about": "Shared example for contracts/presenter-recordings-v1.schema.json. submissions are what the take finder hands over; analyses and catalogue are what VERA publishes from them, in order. rewordedScript is revision 1 of script, with the last word of row 1 changed: every reading of the other sentences keeps its ID, and take numbers stay. All files, people and footage are invented.",
+  "script": {
+    "schemaVersion": "script-document/v2",
+    "id": "00000001-0000-4000-8000-000000000002",
+    "projectId": "00000001-0000-4000-8000-000000000001",
+    "title": "Harbor gate",
+    "activeDraft": {
+      "blocks": [
+        {
+          "type": "narration",
+          "id": "00000002-0000-4000-8000-000000000001",
+          "orderKey": "a1",
+          "text": "The harbor gate opened at dawn. It cost 3.5 million dollars.",
+          "tokens": [
+            {
+              "id": "00000003-0000-4000-8000-000000000101",
+              "value": "The",
+              "startOffset": 0,
+              "endOffset": 3
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000102",
+              "value": "harbor",
+              "startOffset": 4,
+              "endOffset": 10
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000103",
+              "value": "gate",
+              "startOffset": 11,
+              "endOffset": 15
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000104",
+              "value": "opened",
+              "startOffset": 16,
+              "endOffset": 22
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000105",
+              "value": "at",
+              "startOffset": 23,
+              "endOffset": 25
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000106",
+              "value": "dawn",
+              "startOffset": 26,
+              "endOffset": 30
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000107",
+              "value": "It",
+              "startOffset": 32,
+              "endOffset": 34
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000108",
+              "value": "cost",
+              "startOffset": 35,
+              "endOffset": 39
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000109",
+              "value": "3.5",
+              "startOffset": 40,
+              "endOffset": 43
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000110",
+              "value": "million",
+              "startOffset": 44,
+              "endOffset": 51
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000111",
+              "value": "dollars",
+              "startOffset": 52,
+              "endOffset": 59
+            }
+          ],
+          "primaryVisualSequence": {
+            "id": "00000004-0000-4000-8000-000000000001",
+            "version": 1,
+            "slots": [
+              {
+                "id": "00000005-0000-4000-8000-000000000001",
+                "kind": "content",
+                "relation": {
+                  "kind": "base"
+                },
+                "boundaryBefore": {
+                  "kind": "row_start"
+                },
+                "payload": {
+                  "kind": "on_camera",
+                  "presenterChoiceId": null
+                },
+                "playoutPolicy": "match_structural_interval",
+                "version": 1
+              }
+            ]
+          },
+          "overlayEvents": [],
+          "timingPolicy": "narration_spine",
+          "state": "active",
+          "notes": [],
+          "version": 1
+        },
+        {
+          "type": "narration",
+          "id": "00000002-0000-4000-8000-000000000002",
+          "orderKey": "a2",
+          "text": "Nobody could explain the bell.",
+          "tokens": [
+            {
+              "id": "00000003-0000-4000-8000-000000000201",
+              "value": "Nobody",
+              "startOffset": 0,
+              "endOffset": 6
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000202",
+              "value": "could",
+              "startOffset": 7,
+              "endOffset": 12
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000203",
+              "value": "explain",
+              "startOffset": 13,
+              "endOffset": 20
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000204",
+              "value": "the",
+              "startOffset": 21,
+              "endOffset": 24
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000205",
+              "value": "bell",
+              "startOffset": 25,
+              "endOffset": 29
+            }
+          ],
+          "primaryVisualSequence": {
+            "id": "00000004-0000-4000-8000-000000000002",
+            "version": 1,
+            "slots": [
+              {
+                "id": "00000005-0000-4000-8000-000000000002",
+                "kind": "content",
+                "relation": {
+                  "kind": "base"
+                },
+                "boundaryBefore": {
+                  "kind": "row_start"
+                },
+                "payload": {
+                  "kind": "on_camera",
+                  "presenterChoiceId": null
+                },
+                "playoutPolicy": "match_structural_interval",
+                "version": 1
+              }
+            ]
+          },
+          "overlayEvents": [],
+          "timingPolicy": "narration_spine",
+          "state": "active",
+          "notes": [],
+          "version": 1
+        },
+        {
+          "type": "narration",
+          "id": "00000002-0000-4000-8000-000000000003",
+          "orderKey": "a3",
+          "text": "The ferry left empty.",
+          "tokens": [
+            {
+              "id": "00000003-0000-4000-8000-000000000301",
+              "value": "The",
+              "startOffset": 0,
+              "endOffset": 3
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000302",
+              "value": "ferry",
+              "startOffset": 4,
+              "endOffset": 9
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000303",
+              "value": "left",
+              "startOffset": 10,
+              "endOffset": 14
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000304",
+              "value": "empty",
+              "startOffset": 15,
+              "endOffset": 20
+            }
+          ],
+          "primaryVisualSequence": {
+            "id": "00000004-0000-4000-8000-000000000003",
+            "version": 1,
+            "slots": [
+              {
+                "id": "00000005-0000-4000-8000-000000000003",
+                "kind": "content",
+                "relation": {
+                  "kind": "base"
+                },
+                "boundaryBefore": {
+                  "kind": "row_start"
+                },
+                "payload": {
+                  "kind": "undefined",
+                  "payloadId": "00000006-0000-4000-8000-000000000003",
+                  "description": "Ferry at the dock"
+                },
+                "playoutPolicy": "match_structural_interval",
+                "version": 1
+              }
+            ]
+          },
+          "overlayEvents": [],
+          "timingPolicy": "narration_spine",
+          "state": "active",
+          "notes": [],
+          "version": 1
+        }
+      ],
+      "supportingItems": []
+    },
+    "ideaOutline": [],
+    "extras": [],
+    "liveHeadSequence": 4,
+    "liveStateVector": "",
+    "liveContentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "rewordedScript": {
+    "schemaVersion": "script-document/v2",
+    "id": "00000001-0000-4000-8000-000000000002",
+    "projectId": "00000001-0000-4000-8000-000000000001",
+    "title": "Harbor gate",
+    "activeDraft": {
+      "blocks": [
+        {
+          "type": "narration",
+          "id": "00000002-0000-4000-8000-000000000001",
+          "orderKey": "a1",
+          "text": "The harbor gate opened at dawn. It cost 3.5 million euros.",
+          "tokens": [
+            {
+              "id": "00000003-0000-4000-8000-000000000101",
+              "value": "The",
+              "startOffset": 0,
+              "endOffset": 3
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000102",
+              "value": "harbor",
+              "startOffset": 4,
+              "endOffset": 10
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000103",
+              "value": "gate",
+              "startOffset": 11,
+              "endOffset": 15
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000104",
+              "value": "opened",
+              "startOffset": 16,
+              "endOffset": 22
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000105",
+              "value": "at",
+              "startOffset": 23,
+              "endOffset": 25
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000106",
+              "value": "dawn",
+              "startOffset": 26,
+              "endOffset": 30
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000107",
+              "value": "It",
+              "startOffset": 32,
+              "endOffset": 34
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000108",
+              "value": "cost",
+              "startOffset": 35,
+              "endOffset": 39
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000109",
+              "value": "3.5",
+              "startOffset": 40,
+              "endOffset": 43
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000110",
+              "value": "million",
+              "startOffset": 44,
+              "endOffset": 51
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000111",
+              "value": "euros",
+              "startOffset": 52,
+              "endOffset": 57
+            }
+          ],
+          "primaryVisualSequence": {
+            "id": "00000004-0000-4000-8000-000000000001",
+            "version": 1,
+            "slots": [
+              {
+                "id": "00000005-0000-4000-8000-000000000001",
+                "kind": "content",
+                "relation": {
+                  "kind": "base"
+                },
+                "boundaryBefore": {
+                  "kind": "row_start"
+                },
+                "payload": {
+                  "kind": "on_camera",
+                  "presenterChoiceId": null
+                },
+                "playoutPolicy": "match_structural_interval",
+                "version": 1
+              }
+            ]
+          },
+          "overlayEvents": [],
+          "timingPolicy": "narration_spine",
+          "state": "active",
+          "notes": [],
+          "version": 1
+        },
+        {
+          "type": "narration",
+          "id": "00000002-0000-4000-8000-000000000002",
+          "orderKey": "a2",
+          "text": "Nobody could explain the bell.",
+          "tokens": [
+            {
+              "id": "00000003-0000-4000-8000-000000000201",
+              "value": "Nobody",
+              "startOffset": 0,
+              "endOffset": 6
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000202",
+              "value": "could",
+              "startOffset": 7,
+              "endOffset": 12
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000203",
+              "value": "explain",
+              "startOffset": 13,
+              "endOffset": 20
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000204",
+              "value": "the",
+              "startOffset": 21,
+              "endOffset": 24
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000205",
+              "value": "bell",
+              "startOffset": 25,
+              "endOffset": 29
+            }
+          ],
+          "primaryVisualSequence": {
+            "id": "00000004-0000-4000-8000-000000000002",
+            "version": 1,
+            "slots": [
+              {
+                "id": "00000005-0000-4000-8000-000000000002",
+                "kind": "content",
+                "relation": {
+                  "kind": "base"
+                },
+                "boundaryBefore": {
+                  "kind": "row_start"
+                },
+                "payload": {
+                  "kind": "on_camera",
+                  "presenterChoiceId": null
+                },
+                "playoutPolicy": "match_structural_interval",
+                "version": 1
+              }
+            ]
+          },
+          "overlayEvents": [],
+          "timingPolicy": "narration_spine",
+          "state": "active",
+          "notes": [],
+          "version": 1
+        },
+        {
+          "type": "narration",
+          "id": "00000002-0000-4000-8000-000000000003",
+          "orderKey": "a3",
+          "text": "The ferry left empty.",
+          "tokens": [
+            {
+              "id": "00000003-0000-4000-8000-000000000301",
+              "value": "The",
+              "startOffset": 0,
+              "endOffset": 3
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000302",
+              "value": "ferry",
+              "startOffset": 4,
+              "endOffset": 9
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000303",
+              "value": "left",
+              "startOffset": 10,
+              "endOffset": 14
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000304",
+              "value": "empty",
+              "startOffset": 15,
+              "endOffset": 20
+            }
+          ],
+          "primaryVisualSequence": {
+            "id": "00000004-0000-4000-8000-000000000003",
+            "version": 1,
+            "slots": [
+              {
+                "id": "00000005-0000-4000-8000-000000000003",
+                "kind": "content",
+                "relation": {
+                  "kind": "base"
+                },
+                "boundaryBefore": {
+                  "kind": "row_start"
+                },
+                "payload": {
+                  "kind": "undefined",
+                  "payloadId": "00000006-0000-4000-8000-000000000003",
+                  "description": "Ferry at the dock"
+                },
+                "playoutPolicy": "match_structural_interval",
+                "version": 1
+              }
+            ]
+          },
+          "overlayEvents": [],
+          "timingPolicy": "narration_spine",
+          "state": "active",
+          "notes": [],
+          "version": 1
+        }
+      ],
+      "supportingItems": []
+    },
+    "ideaOutline": [],
+    "extras": [],
+    "liveHeadSequence": 4,
+    "liveStateVector": "",
+    "liveContentHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "submissions": [
+    {
+      "schemaVersion": "presenter-analysis-submission/v1",
+      "projectId": "00000001-0000-4000-8000-000000000001",
+      "script": {
+        "documentId": "00000001-0000-4000-8000-000000000002",
+        "revision": 0,
+        "digest": "sha256:434c5cd076751a5593d2cab46b55ff5b15ff08a513c1fe33ec0e1fec398d2356"
+      },
+      "recordings": [
+        {
+          "file": {
+            "name": "A001_C003.mov",
+            "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "byteSize": 734003200
+          },
+          "separateSound": {
+            "name": "ZOOM0007.wav",
+            "sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "byteSize": 52428800
+          },
+          "hasPicture": true,
+          "pictureSize": {
+            "width": 3840,
+            "height": 2160
+          },
+          "frameRate": "24000/1001",
+          "durationMs": 30000,
+          "shotOn": "2026-12-14",
+          "shotAt": "10:42:07",
+          "sync": {
+            "state": "paired",
+            "offsetMs": 1520.5
+          }
+        },
+        {
+          "file": {
+            "name": "pickups.wav",
+            "sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "byteSize": 9600000
+          },
+          "separateSound": null,
+          "hasPicture": false,
+          "pictureSize": null,
+          "frameRate": "24000/1001",
+          "durationMs": 12000,
+          "shotOn": "2026-12-15",
+          "shotAt": null,
+          "sync": {
+            "state": "not_needed",
+            "offsetMs": null
+          }
+        }
+      ],
+      "sentences": [
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000101",
+              "text": "The"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000102",
+              "text": "harbor"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000103",
+              "text": "gate"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000104",
+              "text": "opened"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000105",
+              "text": "at"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000106",
+              "text": "dawn"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000107",
+              "text": "It"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000108",
+              "text": "cost"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000109",
+              "text": "3.5"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000110",
+              "text": "million"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000111",
+              "text": "dollars"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000201",
+              "text": "Nobody"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000202",
+              "text": "could"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000203",
+              "text": "explain"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000204",
+              "text": "the"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000205",
+              "text": "bell"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000003",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000301",
+              "text": "The"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000302",
+              "text": "ferry"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000303",
+              "text": "left"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000304",
+              "text": "empty"
+            }
+          ]
+        }
+      ],
+      "takes": [
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "recordingSha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "order": 1,
+          "span": {
+            "startFrame": 20,
+            "endFrame": 170
+          },
+          "readings": [
+            {
+              "sentenceIndex": 0,
+              "cut": {
+                "startFrame": 22,
+                "endFrame": 88
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 2,
+                "words": [
+                  "the",
+                  "harbor",
+                  "gate",
+                  "opened",
+                  "at",
+                  "dawn"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000101",
+                  "camera": "on",
+                  "heard": {
+                    "first": 2,
+                    "last": 2
+                  },
+                  "timing": "measured",
+                  "startMs": 1250,
+                  "endMs": 1400
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000102",
+                  "camera": "on",
+                  "heard": {
+                    "first": 3,
+                    "last": 3
+                  },
+                  "timing": "measured",
+                  "startMs": 1400,
+                  "endMs": 1790
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000103",
+                  "camera": "on",
+                  "heard": {
+                    "first": 4,
+                    "last": 4
+                  },
+                  "timing": "measured",
+                  "startMs": 1790,
+                  "endMs": 2100
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000104",
+                  "camera": "on",
+                  "heard": {
+                    "first": 5,
+                    "last": 5
+                  },
+                  "timing": "measured",
+                  "startMs": 2520,
+                  "endMs": 2900
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000105",
+                  "camera": "on",
+                  "heard": {
+                    "first": 6,
+                    "last": 6
+                  },
+                  "timing": "measured",
+                  "startMs": 2900,
+                  "endMs": 3010
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000106",
+                  "camera": "on",
+                  "heard": {
+                    "first": 7,
+                    "last": 7
+                  },
+                  "timing": "measured",
+                  "startMs": 3010,
+                  "endMs": 3380
+                }
+              ],
+              "differences": [],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": [
+                {
+                  "startMs": 2130,
+                  "endMs": 2490
+                }
+              ]
+            },
+            {
+              "sentenceIndex": 1,
+              "cut": {
+                "startFrame": 92,
+                "endFrame": 168
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 8,
+                "words": [
+                  "it",
+                  "cost",
+                  "three",
+                  "point",
+                  "five",
+                  "million",
+                  "dollars"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000107",
+                  "camera": "on",
+                  "heard": {
+                    "first": 8,
+                    "last": 8
+                  },
+                  "timing": "measured",
+                  "startMs": 4150,
+                  "endMs": 4290
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000108",
+                  "camera": "on",
+                  "heard": {
+                    "first": 9,
+                    "last": 9
+                  },
+                  "timing": "measured",
+                  "startMs": 4290,
+                  "endMs": 4640
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000109",
+                  "camera": "on",
+                  "heard": {
+                    "first": 10,
+                    "last": 12
+                  },
+                  "timing": "measured",
+                  "startMs": 4640,
+                  "endMs": 5420
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000110",
+                  "camera": "on",
+                  "heard": {
+                    "first": 13,
+                    "last": 13
+                  },
+                  "timing": "measured",
+                  "startMs": 5420,
+                  "endMs": 5800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000111",
+                  "camera": "on",
+                  "heard": {
+                    "first": 14,
+                    "last": 14
+                  },
+                  "timing": "measured",
+                  "startMs": 5800,
+                  "endMs": 6410
+                }
+              ],
+              "differences": [],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "recordingSha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "order": 2,
+          "span": {
+            "startFrame": 220,
+            "endFrame": 300
+          },
+          "readings": [
+            {
+              "sentenceIndex": 1,
+              "cut": null,
+              "noCutReason": "runs_on_after",
+              "said": {
+                "firstHeard": 18,
+                "words": [
+                  "it",
+                  "costs",
+                  "three",
+                  "point",
+                  "five",
+                  "million",
+                  "dollars"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000107",
+                  "camera": "on",
+                  "heard": {
+                    "first": 18,
+                    "last": 18
+                  },
+                  "timing": "measured",
+                  "startMs": 9400,
+                  "endMs": 9560
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000108",
+                  "camera": "on",
+                  "heard": {
+                    "first": 19,
+                    "last": 19
+                  },
+                  "timing": "measured",
+                  "startMs": 9560,
+                  "endMs": 9990
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000109",
+                  "camera": "on",
+                  "heard": {
+                    "first": 20,
+                    "last": 22
+                  },
+                  "timing": "estimated",
+                  "startMs": 9990,
+                  "endMs": 10800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000110",
+                  "camera": "on",
+                  "heard": {
+                    "first": 23,
+                    "last": 23
+                  },
+                  "timing": "missing",
+                  "startMs": null,
+                  "endMs": null
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000111",
+                  "camera": "on",
+                  "heard": {
+                    "first": 24,
+                    "last": 24
+                  },
+                  "timing": "measured",
+                  "startMs": 11200,
+                  "endMs": 11800
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "changed",
+                  "scriptFrom": 1,
+                  "scriptTo": 2,
+                  "saidFrom": 1,
+                  "saidTo": 2
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "recordingSha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "order": 3,
+          "span": {
+            "startFrame": 350,
+            "endFrame": 440
+          },
+          "readings": [
+            {
+              "sentenceIndex": 2,
+              "cut": {
+                "startFrame": 355,
+                "endFrame": 432
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 30,
+                "words": [
+                  "nobody",
+                  "could",
+                  "um",
+                  "explain",
+                  "the",
+                  "bell"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000201",
+                  "camera": "on",
+                  "heard": {
+                    "first": 30,
+                    "last": 30
+                  },
+                  "timing": "measured",
+                  "startMs": 15100,
+                  "endMs": 15510
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000202",
+                  "camera": "on",
+                  "heard": {
+                    "first": 31,
+                    "last": 31
+                  },
+                  "timing": "measured",
+                  "startMs": 15510,
+                  "endMs": 15800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000203",
+                  "camera": "on",
+                  "heard": {
+                    "first": 33,
+                    "last": 33
+                  },
+                  "timing": "measured",
+                  "startMs": 16620,
+                  "endMs": 17120
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000204",
+                  "camera": "on",
+                  "heard": {
+                    "first": 34,
+                    "last": 34
+                  },
+                  "timing": "measured",
+                  "startMs": 17120,
+                  "endMs": 17240
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000205",
+                  "camera": "on",
+                  "heard": {
+                    "first": 35,
+                    "last": 35
+                  },
+                  "timing": "measured",
+                  "startMs": 17240,
+                  "endMs": 17720
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "added",
+                  "scriptFrom": 2,
+                  "scriptTo": 2,
+                  "saidFrom": 2,
+                  "saidTo": 3
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": [
+                {
+                  "startMs": 16240,
+                  "endMs": 16580
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "recordingSha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "order": 1,
+          "span": {
+            "startFrame": 10,
+            "endFrame": 80
+          },
+          "readings": [
+            {
+              "sentenceIndex": 2,
+              "cut": {
+                "startFrame": 14,
+                "endFrame": 74
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 0,
+                "words": [
+                  "explain",
+                  "the",
+                  "bell"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000201",
+                  "camera": "on",
+                  "heard": null,
+                  "timing": "missing",
+                  "startMs": null,
+                  "endMs": null
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000202",
+                  "camera": "on",
+                  "heard": null,
+                  "timing": "missing",
+                  "startMs": null,
+                  "endMs": null
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000203",
+                  "camera": "on",
+                  "heard": {
+                    "first": 0,
+                    "last": 0
+                  },
+                  "timing": "measured",
+                  "startMs": 1000,
+                  "endMs": 1500
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000204",
+                  "camera": "on",
+                  "heard": {
+                    "first": 1,
+                    "last": 1
+                  },
+                  "timing": "measured",
+                  "startMs": 1500,
+                  "endMs": 1620
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000205",
+                  "camera": "on",
+                  "heard": {
+                    "first": 2,
+                    "last": 2
+                  },
+                  "timing": "measured",
+                  "startMs": 1620,
+                  "endMs": 2700
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "omitted",
+                  "scriptFrom": 0,
+                  "scriptTo": 2,
+                  "saidFrom": 0,
+                  "saidTo": 0
+                }
+              ],
+              "reachesStart": false,
+              "reachesEnd": true,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000003",
+          "recordingSha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "order": 2,
+          "span": {
+            "startFrame": 100,
+            "endFrame": 180
+          },
+          "readings": [
+            {
+              "sentenceIndex": 3,
+              "cut": {
+                "startFrame": 104,
+                "endFrame": 172
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 3,
+                "words": [
+                  "The",
+                  "ferry",
+                  "left",
+                  "empty"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000301",
+                  "camera": "off",
+                  "heard": {
+                    "first": 3,
+                    "last": 3
+                  },
+                  "timing": "measured",
+                  "startMs": 4700,
+                  "endMs": 4850
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000302",
+                  "camera": "off",
+                  "heard": {
+                    "first": 4,
+                    "last": 4
+                  },
+                  "timing": "measured",
+                  "startMs": 4850,
+                  "endMs": 5260
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000303",
+                  "camera": "off",
+                  "heard": {
+                    "first": 5,
+                    "last": 5
+                  },
+                  "timing": "measured",
+                  "startMs": 5260,
+                  "endMs": 5600
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000304",
+                  "camera": "off",
+                  "heard": {
+                    "first": 6,
+                    "last": 6
+                  },
+                  "timing": "measured",
+                  "startMs": 5600,
+                  "endMs": 6800
+                }
+              ],
+              "differences": [],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": "presenter-analysis-submission/v1",
+      "projectId": "00000001-0000-4000-8000-000000000001",
+      "script": {
+        "documentId": "00000001-0000-4000-8000-000000000002",
+        "revision": 1,
+        "digest": "sha256:b46aeb31d05ed5ca7fcaf08d129852d58d000e27bd0dcecbc04b361342ffbb4d"
+      },
+      "recordings": [
+        {
+          "file": {
+            "name": "A001_C003.mov",
+            "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "byteSize": 734003200
+          },
+          "separateSound": {
+            "name": "ZOOM0007.wav",
+            "sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "byteSize": 52428800
+          },
+          "hasPicture": true,
+          "pictureSize": {
+            "width": 3840,
+            "height": 2160
+          },
+          "frameRate": "24000/1001",
+          "durationMs": 30000,
+          "shotOn": "2026-12-14",
+          "shotAt": "10:42:07",
+          "sync": {
+            "state": "paired",
+            "offsetMs": 1520.5
+          }
+        }
+      ],
+      "sentences": [
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000101",
+              "text": "The"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000102",
+              "text": "harbor"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000103",
+              "text": "gate"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000104",
+              "text": "opened"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000105",
+              "text": "at"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000106",
+              "text": "dawn"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000107",
+              "text": "It"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000108",
+              "text": "cost"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000109",
+              "text": "3.5"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000110",
+              "text": "million"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000111",
+              "text": "euros"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000201",
+              "text": "Nobody"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000202",
+              "text": "could"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000203",
+              "text": "explain"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000204",
+              "text": "the"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000205",
+              "text": "bell"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000003",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000301",
+              "text": "The"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000302",
+              "text": "ferry"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000303",
+              "text": "left"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000304",
+              "text": "empty"
+            }
+          ]
+        }
+      ],
+      "takes": [
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "recordingSha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "order": 1,
+          "span": {
+            "startFrame": 20,
+            "endFrame": 170
+          },
+          "readings": [
+            {
+              "sentenceIndex": 0,
+              "cut": {
+                "startFrame": 23,
+                "endFrame": 89
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 2,
+                "words": [
+                  "the",
+                  "harbor",
+                  "gate",
+                  "opened",
+                  "at",
+                  "dawn"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000101",
+                  "camera": "on",
+                  "heard": {
+                    "first": 2,
+                    "last": 2
+                  },
+                  "timing": "measured",
+                  "startMs": 1250,
+                  "endMs": 1400
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000102",
+                  "camera": "on",
+                  "heard": {
+                    "first": 3,
+                    "last": 3
+                  },
+                  "timing": "measured",
+                  "startMs": 1400,
+                  "endMs": 1790
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000103",
+                  "camera": "on",
+                  "heard": {
+                    "first": 4,
+                    "last": 4
+                  },
+                  "timing": "measured",
+                  "startMs": 1790,
+                  "endMs": 2100
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000104",
+                  "camera": "on",
+                  "heard": {
+                    "first": 5,
+                    "last": 5
+                  },
+                  "timing": "measured",
+                  "startMs": 2520,
+                  "endMs": 2900
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000105",
+                  "camera": "on",
+                  "heard": {
+                    "first": 6,
+                    "last": 6
+                  },
+                  "timing": "measured",
+                  "startMs": 2900,
+                  "endMs": 3010
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000106",
+                  "camera": "on",
+                  "heard": {
+                    "first": 7,
+                    "last": 7
+                  },
+                  "timing": "measured",
+                  "startMs": 3010,
+                  "endMs": 3380
+                }
+              ],
+              "differences": [],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": [
+                {
+                  "startMs": 2130,
+                  "endMs": 2490
+                }
+              ]
+            },
+            {
+              "sentenceIndex": 1,
+              "cut": {
+                "startFrame": 93,
+                "endFrame": 169
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 8,
+                "words": [
+                  "it",
+                  "cost",
+                  "three",
+                  "point",
+                  "five",
+                  "million",
+                  "dollars"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000107",
+                  "camera": "on",
+                  "heard": {
+                    "first": 8,
+                    "last": 8
+                  },
+                  "timing": "measured",
+                  "startMs": 4150,
+                  "endMs": 4290
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000108",
+                  "camera": "on",
+                  "heard": {
+                    "first": 9,
+                    "last": 9
+                  },
+                  "timing": "measured",
+                  "startMs": 4290,
+                  "endMs": 4640
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000109",
+                  "camera": "on",
+                  "heard": {
+                    "first": 10,
+                    "last": 12
+                  },
+                  "timing": "measured",
+                  "startMs": 4640,
+                  "endMs": 5420
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000110",
+                  "camera": "on",
+                  "heard": {
+                    "first": 13,
+                    "last": 13
+                  },
+                  "timing": "measured",
+                  "startMs": 5420,
+                  "endMs": 5800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000111",
+                  "camera": "on",
+                  "heard": {
+                    "first": 14,
+                    "last": 14
+                  },
+                  "timing": "measured",
+                  "startMs": 5800,
+                  "endMs": 6410
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "changed",
+                  "scriptFrom": 4,
+                  "scriptTo": 5,
+                  "saidFrom": 6,
+                  "saidTo": 7
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": false,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "recordingSha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "order": 2,
+          "span": {
+            "startFrame": 220,
+            "endFrame": 300
+          },
+          "readings": [
+            {
+              "sentenceIndex": 1,
+              "cut": null,
+              "noCutReason": "runs_on_after",
+              "said": {
+                "firstHeard": 18,
+                "words": [
+                  "it",
+                  "costs",
+                  "three",
+                  "point",
+                  "five",
+                  "million",
+                  "dollars"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000107",
+                  "camera": "on",
+                  "heard": {
+                    "first": 18,
+                    "last": 18
+                  },
+                  "timing": "measured",
+                  "startMs": 9400,
+                  "endMs": 9560
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000108",
+                  "camera": "on",
+                  "heard": {
+                    "first": 19,
+                    "last": 19
+                  },
+                  "timing": "measured",
+                  "startMs": 9560,
+                  "endMs": 9990
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000109",
+                  "camera": "on",
+                  "heard": {
+                    "first": 20,
+                    "last": 22
+                  },
+                  "timing": "estimated",
+                  "startMs": 9990,
+                  "endMs": 10800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000110",
+                  "camera": "on",
+                  "heard": {
+                    "first": 23,
+                    "last": 23
+                  },
+                  "timing": "missing",
+                  "startMs": null,
+                  "endMs": null
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000111",
+                  "camera": "on",
+                  "heard": {
+                    "first": 24,
+                    "last": 24
+                  },
+                  "timing": "measured",
+                  "startMs": 11200,
+                  "endMs": 11800
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "changed",
+                  "scriptFrom": 1,
+                  "scriptTo": 2,
+                  "saidFrom": 1,
+                  "saidTo": 2
+                },
+                {
+                  "kind": "changed",
+                  "scriptFrom": 4,
+                  "scriptTo": 5,
+                  "saidFrom": 6,
+                  "saidTo": 7
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": false,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "recordingSha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "order": 3,
+          "span": {
+            "startFrame": 350,
+            "endFrame": 440
+          },
+          "readings": [
+            {
+              "sentenceIndex": 2,
+              "cut": {
+                "startFrame": 356,
+                "endFrame": 433
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 30,
+                "words": [
+                  "nobody",
+                  "could",
+                  "um",
+                  "explain",
+                  "the",
+                  "bell"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000201",
+                  "camera": "on",
+                  "heard": {
+                    "first": 30,
+                    "last": 30
+                  },
+                  "timing": "measured",
+                  "startMs": 15100,
+                  "endMs": 15510
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000202",
+                  "camera": "on",
+                  "heard": {
+                    "first": 31,
+                    "last": 31
+                  },
+                  "timing": "measured",
+                  "startMs": 15510,
+                  "endMs": 15800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000203",
+                  "camera": "on",
+                  "heard": {
+                    "first": 33,
+                    "last": 33
+                  },
+                  "timing": "measured",
+                  "startMs": 16620,
+                  "endMs": 17120
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000204",
+                  "camera": "on",
+                  "heard": {
+                    "first": 34,
+                    "last": 34
+                  },
+                  "timing": "measured",
+                  "startMs": 17120,
+                  "endMs": 17240
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000205",
+                  "camera": "on",
+                  "heard": {
+                    "first": 35,
+                    "last": 35
+                  },
+                  "timing": "measured",
+                  "startMs": 17240,
+                  "endMs": 17720
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "added",
+                  "scriptFrom": 2,
+                  "scriptTo": 2,
+                  "saidFrom": 2,
+                  "saidTo": 3
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": [
+                {
+                  "startMs": 16240,
+                  "endMs": 16580
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "analyses": [
+    {
+      "schemaVersion": "presenter-analysis/v1",
+      "projectId": "00000001-0000-4000-8000-000000000001",
+      "analysisId": "00000007-0000-4000-8000-000000000001",
+      "sequence": 1,
+      "publishedAt": "2026-12-16T09:00:00.000Z",
+      "publishedBy": "00000008-0000-4000-8000-000000000001",
+      "script": {
+        "documentId": "00000001-0000-4000-8000-000000000002",
+        "revision": 0,
+        "digest": "sha256:434c5cd076751a5593d2cab46b55ff5b15ff08a513c1fe33ec0e1fec398d2356"
+      },
+      "recordings": [
+        {
+          "recordingId": "00000007-0000-4000-8000-000000000002",
+          "file": {
+            "name": "A001_C003.mov",
+            "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "byteSize": 734003200
+          },
+          "separateSound": {
+            "name": "ZOOM0007.wav",
+            "sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "byteSize": 52428800
+          },
+          "hasPicture": true,
+          "pictureSize": {
+            "width": 3840,
+            "height": 2160
+          },
+          "frameRate": "24000/1001",
+          "durationMs": 30000,
+          "shotOn": "2026-12-14",
+          "shotAt": "10:42:07",
+          "sync": {
+            "state": "paired",
+            "offsetMs": 1520.5
+          }
+        },
+        {
+          "recordingId": "00000007-0000-4000-8000-000000000003",
+          "file": {
+            "name": "pickups.wav",
+            "sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "byteSize": 9600000
+          },
+          "separateSound": null,
+          "hasPicture": false,
+          "pictureSize": null,
+          "frameRate": "24000/1001",
+          "durationMs": 12000,
+          "shotOn": "2026-12-15",
+          "shotAt": null,
+          "sync": {
+            "state": "not_needed",
+            "offsetMs": null
+          }
+        }
+      ],
+      "sentences": [
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000101",
+              "text": "The"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000102",
+              "text": "harbor"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000103",
+              "text": "gate"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000104",
+              "text": "opened"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000105",
+              "text": "at"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000106",
+              "text": "dawn"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000107",
+              "text": "It"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000108",
+              "text": "cost"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000109",
+              "text": "3.5"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000110",
+              "text": "million"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000111",
+              "text": "dollars"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000201",
+              "text": "Nobody"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000202",
+              "text": "could"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000203",
+              "text": "explain"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000204",
+              "text": "the"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000205",
+              "text": "bell"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000003",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000301",
+              "text": "The"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000302",
+              "text": "ferry"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000303",
+              "text": "left"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000304",
+              "text": "empty"
+            }
+          ]
+        }
+      ],
+      "takes": [
+        {
+          "takeId": "00000007-0000-4000-8000-000000000004",
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "number": 1,
+          "recordingId": "00000007-0000-4000-8000-000000000002",
+          "order": 1,
+          "span": {
+            "startFrame": 20,
+            "endFrame": 170
+          },
+          "readings": [
+            {
+              "readingId": "00000007-0000-4000-8000-000000000009",
+              "sentenceIndex": 0,
+              "cut": {
+                "startFrame": 22,
+                "endFrame": 88
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 2,
+                "words": [
+                  "the",
+                  "harbor",
+                  "gate",
+                  "opened",
+                  "at",
+                  "dawn"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000101",
+                  "camera": "on",
+                  "heard": {
+                    "first": 2,
+                    "last": 2
+                  },
+                  "timing": "measured",
+                  "startMs": 1250,
+                  "endMs": 1400
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000102",
+                  "camera": "on",
+                  "heard": {
+                    "first": 3,
+                    "last": 3
+                  },
+                  "timing": "measured",
+                  "startMs": 1400,
+                  "endMs": 1790
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000103",
+                  "camera": "on",
+                  "heard": {
+                    "first": 4,
+                    "last": 4
+                  },
+                  "timing": "measured",
+                  "startMs": 1790,
+                  "endMs": 2100
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000104",
+                  "camera": "on",
+                  "heard": {
+                    "first": 5,
+                    "last": 5
+                  },
+                  "timing": "measured",
+                  "startMs": 2520,
+                  "endMs": 2900
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000105",
+                  "camera": "on",
+                  "heard": {
+                    "first": 6,
+                    "last": 6
+                  },
+                  "timing": "measured",
+                  "startMs": 2900,
+                  "endMs": 3010
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000106",
+                  "camera": "on",
+                  "heard": {
+                    "first": 7,
+                    "last": 7
+                  },
+                  "timing": "measured",
+                  "startMs": 3010,
+                  "endMs": 3380
+                }
+              ],
+              "differences": [],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": [
+                {
+                  "startMs": 2130,
+                  "endMs": 2490
+                }
+              ]
+            },
+            {
+              "readingId": "00000007-0000-4000-8000-000000000010",
+              "sentenceIndex": 1,
+              "cut": {
+                "startFrame": 92,
+                "endFrame": 168
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 8,
+                "words": [
+                  "it",
+                  "cost",
+                  "three",
+                  "point",
+                  "five",
+                  "million",
+                  "dollars"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000107",
+                  "camera": "on",
+                  "heard": {
+                    "first": 8,
+                    "last": 8
+                  },
+                  "timing": "measured",
+                  "startMs": 4150,
+                  "endMs": 4290
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000108",
+                  "camera": "on",
+                  "heard": {
+                    "first": 9,
+                    "last": 9
+                  },
+                  "timing": "measured",
+                  "startMs": 4290,
+                  "endMs": 4640
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000109",
+                  "camera": "on",
+                  "heard": {
+                    "first": 10,
+                    "last": 12
+                  },
+                  "timing": "measured",
+                  "startMs": 4640,
+                  "endMs": 5420
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000110",
+                  "camera": "on",
+                  "heard": {
+                    "first": 13,
+                    "last": 13
+                  },
+                  "timing": "measured",
+                  "startMs": 5420,
+                  "endMs": 5800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000111",
+                  "camera": "on",
+                  "heard": {
+                    "first": 14,
+                    "last": 14
+                  },
+                  "timing": "measured",
+                  "startMs": 5800,
+                  "endMs": 6410
+                }
+              ],
+              "differences": [],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "takeId": "00000007-0000-4000-8000-000000000005",
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "number": 2,
+          "recordingId": "00000007-0000-4000-8000-000000000002",
+          "order": 2,
+          "span": {
+            "startFrame": 220,
+            "endFrame": 300
+          },
+          "readings": [
+            {
+              "readingId": "00000007-0000-4000-8000-000000000011",
+              "sentenceIndex": 1,
+              "cut": null,
+              "noCutReason": "runs_on_after",
+              "said": {
+                "firstHeard": 18,
+                "words": [
+                  "it",
+                  "costs",
+                  "three",
+                  "point",
+                  "five",
+                  "million",
+                  "dollars"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000107",
+                  "camera": "on",
+                  "heard": {
+                    "first": 18,
+                    "last": 18
+                  },
+                  "timing": "measured",
+                  "startMs": 9400,
+                  "endMs": 9560
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000108",
+                  "camera": "on",
+                  "heard": {
+                    "first": 19,
+                    "last": 19
+                  },
+                  "timing": "measured",
+                  "startMs": 9560,
+                  "endMs": 9990
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000109",
+                  "camera": "on",
+                  "heard": {
+                    "first": 20,
+                    "last": 22
+                  },
+                  "timing": "estimated",
+                  "startMs": 9990,
+                  "endMs": 10800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000110",
+                  "camera": "on",
+                  "heard": {
+                    "first": 23,
+                    "last": 23
+                  },
+                  "timing": "missing",
+                  "startMs": null,
+                  "endMs": null
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000111",
+                  "camera": "on",
+                  "heard": {
+                    "first": 24,
+                    "last": 24
+                  },
+                  "timing": "measured",
+                  "startMs": 11200,
+                  "endMs": 11800
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "changed",
+                  "scriptFrom": 1,
+                  "scriptTo": 2,
+                  "saidFrom": 1,
+                  "saidTo": 2
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "takeId": "00000007-0000-4000-8000-000000000006",
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "number": 1,
+          "recordingId": "00000007-0000-4000-8000-000000000002",
+          "order": 3,
+          "span": {
+            "startFrame": 350,
+            "endFrame": 440
+          },
+          "readings": [
+            {
+              "readingId": "00000007-0000-4000-8000-000000000012",
+              "sentenceIndex": 2,
+              "cut": {
+                "startFrame": 355,
+                "endFrame": 432
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 30,
+                "words": [
+                  "nobody",
+                  "could",
+                  "um",
+                  "explain",
+                  "the",
+                  "bell"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000201",
+                  "camera": "on",
+                  "heard": {
+                    "first": 30,
+                    "last": 30
+                  },
+                  "timing": "measured",
+                  "startMs": 15100,
+                  "endMs": 15510
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000202",
+                  "camera": "on",
+                  "heard": {
+                    "first": 31,
+                    "last": 31
+                  },
+                  "timing": "measured",
+                  "startMs": 15510,
+                  "endMs": 15800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000203",
+                  "camera": "on",
+                  "heard": {
+                    "first": 33,
+                    "last": 33
+                  },
+                  "timing": "measured",
+                  "startMs": 16620,
+                  "endMs": 17120
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000204",
+                  "camera": "on",
+                  "heard": {
+                    "first": 34,
+                    "last": 34
+                  },
+                  "timing": "measured",
+                  "startMs": 17120,
+                  "endMs": 17240
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000205",
+                  "camera": "on",
+                  "heard": {
+                    "first": 35,
+                    "last": 35
+                  },
+                  "timing": "measured",
+                  "startMs": 17240,
+                  "endMs": 17720
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "added",
+                  "scriptFrom": 2,
+                  "scriptTo": 2,
+                  "saidFrom": 2,
+                  "saidTo": 3
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": [
+                {
+                  "startMs": 16240,
+                  "endMs": 16580
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "takeId": "00000007-0000-4000-8000-000000000007",
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "number": 2,
+          "recordingId": "00000007-0000-4000-8000-000000000003",
+          "order": 1,
+          "span": {
+            "startFrame": 10,
+            "endFrame": 80
+          },
+          "readings": [
+            {
+              "readingId": "00000007-0000-4000-8000-000000000013",
+              "sentenceIndex": 2,
+              "cut": {
+                "startFrame": 14,
+                "endFrame": 74
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 0,
+                "words": [
+                  "explain",
+                  "the",
+                  "bell"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000201",
+                  "camera": "on",
+                  "heard": null,
+                  "timing": "missing",
+                  "startMs": null,
+                  "endMs": null
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000202",
+                  "camera": "on",
+                  "heard": null,
+                  "timing": "missing",
+                  "startMs": null,
+                  "endMs": null
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000203",
+                  "camera": "on",
+                  "heard": {
+                    "first": 0,
+                    "last": 0
+                  },
+                  "timing": "measured",
+                  "startMs": 1000,
+                  "endMs": 1500
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000204",
+                  "camera": "on",
+                  "heard": {
+                    "first": 1,
+                    "last": 1
+                  },
+                  "timing": "measured",
+                  "startMs": 1500,
+                  "endMs": 1620
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000205",
+                  "camera": "on",
+                  "heard": {
+                    "first": 2,
+                    "last": 2
+                  },
+                  "timing": "measured",
+                  "startMs": 1620,
+                  "endMs": 2700
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "omitted",
+                  "scriptFrom": 0,
+                  "scriptTo": 2,
+                  "saidFrom": 0,
+                  "saidTo": 0
+                }
+              ],
+              "reachesStart": false,
+              "reachesEnd": true,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "takeId": "00000007-0000-4000-8000-000000000008",
+          "rowId": "00000002-0000-4000-8000-000000000003",
+          "number": 1,
+          "recordingId": "00000007-0000-4000-8000-000000000003",
+          "order": 2,
+          "span": {
+            "startFrame": 100,
+            "endFrame": 180
+          },
+          "readings": [
+            {
+              "readingId": "00000007-0000-4000-8000-000000000014",
+              "sentenceIndex": 3,
+              "cut": {
+                "startFrame": 104,
+                "endFrame": 172
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 3,
+                "words": [
+                  "The",
+                  "ferry",
+                  "left",
+                  "empty"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000301",
+                  "camera": "off",
+                  "heard": {
+                    "first": 3,
+                    "last": 3
+                  },
+                  "timing": "measured",
+                  "startMs": 4700,
+                  "endMs": 4850
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000302",
+                  "camera": "off",
+                  "heard": {
+                    "first": 4,
+                    "last": 4
+                  },
+                  "timing": "measured",
+                  "startMs": 4850,
+                  "endMs": 5260
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000303",
+                  "camera": "off",
+                  "heard": {
+                    "first": 5,
+                    "last": 5
+                  },
+                  "timing": "measured",
+                  "startMs": 5260,
+                  "endMs": 5600
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000304",
+                  "camera": "off",
+                  "heard": {
+                    "first": 6,
+                    "last": 6
+                  },
+                  "timing": "measured",
+                  "startMs": 5600,
+                  "endMs": 6800
+                }
+              ],
+              "differences": [],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": "presenter-analysis/v1",
+      "projectId": "00000001-0000-4000-8000-000000000001",
+      "analysisId": "00000007-0000-4000-8000-000000000015",
+      "sequence": 2,
+      "publishedAt": "2026-12-17T09:00:00.000Z",
+      "publishedBy": "00000008-0000-4000-8000-000000000001",
+      "script": {
+        "documentId": "00000001-0000-4000-8000-000000000002",
+        "revision": 1,
+        "digest": "sha256:b46aeb31d05ed5ca7fcaf08d129852d58d000e27bd0dcecbc04b361342ffbb4d"
+      },
+      "recordings": [
+        {
+          "recordingId": "00000007-0000-4000-8000-000000000002",
+          "file": {
+            "name": "A001_C003.mov",
+            "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "byteSize": 734003200
+          },
+          "separateSound": {
+            "name": "ZOOM0007.wav",
+            "sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "byteSize": 52428800
+          },
+          "hasPicture": true,
+          "pictureSize": {
+            "width": 3840,
+            "height": 2160
+          },
+          "frameRate": "24000/1001",
+          "durationMs": 30000,
+          "shotOn": "2026-12-14",
+          "shotAt": "10:42:07",
+          "sync": {
+            "state": "paired",
+            "offsetMs": 1520.5
+          }
+        }
+      ],
+      "sentences": [
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000101",
+              "text": "The"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000102",
+              "text": "harbor"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000103",
+              "text": "gate"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000104",
+              "text": "opened"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000105",
+              "text": "at"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000106",
+              "text": "dawn"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000107",
+              "text": "It"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000108",
+              "text": "cost"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000109",
+              "text": "3.5"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000110",
+              "text": "million"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000111",
+              "text": "euros"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000201",
+              "text": "Nobody"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000202",
+              "text": "could"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000203",
+              "text": "explain"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000204",
+              "text": "the"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000205",
+              "text": "bell"
+            }
+          ]
+        },
+        {
+          "rowId": "00000002-0000-4000-8000-000000000003",
+          "words": [
+            {
+              "id": "00000003-0000-4000-8000-000000000301",
+              "text": "The"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000302",
+              "text": "ferry"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000303",
+              "text": "left"
+            },
+            {
+              "id": "00000003-0000-4000-8000-000000000304",
+              "text": "empty"
+            }
+          ]
+        }
+      ],
+      "takes": [
+        {
+          "takeId": "00000007-0000-4000-8000-000000000004",
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "number": 1,
+          "recordingId": "00000007-0000-4000-8000-000000000002",
+          "order": 1,
+          "span": {
+            "startFrame": 20,
+            "endFrame": 170
+          },
+          "readings": [
+            {
+              "readingId": "00000007-0000-4000-8000-000000000009",
+              "sentenceIndex": 0,
+              "cut": {
+                "startFrame": 23,
+                "endFrame": 89
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 2,
+                "words": [
+                  "the",
+                  "harbor",
+                  "gate",
+                  "opened",
+                  "at",
+                  "dawn"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000101",
+                  "camera": "on",
+                  "heard": {
+                    "first": 2,
+                    "last": 2
+                  },
+                  "timing": "measured",
+                  "startMs": 1250,
+                  "endMs": 1400
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000102",
+                  "camera": "on",
+                  "heard": {
+                    "first": 3,
+                    "last": 3
+                  },
+                  "timing": "measured",
+                  "startMs": 1400,
+                  "endMs": 1790
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000103",
+                  "camera": "on",
+                  "heard": {
+                    "first": 4,
+                    "last": 4
+                  },
+                  "timing": "measured",
+                  "startMs": 1790,
+                  "endMs": 2100
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000104",
+                  "camera": "on",
+                  "heard": {
+                    "first": 5,
+                    "last": 5
+                  },
+                  "timing": "measured",
+                  "startMs": 2520,
+                  "endMs": 2900
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000105",
+                  "camera": "on",
+                  "heard": {
+                    "first": 6,
+                    "last": 6
+                  },
+                  "timing": "measured",
+                  "startMs": 2900,
+                  "endMs": 3010
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000106",
+                  "camera": "on",
+                  "heard": {
+                    "first": 7,
+                    "last": 7
+                  },
+                  "timing": "measured",
+                  "startMs": 3010,
+                  "endMs": 3380
+                }
+              ],
+              "differences": [],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": [
+                {
+                  "startMs": 2130,
+                  "endMs": 2490
+                }
+              ]
+            },
+            {
+              "readingId": "00000007-0000-4000-8000-000000000016",
+              "sentenceIndex": 1,
+              "cut": {
+                "startFrame": 93,
+                "endFrame": 169
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 8,
+                "words": [
+                  "it",
+                  "cost",
+                  "three",
+                  "point",
+                  "five",
+                  "million",
+                  "dollars"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000107",
+                  "camera": "on",
+                  "heard": {
+                    "first": 8,
+                    "last": 8
+                  },
+                  "timing": "measured",
+                  "startMs": 4150,
+                  "endMs": 4290
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000108",
+                  "camera": "on",
+                  "heard": {
+                    "first": 9,
+                    "last": 9
+                  },
+                  "timing": "measured",
+                  "startMs": 4290,
+                  "endMs": 4640
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000109",
+                  "camera": "on",
+                  "heard": {
+                    "first": 10,
+                    "last": 12
+                  },
+                  "timing": "measured",
+                  "startMs": 4640,
+                  "endMs": 5420
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000110",
+                  "camera": "on",
+                  "heard": {
+                    "first": 13,
+                    "last": 13
+                  },
+                  "timing": "measured",
+                  "startMs": 5420,
+                  "endMs": 5800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000111",
+                  "camera": "on",
+                  "heard": {
+                    "first": 14,
+                    "last": 14
+                  },
+                  "timing": "measured",
+                  "startMs": 5800,
+                  "endMs": 6410
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "changed",
+                  "scriptFrom": 4,
+                  "scriptTo": 5,
+                  "saidFrom": 6,
+                  "saidTo": 7
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": false,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "takeId": "00000007-0000-4000-8000-000000000005",
+          "rowId": "00000002-0000-4000-8000-000000000001",
+          "number": 2,
+          "recordingId": "00000007-0000-4000-8000-000000000002",
+          "order": 2,
+          "span": {
+            "startFrame": 220,
+            "endFrame": 300
+          },
+          "readings": [
+            {
+              "readingId": "00000007-0000-4000-8000-000000000017",
+              "sentenceIndex": 1,
+              "cut": null,
+              "noCutReason": "runs_on_after",
+              "said": {
+                "firstHeard": 18,
+                "words": [
+                  "it",
+                  "costs",
+                  "three",
+                  "point",
+                  "five",
+                  "million",
+                  "dollars"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000107",
+                  "camera": "on",
+                  "heard": {
+                    "first": 18,
+                    "last": 18
+                  },
+                  "timing": "measured",
+                  "startMs": 9400,
+                  "endMs": 9560
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000108",
+                  "camera": "on",
+                  "heard": {
+                    "first": 19,
+                    "last": 19
+                  },
+                  "timing": "measured",
+                  "startMs": 9560,
+                  "endMs": 9990
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000109",
+                  "camera": "on",
+                  "heard": {
+                    "first": 20,
+                    "last": 22
+                  },
+                  "timing": "estimated",
+                  "startMs": 9990,
+                  "endMs": 10800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000110",
+                  "camera": "on",
+                  "heard": {
+                    "first": 23,
+                    "last": 23
+                  },
+                  "timing": "missing",
+                  "startMs": null,
+                  "endMs": null
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000111",
+                  "camera": "on",
+                  "heard": {
+                    "first": 24,
+                    "last": 24
+                  },
+                  "timing": "measured",
+                  "startMs": 11200,
+                  "endMs": 11800
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "changed",
+                  "scriptFrom": 1,
+                  "scriptTo": 2,
+                  "saidFrom": 1,
+                  "saidTo": 2
+                },
+                {
+                  "kind": "changed",
+                  "scriptFrom": 4,
+                  "scriptTo": 5,
+                  "saidFrom": 6,
+                  "saidTo": 7
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": false,
+              "quietGaps": []
+            }
+          ]
+        },
+        {
+          "takeId": "00000007-0000-4000-8000-000000000006",
+          "rowId": "00000002-0000-4000-8000-000000000002",
+          "number": 1,
+          "recordingId": "00000007-0000-4000-8000-000000000002",
+          "order": 3,
+          "span": {
+            "startFrame": 350,
+            "endFrame": 440
+          },
+          "readings": [
+            {
+              "readingId": "00000007-0000-4000-8000-000000000012",
+              "sentenceIndex": 2,
+              "cut": {
+                "startFrame": 356,
+                "endFrame": 433
+              },
+              "noCutReason": null,
+              "said": {
+                "firstHeard": 30,
+                "words": [
+                  "nobody",
+                  "could",
+                  "um",
+                  "explain",
+                  "the",
+                  "bell"
+                ]
+              },
+              "words": [
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000201",
+                  "camera": "on",
+                  "heard": {
+                    "first": 30,
+                    "last": 30
+                  },
+                  "timing": "measured",
+                  "startMs": 15100,
+                  "endMs": 15510
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000202",
+                  "camera": "on",
+                  "heard": {
+                    "first": 31,
+                    "last": 31
+                  },
+                  "timing": "measured",
+                  "startMs": 15510,
+                  "endMs": 15800
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000203",
+                  "camera": "on",
+                  "heard": {
+                    "first": 33,
+                    "last": 33
+                  },
+                  "timing": "measured",
+                  "startMs": 16620,
+                  "endMs": 17120
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000204",
+                  "camera": "on",
+                  "heard": {
+                    "first": 34,
+                    "last": 34
+                  },
+                  "timing": "measured",
+                  "startMs": 17120,
+                  "endMs": 17240
+                },
+                {
+                  "scriptWordId": "00000003-0000-4000-8000-000000000205",
+                  "camera": "on",
+                  "heard": {
+                    "first": 35,
+                    "last": 35
+                  },
+                  "timing": "measured",
+                  "startMs": 17240,
+                  "endMs": 17720
+                }
+              ],
+              "differences": [
+                {
+                  "kind": "added",
+                  "scriptFrom": 2,
+                  "scriptTo": 2,
+                  "saidFrom": 2,
+                  "saidTo": 3
+                }
+              ],
+              "reachesStart": true,
+              "reachesEnd": true,
+              "quietGaps": [
+                {
+                  "startMs": 16240,
+                  "endMs": 16580
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "catalogue": {
+    "schemaVersion": "presenter-recordings/v1",
+    "projectId": "00000001-0000-4000-8000-000000000001",
+    "recordings": [
+      {
+        "recordingId": "00000007-0000-4000-8000-000000000002",
+        "importOrder": 1,
+        "latestAnalysisId": "00000007-0000-4000-8000-000000000015",
+        "file": {
+          "name": "A001_C003.mov",
+          "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "byteSize": 734003200
+        },
+        "separateSound": {
+          "name": "ZOOM0007.wav",
+          "sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "byteSize": 52428800
+        },
+        "hasPicture": true,
+        "pictureSize": {
+          "width": 3840,
+          "height": 2160
+        },
+        "frameRate": "24000/1001",
+        "durationMs": 30000,
+        "shotOn": "2026-12-14",
+        "shotAt": "10:42:07",
+        "sync": {
+          "state": "paired",
+          "offsetMs": 1520.5
+        }
+      },
+      {
+        "recordingId": "00000007-0000-4000-8000-000000000003",
+        "importOrder": 2,
+        "latestAnalysisId": "00000007-0000-4000-8000-000000000001",
+        "file": {
+          "name": "pickups.wav",
+          "sha256": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "byteSize": 9600000
+        },
+        "separateSound": null,
+        "hasPicture": false,
+        "pictureSize": null,
+        "frameRate": "24000/1001",
+        "durationMs": 12000,
+        "shotOn": "2026-12-15",
+        "shotAt": null,
+        "sync": {
+          "state": "not_needed",
+          "offsetMs": null
+        }
+      }
+    ],
+    "analyses": [
+      {
+        "analysisId": "00000007-0000-4000-8000-000000000001",
+        "sequence": 1,
+        "publishedAt": "2026-12-16T09:00:00.000Z",
+        "publishedBy": "00000008-0000-4000-8000-000000000001",
+        "script": {
+          "documentId": "00000001-0000-4000-8000-000000000002",
+          "revision": 0,
+          "digest": "sha256:434c5cd076751a5593d2cab46b55ff5b15ff08a513c1fe33ec0e1fec398d2356"
+        },
+        "recordingIds": [
+          "00000007-0000-4000-8000-000000000002",
+          "00000007-0000-4000-8000-000000000003"
+        ]
+      },
+      {
+        "analysisId": "00000007-0000-4000-8000-000000000015",
+        "sequence": 2,
+        "publishedAt": "2026-12-17T09:00:00.000Z",
+        "publishedBy": "00000008-0000-4000-8000-000000000001",
+        "script": {
+          "documentId": "00000001-0000-4000-8000-000000000002",
+          "revision": 1,
+          "digest": "sha256:b46aeb31d05ed5ca7fcaf08d129852d58d000e27bd0dcecbc04b361342ffbb4d"
+        },
+        "recordingIds": [
+          "00000007-0000-4000-8000-000000000002"
+        ]
+      }
+    ]
+  }
+}

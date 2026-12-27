@@ -124,6 +124,7 @@ export type CaptureJobView = {
   outputRevisionId: string | null;
   conditionalSelectionResult:
     "not_requested" | "applied" | "conflict" | "blocked_review";
+  failureRecovery?: "supplied_picture" | "retry" | "none";
   requestedAt: string;
   enqueuedAt: string | null;
   availableAt: string | null;
@@ -1162,6 +1163,10 @@ export interface PrompterExportV1 {
   settings: {
     includeSectionNavigation: boolean;
     includeBeatNumbers: boolean;
+    /**
+     * False leaves stage directions and notes out of the text. Absent means true.
+     */
+    includeNonSpokenAnnotations?: boolean;
   };
   textSha256: string;
   beats: PrompterBeat[];
@@ -1520,8 +1525,9 @@ export interface AuthorizationDecisionRef {
   action: string;
   principal: PrincipalRef;
   projectId: string;
-  role: "producer" | "editor" | "viewer" | "service";
+  role: "producer" | "editor" | "researcher" | "viewer" | "service";
   membershipVersion?: number;
+  admissionGeneration?: string;
   decidedAt: string;
   recheckMode: "every_request" | "commit_time" | "immutable_reference";
 }
@@ -1987,7 +1993,7 @@ export interface IdentityRecord {
 }
 export interface AuthorizationRecord {
   principal: PrincipalRef1;
-  role: "producer" | "editor" | "viewer" | "service";
+  role: "producer" | "editor" | "researcher" | "viewer" | "service";
   action:
     | "capture.create"
     | "capture.configure"

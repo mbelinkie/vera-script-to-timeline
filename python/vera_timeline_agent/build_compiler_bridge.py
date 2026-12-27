@@ -38,6 +38,20 @@ class BlockedBuildReport(BuildJobError):
         super().__init__(f"compiler report is not ready: {detail}")
 
 
+class BlockedMediaNeeds(BuildJobError):
+    """The compiler's own reasons why a script's media needs cannot be met."""
+
+    def __init__(self, message: str, response: str) -> None:
+        super().__init__(message)
+        self.diagnostics: list[dict[str, Any]] = []
+        try:
+            found = json.loads(response)["needs"]["diagnostics"]
+        except (KeyError, TypeError, ValueError):
+            return
+        if isinstance(found, list):
+            self.diagnostics = [item for item in found if isinstance(item, dict)]
+
+
 @dataclass(frozen=True)
 class BridgeOutput:
     kind: str
@@ -97,9 +111,10 @@ def invoke_bridge(
             "v2 compiler invocation failed or timed out; inspect before retry"
         ) from error
     if result.returncode != 0:
-        raise BuildJobError(
-            f"v2 {kind} refused: {(result.stderr or result.stdout)[:2000]}"
-        )
+        message = f"v2 {kind} refused: {(result.stderr or result.stdout)[:2000]}"
+        if kind == "needs":
+            raise BlockedMediaNeeds(message, result.stdout)
+        raise BuildJobError(message)
     if len(result.stdout) > 16_000_000:
         raise BuildJobError("compiler response exceeds maximum")
     try:

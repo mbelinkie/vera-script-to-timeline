@@ -8,19 +8,56 @@ from typing import Literal, NotRequired, TypedDict
 from . import compiler_dependencies_v2_schema, script_document_v2_schema
 
 
+class BackgroundFrame(TypedDict):
+    frame: int
+    geometry: compiler_dependencies_v2_schema.OrdinaryPdfGeometryV1 | None
+
+
 class TransitionEffectIdentityV2(TypedDict):
     category: Literal["simple", "fusion"]
     name: compiler_dependencies_v2_schema.NonEmptyString
     sourceIdentity: compiler_dependencies_v2_schema.NonEmptyString
     fingerprint: compiler_dependencies_v2_schema.NonEmptyString
     resolveBuild: compiler_dependencies_v2_schema.NonEmptyString
-    route: Literal["direct_add_transition"]
+    route: Literal["direct_add_transition", "seeded_native_otio"]
 
 
 type FrameRangeV2 = compiler_dependencies_v2_schema.FrameRangeV2
 
 
 type RationalTime = compiler_dependencies_v2_schema.RationalTime
+
+
+class Page(TypedDict):
+    capture: script_document_v2_schema.YouTubePresentationCapturePinV2
+    raster: compiler_dependencies_v2_schema.PixelSizeV1
+
+
+class Player(TypedDict):
+    x: float
+    y: float
+    width: float
+    height: float
+    origin: Literal["correction", "measured", "template"]
+    reviewRequired: bool
+
+
+class Clip(TypedDict):
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class YouTubePageCompositeV1(TypedDict):
+    version: Literal[1]
+    page: Page
+    template: script_document_v2_schema.YouTubePresentationTemplatePinV2
+    player: Player
+    clip: Clip
+    fill: Literal["#000000"]
+    beyondPage: NotRequired[Literal["#FFFFFF"]]
+    framing: script_document_v2_schema.YouTubePresentationCropV2
 
 
 class EncodedBarsIntentV11(TypedDict):
@@ -41,12 +78,20 @@ class EncodedBarsIntentV12(TypedDict):
 type EncodedBarsIntentV1 = EncodedBarsIntentV11 | EncodedBarsIntentV12
 
 
+class PresenterCrop(TypedDict):
+    framing: Literal["wide", "tight"]
+    zoomPercent: int
+    centerX: float
+    centerY: float
+
+
 class Composition(TypedDict):
     framingPolicy: Literal["contain"]
     horizontalAlignment: Literal["center"]
     verticalAlignment: Literal["center"]
     backgroundColor: Literal["#000000"]
     motionPreset: Literal["none"]
+    presenterCrop: NotRequired[PresenterCrop]
 
 
 class StillFramePictureTreatmentV2(TypedDict):
@@ -54,12 +99,32 @@ class StillFramePictureTreatmentV2(TypedDict):
     pictureKind: Literal["image", "capture", "graphic"]
     framingPolicy: Literal["contain", "cover", "native"]
     imageMotion: NotRequired[script_document_v2_schema.ImageMotionV1]
+    background: NotRequired[compiler_dependencies_v2_schema.StillBackgroundV1]
 
 
 class SlatePictureTreatmentV2(TypedDict):
     kind: Literal["slate"]
     purpose: Literal["intentional", "undefined", "unresolved"]
     text: str
+
+
+class Cue(TypedDict):
+    cueId: compiler_dependencies_v2_schema.EntityId
+    frame: compiler_dependencies_v2_schema.NonNegativeSafeInteger
+    groupIds: list[compiler_dependencies_v2_schema.EntityId]
+
+
+class PageSpotlightV1(TypedDict):
+    version: Literal[1]
+    revisionHash: compiler_dependencies_v2_schema.ContentHash
+    appearance: compiler_dependencies_v2_schema.HighlightAppearanceV1
+    fadeFrames: compiler_dependencies_v2_schema.PositiveSafeInteger
+    cues: list[Cue]
+
+
+class OrdinaryPdfCompositeV1(TypedDict):
+    delivery: compiler_dependencies_v2_schema.OrdinaryPdfDeliveryV1
+    backgroundFrames: list[BackgroundFrame]
 
 
 class TransitionPlanV2(TypedDict):
@@ -71,6 +136,7 @@ class TransitionPlanV2(TypedDict):
     outgoingEventId: NotRequired[compiler_dependencies_v2_schema.EntityId]
     incomingEventId: compiler_dependencies_v2_schema.EntityId
     effectIdentity: TransitionEffectIdentityV2
+    angle: NotRequired[Literal[90, 180]]
     requestedDurationFrames: int
     alignment: Literal["left", "center", "right"]
     startFrame: compiler_dependencies_v2_schema.NonNegativeSafeInteger
@@ -85,6 +151,7 @@ type ContentHash = compiler_dependencies_v2_schema.ContentHash
 class VisualManifestSourceV2(TypedDict):
     id: compiler_dependencies_v2_schema.EntityId
     mediaReferenceId: compiler_dependencies_v2_schema.EntityId
+    selectedPage: NotRequired[compiler_dependencies_v2_schema.SelectedPageIdentityV2]
     originalHash: ContentHash
     originalProbeHash: ContentHash
     deliveredHash: ContentHash
@@ -133,7 +200,7 @@ class MusicEventV2(TypedDict):
     endRowId: compiler_dependencies_v2_schema.EntityId
     audioHash: ContentHash
     gainDb: float
-    fadeInFrames: int
+    fadeInFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     fadeOutFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger
 
@@ -245,12 +312,15 @@ type ManifestSourceV2 = (
 
 
 class TimelineEventV2(TypedDict):
+    resolveClip: NotRequired[script_document_v2_schema.ResolveClipV2]
     eventId: compiler_dependencies_v2_schema.EntityId
     kind: Literal[
+        "resolve_clip",
         "narration",
         "primary_visual",
         "overlay_visual",
         "quote_box",
+        "lower_third",
         "still_credit",
         "source_audio",
         "music",
@@ -281,10 +351,14 @@ class TimelineEventV2(TypedDict):
     preparationBindingHash: ContentHash | None
     audio: SourceAudioEventV2 | None
     encodedBars: NotRequired[EncodedBarsIntentV1]
+    ordinaryPdfComposite: NotRequired[OrdinaryPdfCompositeV1]
+    pageSpotlight: NotRequired[PageSpotlightV1]
+    youtubePageComposite: NotRequired[YouTubePageCompositeV1]
     music: NotRequired[MusicEventV2]
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]
     stillCredit: NotRequired[StillCredit]
     quoteBox: NotRequired[script_document_v2_schema.QuoteBoxV2]
+    lowerThird: NotRequired[script_document_v2_schema.LowerThirdV2]
     quoteBackgroundParts: NotRequired[list[QuoteBackgroundPart]]
     marker: NotRequired[ScriptMarkerTreatmentV2]
 

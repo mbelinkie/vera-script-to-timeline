@@ -10,14 +10,15 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypedDict, TypeVar, cast
 
 from . import studio_spike
 from .build_compiler_bridge import BlockedBuildReport, BridgeOutput, invoke_bridge
@@ -30,17 +31,22 @@ from .build_jobs import (
 from .build_stage_receipt import hash_file
 from .music_input import (
     MusicResolution,
+    match_row_audio_treatment,
     music_event_id,
     resolve_music_bindings,
     verify_music_pins,
 )
 from .package_cache import default_cache_root
-from .quote_box_inputs import freeze_quote_box_inputs
+from .presenter_warning_validation import narration_trim_warnings
+from .production_notes import omitted_note_warnings
+from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
+from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
 from .still_credit import freeze_still_credit_inputs
 from .v2_package import V2PackageError, build_v2_package, verify_v2_package
 from .workflow_package import sha256
 from .workflow_v2 import (
+    QUALIFIED_CLI_ROUTE,
     VerifiedPackageV2,
     load_verified_package_v2,
     run_workflow_delivery_v2,
@@ -51,6 +57,10 @@ T = TypeVar("T")
 Bridge = Callable[[Literal["needs", "compile"], Path, Path], BridgeOutput]
 
 
+class _AssemblyRecoveryKwargs(TypedDict, total=False):
+    assembly_recovery: Mapping[str, Any]
+
+
 @dataclass(frozen=True)
 class BuildOptions:
     script: Path
@@ -59,6 +69,11 @@ class BuildOptions:
     existing_project: str | None = None
     package_cache: Path | None = None
     resolve_app: Path | None = None
+    quote_template_registry: QuoteTemplateRegistry | None = None
+    # A Build uses the sound defaults frozen by Prep Media. An Update passes those
+    # of the finished build instead, or None if it had none.
+    row_audio_treatment: Mapping[str, Any] | Literal["prepared"] | None = "prepared"
+    recover_assembly: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +105,8 @@ class DeliveryResult:
     denominator: int
     named_transition_cuts: tuple[str, ...] = ()
     music_warnings: tuple[str, ...] = ()
+    narration_trim_warnings: tuple[str, ...] = ()
+    omitted_notes: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
 
 
@@ -310,6 +327,10 @@ def compile_prepared(
         original = _read_json(inputs.dependencies)
         media = _read_json(inputs.media_paths) if inputs.media_paths else {}
         resolved = resolve_music_bindings(document, original, media)
+        if options.row_audio_treatment != "prepared":
+            match_row_audio_treatment(
+                resolved.dependencies, options.row_audio_treatment
+            )
         if (
             hash_file(inputs.script) != source_hash
             or hash_file(inputs.dependencies) != original_deps_hash
@@ -321,9 +342,17 @@ def compile_prepared(
     effective_deps = (
         music.dependencies if music is not None else _read_json(inputs.dependencies)
     )
-    has_quotes = freeze_quote_box_inputs(document, effective_deps)
+    has_quotes = freeze_quote_box_inputs(
+        document, effective_deps, registry=options.quote_template_registry
+    )
+    has_lower_thirds = freeze_lower_third_inputs(document, effective_deps)
     has_still_credits = freeze_still_credit_inputs(document, effective_deps)
-    if has_quotes or has_still_credits or music is not None:
+    if (
+        hash_file(inputs.script) != source_hash
+        or hash_file(inputs.dependencies) != original_deps_hash
+    ):
+        raise BuildJobError("compiler inputs changed during graphic resolution")
+    if has_quotes or has_lower_thirds or has_still_credits or music is not None:
         dependencies = output / "effective-compiler-dependencies.json"
         publish_immutable_output(
             dependencies,
@@ -492,6 +521,31 @@ def exclusive_resolve_build(
         os.close(descriptor)
 
 
+# Resolve persists the Preferences > System > General > External scripting using
+# choice here. 1 is Local (the value of the measured, working Local host);
+# anything else (None, Network, a missing or garbled value) is never accepted.
+RESOLVE_PREFERENCES_FILE = (
+    Path.home() / "Library/Preferences/Blackmagic Design/DaVinci Resolve/config.dat"
+)
+_SCRIPTING_MODE_LINE = re.compile(r"^System\.Scripting\.Mode\s*=\s*(\S+)\s*$")
+_SCRIPTING_MODE_LOCAL = "1"
+_STUDIO_212_BUNDLE_IDENTITY = (21, 2, 0, 6, "")
+
+
+def _resolve_scripting_mode_is_local() -> bool:
+    """True only when the saved Resolve preference says External scripting = Local."""
+    try:
+        text = RESOLVE_PREFERENCES_FILE.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    values = {
+        match.group(1)
+        for line in text.splitlines()
+        if (match := _SCRIPTING_MODE_LINE.match(line.strip()))
+    }
+    return values == {_SCRIPTING_MODE_LOCAL}
+
+
 def _external_resolve(resolve_app: Path | None = None) -> Any:
     """Connect to the selected app, refusing a different running Resolve build."""
     selected = resolve_app or studio_spike.DEFAULT_APP_PATH
@@ -515,19 +569,27 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
         or expected is None
     ):
         raise NeedsAction("selected Resolve app has an invalid Studio bundle identity")
-    library: Path | None = None
-    if resolve_app is not None:
-        library = selected / "Contents/Libraries/Fusion/fusionscript.so"
-        if not library.is_file() or library.is_symlink():
-            raise NeedsAction(
-                "selected Resolve app has no matching Fusion scripting library"
-            )
+    # Check containment independently of the loader's loaded-file identity check.
+    library = selected / "Contents/Libraries/Fusion/fusionscript.so"
+    refusal = (
+        "selected Resolve app has no matching Fusion scripting library; "
+        "the library must be inside the selected app bundle"
+    )
     try:
-        adapter = (
-            studio_spike.load_resolve_adapter(facts, scripting_library=library)
-            if library is not None
-            else studio_spike.load_resolve_adapter(facts)
+        bundle_root = selected.resolve(strict=True)
+        canonical_library = library.resolve(strict=True)
+        valid = (
+            bundle_root.is_dir()
+            and canonical_library.is_relative_to(bundle_root)
+            and canonical_library.is_file()
+            and (resolve_app is None or not library.is_symlink())
         )
+    except (OSError, RuntimeError, ValueError) as error:
+        raise NeedsAction(refusal) from error
+    if not valid:
+        raise NeedsAction(refusal)
+    try:
+        adapter = studio_spike.load_resolve_adapter(facts, scripting_library=library)
     except Exception as error:
         # The closed vendor scriptapp may raise rather than return None.
         raise NeedsAction(
@@ -550,6 +612,15 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
         raise NeedsAction(
             "connected Resolve Studio version/build does not match selected app; "
             "no project was modified"
+        )
+    if (
+        expected == _STUDIO_212_BUNDLE_IDENTITY
+        and not _resolve_scripting_mode_is_local()
+    ):
+        raise NeedsAction(
+            "Studio 21.2.0 build 6 transitions are measured only with External "
+            "scripting set to Local; set it to Local in Resolve Preferences "
+            "(or it could not be verified); no project was modified"
         )
     return cast(Any, adapter).resolve
 
@@ -720,8 +791,15 @@ def deliver_compiled(
     existing_project: str | None = None,
     package_cache: Path | None = None,
     resolve_app: Path | None = None,
+    quote_template_registry: QuoteTemplateRegistry | None = None,
+    recover_assembly: Path | None = None,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
+    recovery_kwargs: _AssemblyRecoveryKwargs = {}
+    if recover_assembly is not None:
+        if existing_project is None:
+            raise NeedsAction("assembly recovery requires an existing project")
+        recovery_kwargs["assembly_recovery"] = _read_json(recover_assembly)
     checked, attestation, digest = package_compiled(
         compiled, timings=timings, package_cache=package_cache
     )
@@ -740,8 +818,10 @@ def deliver_compiled(
                 attestation,
                 digest,
                 external_scripting="Local",
+                qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
+                **recovery_kwargs,
             ),
         )
         _require_workflow_status(
@@ -752,14 +832,43 @@ def deliver_compiled(
             attestation,
             digest,
             action="build",
+            quote_template_registry=quote_template_registry,
             authorize_new_nonproduction=True,
             external_scripting="Local",
+            qualified_route=QUALIFIED_CLI_ROUTE,
             existing_project=existing_project,
             allow_fractional_native=existing_project is None,
             stage_observer=lambda label, elapsed, passed: timings.record(
                 label, elapsed, passed=passed
             ),
+            **recovery_kwargs,
         )
+        receipt = native.get("failedAssemblyRecovery")
+        if (
+            existing_project is not None
+            and native.get("status") == "mutation_failed"
+            and native.get("partialTargetRetained") is True
+            and isinstance(receipt, dict)
+        ):
+            receipt_path = compiled.output / "failed-assembly-recovery.json"
+            try:
+                publish_immutable_output(
+                    receipt_path,
+                    (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode(
+                        "utf-8"
+                    ),
+                )
+            except (OSError, BuildJobError, ValueError) as error:
+                raise UncertainResult(
+                    "Resolve failed build retained; recovery receipt could not "
+                    "be saved; "
+                    "inspect the target before another attempt"
+                ) from error
+            raise UncertainResult(
+                "Resolve failed before creating the timeline; partial media retained. "
+                "Inspect the named project, then explicitly retry with a fresh output "
+                "directory and --recover-assembly " + shlex.quote(str(receipt_path))
+            )
         _require_workflow_status(
             native, "verified", existing_project=existing_project is not None
         )
@@ -822,8 +931,11 @@ def deliver_compiled(
                 "MUSIC_SOURCE_SHORTER",
                 "MUSIC_SPAN_INVALID",
                 "MUSIC_SETTINGS_UNSUPPORTED",
+                "SPEECH_OVER_NARRATION",
             }
         ),
+        narration_trim_warnings=narration_trim_warnings(_read_json(compiled.report)),
+        omitted_notes=omitted_note_warnings(_read_json(compiled.report)),
         bar_removal_outcomes=tuple(
             (outcome["eventId"], outcome.get("reason", "applied"))
             for outcome in native.get("barRemovalOutcomes", ())
@@ -838,4 +950,6 @@ def build_once(options: BuildOptions, *, timings: StageTimings) -> DeliveryResul
         existing_project=options.existing_project,
         package_cache=options.package_cache or default_cache_root(),
         resolve_app=options.resolve_app,
+        quote_template_registry=options.quote_template_registry,
+        recover_assembly=options.recover_assembly,
     )

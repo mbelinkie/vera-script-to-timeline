@@ -1,20 +1,48 @@
+import { isDeepStrictEqual } from "node:util";
+import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { previewSecondaryTimingReconcileV2 } from "@vera/contracts/authoring-v2";
-import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
-import type { PrincipalRef } from "@vera/contracts";
-import type { AuthoringProjectSettingsV1, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import {
+  LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
+} from "@vera/contracts/authoring-v2-local-relink";
+import { replaceResearchClipV2, type FootageReplacementTargetV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
+import type { TemplateLibraryService } from "@vera/contracts/template-library";
+import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
+import { isProjectDictionaryWord, projectDictionaryWordKey, PROJECT_DICTIONARY_LIMIT } from "@vera/contracts/project-dictionary";
+import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   ProjectAuthorizationService,
   ProjectSerializationConflictError,
+  normalizeTrustedDisplayName,
   type SqlClient,
   type SqlPool,
 } from "@vera/project-authorization";
 
 import {
+  assertFrozenQuotePinsOnPut,
+  assertFrozenYouTubePresentationsOnPut,
+  assertTransitionDefaultsRetained,
+  youtubePresentationOwnerFingerprint,
+  assertNoNewYouTubePresentations,
   checkedDocument,
   checkedSettings,
+  checkedStoredSettings,
+  defaultSettings,
+  effectiveSettings,
+  mergedSettings,
+  requireJsonValue,
+  requireSettingKey,
+  sameSettingValue,
+  settingValue,
+  SettingConflictError,
+  upgradeSettingsV1,
+  type EffectiveProjectSettings,
+  type ProjectSettings,
+  type ProjectSettingKey,
+  type ProjectSettingValue,
   fingerprint,
   ProjectDocumentError,
   ProjectDocumentInputError,
@@ -27,7 +55,9 @@ import {
   sha256,
 } from "./model.js";
 import { reconcileCommentsForDocumentRevision } from "./comments.js";
-import { compareDocuments, type SemanticChange } from "./semantic-diff.js";
+import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
+  type StructuredChange } from "./semantic-diff.js";
+import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
@@ -89,29 +119,25 @@ interface IdeasReceiptRow {
   revision_expected: string | null;
   revision_number: string | null;
 }
-interface PromotionDocumentRow {
+interface PromotionDocumentRow extends StoredVersion {
   revision: string;
   expected_revision: string | null;
   document_id: string;
   actor_id: string;
   client_mutation_id: string;
   request_digest: string;
-  content_digest: string;
-  document_json: string;
 }
 interface TitleMutationRow {
   request_digest: string;
   project_version: string;
   title: string;
 }
-interface RevisionRow {
+interface StoredRevisionRow extends StoredVersion {
   document_id: string;
   revision: string;
   expected_revision: string | null;
   actor_id: string;
   client_mutation_id: string;
-  content_digest: Digest;
-  document_json: string;
   created_at: Date | string;
   restore_checkpoint_id: string | null;
   restore_source_revision: string | null;
@@ -119,6 +145,7 @@ interface RevisionRow {
   restored_by: string | null;
   restore_mutation_id: string | null;
 }
+type RevisionRow = OpenedVersion<StoredRevisionRow>;
 
 interface CheckpointRow {
   project_id: string;
@@ -133,7 +160,8 @@ interface CheckpointRow {
   request_digest: string;
   created_at: Date | string;
   revision_document_id: string;
-  revision_document_json: string;
+  /** Null when the source version is stored as a difference. */
+  revision_document_json: string | null;
   revision_digest: string;
   approved_by: string | null;
   approval_mutation_id: string | null;
@@ -156,7 +184,7 @@ const CHECKPOINT_FROM =
 // Restoration attribution lives in the separate append-only provenance table.
 const REVISION_COLUMNS =
   "r.document_id,r.revision::text,r.expected_revision::text,r.actor_id," +
-  "r.client_mutation_id,r.content_digest,r.document_json,r.created_at," +
+  "r.client_mutation_id," + STORED_VERSION_COLUMNS + ",r.created_at," +
   "x.checkpoint_id AS restore_checkpoint_id,x.source_revision::text AS restore_source_revision," +
   "x.source_digest AS restore_source_digest,x.restored_by," +
   "x.client_mutation_id AS restore_mutation_id";
@@ -173,9 +201,14 @@ export interface DocumentRevisionSummary {
   createdAt: string;
   restoreOrigin: { checkpointId: string; sourceRevision: number; sourceDigest: string } | null;
 }
+/** Presentation enrichment is list-only; immutable detail and compare receipts stay unchanged. */
+export interface DocumentHistoryEntry extends DocumentRevisionSummary {
+  changeSummary?: string;
+  actorDisplayName?: string;
+}
 export interface DocumentHistoryPage {
   projectId: string;
-  revisions: readonly DocumentRevisionSummary[];
+  revisions: readonly DocumentHistoryEntry[];
   /** Exclusive cursor for the next page, or null when fully consumed. */
   nextBeforeRevision: number | null;
 }
@@ -189,6 +222,11 @@ export interface DocumentComparisonView {
   changes: readonly SemanticChange[];
   totalChanges: number;
   truncated: boolean;
+  structured?: {
+    changes: readonly StructuredChange[];
+    totalChanges: number;
+    truncated: boolean;
+  };
 }
 
 export interface CheckpointApproval {
@@ -209,9 +247,13 @@ export interface CheckpointView extends CheckpointSummary {
   projectId: string;
   document: ScriptDocumentV2;
 }
+export interface CheckpointHistoryEntry extends CheckpointSummary {
+  createdByDisplayName?: string;
+  approvedByDisplayName?: string;
+}
 export interface CheckpointPage {
   projectId: string;
-  checkpoints: readonly CheckpointSummary[];
+  checkpoints: readonly CheckpointHistoryEntry[];
   nextBeforeCheckpointId: string | null;
 }
 export interface CheckpointCreateReceipt extends Omit<CheckpointView, "approval"> {
@@ -244,6 +286,7 @@ export interface SavedHeadBasis {
 }
 
 export type SavedHeadGuard = (db: SqlClient, basis: SavedHeadBasis) => Promise<void>;
+export type PageWriteGuard = (db: SqlClient, projectId: string) => Promise<void>;
 
 export interface RestoreCheckpointInput {
   expectedRevision: number;
@@ -270,7 +313,7 @@ export interface CreateProjectInput {
   projectId: string;
   title: string;
   document: ScriptDocumentV2;
-  settings?: AuthoringProjectSettingsV1;
+  settings?: ProjectSettings;
 }
 export interface PutDocumentInput {
   expectedRevision: number;
@@ -290,12 +333,57 @@ export interface ResearchChoiceInput {
   clientMutationId?: string;
   writeSessionId?: string;
 }
+export interface FootageReplacementRequest {
+  timelineProjectId: string;
+  clientMutationId: string;
+  expectedRevision: number;
+  expectedDigest: string;
+  expectedRowEditRevision: number;
+  researchProjectId: string;
+  clipId: string;
+  clipVersion: number;
+  target: FootageReplacementTargetV2;
+}
+
 export interface FootageReplacementSave {
   expectedRevision: number;
   expectedDigest: string;
   clientMutationId: string;
-  edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
+  edit: { kind: "replace"; request: FootageReplacementRequest; verified: VerifiedFootageReplacementV2 } |
     { kind: "undo"; originalRevision: number };
+}
+/** Host port (#945): what the trusted import worker's private records prove about one pick. */
+export interface LocalFileRelinkVerifier {
+  /**
+   * The receipt's SHA-256 and size, and those of the project copy now at the
+   * receipt's locator, but only if the worker restored or reused that copy for
+   * exactly this `relinkId`. Null otherwise. Every pick needs a new ID; reuse one
+   * only to retry the same pick.
+   */
+  confirm(projectId: string, mediaReferenceId: string, relinkId: string):
+    Promise<{ expected: LocalFileFingerprintV2; measured: LocalFileFingerprintV2 } | null>;
+}
+
+/**
+ * Host-only (#945). The worker's `relink_local_file` runs first, with this
+ * `clientMutationId` as its relink ID. Undo names the revision before the
+ * relink and repeats the same relink request.
+ */
+export interface LocalFileRelinkSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  clientMutationId: string;
+  edit: { kind: "relink"; relink: LocalFileRelinkV2 } |
+    { kind: "undo"; originalRevision: number; relink: LocalFileRelinkV2 };
+}
+/** Internal host port only: never parsed from public API JSON. */
+export interface YouTubePresentationSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  expectedRowEditRevision: number;
+  clientMutationId: string;
+  command: YouTubePresentationCommandV2;
+  evidence?: TrustedYouTubePresentationV2;
 }
 export interface ExtrasOperationInput {
   expectedRevision: number;
@@ -341,7 +429,22 @@ export interface IdeaPromotionReceipt extends IdeasMutationReceipt {
 export interface PutSettingsInput {
   expectedSettingsRevision: number;
   clientMutationId: string;
-  settings: AuthoringProjectSettingsV1;
+  settings: ProjectSettings;
+}
+export interface PatchSettingInput {
+  clientMutationId: string;
+  baseSettingsRevision: number;
+  setting: ProjectSettingKey;
+  value: unknown;
+}
+export interface PatchSettingReceipt {
+  projectId: string;
+  clientMutationId: string;
+  settingsRevision: number;
+  digest: string;
+  setting: ProjectSettingKey;
+  value: ProjectSettingValue;
+  duplicateDelivery: boolean;
 }
 export interface PatchProjectInput {
   writeSessionId?: string;
@@ -364,8 +467,9 @@ export interface DocumentView {
 export interface SettingsView {
   projectId: string;
   settingsRevision: number;
-  digest: string;
-  settings: AuthoringProjectSettingsV1;
+  digest: string | null;
+  settings: AuthoringProjectSettingsV2 | null;
+  effective: EffectiveProjectSettings;
 }
 export interface MutationReceipt {
   projectId: string;
@@ -373,6 +477,8 @@ export interface MutationReceipt {
   revision: number;
   digest: string;
   duplicateDelivery: boolean;
+  /** The save succeeded, but the person should know this about it. Absent when there is nothing to say. */
+  warnings?: { code: string; message: string; rowId?: string }[];
 }
 
 export interface ResearchKeepReceipt {
@@ -381,6 +487,13 @@ export interface ResearchKeepReceipt {
   revision: number;
   digest: string;
   unchanged: true;
+}
+
+/** What a copy left out, for its receipt; nothing at all when it left nothing out. */
+function savedWarnings(diagnostics: readonly AuthoringDiagnosticV2[] = []): Pick<MutationReceipt, "warnings"> {
+  const warnings = diagnostics.filter((item) => item.severity === "warning")
+    .map(({ code, message, blockId }) => ({ code, message, ...(blockId ? { rowId: blockId } : {}) }));
+  return warnings.length ? { warnings } : {};
 }
 
 const unavailable = (): ProjectDocumentError =>
@@ -400,16 +513,23 @@ function pgCode(error: unknown): string | undefined {
   return undefined;
 }
 
+// Adding a word counts the project's words, so every pair of simultaneous adds
+// conflicts and one retries. Each round lets one through; three rounds are too
+// few for a small team, and the random pause stops the rest colliding again.
+const DICTIONARY_WRITE_ATTEMPTS = 12;
+const DICTIONARY_RETRY_PAUSE_MS = 15;
+
 /** Retry *whole* SERIALIZABLE operations only; never retry a genuine stale CAS. */
-async function retryTransaction<T>(operation: () => Promise<T>): Promise<T> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+async function retryTransaction<T>(operation: () => Promise<T>, attempts = 3, pauseMs = 0): Promise<T> {
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0 && pauseMs > 0) await new Promise(resolve => setTimeout(resolve, Math.random() * pauseMs * attempt));
     try {
       return await operation();
     } catch (error) {
       if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
       if (error instanceof ProjectSerializationConflictError ||
           pgCode(error) === "40001" || pgCode(error) === "40P01") {
-        if (attempt < 2) continue;
+        if (attempt < attempts - 1) continue;
         throw unavailable();
       }
       if (pgCode(error) === "23505") {
@@ -443,9 +563,38 @@ function viewDocument(projectId: string, row: HeadRow): DocumentView {
   return { projectId, revision: int(row.revision), digest: row.content_digest,
     document: JSON.parse(row.document_json) as ScriptDocumentV2 };
 }
-function viewSettings(projectId: string, row: SettingsRow): SettingsView {
-  return { projectId, settingsRevision: int(row.settings_revision), digest: row.content_digest,
-    settings: JSON.parse(row.settings_json) as AuthoringProjectSettingsV1 };
+/** Storage integrity failures are not malformed client requests. */
+function verifiedSettingsRow(projectId: string, row: SettingsRow): ProjectSettings {
+  try {
+    if (int(row.settings_revision) < 1 || sha256(row.settings_json) !== row.content_digest) throw unavailable();
+    return checkedStoredSettings(JSON.parse(row.settings_json), projectId, row.settings_id).settings;
+  } catch {
+    throw unavailable();
+  }
+}
+function sameLegacyTransitionMenu(before: ScriptDocumentV2, after: ScriptDocumentV2): boolean {
+  return JSON.stringify(before.scriptSettings?.transitionMenu) === JSON.stringify(after.scriptSettings?.transitionMenu);
+}
+
+function viewSettings(projectId: string, row?: SettingsRow): SettingsView {
+  const settings = row ? upgradeSettingsV1(verifiedSettingsRow(projectId, row)) : null;
+  return { projectId, settingsRevision: row ? int(row.settings_revision) : 0,
+    digest: row?.content_digest ?? null, settings, effective: effectiveSettings(settings) };
+}
+
+// A missing head cannot be row-locked. Only its project PK collision is a
+// first-save race; other unique constraints retain their usual error mapping.
+class FirstSettingsInsertRace extends ProjectDocumentError {
+  constructor() { super("already_exists", 409); }
+}
+async function retryFirstSettingsInsert<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!(error instanceof FirstSettingsInsertRace)) throw error;
+    // authorized() has rolled back; retry must reauthorize and reread.
+    return await operation();
+  }
 }
 
 function verifiedIdeas(projectId: string, documentId: string, row: IdeasHeadRow | undefined): IdeasView {
@@ -565,13 +714,14 @@ function asIso(value: Date | string): string {
   return date.toISOString();
 }
 
-/** Verify the immutable checkpoint against its immutable source, not just its own hash. */
+/** Verify the immutable checkpoint against its immutable source, not just its own hash. A source stored as a
+ * difference is compared by digest, so damage to its full copy cannot take the checkpoint with it. */
 function verifiedCheckpoint(projectId: string, row: CheckpointRow): CheckpointView {
   const sourceRevision = int(row.source_revision);
   if (row.project_id !== projectId ||
       row.document_id !== row.revision_document_id ||
       row.source_digest !== row.revision_digest ||
-      row.document_json !== row.revision_document_json ||
+      (row.revision_document_json !== null && row.document_json !== row.revision_document_json) ||
       sha256(row.document_json) !== row.source_digest ||
       row.request_digest !== fingerprint({ kind: "create_checkpoint", projectId,
         checkpointId: row.checkpoint_id, name: row.name, sourceRevision })) throw unavailable();
@@ -599,6 +749,42 @@ function verifiedCheckpoint(projectId: string, row: CheckpointRow): CheckpointVi
     createdBy: row.created_by, createdAt: asIso(row.created_at), approval };
 }
 
+async function selectCheckpointRow(
+  db: SqlClient, projectId: string, checkpointId: string,
+): Promise<CheckpointRow | undefined> {
+  return (await db.query<CheckpointRow>(
+    "SELECT " + CHECKPOINT_COLUMNS + CHECKPOINT_FROM +
+      " WHERE c.project_id=$1 AND c.checkpoint_id=$2",
+    [projectId, checkpointId],
+  )).rows[0];
+}
+
+/** A checkpoint's exact stored script bytes and identity, for a build to freeze. */
+export interface CheckpointSource {
+  readonly checkpointId: string;
+  readonly documentId: string;
+  readonly revision: number;
+  readonly digest: string;
+  readonly documentJson: string;
+  readonly approval: CheckpointApproval | null;
+}
+
+/**
+ * Call inside the caller's authorized transaction. Null when this project has
+ * no such checkpoint; throws when the stored checkpoint, its source revision or
+ * its approval does not verify.
+ */
+export async function readCheckpointSource(
+  db: SqlClient, projectIdInput: string, checkpointIdInput: string,
+): Promise<CheckpointSource | null> {
+  const projectId = requireUuid(projectIdInput);
+  const row = await selectCheckpointRow(db, projectId, requireUuid(checkpointIdInput));
+  if (!row) return null;
+  const { checkpointId, documentId, sourceRevision, sourceDigest, approval } = verifiedCheckpoint(projectId, row);
+  return { checkpointId, documentId, revision: sourceRevision, digest: sourceDigest,
+    documentJson: row.document_json, approval };
+}
+
 function checkpointSummary(view: CheckpointView): CheckpointSummary {
   const { checkpointId, name, sourceRevision, sourceDigest, documentId,
     createdBy, createdAt, approval } = view;
@@ -606,17 +792,90 @@ function checkpointSummary(view: CheckpointView): CheckpointSummary {
     createdBy, createdAt, approval };
 }
 
+type ListQuoteTemplates = TemplateLibraryService["listSelectableQuoteTemplates"];
+export interface ProjectQuoteTemplates {
+  listSelectableQuoteTemplates(...args: Parameters<ListQuoteTemplates>):
+    ReturnType<ListQuoteTemplates> | Promise<ReturnType<ListQuoteTemplates>>;
+}
+
+/** Host-owned, project-scoped lookup of verified Timeline actor IDs. No identity inference. */
+export type HistoryAuthorNames = (projectId: string, actorIds: readonly string[]) => ReadonlyMap<string, string>;
+
+export interface ProjectCountdownVerifier {
+  verify(projectId: string, actorId: string | undefined,
+    reference: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>): boolean | Promise<boolean>;
+}
+
 export class ProjectDocumentService {
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
+    private readonly quoteTemplates?: ProjectQuoteTemplates,
+    private readonly countdownVerifier?: ProjectCountdownVerifier,
+    private readonly historyAuthorNames?: HistoryAuthorNames,
+    private readonly localRelinks?: LocalFileRelinkVerifier,
+    private readonly onScriptEdit?: (db: SqlClient, projectId: string, actor: string) => Promise<void>,
   ) {}
 
-  private async transaction<T>(operation: (db: SqlClient) => Promise<T>): Promise<T> {
+  private async historyNames(db: SqlClient, projectId: string,
+    actorIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const ids = [...new Set(actorIds)];
+    // Default uses the already authorized transaction; SQL/authorization failures
+    // must propagate. The explicit synthetic override retains its optional semantics.
+    if (!this.historyAuthorNames) return await this.auth.historyAuthorNamesInTransaction(db, projectId, ids);
+    try {
+      const supplied = this.historyAuthorNames(projectId, ids);
+      const names = new Map<string, string>();
+      for (const id of ids) {
+        const name = normalizeTrustedDisplayName(supplied.get(id));
+        if (name && name !== id) names.set(id, name);
+      }
+      return names;
+    } catch {
+      // Presentation metadata is optional and must not prevent authorized history reads.
+      return new Map();
+    }
+  }
+
+  private async assertCountdown(projectId: string, actor: string, next: ProjectSettings | undefined,
+    previous?: ProjectSettings | null): Promise<void> {
+    const reference = next?.schemaVersion === "authoring-project-settings/v2" ? next.wallOfTextCountdown : undefined;
+    if (!reference) return;
+    const prior = previous?.schemaVersion === "authoring-project-settings/v2" ? previous.wallOfTextCountdown : undefined;
+    if (prior && fingerprint(prior) === fingerprint(reference)) return;
+    // Another Producer may choose the thumbnail of an already attached asset,
+    // but may not adopt a different actor's unreferenced upload.
+    const asset = { ...reference };
+    delete asset.thumbnailFrame;
+    const oldAsset = prior && { ...prior };
+    if (oldAsset) delete oldAsset.thumbnailFrame;
+    const sameAsset = oldAsset && fingerprint(asset) === fingerprint(oldAsset);
+    if (!await this.countdownVerifier?.verify(projectId, sameAsset ? undefined : actor, reference)) {
+      throw new ProjectDocumentInputError("Countdown asset is unavailable for this project.");
+    }
+  }
+
+  private async selectableQuoteTemplates(projectId: string, actor: string): Promise<SelectableQuoteTemplate[]> {
+    const result = await this.quoteTemplates?.listSelectableQuoteTemplates({ id: actor, grants: [
+      { capability: "project:member", scope: projectId }, { capability: "template:discover", scope: projectId },
+    ] }, projectId);
+    if (result?.ok === false) throw unavailable();
+    return result?.value.filter((choice) => choice.projectId === projectId) ?? [];
+  }
+
+  private async assertQuoteDefault(projectId: string, actor: string, settings: ProjectSettings | undefined): Promise<void> {
+    if (!settings?.quoteTemplateProjectRevisionId) return;
+    const choices = await this.selectableQuoteTemplates(projectId, actor);
+    try { selectNewQuoteTemplatePin(projectId, settings, choices); }
+    catch { throw new ProjectDocumentInputError("Selected quote template is unavailable for this project."); }
+  }
+
+  private async transaction<T>(operation: (db: SqlClient) => Promise<T>,
+    isolation: "SERIALIZABLE" | "READ COMMITTED" = "SERIALIZABLE"): Promise<T> {
     return await retryTransaction(async () => {
       const db = await this.pool.connect();
       try {
-        await db.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        await db.query("BEGIN ISOLATION LEVEL " + isolation);
         try {
           const result = await operation(db);
           await db.query("COMMIT");
@@ -643,8 +902,18 @@ export class ProjectDocumentService {
       await this.auth.withAuthorizedMutation(projectId, principal, action, operation, writeSessionId));
   }
 
+  private async authorizedDictionaryWrite<T>(projectId: string, principal: PrincipalRef,
+    action: "work_beside_script" | "manage_settings", operation: (db: SqlClient) => Promise<T>): Promise<T> {
+    return await retryTransaction(async () => await this.auth.withAuthorizedMutation(projectId, principal, action, operation),
+      DICTIONARY_WRITE_ATTEMPTS, DICTIONARY_RETRY_PAUSE_MS);
+  }
+
   private async selectProject(db: SqlClient, projectId: string): Promise<ProjectRow> {
-    const result = await db.query<ProjectRow>(
+    // In shared mode the catalog's name and version are the only truth (Research #286).
+    // stt_projects.title keeps the name from the first open and is never read here.
+    const result = await db.query<ProjectRow>(this.auth.sharedCatalog ?
+      "SELECT s.id,p.name AS title,p.version::text AS project_version,s.linked_research_project_ids " +
+        "FROM stt_projects s JOIN public.projects p ON p.id=s.id WHERE s.id=$1" :
       "SELECT id,title,project_version::text,linked_research_project_ids FROM stt_projects WHERE id=$1",
       [projectId],
     );
@@ -653,24 +922,69 @@ export class ProjectDocumentService {
     return row;
   }
 
+  /** Internal capture reference authority, not a document read API. CaptureService
+   * authorizes the actor before invoking this lookup. A saved liveContentHash
+   * is a collaboration stamp, not the storage digest: ordinary saves can share
+   * it. Verify existence of the exact occurrence tuple in immutable history,
+   * never return a snapshot or infer a particular revision from the stamp.
+   * Page commands separately check the current document revision/digest CAS. */
+  async hasSavedDraftOccurrence(projectId: string, reference: DraftOccurrenceReference): Promise<boolean> {
+    if (reference.projectId !== projectId || !/^sha256:[0-9a-f]{64}$/u.test(reference.resourceVersionDigest)) return false;
+    try {
+      requireUuid(projectId);
+      requireUuid(reference.resourceId);
+      requireUuid(reference.occurrenceId);
+    } catch (error) {
+      if (error instanceof ProjectDocumentInputError) return false;
+      throw error;
+    }
+    return await this.transaction(async db => {
+      let before: number | null = null;
+      const versions = new SavedVersions(db, projectId);
+      for (;;) {
+        // Text matches are candidate filters; verify the stored digest,
+        // typed document identity, exact stamp and actual active visual owner.
+        const result: { rows: readonly StoredRevisionRow[] } = await db.query<StoredRevisionRow>(
+          "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+            " WHERE r.project_id=$1 AND r.document_id=$2 AND (r.document_json IS NULL OR" +
+            " (strpos(r.document_json,$3)>0 AND strpos(r.document_json,$4)>0)) AND ($5::bigint IS NULL OR r.revision<$5)" +
+            " ORDER BY r.revision DESC LIMIT 16",
+          [projectId, reference.resourceId, reference.resourceVersionDigest, reference.occurrenceId, before],
+        );
+        for (const row of result.rows) {
+          before = int(row.revision);
+          const opened = await versions.open(row);
+          if (row.document_json === null && !(opened.document_json.includes(reference.resourceVersionDigest) &&
+              opened.document_json.includes(reference.occurrenceId))) continue;
+          const saved = verifiedRevision(projectId, opened);
+          if (saved.document.id !== reference.resourceId ||
+              saved.document.liveContentHash !== reference.resourceVersionDigest) continue;
+          try {
+            pageOccurrence(saved.document, reference.occurrenceId);
+            return true;
+          } catch (error) {
+            if (!(error instanceof ProjectDocumentError) || error.code !== "version_conflict") throw error;
+          }
+        }
+        if (result.rows.length < 16) return false;
+      }
+    });
+  }
+
   /** Only call inside a transaction that has already passed view_history authorization. */
   private async selectRevision(db: SqlClient, projectId: string, revision: number): Promise<DocumentRevisionView> {
-    const result = await db.query<RevisionRow>(
+    const result = await db.query<StoredRevisionRow>(
       "SELECT " + REVISION_COLUMNS + REVISION_FROM + " WHERE r.project_id=$1 AND r.revision=$2",
       [projectId, revision],
     );
     if (!result.rows[0]) throw missing();
-    return verifiedRevision(projectId, result.rows[0]);
+    return verifiedRevision(projectId, await new SavedVersions(db, projectId).open(result.rows[0]));
   }
 
   private async selectCheckpoint(db: SqlClient, projectId: string, checkpointId: string): Promise<CheckpointView> {
-    const result = await db.query<CheckpointRow>(
-      "SELECT " + CHECKPOINT_COLUMNS + CHECKPOINT_FROM +
-        " WHERE c.project_id=$1 AND c.checkpoint_id=$2",
-      [projectId, checkpointId],
-    );
-    if (!result.rows[0]) throw missing();
-    return verifiedCheckpoint(projectId, result.rows[0]);
+    const row = await selectCheckpointRow(db, projectId, checkpointId);
+    if (!row) throw missing();
+    return verifiedCheckpoint(projectId, row);
   }
 
   /** Internal transaction-only cross-operation receipt guard shared with subtitle-copy writes.
@@ -746,13 +1060,138 @@ export class ProjectDocumentService {
     return verifiedIdeas(projectId, current.document_id, head.rows[0]);
   }
 
+  /** PostgreSQL cannot search a version stored as a difference, so it returns every one
+   * and the same search runs here. Undefined when the text is not in it. */
+  private async openedMatch(versions: SavedVersions, row: StoredRevisionRow, text: string): Promise<RevisionRow | undefined> {
+    const opened = await versions.open(row);
+    return row.document_json === null && !opened.document_json.toLowerCase().includes(text) ? undefined : opened;
+  }
+
+  /** Find the most recent actual owner before the locked head. Text search is
+   * only a candidate filter; the typed, digest-verified revision decides identity.
+   * Page candidates so an absent or forged identity cannot load all history at once. */
+  private async lastSavedYouTubeOwner(db: SqlClient, projectId: string, documentId: string,
+    beforeRevision: number, payloadId: string): Promise<string | undefined> {
+    let before = beforeRevision;
+    const versions = new SavedVersions(db, projectId);
+    for (;;) {
+      const result = await db.query<StoredRevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND (r.document_json IS NULL OR strpos(lower(r.document_json), $4) > 0) ORDER BY r.revision DESC LIMIT 16",
+        [projectId, documentId, before, payloadId],
+      );
+      for (const row of result.rows) {
+        before = int(row.revision);
+        const opened = await this.openedMatch(versions, row, payloadId);
+        if (!opened) continue;
+        const owner = youtubePresentationOwnerFingerprint(verifiedRevision(projectId, opened).document, payloadId);
+        if (owner !== undefined) return owner;
+      }
+      if (result.rows.length < 16) return undefined;
+    }
+  }
+
+  /** The most recent page this visual held is authoritative, parked or not. Never skip an
+   * incompatible page for an older pin. Versions where it held no page are passed over. */
+  private async lastSavedPageState(db: SqlClient, projectId: string, documentId: string,
+    beforeRevision: number, payloadId: string): Promise<unknown> {
+    let before = beforeRevision;
+    const versions = new SavedVersions(db, projectId);
+    for (;;) {
+      const result = await db.query<StoredRevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND (r.document_json IS NULL OR strpos(lower(r.document_json), $4) > 0) ORDER BY r.revision DESC LIMIT 16",
+        [projectId, documentId, before, payloadId.toLowerCase()],
+      );
+      for (const row of result.rows) {
+        before = int(row.revision);
+        const opened = await this.openedMatch(versions, row, payloadId.toLowerCase());
+        if (!opened) continue;
+        const state = pageRestorationState(verifiedRevision(projectId, opened).document, payloadId);
+        if (state !== undefined) return state;
+      }
+      if (result.rows.length < 16) return undefined;
+    }
+  }
+
+  /** Walk only contiguous, verified same-owner cue history. Stop at the
+   * first explicit Page change, deletion, moved owner, or missing revision.
+   * Repeated saves/Undo/Redo of the same cue state may intervene. */
+  private async hasSavedCueHistory(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
+    revision: number, payloadId: string, proposed: unknown): Promise<boolean> {
+    if (isDeepStrictEqual(pageCueRestorationState(saved, payloadId), proposed)) return true;
+    let cursor = saved, before = revision;
+    const versions = new SavedVersions(db, projectId);
+    for (let page = 0; page < 16; page++) {
+      const result = await db.query<StoredRevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND (r.document_json IS NULL OR strpos(lower(r.document_json), $4) > 0) ORDER BY r.revision DESC LIMIT 16",
+        [projectId, saved.id, before, payloadId.toLowerCase()],
+      );
+      for (const row of result.rows) {
+        const opened = await this.openedMatch(versions, row, payloadId.toLowerCase());
+        // A version without this page breaks the unbroken history this walk needs.
+        if (!opened) return false;
+        const prior = verifiedRevision(projectId, opened);
+        if (prior.revision !== before - 1 || !pageCueHistoryStep(prior.document, cursor, payloadId)) return false;
+        if (isDeepStrictEqual(pageCueRestorationState(prior.document, payloadId), proposed)) return true;
+        cursor = prior.document;
+        before = prior.revision;
+      }
+      if (result.rows.length < 16) return false;
+    }
+    return false;
+  }
+
+  private async verifyPageRestorations(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
+    revision: number, check: PageWriteCheck): Promise<void> {
+    for (const [id, { state: proposed, kind }] of check.restorations) {
+      if (kind === "cue_history") {
+        if (!await this.hasSavedCueHistory(db, projectId, saved, revision, id, proposed))
+          throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+        continue;
+      }
+      const current = pageRestorationState(saved, id);
+      const authoritative = current === undefined
+        ? await this.lastSavedPageState(db, projectId, saved.id, revision, id) : current;
+      if (!isDeepStrictEqual(authoritative, proposed))
+        throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    }
+  }
+
+  /** Live ingress is already authorized and serialized by collaboration.
+   * For a pending deletion the locked saved head itself is the proof. */
+  async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<boolean> {
+    const check = pageWriteRestorations(previous, next);
+    if (!check.restorations.size) return check.cueChange;
+    const basis = await this.readLiveBasis(db, projectId);
+    const proposed = requireObject(next);
+    if (proposed.id !== basis.documentId || proposed.projectId !== projectId)
+      throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    await this.verifyPageRestorations(db, projectId, basis.document, basis.documentRevision, check);
+    return check.cueChange;
+  }
+
   /** Append a new immutable revision before CAS, all in the caller's authorized transaction. */
   private async appendDocumentHead(
     db: SqlClient, projectId: string, current: HeadRow, previousDocument: ScriptDocumentV2,
     expected: number, actor: string, mutationId: string, requestDigest: string,
     next: { document: ScriptDocumentV2; documentJson: string; digest: string },
     restore?: { checkpointId: string; sourceRevision: number; sourceDigest: string },
+    verifiedPageCommand = false,
+    trustedPresentationEdit = false,
+    fromLive = false,
   ): Promise<MutationReceipt> {
+    if (!restore) {
+      assertFrozenQuotePinsOnPut(previousDocument, next.document);
+      if (!verifiedPageCommand) await this.verifyPageRestorations(db, projectId, previousDocument, expected,
+        pageWriteRestorations(previousDocument, next.document));
+      if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
+        payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
+    }
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
     await db.query(
@@ -775,6 +1214,7 @@ export class ProjectDocumentService {
       [projectId, expected, revision, next.documentJson, next.digest, actor],
     );
     if (!changed.rows[0]) throw conflict({ currentRevision: expected });
+    if (!fromLive && current.content_digest !== next.digest) await this.onScriptEdit?.(db, projectId, actor);
     // Keep anchored comments in lockstep with the restored document as well
     // as ordinary PUTs; a comment failure rolls back revision, origin and head.
     await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
@@ -880,41 +1320,46 @@ export class ProjectDocumentService {
     const mutationId = requireUuid(input.clientMutationId);
     const name = requireCheckpointName(input.name);
     const sourceRevision = requireRevision(input.sourceRevision);
+    return await this.authorized(projectId, principal, "create_checkpoint", (db, actor) =>
+      this.createCheckpointInTransaction(db, projectId, actor, checkpointId, mutationId, name, sourceRevision));
+  }
+
+  private async createCheckpointInTransaction(
+    db: SqlClient, projectId: string, actor: string, checkpointId: string, mutationId: string, name: string, sourceRevision: number,
+  ): Promise<CheckpointCreateReceipt> {
     const requestDigest = fingerprint({ kind: "create_checkpoint", projectId, checkpointId,
       name, sourceRevision });
-    return await this.authorized(projectId, principal, "create_checkpoint", async (db, actor) => {
-      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "create_checkpoint");
-      const prior = await db.query<{ checkpoint_id: string; request_digest: string }>(
-        "SELECT checkpoint_id,request_digest FROM stt_document_checkpoints " +
-          "WHERE project_id=$1 AND created_by=$2 AND client_mutation_id=$3",
-        [projectId, actor, mutationId],
-      );
-      if (prior.rows[0]) {
-        if (prior.rows[0].request_digest !== requestDigest || prior.rows[0].checkpoint_id !== checkpointId) {
-          throw reused();
-        }
-        const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
-        return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: true };
+    await this.assertNoForeignMutation(db, projectId, actor, mutationId, "create_checkpoint");
+    const prior = await db.query<{ checkpoint_id: string; request_digest: string }>(
+      "SELECT checkpoint_id,request_digest FROM stt_document_checkpoints " +
+        "WHERE project_id=$1 AND created_by=$2 AND client_mutation_id=$3",
+      [projectId, actor, mutationId],
+    );
+    if (prior.rows[0]) {
+      if (prior.rows[0].request_digest !== requestDigest || prior.rows[0].checkpoint_id !== checkpointId) {
+        throw reused();
       }
-      // Re-read immutable source bytes in the authorized transaction; no payload comes from the caller.
-      const revision = await db.query<RevisionRow>(
-        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
-          " WHERE r.project_id=$1 AND r.revision=$2",
-        [projectId, sourceRevision],
-      );
-      if (!revision.rows[0]) throw missing();
-      verifiedRevision(projectId, revision.rows[0]);
-      const source = revision.rows[0];
-      await db.query(
-        "INSERT INTO stt_document_checkpoints(project_id,checkpoint_id,name,source_revision," +
-          "document_id,document_json,source_digest,created_by,client_mutation_id,request_digest)" +
-          " VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-        [projectId, checkpointId, name, sourceRevision, source.document_id,
-          source.document_json, source.content_digest, actor, mutationId, requestDigest],
-      );
       const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
-      return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: false };
-    });
+      return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: true };
+    }
+    // Re-read immutable source bytes in the authorized transaction; no payload comes from the caller.
+    const revision = await db.query<StoredRevisionRow>(
+      "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+        " WHERE r.project_id=$1 AND r.revision=$2",
+      [projectId, sourceRevision],
+    );
+    if (!revision.rows[0]) throw missing();
+    const source = await new SavedVersions(db, projectId).open(revision.rows[0]);
+    verifiedRevision(projectId, source);
+    await db.query(
+      "INSERT INTO stt_document_checkpoints(project_id,checkpoint_id,name,source_revision," +
+        "document_id,document_json,source_digest,created_by,client_mutation_id,request_digest)" +
+        " VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+      [projectId, checkpointId, name, sourceRevision, source.document_id,
+        source.document_json, source.content_digest, actor, mutationId, requestDigest],
+    );
+    const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
+    return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: false };
   }
 
   async getCheckpoint(
@@ -936,12 +1381,25 @@ export class ProjectDocumentService {
     return await this.authorized(projectId, principal, "view_history", async (db) => {
       const result = await db.query<CheckpointRow>(
         "SELECT " + CHECKPOINT_COLUMNS + CHECKPOINT_FROM +
-          " WHERE c.project_id=$1 AND ($2::uuid IS NULL OR c.checkpoint_id < $2::uuid)" +
-          " ORDER BY c.checkpoint_id DESC LIMIT $3",
+          // Match the millisecond precision of the public createdAt DTO. Resolve
+          // the UUID cursor within this project; a missing/foreign cursor yields no rows.
+          " WHERE c.project_id=$1 AND ($2::uuid IS NULL OR" +
+          " (date_trunc('milliseconds', c.created_at), c.checkpoint_id) <" +
+          " (SELECT date_trunc('milliseconds', prior.created_at), prior.checkpoint_id" +
+          " FROM stt_document_checkpoints prior WHERE prior.project_id=$1 AND prior.checkpoint_id=$2::uuid))" +
+          " ORDER BY date_trunc('milliseconds', c.created_at) DESC, c.checkpoint_id DESC LIMIT $3",
         [projectId, before, limit + 1],
       );
-      const checkpoints = result.rows.slice(0, limit)
+      const summaries = result.rows.slice(0, limit)
         .map((row) => checkpointSummary(verifiedCheckpoint(projectId, row)));
+      const names = await this.historyNames(db, projectId, summaries.flatMap(row =>
+        [row.createdBy, ...(row.approval ? [row.approval.approvedBy] : [])]));
+      const checkpoints: CheckpointHistoryEntry[] = summaries.map(row => {
+        const createdByDisplayName = names.get(row.createdBy);
+        const approvedByDisplayName = row.approval ? names.get(row.approval.approvedBy) : undefined;
+        return { ...row, ...(createdByDisplayName ? { createdByDisplayName } : {}),
+          ...(approvedByDisplayName ? { approvedByDisplayName } : {}) };
+      });
       return { projectId, checkpoints, nextBeforeCheckpointId: result.rows.length > limit ?
         (checkpoints[checkpoints.length - 1]?.checkpointId ?? null) : null };
     });
@@ -954,34 +1412,56 @@ export class ProjectDocumentService {
     const projectId = requireUuid(projectIdInput);
     const checkpointId = requireUuid(checkpointIdInput);
     const mutationId = requireUuid(input.clientMutationId);
+    return await this.authorized(projectId, principal, "approve_checkpoint", (db, actor) =>
+      this.approveCheckpointInTransaction(db, projectId, actor, checkpointId, mutationId));
+  }
+
+  private async approveCheckpointInTransaction(
+    db: SqlClient, projectId: string, actor: string, checkpointId: string, mutationId: string,
+  ): Promise<CheckpointApprovalReceipt> {
     const requestDigest = fingerprint({ kind: "approve_checkpoint", projectId, checkpointId });
-    return await this.authorized(projectId, principal, "approve_checkpoint", async (db, actor) => {
-      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "approve_checkpoint");
-      const prior = await db.query<{ checkpoint_id: string; request_digest: string; approved_at: Date | string }>(
-        "SELECT checkpoint_id,request_digest,approved_at FROM stt_checkpoint_approvals" +
-          " WHERE project_id=$1 AND approved_by=$2 AND client_mutation_id=$3",
-        [projectId, actor, mutationId],
-      );
-      if (prior.rows[0]) {
-        if (prior.rows[0].request_digest !== requestDigest || prior.rows[0].checkpoint_id !== checkpointId) {
-          throw reused();
-        }
-        await this.selectCheckpoint(db, projectId, checkpointId);
-        return { projectId, checkpointId, clientMutationId: mutationId, approvedBy: actor,
-          approvedAt: asIso(prior.rows[0].approved_at), duplicateDelivery: true };
+    await this.assertNoForeignMutation(db, projectId, actor, mutationId, "approve_checkpoint");
+    const prior = await db.query<{ checkpoint_id: string; request_digest: string; approved_at: Date | string }>(
+      "SELECT checkpoint_id,request_digest,approved_at FROM stt_checkpoint_approvals" +
+        " WHERE project_id=$1 AND approved_by=$2 AND client_mutation_id=$3",
+      [projectId, actor, mutationId],
+    );
+    if (prior.rows[0]) {
+      if (prior.rows[0].request_digest !== requestDigest || prior.rows[0].checkpoint_id !== checkpointId) {
+        throw reused();
       }
-      const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
-      if (checkpoint.approval !== null) throw conflict();
-      await db.query(
-        "INSERT INTO stt_checkpoint_approvals(project_id,checkpoint_id,approved_by,client_mutation_id,request_digest)" +
-          " VALUES($1,$2,$3,$4,$5)",
-        [projectId, checkpointId, actor, mutationId, requestDigest],
-      );
-      const approved = await this.selectCheckpoint(db, projectId, checkpointId);
-      if (!approved.approval) throw unavailable();
-      return { projectId, checkpointId, clientMutationId: mutationId,
-        ...approved.approval, duplicateDelivery: false };
-    });
+      await this.selectCheckpoint(db, projectId, checkpointId);
+      return { projectId, checkpointId, clientMutationId: mutationId, approvedBy: actor,
+        approvedAt: asIso(prior.rows[0].approved_at), duplicateDelivery: true };
+    }
+    const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
+    if (checkpoint.approval !== null) throw conflict();
+    await db.query(
+      "INSERT INTO stt_checkpoint_approvals(project_id,checkpoint_id,approved_by,client_mutation_id,request_digest)" +
+        " VALUES($1,$2,$3,$4,$5)",
+      [projectId, checkpointId, actor, mutationId, requestDigest],
+    );
+    const approved = await this.selectCheckpoint(db, projectId, checkpointId);
+    if (!approved.approval) throw unavailable();
+    return { projectId, checkpointId, clientMutationId: mutationId,
+      ...approved.approval, duplicateDelivery: false };
+  }
+
+  /** Approve the exact saved head in the same transaction as sending a build request.
+   * The caller holds the live-head guard before taking the saved-head lock here. */
+  async approveBuildRequestHead(
+    db: SqlClient, projectId: string, principal: PrincipalRef, checkpointId: string,
+    revision: number, digest: string,
+  ): Promise<void> {
+    await this.auth.authorizeInTransaction(db, projectId, principal, "approve_checkpoint");
+    const head = await this.readLiveBasis(db, projectId);
+    if (head.documentRevision !== revision || head.documentDigest !== digest) {
+      throw conflict({ currentRevision: head.documentRevision });
+    }
+    const actor = principal.principalId;
+    await this.createCheckpointInTransaction(db, projectId, actor, checkpointId,
+      randomUUID(), "Build request " + checkpointId, revision);
+    await this.approveCheckpointInTransaction(db, projectId, actor, checkpointId, randomUUID());
   }
 
   async restoreCheckpoint(
@@ -1049,6 +1529,9 @@ export class ProjectDocumentService {
       const frozen = snapshot.rows[0];
       if (!frozen || sha256(frozen.document_json) !== checkpoint.sourceDigest ||
           frozen.source_digest !== checkpoint.sourceDigest) throw unavailable();
+      if (!sameLegacyTransitionMenu(previousDocument, checkpoint.document)) {
+        await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
+      }
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest,
         { document: checkpoint.document, documentJson: frozen.document_json, digest: checkpoint.sourceDigest },
@@ -1064,14 +1547,33 @@ export class ProjectDocumentService {
     const limit = requireHistoryLimit(options.limit ?? 50);
     const before = options.beforeRevision === undefined ? null : requireRevision(options.beforeRevision);
     return await this.authorized(projectId, principal, "view_history", async (db) => {
-      const result = await db.query<RevisionRow>(
+      const result = await db.query<StoredRevisionRow>(
         "SELECT " + REVISION_COLUMNS + REVISION_FROM +
           " WHERE r.project_id=$1 AND ($2::bigint IS NULL OR r.revision < $2)" +
           " ORDER BY r.revision DESC LIMIT $3",
         [projectId, before, limit + 1],
       );
-      const revisions = result.rows.slice(0, limit)
-        .map((row) => verifiedRevision(projectId, row).attribution);
+      // The existing lookahead row is also the oldest displayed row's predecessor.
+      // Verify both snapshots before deriving any presentation data.
+      const versions = new SavedVersions(db, projectId);
+      const snapshots: DocumentRevisionView[] = [];
+      for (const row of result.rows) snapshots.push(verifiedRevision(projectId, await versions.open(row)));
+      const displayed = snapshots.slice(0, limit);
+      const verifiedEntries = displayed.map((row, index) => {
+        const previous = snapshots[index + 1];
+        if (row.revision > 0 && (!previous || previous.revision !== row.revision - 1 ||
+            previous.document.id !== row.document.id)) throw unavailable();
+        if (row.revision === 0 && previous) throw unavailable();
+        const changeSummary = row.attribution.restoreOrigin
+          ? "Restored from revision " + row.attribution.restoreOrigin.sourceRevision
+          : previous ? summarizeRevisionChange(previous.document, row.document) : "Created script";
+        return { ...row.attribution, changeSummary };
+      });
+      const names = await this.historyNames(db, projectId, verifiedEntries.map(row => row.actorId));
+      const revisions: DocumentHistoryEntry[] = verifiedEntries.map(row => {
+        const actorDisplayName = names.get(row.actorId);
+        return { ...row, ...(actorDisplayName ? { actorDisplayName } : {}) };
+      });
       return { projectId, revisions, nextBeforeRevision: result.rows.length > limit ?
         (revisions[revisions.length - 1]?.revision ?? null) : null };
     });
@@ -1088,30 +1590,70 @@ export class ProjectDocumentService {
 
   async compareDocumentRevisions(
     projectIdInput: string, principal: PrincipalRef, fromInput: number, toInput: number,
+    detail?: "structured",
   ): Promise<DocumentComparisonView> {
     const projectId = requireUuid(projectIdInput);
     const fromRevision = requireRevision(fromInput);
     const toRevision = requireRevision(toInput);
     return await this.authorized(projectId, principal, "view_history", async (db) => {
-      // Both snapshots are read under the same authorization and SQL snapshot.
+      // Reuse the getDocumentRevision authorization and reader, under one SQL snapshot.
       const from = await this.selectRevision(db, projectId, fromRevision);
       const to = fromRevision === toRevision ? from :
         await this.selectRevision(db, projectId, toRevision);
       const allChanges = compareDocuments(from.document, to.document);
-      return { projectId, from: from.attribution, to: to.attribution,
+      const view: DocumentComparisonView = { projectId, from: from.attribution, to: to.attribution,
         changes: allChanges.slice(0, MAX_COMPARISON_CHANGES),
         totalChanges: allChanges.length, truncated: allChanges.length > MAX_COMPARISON_CHANGES };
+      if (detail === "structured") {
+        const changes = compareDocumentsStructured(from.document, to.document);
+        view.structured = { changes: changes.slice(0, MAX_COMPARISON_CHANGES),
+          totalChanges: changes.length, truncated: changes.length > MAX_COMPARISON_CHANGES };
+      }
+      return view;
     });
+  }
+
+  /** Script revision 0 and, with it, settings revision 1. */
+  private async insertFirstVersion(
+    db: SqlClient, projectId: string, creator: string, requestId: string, createDigest: string,
+    document: ReturnType<typeof checkedDocument>, settings: ReturnType<typeof checkedSettings> | undefined,
+  ): Promise<void> {
+    await db.query(
+      "INSERT INTO stt_document_heads(project_id,document_id,revision,document_json,content_digest,updated_by) " +
+        "VALUES($1,$2,0,$3,$4,$5)",
+      [projectId, document.document.id, document.documentJson, document.digest, creator],
+    );
+    await db.query(
+      "INSERT INTO stt_document_revisions(project_id,revision,document_id,expected_revision,actor_id," +
+        "client_mutation_id,request_digest,content_digest,document_json) " +
+        "VALUES($1,0,$2,NULL,$3,$4,$5,$6,$7)",
+      [projectId, document.document.id, creator, requestId, createDigest, document.digest, document.documentJson],
+    );
+    if (settings) {
+      await db.query(
+        "INSERT INTO stt_project_settings(project_id,settings_id,settings_revision,settings_json,content_digest,updated_by) " +
+          "VALUES($1,$2,1,$3,$4,$5)",
+        [projectId, settings.settings.id, settings.settingsJson, settings.digest, creator],
+      );
+      await db.query(
+        "INSERT INTO stt_settings_revisions(project_id,settings_revision,settings_id,expected_revision," +
+          "actor_id,client_mutation_id,request_digest,content_digest,settings_json) " +
+          "VALUES($1,1,$2,NULL,$3,$4,$5,$6,$7)",
+        [projectId, settings.settings.id, creator, requestId, createDigest, settings.digest, settings.settingsJson],
+      );
+    }
   }
 
   async createProject(principal: PrincipalRef, input: CreateProjectInput): Promise<{
     project: ProjectView; documentRevision: number; documentDigest: string;
     duplicateDelivery: boolean;
   }> {
+    if (this.auth.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
     const projectId = requireUuid(input.projectId);
     const requestId = requireUuid(input.clientRequestId);
     const title = requireTitle(input.title);
     const document = checkedDocument(input.document, projectId);
+    assertNoNewYouTubePresentations(document.document);
     const settings = input.settings === undefined ? undefined : checkedSettings(input.settings, projectId);
     const createDigest = fingerprint({ projectId, title, document: document.document, settings: settings?.settings ?? null });
     const creator = actorId(principal);
@@ -1144,35 +1686,15 @@ export class ProjectDocumentService {
         return { project: viewProject(project), documentRevision: int(head.rows[0].revision),
           documentDigest: head.rows[0].content_digest, duplicateDelivery: true };
       }
+      assertPageWrites(undefined, document.document);
+      await this.assertQuoteDefault(projectId, creator, settings?.settings);
+      await this.assertCountdown(projectId, creator, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",
         [projectId, title, creator, requestId, createDigest],
       );
-      await db.query(
-        "INSERT INTO stt_document_heads(project_id,document_id,revision,document_json,content_digest,updated_by) " +
-          "VALUES($1,$2,0,$3,$4,$5)",
-        [projectId, document.document.id, document.documentJson, document.digest, creator],
-      );
-      await db.query(
-        "INSERT INTO stt_document_revisions(project_id,revision,document_id,expected_revision,actor_id," +
-          "client_mutation_id,request_digest,content_digest,document_json) " +
-          "VALUES($1,0,$2,NULL,$3,$4,$5,$6,$7)",
-        [projectId, document.document.id, creator, requestId, createDigest, document.digest, document.documentJson],
-      );
-      if (settings) {
-        await db.query(
-          "INSERT INTO stt_project_settings(project_id,settings_id,settings_revision,settings_json,content_digest,updated_by) " +
-            "VALUES($1,$2,1,$3,$4,$5)",
-          [projectId, settings.settings.id, settings.settingsJson, settings.digest, creator],
-        );
-        await db.query(
-          "INSERT INTO stt_settings_revisions(project_id,settings_revision,settings_id,expected_revision," +
-            "actor_id,client_mutation_id,request_digest,content_digest,settings_json) " +
-            "VALUES($1,1,$2,NULL,$3,$4,$5,$6,$7)",
-          [projectId, settings.settings.id, creator, requestId, createDigest, settings.digest, settings.settingsJson],
-        );
-      }
+      await this.insertFirstVersion(db, projectId, creator, requestId, createDigest, document, settings);
       await this.auth.provisionFirstProducerInProjectTransaction(db, projectId, principal);
       const project = await this.selectProject(db, projectId);
       return { project: viewProject(project), documentRevision: 0,
@@ -1180,10 +1702,115 @@ export class ProjectDocumentService {
     });
   }
 
+  /**
+   * The first open of a catalog project's script (Research #286). Repeat-safe: the project id
+   * is the key, so every caller gets the same script. Any catalog member may do it; the
+   * membership lock is taken first and held to the end, and no member row is written.
+   *
+   * READ COMMITTED on purpose. Under SERIALIZABLE, first opens of different projects abort each
+   * other on these nearly empty tables. The primary key alone decides who makes the script.
+   */
+  async openCatalogProject(projectIdInput: string, principal: PrincipalRef): Promise<{
+    project: ProjectView; documentId: string; documentRevision: number; documentDigest: string; created: boolean;
+  }> {
+    if (!this.auth.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
+    const projectId = requireUuid(projectIdInput);
+    const creator = actorId(principal);
+    return await this.transaction(async (db) => {
+      await this.auth.authorizeInTransaction(db, projectId, principal, "view_document");
+      const existing = async () => {
+        const head = (await db.query<HeadRow>(
+          "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1",
+          [projectId],
+        )).rows[0];
+        return head && { project: viewProject(await this.selectProject(db, projectId)), documentId: head.document_id,
+          documentRevision: int(head.revision), documentDigest: head.content_digest, created: false };
+      };
+      const saved = await existing();
+      if (saved) return saved;
+      // Nothing new starts in an archived project, not even its empty script (Research #286).
+      const project = (await db.query<{ name: string; state: string }>(
+        "SELECT name,state FROM public.projects WHERE id=$1", [projectId])).rows[0];
+      if (!project) throw missing();
+      if (project.state !== "active") throw new ProjectAuthError("project_archived", 409);
+      const { name } = project;
+      const requestId = randomUUID();
+      const document = checkedDocument({
+        schemaVersion: "script-document/v2", id: randomUUID(), projectId, title: name,
+        activeDraft: { blocks: [], supportingItems: [] }, ideaOutline: [], extras: [],
+        liveHeadSequence: 0, liveStateVector: "", liveContentHash: "sha256:" + "0".repeat(64),
+      }, projectId);
+      const settings = defaultSettings(projectId, randomUUID());
+      const digest = fingerprint({ projectId, title: name, document: document.document, settings: settings.settings });
+      const inserted = await db.query<{ id: string }>(
+        "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
+          "VALUES($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING RETURNING id",
+        [projectId, name, creator, requestId, digest],
+      );
+      if (!inserted.rows[0]) {
+        // Another tab won. The insert waited for it, so its whole script is committed.
+        const winner = await existing();
+        if (!winner) throw unavailable();
+        return winner;
+      }
+      await this.insertFirstVersion(db, projectId, creator, requestId, digest, document, settings);
+      return { project: viewProject(await this.selectProject(db, projectId)), documentId: document.document.id,
+        documentRevision: 0, documentDigest: document.digest, created: true };
+    }, "READ COMMITTED");
+  }
+
   async getProject(projectIdInput: string, principal: PrincipalRef): Promise<ProjectView> {
     const projectId = requireUuid(projectIdInput);
     return await this.authorized(projectId, principal, "view_document", async (db) =>
       viewProject(await this.selectProject(db, projectId)));
+  }
+
+  async getDictionary(projectIdInput: string, principal: PrincipalRef): Promise<AuthoringProjectDictionaryV1> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      await this.selectProject(db, projectId);
+      const result = await db.query<{ word: string }>(
+        "SELECT word FROM stt_project_dictionary_words WHERE project_id=$1 ORDER BY word_key", [projectId]);
+      return { schemaVersion: "authoring-project-dictionary/v1", projectId, words: result.rows.map(row => row.word) };
+    });
+  }
+
+  async addDictionaryWord(projectIdInput: string, principal: PrincipalRef, word: unknown): Promise<ProjectDictionaryMutationV1> {
+    const projectId = requireUuid(projectIdInput);
+    if (!isProjectDictionaryWord(word)) throw new ProjectDocumentInputError("Invalid dictionary word.");
+    const key = projectDictionaryWordKey(word);
+    // The word list sits beside the script, so an Editor may add to it while the script is locked (#2046).
+    return await this.authorizedDictionaryWrite(projectId, principal, "work_beside_script", async (db) => {
+      await this.selectProject(db, projectId);
+      const prior = await db.query<{ word: string }>(
+        "SELECT word FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2", [projectId, key]);
+      if (prior.rows[0]) return { projectId, word: prior.rows[0].word, changed: false };
+      // The predicate read and insert must share the SERIALIZABLE transaction.
+      // The existing whole-transaction retry handles concurrent inserts at the cap.
+      const count = await db.query<{ n: number }>(
+        "SELECT count(*)::integer AS n FROM stt_project_dictionary_words WHERE project_id=$1", [projectId]);
+      if (count.rows[0]!.n >= PROJECT_DICTIONARY_LIMIT) {
+        throw new ProjectDocumentError("dictionary_limit_reached", 409, { limit: PROJECT_DICTIONARY_LIMIT });
+      }
+      const inserted = await db.query<{ word: string }>(
+        "INSERT INTO stt_project_dictionary_words(project_id,word_key,word) VALUES($1,$2,$3) " +
+          "ON CONFLICT (project_id,word_key) DO NOTHING RETURNING word", [projectId, key, word]);
+      // A concurrent insert invisible to this SERIALIZABLE snapshot must retry.
+      if (!inserted.rows[0]) throw new ProjectSerializationConflictError();
+      return { projectId, word: inserted.rows[0].word, changed: true };
+    });
+  }
+
+  async removeDictionaryWord(projectIdInput: string, principal: PrincipalRef, word: unknown): Promise<ProjectDictionaryMutationV1> {
+    const projectId = requireUuid(projectIdInput);
+    if (!isProjectDictionaryWord(word)) throw new ProjectDocumentInputError("Invalid dictionary word.");
+    const key = projectDictionaryWordKey(word);
+    return await this.authorizedDictionaryWrite(projectId, principal, "manage_settings", async (db) => {
+      await this.selectProject(db, projectId);
+      const removed = await db.query<{ word: string }>(
+        "DELETE FROM stt_project_dictionary_words WHERE project_id=$1 AND word_key=$2 RETURNING word", [projectId, key]);
+      return { projectId, word: removed.rows[0]?.word ?? word, changed: removed.rows.length !== 0 };
+    });
   }
 
   async getDocument(projectIdInput: string, principal: PrincipalRef): Promise<DocumentView> {
@@ -1234,7 +1861,12 @@ export class ProjectDocumentService {
           "FROM stt_document_heads WHERE project_id=$1", [projectId],
       );
       if (!head.rows[0]) throw missing();
-      return viewDocument(projectId, head.rows[0]);
+      const row = head.rows[0];
+      if (sha256(row.document_json) !== row.content_digest) throw unavailable();
+      try {
+        const document = checkedDocument(JSON.parse(row.document_json) as unknown, projectId, row.document_id).document;
+        return { ...viewDocument(projectId, row), document };
+      } catch { throw unavailable(); }
     }, sessionId);
   }
 
@@ -1471,13 +2103,14 @@ export class ProjectDocumentService {
         [projectId, actor, mutationId],
       );
       const priorDocument = await db.query<PromotionDocumentRow>(
-        "SELECT revision::text,expected_revision::text,document_id,actor_id,client_mutation_id," +
-          "request_digest,content_digest,document_json FROM stt_document_revisions" +
+        "SELECT r.revision::text,r.expected_revision::text,r.document_id,r.actor_id,r.client_mutation_id," +
+          "r.request_digest," + STORED_VERSION_COLUMNS + " FROM stt_document_revisions r" +
           " WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
         [projectId, actor, mutationId],
       );
       const receipt = prior.rows[0];
-      const savedDocument = priorDocument.rows[0];
+      const savedDocument = priorDocument.rows[0] &&
+        await new SavedVersions(db, projectId).open(priorDocument.rows[0]);
       if (receipt) {
         if (receipt.operation !== "promote_idea" || receipt.request_digest !== requestDigest) throw reused();
         if (!savedDocument || receipt.document_revision === null || receipt.document_digest === null ||
@@ -1590,8 +2223,27 @@ export class ProjectDocumentService {
           "FROM stt_project_settings WHERE project_id=$1",
         [projectId],
       );
-      if (!head.rows[0]) throw missing();
       return viewSettings(projectId, head.rows[0]);
+    });
+  }
+
+  async getQuoteTemplateOptions(projectIdInput: string, principal: PrincipalRef) {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db, actor) => {
+      await this.selectProject(db, projectId);
+      const head = await db.query<SettingsRow>(
+        "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+          "FROM stt_project_settings WHERE project_id=$1", [projectId]);
+      const row = head.rows[0];
+      let settings: SettingsView | null = null;
+      if (row) {
+        if (sha256(row.settings_json) !== row.content_digest) throw unavailable();
+        try {
+          settings = viewSettings(projectId, row);
+          checkedSettings(settings.settings, projectId, row.settings_id);
+        } catch { throw unavailable(); }
+      }
+      return { projectId, settings, choices: await this.selectableQuoteTemplates(projectId, actor) };
     });
   }
 
@@ -1645,20 +2297,221 @@ export class ProjectDocumentService {
       // or remove the frozen Research pin of an existing visual occurrence.
       // Historical checkpoint restoration and the explicit authorized Research
       // choice have separate paths and are intentionally not subject to PUT.
+      if (!sameLegacyTransitionMenu(previousDocument, document.document)) {
+        await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
+      }
       assertFrozenResearchPinsOnPut(previousDocument, document.document);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest, document);
     }, sessionId);
   }
 
-  /** Host-only command. The caller verifies Research and signs the exact replacement's Undo. */
-  async saveFootageReplacement(
-    projectIdInput: string, principal: PrincipalRef, input: FootageReplacementSave,
+  private pageRequestDigest(projectId: string, input: PageOperation): string {
+    return fingerprint({ kind: "page_authoring", projectId, occurrenceId: input.occurrenceId,
+      expectedRevision: input.expectedRevision, expectedDigest: input.expectedDigest, command: input.command });
+  }
+
+  private async pageReplay(db: SqlClient, projectId: string, actor: string, input: PageOperation): Promise<MutationReceipt | null> {
+    await this.assertNoForeignMutation(db, projectId, actor, input.clientMutationId, "edit_document");
+    const prior = await db.query<MutationRow>(
+      "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+      [projectId, actor, input.clientMutationId],
+    );
+    if (!prior.rows[0]) return null;
+    if (prior.rows[0].request_digest !== this.pageRequestDigest(projectId, input)) throw reused();
+    const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+    if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+    return { projectId, clientMutationId: input.clientMutationId, revision: saved.revision, digest: saved.digest, duplicateDelivery: true };
+  }
+
+  async getPageReplay(projectIdInput: string, principal: PrincipalRef, input: PageOperation): Promise<MutationReceipt | null> {
+    const projectId = requireUuid(projectIdInput);
+    requireUuid(input.clientMutationId);
+    requireRevision(input.expectedRevision);
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) =>
+      this.pageReplay(db, projectId, actor, input), input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId));
+  }
+
+  /** Only the trusted PageAuthoringService supplies independently verified evidence. */
+  async applyPageOperation(projectIdInput: string, principal: PrincipalRef, input: PageOperation,
+    evidence: VerifiedPageEvidence, guard?: PageWriteGuard): Promise<MutationReceipt> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      const replay = await this.pageReplay(db, projectId, actor, input);
+      if (replay) return replay;
+      await guard?.(db, projectId);
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1 FOR UPDATE",
+        [projectId]);
+      const current = head.rows[0];
+      if (!current) throw missing();
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      if (int(current.revision) !== expected || current.content_digest !== input.expectedDigest) throw conflict();
+      const previous = checkedDocument(JSON.parse(current.document_json) as unknown, projectId, current.document_id).document;
+      let original: ScriptDocumentV2 | undefined;
+      if (input.command.kind === "undo") {
+        const revision = requireRevision(input.command.originalRevision);
+        if (revision + 1 !== expected) throw conflict();
+        const savedOriginal = await this.selectRevision(db, projectId, revision);
+        const prior = await db.query<MutationRow>(
+          "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+          [projectId, actor, requireUuid(input.command.originalMutationId)]);
+        const originalDigest = this.pageRequestDigest(projectId, { occurrenceId: input.occurrenceId,
+          expectedRevision: revision, expectedDigest: savedOriginal.digest, clientMutationId: input.command.originalMutationId,
+          command: input.command.originalCommand });
+        if (!prior.rows[0] || int(prior.rows[0].revision) !== expected ||
+            prior.rows[0].content_digest !== current.content_digest || prior.rows[0].request_digest !== originalDigest) throw conflict();
+        original = savedOriginal.document;
+      }
+      const next = checkedDocument(editPage(previous, input, evidence, original), projectId, current.document_id);
+      if (next.documentJson === current.document_json) throw conflict();
+      return this.appendDocumentHead(db, projectId, current, previous, expected, actor, mutationId,
+        this.pageRequestDigest(projectId, input), next, undefined, true);
+    }, input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId));
+  }
+
+  /** Host-only saved-head gesture, re-evaluated against the locked document. */
+  async saveYouTubePresentation(
+    projectIdInput: string, principal: PrincipalRef, input: YouTubePresentationSave,
+    guard?: (db: SqlClient) => Promise<void>,
   ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedRevision);
-    const requestDigest = fingerprint({ operation: "footage_replacement", ...input });
+    const rowRevision = requireRevision(input.expectedRowEditRevision);
+    if (!validYouTubePresentationCommandV2(input.command)) throw new ProjectDocumentInputError("Invalid presentation gesture.");
+    const requestDigest = fingerprint({ operation: "youtube_presentation", expected,
+      expectedDigest: input.expectedDigest, rowRevision, command: input.command });
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+      const prior = await db.query<MutationRow>(
+        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3", [projectId, actor, mutationId]);
+      if (prior.rows[0]) {
+        if (prior.rows[0].request_digest !== requestDigest) throw reused();
+        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+        return { projectId, clientMutationId: mutationId, revision: saved.revision,
+          digest: saved.digest, document: saved.document, duplicateDelivery: true };
+      }
+      await guard?.(db);
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest " +
+          "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
+      const current = head.rows[0];
+      if (!current) throw missing();
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      const priorHead = viewDocument(projectId, current);
+      try { checkedDocument(priorHead.document, projectId, current.document_id); } catch { throw unavailable(); }
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest ||
+          (priorHead.document.rowEditRevision ?? 0) !== rowRevision) throw conflict();
+      const result = applyRowEditV2(priorHead.document, rowRevision, input.command,
+        undefined, undefined, [], undefined, undefined, undefined, input.evidence);
+      if (!result.ok) throw new ProjectDocumentError("version_conflict", 409,
+        { operationCode: result.diagnostics[0]?.code ?? "YOUTUBE_PRESENTATION_INVALID" });
+      const next = checkedDocument(result.document, projectId, current.document_id);
+      assertFrozenResearchPinsOnPut(priorHead.document, next.document);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next, undefined, false, true);
+      return { ...receipt, document: next.document };
+    });
+  }
+
+  private async selectFootageReceipt(db: SqlClient, projectId: string, actor: string, mutationId: string,
+    requestDigest: string): Promise<(MutationReceipt & { document: ScriptDocumentV2 }) | undefined> {
+    await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+    const { rows: [prior] } = await db.query<MutationRow>(
+      "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+        "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3", [projectId, actor, mutationId]);
+    if (!prior) return undefined;
+    if (prior.request_digest !== requestDigest) throw reused();
+    const saved = await this.selectRevision(db, projectId, int(prior.revision));
+    if (saved.digest !== prior.content_digest) throw unavailable();
+    return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
+      document: saved.document, duplicateDelivery: true };
+  }
+
+  /** Look up an authorized retry before checking today's head or resolving media again. */
+  async readFootageReplacementReceipt(principal: PrincipalRef, request: FootageReplacementRequest) {
+    const projectId = requireUuid(request.timelineProjectId);
+    const mutationId = requireUuid(request.clientMutationId);
+    return await this.authorized(projectId, principal, "edit_document", (db, actor) =>
+      this.selectFootageReceipt(db, projectId, actor, mutationId, fingerprint({ operation: "replace_footage", request })));
+  }
+
+  /** Host-only command. The caller verifies Research and signs the exact replacement's Undo. */
+  async saveFootageReplacement(
+    projectIdInput: string, principal: PrincipalRef, input: FootageReplacementSave,
+    guard?: (db: SqlClient) => Promise<void>,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      const requestDigest = input.edit.kind === "replace" ? fingerprint({ operation: "replace_footage", request: input.edit.request })
+        : fingerprint({ operation: "footage_replacement", ...input });
+      const prior = await this.selectFootageReceipt(db, projectId, actor, mutationId, requestDigest);
+      if (prior) return prior;
+      await guard?.(db);
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest " +
+          "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId],
+      );
+      if (!head.rows[0]) throw missing();
+      const current = head.rows[0];
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      const priorHead = viewDocument(projectId, current);
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) {
+        // An identical delivery can commit between the first lookup and this lock.
+        const concurrent = await this.selectFootageReceipt(db, projectId, actor, mutationId, requestDigest);
+        if (concurrent) return concurrent;
+        throw conflict();
+      }
+
+      let nextDocument: ScriptDocumentV2;
+      if (input.edit.kind === "replace") {
+        const { target, candidate, binding, sourceRate, duration } = input.edit.verified;
+        const result = replaceResearchClipV2(priorHead.document, target, candidate, binding, sourceRate, duration);
+        if (!result?.ok) throw conflict();
+        nextDocument = result.document;
+      } else {
+        // The host's Undo proof binds this saved original to the exact replacement digest.
+        const originalRevision = requireRevision(input.edit.originalRevision);
+        if (originalRevision >= expected) throw conflict();
+        const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
+        if (replacement.digest !== priorHead.digest) throw conflict();
+        nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+      }
+      const next = checkedDocument(nextDocument, projectId, current.document_id);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next);
+      return { ...receipt, document: next.document };
+    });
+  }
+
+  /**
+   * Relink a clip whose project copy went missing (#945): one revision, so one
+   * Undo, with the clip's identity and trim unchanged. Undo restores the saved
+   * original; it never deletes the restored project copy.
+   */
+  async relinkLocalFile(
+    projectIdInput: string, principal: PrincipalRef, input: LocalFileRelinkSave,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    const { edit } = input;
+    const relinkDigest = (revision: number, digest: string): string =>
+      fingerprint({ operation: "local_file_relink", revision, digest, relink: edit.relink });
+    const requestDigest = edit.kind === "relink" ? relinkDigest(expected, input.expectedDigest)
+      : fingerprint({ operation: "local_file_relink_undo", ...input });
+    // Hashing a large copy must not hold the document lock, nor run for a stranger.
+    await this.authorized(projectId, principal, "edit_document", () => Promise.resolve());
+    if (!this.localRelinks) throw unavailable();
+    const proof = edit.kind === "relink"
+      ? await this.localRelinks.confirm(projectId, edit.relink.mediaReferenceId, mutationId) : null;
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
       const prior = await db.query<MutationRow>(
@@ -1684,18 +2537,31 @@ export class ProjectDocumentService {
       if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) throw conflict();
 
       let nextDocument: ScriptDocumentV2;
-      if (input.edit.kind === "replace") {
-        const { target, candidate, binding, sourceRate, duration } = input.edit.verified;
-        const result = replaceResearchClipV2(priorHead.document, target, candidate, binding, sourceRate, duration);
-        if (!result?.ok) throw conflict();
+      if (edit.kind === "relink") {
+        if (!proof) {
+          throw new ProjectDocumentError("content_mismatch", 409, { message: LOCAL_FILE_RELINK_MESSAGES.not_restored });
+        }
+        const result = relinkLocalFileV2(priorHead.document, edit.relink, proof.expected, proof.measured);
+        if (!result.ok) {
+          if (result.code === "content_mismatch") {
+            throw new ProjectDocumentError("content_mismatch", 409, { message: result.message });
+          }
+          throw conflict({ reason: result.code, message: result.message });
+        }
         nextDocument = result.document;
       } else {
-        // The host's Undo proof binds this saved original to the exact replacement digest.
-        const originalRevision = requireRevision(input.edit.originalRevision);
+        // The head must be exactly the saved result of this relink request. It may
+        // be a later revision with the same bytes (relink A, relink B, undo B).
+        const originalRevision = requireRevision(edit.originalRevision);
         if (originalRevision >= expected) throw conflict();
-        const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
-        if (replacement.digest !== priorHead.digest) throw conflict();
-        nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+        const original = await this.selectRevision(db, projectId, originalRevision);
+        const relinked = await db.query<MutationRow>(
+          "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+            "WHERE project_id=$1 AND revision=$2", [projectId, originalRevision + 1],
+        );
+        if (relinked.rows[0]?.content_digest !== priorHead.digest ||
+            relinked.rows[0].request_digest !== relinkDigest(originalRevision, original.digest)) throw conflict();
+        nextDocument = original.document;
       }
       const next = checkedDocument(nextDocument, projectId, current.document_id);
       const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
@@ -1734,12 +2600,15 @@ export class ProjectDocumentService {
     db: SqlClient, projectIdInput: string, documentRevision: number, ideasRevision: number,
   ): Promise<{ document: ScriptDocumentV2; ideas: IdeaOutlineV1 }> {
     const projectId = requireUuid(projectIdInput);
-    const saved = await db.query<{ document_id: string; document_json: string }>(
-      "SELECT document_id,document_json FROM stt_document_revisions WHERE project_id=$1 AND revision=$2",
+    const saved = await db.query<StoredVersion & { document_id: string }>(
+      "SELECT r.document_id," + STORED_VERSION_COLUMNS +
+        " FROM stt_document_revisions r WHERE r.project_id=$1 AND r.revision=$2",
       [projectId, requireRevision(documentRevision)],
     );
-    const row = saved.rows[0];
-    if (!row) throw unavailable();
+    if (!saved.rows[0]) throw unavailable();
+    const row = await new SavedVersions(db, projectId).open(saved.rows[0]);
+    // The merge removes whatever is missing from this text, so it must be the exact saved text.
+    if (sha256(row.document_json) !== row.content_digest) throw damagedVersion();
     let ideas = emptyIdeasV1(row.document_id);
     if (requireRevision(ideasRevision) > 0) {
       const older = await db.query<{ ideas_json: string }>(
@@ -1772,8 +2641,12 @@ export class ProjectDocumentService {
       previousDocument = checkedDocument(JSON.parse(current.document_json) as unknown,
         projectId, current.document_id).document;
     } catch { throw unavailable(); }
+    if (!sameLegacyTransitionMenu(previousDocument, next.document)) {
+      throw new ProjectDocumentInputError("Save project transitions through project settings.");
+    }
     return await this.appendDocumentHead(db, projectId, current, previousDocument, expected, actor,
-      randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next);
+      randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next,
+      undefined, false, false, true);
   }
 
   /**
@@ -1880,8 +2753,11 @@ export class ProjectDocumentService {
         if (prior.rows[0].request_digest !== requestDigest) throw reused();
         const revision = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
         if (revision.digest !== prior.rows[0].content_digest) throw unavailable();
+        // The first answer may have been lost, so a repeated copy says again what it left out.
+        const copied = !history && command.kind === "duplicate_stash_rows" ? applyExtrasStorageOperation(
+          (await this.selectRevision(db, projectId, revision.revision - 1)).document, command, randomUUID) : null;
         return { projectId, clientMutationId: mutationId, revision: revision.revision,
-          digest: revision.digest, duplicateDelivery: true };
+          digest: revision.digest, duplicateDelivery: true, ...savedWarnings(copied?.diagnostics) };
       }
       // Comments acquire this same head lock: the edit and comment rebase
       // either commit together or roll back together.
@@ -1905,6 +2781,7 @@ export class ProjectDocumentService {
         throw conflict({ currentRevision: int(current.revision), currentDigest: current.content_digest });
       }
       let next: ReturnType<typeof checkedDocument>;
+      let warnings: ReturnType<typeof savedWarnings> = {};
       if (history) {
         const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
         const original = await db.query<MutationRow>(
@@ -1941,18 +2818,22 @@ export class ProjectDocumentService {
             { operationCode });
         }
         next = checkedDocument(result.document, projectId, current.document_id);
+        warnings = savedWarnings(command.kind === "duplicate_stash_rows" ? result.diagnostics : []);
       }
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });
       }
-      return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, next);
+      return { ...await this.appendDocumentHead(db, projectId, current, previousDocument,
+        expected, actor, mutationId, requestDigest, next), ...warnings };
     }, sessionId);
   }
 
   async patchProject(
     projectIdInput: string, principal: PrincipalRef, input: PatchProjectInput,
   ): Promise<{ project: ProjectView; clientMutationId: string; duplicateDelivery: boolean }> {
+    // The VERA catalog owns the project's name and Authoring may not write it. Changing only
+    // this copy would leave Research and the home page with the old name.
+    if (this.auth.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedProjectVersion);
@@ -1993,6 +2874,65 @@ export class ProjectDocumentService {
     }, sessionId);
   }
 
+  private async lockedSettingsHead(db: SqlClient, projectId: string): Promise<SettingsRow | undefined> {
+    await this.selectProject(db, projectId);
+    const head = await db.query<SettingsRow>(
+      "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+        "FROM stt_project_settings WHERE project_id=$1 FOR UPDATE",
+      [projectId],
+    );
+    return head.rows[0];
+  }
+
+  private async settingsReceipt(db: SqlClient, projectId: string, actor: string, mutationId: string) {
+    const prior = await db.query<SettingsRow & { request_digest: string }>(
+      "SELECT settings_id,settings_revision::text,settings_json,content_digest,request_digest " +
+        "FROM stt_settings_revisions WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+      [projectId, actor, mutationId],
+    );
+    return prior.rows[0];
+  }
+
+  private async appendSettings(
+    db: SqlClient, projectId: string, current: SettingsRow | undefined, revision: number,
+    expected: number, actor: string, mutationId: string, requestDigest: string,
+    settings: ReturnType<typeof checkedSettings>,
+  ): Promise<void> {
+    if (!current) {
+      try {
+        // Insert head first so a missing-row race is distinguished from a
+        // revision/receipt collision; both rows still commit atomically.
+        await db.query(
+          "INSERT INTO stt_project_settings(project_id,settings_id,settings_revision," +
+            "settings_json,content_digest,updated_by) VALUES($1,$2,$3,$4,$5,$6)",
+          [projectId, settings.settings.id, revision, settings.settingsJson, settings.digest, actor],
+        );
+      } catch (error) {
+        if (pgCode(error) === "23505" && error && typeof error === "object" &&
+            "constraint" in error && error.constraint === "stt_project_settings_pkey") {
+          throw new FirstSettingsInsertRace();
+        }
+        throw error;
+      }
+    } else {
+      const headRevision = int(current.settings_revision);
+      const changed = await db.query<{ settings_revision: string }>(
+        "UPDATE stt_project_settings SET settings_revision=$3,settings_json=$4," +
+          "content_digest=$5,updated_by=$6,updated_at=now() WHERE project_id=$1 AND settings_revision=$2 " +
+          "RETURNING settings_revision::text",
+        [projectId, headRevision, revision, settings.settingsJson, settings.digest, actor],
+      );
+      if (!changed.rows[0]) throw conflict({ currentSettingsRevision: headRevision });
+    }
+    await db.query(
+      "INSERT INTO stt_settings_revisions(project_id,settings_revision,settings_id,expected_revision," +
+        "actor_id,client_mutation_id,request_digest,content_digest,settings_json) " +
+        "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+      [projectId, revision, settings.settings.id, expected, actor, mutationId,
+        requestDigest, settings.digest, settings.settingsJson],
+    );
+  }
+
   async putSettings(
     projectIdInput: string, principal: PrincipalRef, input: PutSettingsInput,
   ): Promise<MutationReceipt> {
@@ -2001,58 +2941,85 @@ export class ProjectDocumentService {
     const expected = requireRevision(input.expectedSettingsRevision);
     const settings = checkedSettings(input.settings, projectId);
     const requestDigest = fingerprint({ expectedSettingsRevision: expected, settings: settings.settings });
-    return await this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
-      const prior = await db.query<MutationRow>(
-        "SELECT request_digest,settings_revision::text AS revision,content_digest " +
-          "FROM stt_settings_revisions WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
-        [projectId, actor, mutationId],
-      );
-      if (prior.rows[0]) {
-        if (prior.rows[0].request_digest !== requestDigest) throw reused();
-        return { projectId, clientMutationId: mutationId, revision: int(prior.rows[0].revision),
-          digest: prior.rows[0].content_digest, duplicateDelivery: true };
+    return await retryFirstSettingsInsert(() => this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
+      const current = await this.lockedSettingsHead(db, projectId);
+      const prior = await this.settingsReceipt(db, projectId, actor, mutationId);
+      if (prior) {
+        if (prior.request_digest !== requestDigest) throw reused();
+        verifiedSettingsRow(projectId, prior);
+        return { projectId, clientMutationId: mutationId, revision: int(prior.settings_revision),
+          digest: prior.content_digest, duplicateDelivery: true };
       }
-      await this.selectProject(db, projectId);
-      const head = await db.query<SettingsRow>(
-        "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
-          "FROM stt_project_settings WHERE project_id=$1",
-        [projectId],
-      );
-      const current = head.rows[0];
       const currentRevision = current ? int(current.settings_revision) : 0;
-      if (current && requireUuid(settings.settings.id) !== requireUuid(current.settings_id)) {
-        throw new ProjectDocumentInputError("Settings ID cannot change.");
+      if (current) {
+        verifiedSettingsRow(projectId, current);
+        if (requireUuid(settings.settings.id) !== requireUuid(current.settings_id)) {
+          throw new ProjectDocumentInputError("Settings ID cannot change.");
+        }
       }
       if (currentRevision !== expected) {
         throw conflict({ currentSettingsRevision: currentRevision,
           ...(current ? { currentDigest: current.content_digest } : {}) });
       }
+      const previous = current ? verifiedSettingsRow(projectId, current) : null;
+      assertTransitionDefaultsRetained(previous, settings.settings);
+      await this.assertQuoteDefault(projectId, actor, settings.settings);
+      await this.assertCountdown(projectId, actor, settings.settings, previous);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = expected + 1;
-      await db.query(
-        "INSERT INTO stt_settings_revisions(project_id,settings_revision,settings_id,expected_revision," +
-          "actor_id,client_mutation_id,request_digest,content_digest,settings_json) " +
-          "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-        [projectId, revision, settings.settings.id, expected, actor, mutationId,
-          requestDigest, settings.digest, settings.settingsJson],
-      );
-      if (!current) {
-        await db.query(
-          "INSERT INTO stt_project_settings(project_id,settings_id,settings_revision," +
-            "settings_json,content_digest,updated_by) VALUES($1,$2,$3,$4,$5,$6)",
-          [projectId, settings.settings.id, revision, settings.settingsJson, settings.digest, actor],
-        );
-      } else {
-        const changed = await db.query<{ settings_revision: string }>(
-          "UPDATE stt_project_settings SET settings_revision=$3,settings_json=$4," +
-            "content_digest=$5,updated_by=$6,updated_at=now() WHERE project_id=$1 AND settings_revision=$2 " +
-            "RETURNING settings_revision::text",
-          [projectId, expected, revision, settings.settingsJson, settings.digest, actor],
-        );
-        if (!changed.rows[0]) throw conflict({ currentSettingsRevision: expected });
-      }
+      await this.appendSettings(db, projectId, current, revision, expected, actor, mutationId, requestDigest, settings);
       return { projectId, clientMutationId: mutationId, revision,
         digest: settings.digest, duplicateDelivery: false };
-    });
+    }));
+  }
+
+  async patchSetting(
+    projectIdInput: string, principal: PrincipalRef, input: PatchSettingInput,
+  ): Promise<PatchSettingReceipt> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const base = requireRevision(input.baseSettingsRevision);
+    const key = requireSettingKey(input.setting);
+    requireJsonValue(input.value);
+    const value = structuredClone(input.value);
+    const requestDigest = fingerprint({ baseSettingsRevision: base, setting: key, value });
+    return await retryFirstSettingsInsert(() => this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
+      const current = await this.lockedSettingsHead(db, projectId);
+      const prior = await this.settingsReceipt(db, projectId, actor, mutationId);
+      if (prior) {
+        if (prior.request_digest !== requestDigest) throw reused();
+        const doc = verifiedSettingsRow(projectId, prior);
+        return { projectId, clientMutationId: mutationId, settingsRevision: int(prior.settings_revision),
+          digest: prior.content_digest, setting: key, value: settingValue(doc, key), duplicateDelivery: true };
+      }
+      const headRevision = current ? int(current.settings_revision) : 0;
+      if (base > headRevision) throw new ProjectDocumentInputError("Base settings revision exceeds head.");
+      const headDoc = current ? verifiedSettingsRow(projectId, current) : null;
+      let baseDoc: ProjectSettings | null = null;
+      if (base > 0) {
+        if (base === headRevision) baseDoc = headDoc;
+        else {
+          const old = await db.query<SettingsRow>(
+            "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+              "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=$2",
+            [projectId, base],
+          );
+          const row = old.rows[0];
+          if (!row || !current || row.settings_id !== current.settings_id) throw unavailable();
+          baseDoc = verifiedSettingsRow(projectId, row);
+        }
+      }
+      if (!sameSettingValue(baseDoc, headDoc, key)) {
+        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision);
+      }
+      if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
+      const revision = headRevision + 1;
+      const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      assertTransitionDefaultsRetained(headDoc, next.settings);
+      await this.assertCountdown(projectId, actor, next.settings, headDoc);
+      await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
+      return { projectId, clientMutationId: mutationId, settingsRevision: revision,
+        digest: next.digest, setting: key, value: settingValue(next.settings, key), duplicateDelivery: false };
+    }));
   }
 }

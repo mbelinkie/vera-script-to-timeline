@@ -24,8 +24,36 @@ describe("strict frozen build intent (input only; never authority)", () => {
       buildClass: "preview", mode: "free", selectedSources: [],
       render: false, delivery: false,
     });
-    expect(parseBuildIntent({ ...good(), mode: "studio", buildClass: "release" }))
-      .toMatchObject({ buildClass: "release", mode: "studio" });
+    const checkpointId = randomUUID();
+    expect(parseBuildIntent({ ...good(), mode: "studio", buildClass: "release",
+      checkpointId: checkpointId.toUpperCase() }))
+      .toMatchObject({ buildClass: "release", mode: "studio", checkpointId });
+  });
+
+  it("requires a checkpoint for Release only, and gives each checkpoint its own request identity", () => {
+    const base = good();
+    const release = { ...base, buildClass: "release" };
+    for (const input of [release, { ...release, checkpointId: null }, { ...release, checkpointId: "latest" },
+      { ...base, checkpointId: randomUUID() }, { ...base, checkpointId: undefined }]) {
+      expect(() => parseBuildIntent(input)).toThrow(BuildInputRefusal);
+    }
+    // Already stored Preview request digests must keep matching their replays.
+    expect(Object.keys(parseBuildIntent(base)).sort()).toEqual(Object.keys(base).sort());
+    const one = parseBuildIntent({ ...release, checkpointId: randomUUID() });
+    const two = parseBuildIntent({ ...release, checkpointId: randomUUID() });
+    expect(buildIntentFingerprint(one)).not.toBe(buildIntentFingerprint(two));
+  });
+
+  it("takes the live sequence a Preview's page acknowledged, as part of its request identity", () => {
+    const base = good();
+    const seen = { ...base, expectedLiveSequence: 4 };
+    expect(parseBuildIntent(seen)).toMatchObject({ buildClass: "preview", expectedLiveSequence: 4 });
+    expect(buildIntentFingerprint(parseBuildIntent(seen)))
+      .not.toBe(buildIntentFingerprint(parseBuildIntent({ ...seen, expectedLiveSequence: 5 })));
+    for (const expectedLiveSequence of [-1, 0.5, "4", null, undefined, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => parseBuildIntent({ ...base, expectedLiveSequence })).toThrow(BuildInputRefusal);
+    }
+    expect(() => parseBuildIntent({ ...seen, buildClass: "release", checkpointId: randomUUID() })).toThrow(BuildInputRefusal);
   });
 
   it("refuses extra/missing fields, caller roles, commands, paths and delivery", () => {

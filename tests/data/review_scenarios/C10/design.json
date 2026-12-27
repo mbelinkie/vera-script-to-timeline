@@ -1,0 +1,1 @@
+{"inbound":{"blocked":false,"blockedReason":null,"choices":["Accept Resolve","Keep current script","Defer"],"rows":["r2"],"state":"resolve_changed"},"outbound":{"blockedReason":null,"disposition":"selected","rows":["r2"]},"story":"Transparent Graphic added"}

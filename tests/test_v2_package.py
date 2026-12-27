@@ -15,6 +15,7 @@ from typing import Any
 import opentimelineio as otio  # type: ignore[import-untyped]
 import pytest
 from issue177_package_fixture import (
+    PackageCase,
     _append_report_event,
     _refresh_document_closure,
     _stable_id,
@@ -32,6 +33,7 @@ from vera_timeline_agent.music_input import music_event_id, resolve_music_bindin
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.package_cache import PackageCache
 from vera_timeline_agent.transition_delivery_v2 import (
+    QUALIFIED_EDGE_WIPE,
     TransitionRefusal,
     validate_signed_transitions,
 )
@@ -240,6 +242,281 @@ def _music_package_case(
     return case, event_id, source_id
 
 
+def _overlapping_music_case(
+    tmp_path: Path, mutation: str | None = None
+) -> tuple[Any, list[str]]:
+    """The same bed placed twice at once: the second needs an added track (#1194)."""
+    case, first_id, source_id = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    values = [json.loads(path.read_text()) for path in paths]
+    document, dependencies, manifest, report = values
+    span = copy.deepcopy(document["rowAudioSpans"][0])
+    span["id"] = "00000000-0000-4000-8000-000000000204"
+    document["rowAudioSpans"].append(span)
+    artifact = span["source"]["artifactId"]
+    binding = {**dependencies["musicBindings"][0], "spanId": span["id"]}
+    dependencies["musicBindings"].append(binding)
+    second_source = _stable_id(f"music-source:{span['id']}:{artifact}")
+    manifest["sources"].append({"id": second_source, "musicAudio": binding})
+    track = {"id": "sound-a6", "kind": "audio", "index": 6, "name": "A6 Sound"}
+    manifest["tracks"].append(track)
+    event = copy.deepcopy(
+        next(item for item in manifest["events"] if item["eventId"] == first_id)
+    )
+    event["eventId"] = music_event_id(document["id"], span["id"], artifact)
+    event["trackId"] = track["id"]
+    event["music"]["spanId"] = span["id"]
+    event["provenance"]["sourceId"] = second_source
+    if mutation == "same-track":
+        event["trackId"] = "music-a5"
+        manifest["tracks"].pop()
+    elif mutation == "higher-track":
+        track.update({"id": "sound-a7", "index": 7, "name": "A7 Sound"})
+        event["trackId"] = track["id"]
+    elif mutation == "unused-track":
+        manifest["tracks"].append(
+            {"id": "sound-a7", "kind": "audio", "index": 7, "name": "A7 Sound"}
+        )
+    _append_report_event(manifest, report, event)
+    report["summary"]["sourceCount"] += 1
+    for kind in ("source", "original"):
+        case.media_paths[f"{kind}:{second_source}"] = case.media_paths[
+            f"{kind}:{source_id}"
+        ]
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(paths, values, strict=True):
+        path.write_bytes(canonical_json_bytes(value))
+    return case, [first_id, event["eventId"]]
+
+
+def test_overlapping_sounds_are_packaged_on_separate_tracks(tmp_path: Path) -> None:
+    case, event_ids = _overlapping_music_case(tmp_path)
+    built = case.build()
+    verify_v2_package(built.project_root)
+    root = built.project_root / BUILD_DIRECTORY / built.build_id
+    view = json.loads((root / "delivery-view.json").read_text())
+    tracks = {event["id"]: event["trackId"] for event in view["events"]}
+    assert [tracks[event_id] for event_id in event_ids] == ["music-a5", "sound-a6"]
+
+
+@pytest.mark.parametrize("mutation", ["same-track", "higher-track", "unused-track"])
+def test_package_recomputes_the_track_of_an_overlapping_sound(
+    tmp_path: Path, mutation: str
+) -> None:
+    case, _ = _overlapping_music_case(tmp_path, mutation)
+    with pytest.raises(V2PackageError, match=r"tracks differ|free track"):
+        case.build()
+
+
+@pytest.mark.parametrize(
+    ("role", "mutation"),
+    [
+        ("music", None),
+        ("ambience", None),
+        ("effects", None),
+        ("dialogue", None),
+        ("music", "gain"),
+        ("ambience", "attenuation"),
+        ("effects", "fade"),
+        ("dialogue", "geometry"),
+        ("dialogue", "false_acknowledgment"),
+    ],
+)
+def test_signed_s17_cue_checks_gain_fades_and_calculated_start(
+    tmp_path: Path, role: str, mutation: str | None
+) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    span = document["rowAudioSpans"][0]
+    span["settings"] = {"gainDb": -9, "level": "low", "fadeInMs": 125, "fadeOutMs": 0}
+    if role == "dialogue":
+        span["settings"]["narrationOverlapAcknowledged"] = (
+            mutation != "false_acknowledgment"
+        )
+    del span["timing"]["sourceInFrame"]
+    span["timing"]["sourceOutFrame"] = 12
+    dependencies["rowAudioLowAttenuationDb"] = -7
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    if role != "music":
+        lane = {"ambience": 6, "effects": 7, "dialogue": 8}[role]
+        track_id = f"{role}-a{lane}"
+        span["role"] = role
+        for payload in (dependencies, manifest):
+            del payload["roles"]["musicTrackId"]
+            payload["roles"][f"{role}TrackId"] = track_id
+            payload["tracks"][-1] = {
+                "id": track_id,
+                "kind": "audio",
+                "index": lane,
+                "name": f"A{lane}",
+            }
+        event.update({"kind": "row_audio", "trackId": track_id, "trackRole": role})
+    event["recordRange"] = {"startFrame": 36, "endFrame": 48}
+    event["sourceRange"] = {"startFrame": 0, "endFrame": 12}
+    event["music"].update(
+        {"gainDb": -16, "fadeInFrames": 3, "fadeOutFrames": 0, "requestedEndFrame": 48}
+    )
+    if mutation == "gain":
+        event["music"]["gainDb"] = -9
+    elif mutation == "attenuation":
+        dependencies["rowAudioLowAttenuationDb"] = -8
+    elif mutation == "fade":
+        event["music"]["fadeInFrames"] = 2
+    elif mutation == "geometry":
+        event["recordRange"] = {"startFrame": 24, "endFrame": 36}
+    result = next(row for row in report["eventResults"] if row["eventId"] == event_id)
+    result.update({key: event[key] for key in ("kind", "trackId", "recordRange")})
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+    if mutation is None:
+        built = case.build()
+        verify_v2_package(built.project_root)
+    else:
+        with pytest.raises(
+            V2PackageError,
+            match={
+                "gain": "gain or fades",
+                "attenuation": "gain or fades",
+                "fade": "gain or fades",
+                "geometry": "three signed timing pins",
+                "false_acknowledgment": "writer acknowledgement",
+            }[mutation],
+        ):
+            case.build()
+
+
+def _speech_overlap_warning(span_id: str) -> dict[str, Any]:
+    code, message = "SPEECH_OVER_NARRATION", "Speech bed.wav plays over narration."
+    path = f"rowAudioSpans/{span_id}"
+    return {
+        "id": _stable_id(f"{code}:block:{span_id}:{path}:{message}"),
+        "severity": "warning",
+        "code": code,
+        "message": message,
+        "entity": {"id": span_id, "kind": "block", "path": path},
+        "evidence": {"kind": "details", "message": message},
+        "recoveryActionKinds": ["none"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("role", "settings", "fades", "mutation", "error"),
+    [
+        ("music", {}, (12, 12), None, None),
+        ("music", {"fadeInMs": 0}, (0, 12), None, None),
+        ("music", {"fadeInFrames": 6}, (6, 12), None, None),
+        ("music", {"fadeOutMs": 1000}, (0, 24), None, None),
+        ("ambience", {}, (10, 10), None, None),
+        ("effects", {}, (0, 0), None, None),
+        ("dialogue", {}, (0, 0), None, None),
+        ("dialogue", {"narrationOverlapAcknowledged": True}, (0, 0), None, None),
+        ("music", {}, (6, 6), None, "gain or fades"),
+        ("effects", {}, (1, 1), None, "gain or fades"),
+        ("ambience", {}, (12, 12), None, "gain or fades"),
+        ("music", {"fadeInMs": 0}, (12, 12), None, "gain or fades"),
+        ("dialogue", {}, (0, 0), "no_warning", "exactly one warning"),
+        ("dialogue", {}, (0, 0), "two_warnings", "exactly one warning"),
+        ("effects", {}, (0, 0), "warning", "does not name speech placed over"),
+        ("dialogue", {}, (0, 0), "no_treatment", "writer acknowledgement"),
+        (
+            "dialogue",
+            {"narrationOverlapAcknowledged": False},
+            (0, 0),
+            None,
+            "writer acknowledgement",
+        ),
+    ],
+)
+def test_signed_treatment_checks_default_fades_and_speech_warning(
+    tmp_path: Path,
+    role: str,
+    settings: dict[str, Any],
+    fades: tuple[int, int],
+    mutation: str | None,
+    error: str | None,
+) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    document = json.loads(case.document_path.read_text())
+    dependencies = json.loads(case.dependencies_path.read_text())
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    span = document["rowAudioSpans"][0]
+    span["settings"] = {"gainDb": -9, **settings}
+    if mutation != "no_treatment":
+        dependencies["rowAudioTreatment"] = {
+            "defaultFadeMs": {
+                "music": 1000,
+                "ambience": 400,
+                "effects": 0,
+                "dialogue": 0,
+            },
+            "speechOverNarration": "warn",
+        }
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    if role != "music":
+        lane = {"ambience": 6, "effects": 7, "dialogue": 8}[role]
+        track_id = f"{role}-a{lane}"
+        span["role"] = role
+        for payload in (dependencies, manifest):
+            del payload["roles"]["musicTrackId"]
+            payload["roles"][f"{role}TrackId"] = track_id
+            payload["tracks"][-1] = {
+                "id": track_id,
+                "kind": "audio",
+                "index": lane,
+                "name": f"A{lane}",
+            }
+        event.update({"kind": "row_audio", "trackId": track_id, "trackRole": role})
+    event["music"].update(
+        {"gainDb": -9, "fadeInFrames": fades[0], "fadeOutFrames": fades[1]}
+    )
+    warnings = {"no_warning": 0, "no_treatment": 0, "two_warnings": 2, "warning": 1}
+    count = warnings.get(mutation or "", int(role == "dialogue"))
+    report["diagnostics"] = [_speech_overlap_warning(span["id"])] * count
+    if count:
+        report["recoveryActions"] = [
+            {"kind": "none", "instruction": "No repair action is required."}
+        ]
+    report["summary"]["diagnosticCount"] = count
+    report["summary"]["recoveryActionCount"] = len(report["recoveryActions"])
+    result = next(row for row in report["eventResults"] if row["eventId"] == event_id)
+    result.update({key: event[key] for key in ("kind", "trackId", "recordRange")})
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in (
+        (case.document_path, document),
+        (case.dependencies_path, dependencies),
+        (case.manifest_path, manifest),
+        (case.report_path, report),
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+    if error is None:
+        built = case.build()
+        verify_v2_package(built.project_root)
+    else:
+        with pytest.raises(V2PackageError, match=error):
+            case.build()
+
+
 @pytest.mark.parametrize("gain", [-12, -24])
 @pytest.mark.parametrize(
     "mutation", [None, "track", "geometry", "source", "fade", "gain"]
@@ -360,9 +637,10 @@ def test_effects_signed_word_point_and_native_refusal(
         authorize_new_nonproduction=True,
         external_scripting="None",
         adapter_factory=unexpected_adapter,
+        existing_project="Existing",
     )
     assert result["status"] == "stopped_safely"
-    assert "#646 qualification" in json.dumps(result)
+    assert "only into a new project" in result["refusal"]
 
 
 @pytest.mark.parametrize("variant", ["full", "short", "exact", "track", "trim", "gain"])
@@ -575,9 +853,10 @@ def test_dialogue_signed_word_range_and_native_refusal(
         authorize_new_nonproduction=True,
         external_scripting="None",
         adapter_factory=unexpected_adapter,
+        existing_project="Existing",
     )
     assert result["status"] == "stopped_safely"
-    assert "#646 qualification" in json.dumps(result)
+    assert "only into a new project" in result["refusal"]
 
 
 @pytest.mark.parametrize(
@@ -1078,6 +1357,29 @@ def test_issue817_split_pair_requires_review_before_draft_accounting() -> None:
     assert validate_signed_transitions(document, deps, draft, report) == ()
 
 
+def test_issue1318_omits_a_transition_only_with_missing_inventory_and_warning() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    pair = document["rowTransitions"][0]
+    deps["missingResolveTransitions"] = ["Cross Dissolve"]
+    manifest.pop("transitions")
+    report["diagnostics"] = [
+        {
+            "code": "ROW_TRANSITION_CUT_MISSING_EFFECT",
+            "severity": "warning",
+            "entity": {"id": pair["id"]},
+            "message": (
+                f"Cross Dissolve ({pair['fromRowId']} -> {pair['toRowId']}): "
+                "missing from this computer's last Resolve check. Built as Cut."
+            ),
+        }
+    ]
+    assert validate_signed_transitions(document, deps, manifest, report) == ()
+    with pytest.raises(TransitionRefusal):
+        validate_signed_transitions(document, {}, manifest, report)
+    with pytest.raises(TransitionRefusal):
+        validate_signed_transitions(document, deps, manifest, {"diagnostics": []})
+
+
 def test_issue88_signed_package_binds_exact_authored_pair_and_delivered_handles() -> (
     None
 ):
@@ -1110,6 +1412,20 @@ def test_issue88_signed_package_binds_exact_authored_pair_and_delivered_handles(
             signed["events"][1]["provenance"]["blockId"] = "changed-row"
         with pytest.raises(TransitionRefusal):
             validate_signed_transitions(doc, dependencies, signed, ready_report)
+
+
+def test_issue1034_signed_edge_wipe_cannot_change_authored_angle() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    pair = document["rowTransitions"][0]
+    pair["effect"] = "Edge Wipe"
+    pair["settings"]["angle"] = 180
+    plan = manifest["transitions"][0]
+    plan.update(angle=180, effectIdentity=QUALIFIED_EDGE_WIPE)
+    assert validate_signed_transitions(document, deps, manifest, report) == (plan,)
+
+    plan["angle"] = 90
+    with pytest.raises(TransitionRefusal, match="signed Edge Wipe Angle"):
+        validate_signed_transitions(document, deps, manifest, report)
 
 
 @pytest.mark.parametrize("wordless", [False, True])
@@ -1265,9 +1581,12 @@ def _issue336_case(
         ("scale", 1e-6, "0.000001"),
         ("scale", 1e20, "100000000000000000000"),
         ("scale", 1e21, "1e+21"),
+        ("centerX", 0.55, "0.55"),
+        ("centerY", 1e-7, "1e-7"),
+        ("centerY", 1.0, "1"),
     ],
 )
-def test_issue336_compiler_small_float_hash_matches_js_number_to_string(
+def test_compiler_decimal_hash_matches_js_number_to_string(
     key: str, number: float, js_number: str
 ) -> None:
     canonical = f'{{\n  "{key}": {js_number}\n}}\n'
@@ -2953,6 +3272,38 @@ def test_root_child_overlay_same_track_overlap_is_refused() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("where", "reason"),
+    [
+        ("event", "prepared pages and the clips that play in them differ"),
+        ("script", "plays inside a YouTube page it was not built with"),
+    ],
+)
+def test_clip_inside_a_youtube_page_is_never_packaged_as_plain_footage(
+    where: str, reason: str
+) -> None:
+    fixture = Path(__file__).parent / "data/authoring_v2/issue_173/compiler"
+    stem = fixture / "flat"
+    inputs = json.loads(Path(f"{stem}.input.golden.json").read_text())
+    manifest = json.loads(Path(f"{stem}.manifest.golden.json").read_text())
+    _close_test_mapping_hashes(inputs["dependencies"], manifest)
+    _validate_manifest_semantics(inputs["document"], inputs["dependencies"], manifest)
+    if where == "event":
+        event = next(
+            item for item in manifest["events"] if item["kind"] == "primary_visual"
+        )
+        event["youtubePageComposite"] = {"version": 1}
+    else:
+        row = inputs["document"]["activeDraft"]["blocks"][0]
+        payload = row["primaryVisualSequence"]["slots"][0]["payload"]
+        payload["youtubePresentation"] = {"enabled": True}
+
+    with pytest.raises(V2PackageError, match=reason):
+        _validate_manifest_semantics(
+            inputs["document"], inputs["dependencies"], manifest
+        )
+
+
 def test_build_rejects_stale_preparation_inputs(tmp_path: Path) -> None:
     case = make_package_case(tmp_path)
     receipt_path = next(iter(case.preparation_paths.values()))
@@ -3191,3 +3542,121 @@ def _close_test_mapping_hashes(
         binding = bindings_by_requirement[source["preparationRequirementKey"]]
         event["preparationBindingHash"] = _compiler_hash(binding)
         event["sourceTimeMapping"] = copy.deepcopy(binding["timeMapping"])
+
+
+def test_presenter_crop_survives_manifest_and_delivery_projection() -> None:
+    fixture = (
+        Path(__file__).parent
+        / "data/authoring_v2/issue_173/compiler/presenter-still-fallback"
+    )
+    manifest = json.loads(Path(f"{fixture}.manifest.golden.json").read_text())
+    inputs = json.loads(Path(f"{fixture}.input.golden.json").read_text())
+    report = json.loads(Path(f"{fixture}.report.golden.json").read_text())
+    event = next(e for e in manifest["events"] if e["kind"] == "placeholder")
+    treatment = event["pictureTreatment"]
+    composition = treatment["composition"]
+    crop = {"framing": "tight", "zoomPercent": 240, "centerX": 0.48, "centerY": 0.27}
+    composition["presenterCrop"] = crop
+    v2_package._validate_schema(
+        manifest, "timeline-manifest-v2", "timeline manifest v2"
+    )
+    event_id = event["eventId"]
+    source = manifest["sources"][0]
+    artifacts = {
+        f"event:{event_id}": _InputArtifact(
+            f"event:{event_id}",
+            Path("."),
+            f"Media/Resolved/{event_id}.png",
+            treatment["reference"]["contentHash"],
+            "still",
+        ),
+        f"source:{source['id']}": _InputArtifact(
+            f"source:{source['id']}",
+            Path("."),
+            f"Media/Narration/{source['id']}.wav",
+            source["narrationAudio"]["audioHash"],
+            "audio",
+        ),
+    }
+    view = _delivery_view(
+        manifest,
+        inputs["dependencies"],
+        {},
+        artifacts,
+        document=inputs["document"],
+        report=report,
+    )
+    projected = next(e for e in view["events"] if e["id"] == event_id)
+    assert projected["pictureTreatment"]["composition"]["presenterCrop"] == crop
+    assert projected["v2Event"]["pictureTreatment"] == treatment
+    assert workflow_v2._picture_supported(
+        "placeholder", projected["pictureTreatment"], "still"
+    )
+    assert workflow_v2._native_otio_has_unqualified_plain_stills(view)
+    tampered = copy.deepcopy(view)
+    tampered_event = next(e for e in tampered["events"] if e["id"] == event_id)
+    tampered_event["pictureTreatment"]["composition"]["presenterCrop"]["centerX"] = 0.1
+    with pytest.raises(
+        V2PackageError, match="differs from the exact v2 manifest projection"
+    ):
+        v2_package._validate_delivery_view(
+            manifest,
+            inputs["dependencies"],
+            tampered,
+            {},
+            artifacts,
+            document=inputs["document"],
+            report=report,
+        )
+    composition["presenterCrop"] = {**crop, "zoomPercent": 301}
+    with pytest.raises(V2PackageError):
+        v2_package._validate_schema(
+            manifest, "timeline-manifest-v2", "timeline manifest v2"
+        )
+    assert not workflow_v2._picture_supported("placeholder", treatment, "still")
+
+
+def _trimmed_narration_case(tmp_path: Path, start: int, end: int) -> PackageCase:
+    case = make_package_case(tmp_path, scenario="still-credit")
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    event = next(e for e in manifest["events"] if e["kind"] == "narration")
+    event["sourceRange"] = {"startFrame": start, "endFrame": end}
+    event["recordRange"]["endFrame"] = 84
+    result = next(r for r in report["eventResults"] if r["eventId"] == event["eventId"])
+    result["recordRange"] = event["recordRange"]
+    report["manifest"]["contentHash"] = _compiler_hash(manifest)
+    case.manifest_path.write_bytes(canonical_json_bytes(manifest))
+    case.report_path.write_bytes(canonical_json_bytes(report))
+
+    return case
+
+
+@pytest.mark.parametrize(
+    "start,end,message",
+    [
+        (13, 97, "exceeds its verified audio asset"),
+        (12, 95, "duration differs from record"),
+    ],
+)
+def test_invalid_narration_trim_rejected(
+    tmp_path: Path, start: int, end: int, message: str
+) -> None:
+    case = _trimmed_narration_case(tmp_path, start, end)
+    with pytest.raises(V2PackageError, match=message):
+        case.build()
+
+
+def test_narration_head_trim_survives_otio_build(tmp_path: Path) -> None:
+    case = _trimmed_narration_case(tmp_path, 12, 96)
+    built = case.build()
+    root = case.project_root / BUILD_DIRECTORY / built.build_id
+    timeline = otio.adapters.read_from_file(str(root / OTIO_FILENAME))
+    clip = next(
+        c
+        for c in timeline.find_clips()
+        if c.metadata["vera"]["event_kind"] == "narration"
+    )
+    assert clip.source_range.start_time.to_frames() == 12
+    assert clip.source_range.duration.to_frames() == 84
+    verify_v2_package(case.project_root)

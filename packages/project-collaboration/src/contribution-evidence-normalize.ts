@@ -1,11 +1,12 @@
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import type { CurrentContributionTarget } from "./contribution-projection.js";
 
 import { sameJson } from "./tree.js";
 
 export type ContributionTargetKind = "script" | "stash" | "comment" | "project";
 export type ContributionChangeKind = "added" | "removed" | "modified" | "moved" | "reordered" |
-  "create" | "reply" | "resolve" | "reopen" | "reattach" | "seed" | "unattributed";
+  "create" | "reply" | "edit" | "resolve" | "reopen" | "reattach" | "seed" | "unattributed";
 
 export interface ContributionLocation {
   surface: "script" | "stash";
@@ -25,6 +26,10 @@ export type ContributionEvidence =
   | {
     kind: "entity";
     fields: string[];
+    /** Source and successor IDs of complete words retained by the Yjs fold. */
+    rekeys?: [string, string][];
+    /** Source IDs whose retained span conflicts with another duplicate's surviving ID. */
+    ambiguousRekeys?: string[];
     before: ContributionLocation | null;
     after: ContributionLocation | null;
     beforeContentId: string | null;
@@ -167,6 +172,21 @@ function entities(document: ScriptDocumentV2): Map<string, Entity> {
     add("stash", "research_item", item.id, item, item.noteRowId, item.sectionId);
   }
   return result;
+}
+
+/** Use exactly the same semantic identities, placements and text intervals as
+ * evidence normalization. A complete document can prove absence; a missing or
+ * invalid document must never be passed here as an empty one. */
+export function documentContributionTargets(document: ScriptDocumentV2,
+  requested: readonly Pick<CurrentContributionTarget, "collection" | "semanticId">[]): CurrentContributionTarget[] {
+  const view = entities(document);
+  const collections = new Set(["document", "row", "visual", "overlay", "supporting_item", "transition", "audio",
+    "reference", "section", "group", "research_item"]);
+  return requested.map(target => {
+    const entity = view.get(JSON.stringify([target.collection, target.semanticId]));
+    return entity ? { ...target, state: "present", location: entity.location, text: entity.text, contentId: entity.contentId }
+      : { ...target, state: collections.has(target.collection) ? "absent" : "unknown", location: null };
+  });
 }
 
 function sameContainer(left: ContributionLocation, right: ContributionLocation): boolean {

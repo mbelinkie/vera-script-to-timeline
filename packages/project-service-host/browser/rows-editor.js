@@ -5,111 +5,12 @@
  * `command`; the caller applies the pure contract command and rerenders.
  */
 
-const ROW_TYPES = new Set(["narration", "direction", "note_draft", "visual_only"]);
+import { isRow, blocksOf, rowIndex, gapKey, rowLabel, rowSections, rowRange, rowGaps, transitionClipRow,
+  deleteRowsCommand, moveRowsCommand, createRowCommand, createBlankNarrationRow } from "./row-model.js";
+export { rowLabel, rowSections, rowRange, rowGaps, transitionClipRow, deleteRowsCommand, moveRowsCommand,
+  createRowCommand, createBlankNarrationRow } from "./row-model.js";
+
 const GENERATED = "[data-rows-editor-generated]";
-
-function isRow(value) {
-  return !!value && typeof value === "object" && ROW_TYPES.has(value.type) && typeof value.id === "string";
-}
-
-function blocksOf(scriptDocument) {
-  const blocks = scriptDocument?.activeDraft?.blocks;
-  return Array.isArray(blocks) ? blocks : [];
-}
-
-function shortText(value, fallback) {
-  const text = typeof value === "string" ? value.trim().replace(/\s+/gu, " ") : "";
-  if (!text) return fallback;
-  return text.length > 96 ? `${text.slice(0, 93)}…` : text;
-}
-
-/** Content-based labels are stable across insertion, movement and undo. */
-export function rowLabel(block) {
-  if (!isRow(block)) return "Empty row";
-  if (block.type === "visual_only") return "Visual-only row";
-  const fallback = block.type === "direction" ? "Empty direction" :
-    block.type === "note_draft" ? "Empty draft note" : "Empty narration";
-  return shortText(block.text, fallback);
-}
-
-/** Return the active rows grouped by the section heading immediately before them. */
-export function rowSections(blocks) {
-  const result = [];
-  let sectionId = null;
-  let rows = [];
-  const push = () => {
-    result.push({ sectionId, rows });
-    rows = [];
-  };
-
-  for (const block of Array.isArray(blocks) ? blocks : []) {
-    if (block?.type === "section") {
-      push();
-      sectionId = typeof block.id === "string" ? block.id : null;
-    } else if (isRow(block)) {
-      rows.push(block);
-    }
-  }
-  push();
-  return result;
-}
-
-function rowIndex(blocks) {
-  const index = new Map();
-  for (const section of rowSections(blocks)) {
-    section.rows.forEach((row, position) => index.set(row.id, {
-      row,
-      rows: section.rows,
-      sectionId: section.sectionId,
-      position,
-    }));
-  }
-  return index;
-}
-
-/** Select an inclusive contiguous range. Ranges cannot cross a section break. */
-export function rowRange(blocks, anchorId, focusId) {
-  const index = rowIndex(blocks);
-  const anchor = index.get(anchorId);
-  const focus = index.get(focusId);
-  if (!anchor || !focus || anchor.sectionId !== focus.sectionId) return null;
-  const from = Math.min(anchor.position, focus.position);
-  const to = Math.max(anchor.position, focus.position);
-  return anchor.rows.slice(from, to + 1).map((row) => row.id);
-}
-
-/** Every exact insertion gap, including before/after a section's rows. */
-export function rowGaps(blocks) {
-  return rowSections(blocks).flatMap(({ sectionId, rows }) => {
-    const gaps = [];
-    for (let position = 0; position <= rows.length; position += 1) {
-      gaps.push({
-        sectionId,
-        afterRowId: rows[position - 1]?.id ?? null,
-        beforeRowId: rows[position]?.id ?? null,
-      });
-    }
-    return gaps;
-  });
-}
-
-function gapKey(gap) {
-  return [gap.sectionId ?? "", gap.afterRowId ?? "", gap.beforeRowId ?? ""].join("|");
-}
-
-// Mirrors the contract's structural row shape; verified source handles are
-// decided only by the compiler, not by the browser.
-function transitionClipRow(row) {
-  const mutedClip = (payload) => payload?.kind === "visual" &&
-    payload.pictureKind === "clip" && payload.audioPolicy === "mute";
-  if (row.type === "visual_only") return !row.additionalVisuals?.length && mutedClip(row.payload);
-  if (row.type !== "narration" || row.state !== "active" || row.plainDirection === true ||
-      row.overlayEvents?.length !== 0 || row.primaryVisualSequence?.slots.length !== 1) return false;
-  const slot = row.primaryVisualSequence.slots[0];
-  return slot.kind === "content" && slot.relation.kind === "base" &&
-    slot.boundaryBefore.kind === "row_start" && slot.playoutPolicy === "match_structural_interval" &&
-    mutedClip(slot.payload);
-}
 
 // Capture exact identities; resolve their versions only when the queued
 // command runs, after preceding narration edits have been applied.
@@ -146,8 +47,8 @@ function decorateTransition(state, divider, gap, blocks) {
     saved ? "Remove" : opening ? "Add transition · from black" : "Add transition");
   const qualification = opening
     ? "Opening fade requires a verified reused 24 fps clip with at least 24 frames of source handle and picture duration. Build refuses unsupported fades."
-    : "Build checks source handles; insufficient handles produce a cut with a warning.";
-  if (opening) control.title = qualification;
+    : "Adding a dissolve requires current verified timing and source handles. Build still verifies the delivered media.";
+  if (!saved || opening) control.title = qualification;
   control.dataset.rowTransition = saved ? "remove" : "add";
   transitionCommands.set(control, {
     kind: saved ? "remove_row_transition" : "add_row_transition",
@@ -427,9 +328,9 @@ function makeRowActions(state, rowElement) {
     face.dataset.rowsEditorGenerated = "true";
     face.dataset.musicCueId = cue.id;
     const label = state.root.ownerDocument.createElement("span");
-    const name = cue.source.researchSelection?.title ?? "Saved music cue";
+    const name = cue.source.researchSelection?.title ?? "Saved sound";
     label.textContent = cue.review?.alert ? `${name} · ${cue.review.alert}` : name;
-    const edit = button(state.root.ownerDocument, "", "Edit music cue");
+    const edit = button(state.root.ownerDocument, "", "Edit sound");
     edit.setAttribute("aria-expanded", String(state.musicCueId === cue.id));
     edit.addEventListener("click", () => {
       state.musicCueId = state.musicCueId === cue.id ? null : cue.id;
@@ -459,19 +360,19 @@ function renderMusicSettings(state, face, cue) {
   panel.setAttribute("role", "group");
   const ordinal = (state.scriptDocument.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music")
     .findIndex((span) => span.id === cue.id) + 1;
-  panel.setAttribute("aria-label", `Music cue M${ordinal} settings`);
+  panel.setAttribute("aria-label", `Sound ${ordinal} settings`);
   const savedValues = doc.createElement("p");
   const trim = cue.timing ? cue.timing.sourceInFrame : 0;
   savedValues.textContent = `Saved source trim: ${trim === undefined ? "derived from pins" : `${trim} frames`}; fade out: ${cue.settings.fadeOutMs === undefined ? "default" : `${cue.settings.fadeOutMs} ms`}.`;
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
-  status.textContent = "Checking verified music timing…";
+  status.textContent = "Checking verified sound timing…";
   panel.append(savedValues, status);
   face.append(panel);
   const basis = state.scriptDocument;
   if (state.musicSettingsCache?.basis !== basis || state.musicSettingsCache?.cueId !== cue.id) {
     state.musicSettingsCache = { basis, cueId: cue.id, promise: Promise.resolve().then(() => {
-      if (typeof state.musicSettings !== "function") throw new Error("Current verified music timing is unavailable.");
+      if (typeof state.musicSettings !== "function") throw new Error("Current verified sound timing is unavailable.");
       return state.musicSettings(basis, cue.id);
     }) };
   }
@@ -604,7 +505,7 @@ function renderMusicSettings(state, face, cue) {
       focus?.focus();
     }
   }).catch((error) => {
-    if (panel.isConnected) status.textContent = error.message || "Current verified music timing is unavailable.";
+    if (panel.isConnected) status.textContent = error.message || "Current verified sound timing is unavailable.";
   });
 }
 
@@ -627,7 +528,7 @@ function openMusicPicker(state, rowId) {
   const choices = doc.createElement("div");
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
-  status.textContent = "Loading Research Music…";
+  status.textContent = "Loading Research audio…";
   const projectSelect = doc.createElement("select");
   projectSelect.setAttribute("aria-label", "Research project");
   projectSelect.hidden = true;
@@ -641,22 +542,23 @@ function openMusicPicker(state, rowId) {
   const load = async (projectId) => {
     const generation = ++loadGeneration;
     choices.replaceChildren();
-    status.textContent = "Loading Research Music…";
+    status.textContent = "Loading Research audio…";
     try {
       let offset = 0;
       do {
-        const result = await state.musicChoices(projectId, offset);
+        const result = await state.audioChoices(projectId, offset);
         if (!current() || generation !== loadGeneration) return;
-        for (const entry of result.music) {
+        for (const entry of result.audio) {
           const selection = entry.selection;
           const item = doc.createElement("div");
           const caption = `${selection.title} · ${selection.startMs / 1000}–${selection.endMs / 1000} s`;
-          if (entry.status === "candidate") {
+          if (entry.status === "candidate" || entry.status === "unassigned") {
             const choose = button(doc, "", caption);
             choose.addEventListener("click", async () => {
               if (!current() || state.busy) return;
+              const { researchProjectId, itemId, itemVersion, sourceVersion } = selection;
               const intent = { kind: "create_row_audio_span", cueId: randomId(state),
-                rowId, expectedRowVersion: row.version, selection };
+                rowId, expectedRowVersion: row.version, selection: { researchProjectId, itemId, itemVersion, sourceVersion } };
               closePicker();
               await emit(state, intent, "Add audio bed");
               focusRowMenu(state.root, rowId);
@@ -669,11 +571,11 @@ function openMusicPicker(state, rowId) {
         }
         offset = result.nextOffset;
       } while (offset !== null);
-      status.textContent = choices.childElementCount ? "Choose an existing Music selection." : "No Music sources in this Research project.";
+      status.textContent = choices.childElementCount ? "Choose saved audio." : "No saved audio in this Research project.";
     } catch {
       if (!current() || generation !== loadGeneration) return;
       choices.replaceChildren();
-      status.textContent = "Music sources are unavailable in this project editor.";
+      status.textContent = "Research audio is unavailable in this project editor.";
     }
   };
   projectSelect.addEventListener("change", () => void load(projectSelect.value));
@@ -690,7 +592,7 @@ function openMusicPicker(state, rowId) {
   cancel.focus();
   void (async () => {
     try {
-      const result = await state.musicProjects();
+      const result = await state.audioProjects();
       if (!current()) return;
       for (const project of result.projects) {
         const option = doc.createElement("option");
@@ -700,9 +602,9 @@ function openMusicPicker(state, rowId) {
       }
       projectSelect.hidden = !result.projects.length;
       if (result.projects.length) await load(projectSelect.value);
-      else status.textContent = "Music sources are unavailable in this project editor.";
+      else status.textContent = "Research audio is unavailable in this project editor.";
     } catch {
-      if (current()) status.textContent = "Music sources are unavailable in this project editor.";
+      if (current()) status.textContent = "Research audio is unavailable in this project editor.";
     }
   })();
 }
@@ -1263,8 +1165,8 @@ export function mountRowsEditor(root, scriptDocument, options = {}) {
       command: options.command,
       stashRow: options.stashRow,
       allowMusic: options.allowMusic,
-      musicProjects: options.musicProjects,
-      musicChoices: options.musicChoices,
+      audioProjects: options.audioProjects,
+      audioChoices: options.audioChoices,
       musicSettings: options.musicSettings,
       stashGroup: options.stashGroup,
       onRowDrag: options.onRowDrag,
@@ -1297,54 +1199,4 @@ export function mountRowsEditor(root, scriptDocument, options = {}) {
   }
   decorate(state);
   return state.destroy;
-}
-
-export function deleteRowsCommand(rowIds) {
-  return { kind: "delete_rows", rowIds: [...rowIds] };
-}
-
-export function moveRowsCommand(rowIds, destination) {
-  return { kind: "move_rows", rowIds: [...rowIds], destination: { ...destination } };
-}
-
-export function createRowCommand(row, destination) {
-  return { kind: "create_row", row, destination: { ...destination } };
-}
-
-/**
- * Make the smallest valid authored blank row for the Add row control. The
- * contract keeps an empty narration row's single base picture, so new rows
- * start on the default On Camera passage until words are entered.
- */
-export function createBlankNarrationRow({ id, idFactory } = {}) {
-  const makeId = typeof idFactory === "function" ? idFactory : () => {
-    if (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function") return globalThis.crypto.randomUUID();
-    throw new Error("A UUID factory is required to create a blank row in this browser.");
-  };
-  const rowId = id ?? makeId();
-  return {
-    type: "narration",
-    id: rowId,
-    orderKey: `row-${rowId}`,
-    text: "",
-    tokens: [],
-    primaryVisualSequence: {
-      id: makeId(),
-      slots: [{
-        id: makeId(),
-        kind: "content",
-        relation: { kind: "base" },
-        boundaryBefore: { kind: "row_start" },
-        payload: { kind: "on_camera", presenterChoiceId: null },
-        playoutPolicy: "match_structural_interval",
-        version: 1,
-      }],
-      version: 1,
-    },
-    overlayEvents: [],
-    timingPolicy: "narration_spine",
-    state: "active",
-    notes: [],
-    version: 1,
-  };
 }

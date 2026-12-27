@@ -1,0 +1,2785 @@
+{
+ "package": {
+  "name": "issue32-shared-system-v1.0.0.css",
+  "version": "1.0.0-candidate",
+  "status": "candidate for review — no producer acceptance claimed",
+  "sha256": "7c086633b9a5be03c9bcd16f6f8fa909bea216f10019ddcb706c71e5e7370248",
+  "bytes": 12886,
+  "lines": 193,
+  "mechanism": "link-import, same mechanism proven by issue32-pilot-tokens.css",
+  "distribution": "project-local only; not uploaded, published or shared"
+ },
+ "source": {
+  "file": "VERA Redesign.dc.html",
+  "sha256": "22d5e1ce03b7fc7a03dbc12b4e4b266185270affb109ad8a458e82e5f738012d",
+  "bytes": 520901,
+  "lines": 5049,
+  "frozen": true,
+  "extractedRegions": {
+   "tokens": "L11–L171 (:root)",
+   "rules": "L173–L180 (approved base and focus rules)"
+  },
+  "editPolicy": "Research and every baseline are read-only for this outcome; neither was modified"
+ },
+ "provenance": {
+  "basis": [
+   "VERA remaining token audit.dc.html — accepted decisions 1–29 / section 12",
+   "accepted palette and radius decisions",
+   "accepted T-A and T-B typography decisions",
+   "wiring ledgers _b1…_b7",
+   "_a40-wire-ledger.json (A40 producer correction, 3 Sep 2026)"
+  ],
+  "reconciliation": "approved dispositions reconciled against the retained ledgers above; no fresh broad audit was run",
+  "a40": {
+   "wide": "15px",
+   "narrow": "9px",
+   "note": "producer-approved correction; supersedes the List A 13px wide figure for A40 only"
+  }
+ },
+ "tokenSummary": {
+  "total": 302,
+  "unique": 302,
+  "duplicateNames": [],
+  "groups": [
+   {
+    "group": "Colour — declared",
+    "count": 36,
+    "disposition": "Accepted palette decisions (pre-#32 declared set)",
+    "sourceMapping": "wired in source; carried verbatim"
+   },
+   {
+    "group": "Colour — List A promotions",
+    "count": 14,
+    "disposition": "List A colour promotions, accepted",
+    "sourceMapping": "wired — Batch 4 ledger"
+   },
+   {
+    "group": "Colour — List A preserve-as-token",
+    "count": 11,
+    "disposition": "List A preserve-as-token, accepted",
+    "sourceMapping": "declared and consumed; value unchanged — Batch 4 ledger"
+   },
+   {
+    "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+    "count": 19,
+    "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+    "sourceMapping": "wired — T-A tally"
+   },
+   {
+    "group": "Type size leaves — List A",
+    "count": 4,
+    "disposition": "List A type size promotions, accepted",
+    "sourceMapping": "wired — Batch 4 ledger"
+   },
+   {
+    "group": "Font-family tokens — referenced by every T-A role family leaf",
+    "count": 2,
+    "disposition": "Accepted T-A emission; stacks authoritative per DEFERRED.md D-1",
+    "sourceMapping": "wired — T-A tally"
+   },
+   {
+    "group": "Type role leaves — List T-A · 19 value sets",
+    "count": 82,
+    "disposition": "Accepted T-A role value sets",
+    "sourceMapping": "wired — _ta-wire-tally.json"
+   },
+   {
+    "group": "Type role leaves — List T-A · 8 alias roles",
+    "count": 35,
+    "disposition": "Accepted T-A alias roles",
+    "sourceMapping": "wired as aliases — _ta-wire-tally.json"
+   },
+   {
+    "group": "Radius — accepted five-way split plus List A",
+    "count": 8,
+    "disposition": "Accepted radius five-way split plus List A additions",
+    "sourceMapping": "wired — Batch 2/4 ledgers"
+   },
+   {
+    "group": "Control height — flattened from --btn-h",
+    "count": 4,
+    "disposition": "Accepted flattening of the --btn-h composite",
+    "sourceMapping": "wired — Batch 2 ledger"
+   },
+   {
+    "group": "Dialog width — flattened from --dialog-w",
+    "count": 2,
+    "disposition": "Accepted flattening of the --dialog-w composite",
+    "sourceMapping": "wired — Batch 2 ledger"
+   },
+   {
+    "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+    "count": 14,
+    "disposition": "Accepted as emitted; branch expressions left in place. Group wording is historical — see deferredExceptions: 2 of the 7 pairs (--gutter-*, --table-gap-*) were subsequently wired in Batch 3.",
+    "sourceMapping": "declared for all 14; --gutter-* and --table-gap-* wired in Batch 3 (_b3-wire-ledger.json); the other 5 pairs remain unwired under recorded class-C/class-D dispositions"
+   },
+   {
+    "group": "Layout scalars — single-valued at both widths",
+    "count": 11,
+    "disposition": "Accepted layout scalars",
+    "sourceMapping": "wired — Batch 1/2 ledgers"
+   },
+   {
+    "group": "Spacing scale — List A promotions A3-A17",
+    "count": 13,
+    "disposition": "List A spacing promotions A3–A17, accepted",
+    "sourceMapping": "wired — Batch 4 ledger"
+   },
+   {
+    "group": "Fixed dimensions — List A promotions A19, A22, A25",
+    "count": 3,
+    "disposition": "List A fixed-dimension promotions A19, A22, A25, accepted",
+    "sourceMapping": "wired — Batch 4 ledger"
+   },
+   {
+    "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+    "count": 36,
+    "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+    "sourceMapping": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+   },
+   {
+    "group": "Breakpoint — List A A61",
+    "count": 1,
+    "disposition": "List A A61, accepted",
+    "sourceMapping": "declared; cmp comparison preserved in logic — Batch 7 ledger"
+   },
+   {
+    "group": "Elevation — accepted #21 shadow promotions",
+    "count": 4,
+    "disposition": "Accepted #21 shadow promotions",
+    "sourceMapping": "wired — Batch 5 ledger"
+   },
+   {
+    "group": "Focus metrics — #21 accepted focus decisions, Batch 6",
+    "count": 3,
+    "disposition": "Accepted #21 focus decisions (class A)",
+    "sourceMapping": "wired — Batch 6 ledger"
+   }
+  ]
+ },
+ "tokens": [
+  {
+   "name": "--desk",
+   "value": "#0a0b0d",
+   "group": "Colour — declared",
+   "sourceLine": 13,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--surface-app",
+   "value": "#0f1116",
+   "group": "Colour — declared",
+   "sourceLine": 14,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--surface-panel",
+   "value": "#131519",
+   "group": "Colour — declared",
+   "sourceLine": 15,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--surface-raised",
+   "value": "#171a20",
+   "group": "Colour — declared",
+   "sourceLine": 16,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--surface-chrome",
+   "value": "#1b1e24",
+   "group": "Colour — declared",
+   "sourceLine": 17,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--surface-field",
+   "value": "#0c0e12",
+   "group": "Colour — declared",
+   "sourceLine": 18,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--surface-thead",
+   "value": "#101217",
+   "group": "Colour — declared",
+   "sourceLine": 19,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--surface-control",
+   "value": "#1c2028",
+   "group": "Colour — declared",
+   "sourceLine": 20,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--border",
+   "value": "#262b33",
+   "group": "Colour — declared",
+   "sourceLine": 21,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--border-strong",
+   "value": "#3f4753",
+   "group": "Colour — declared",
+   "sourceLine": 22,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--border-field",
+   "value": "#2f3540",
+   "group": "Colour — declared",
+   "sourceLine": 23,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--divider",
+   "value": "#1e2229",
+   "group": "Colour — declared",
+   "sourceLine": 24,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--divider-row",
+   "value": "#16191f",
+   "group": "Colour — declared",
+   "sourceLine": 25,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--text",
+   "value": "#e7e4dd",
+   "group": "Colour — declared",
+   "sourceLine": 26,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--text-strong",
+   "value": "#f2efe8",
+   "group": "Colour — declared",
+   "sourceLine": 27,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--text-body",
+   "value": "#d9dce2",
+   "group": "Colour — declared",
+   "sourceLine": 28,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--text-muted",
+   "value": "#8b929e",
+   "group": "Colour — declared",
+   "sourceLine": 29,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--text-faint",
+   "value": "#656c78",
+   "group": "Colour — declared",
+   "sourceLine": 30,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--text-dim",
+   "value": "#5b626d",
+   "group": "Colour — declared",
+   "sourceLine": 31,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold",
+   "value": "#c49b50",
+   "group": "Colour — declared",
+   "sourceLine": 32,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold-hover",
+   "value": "#d8bd86",
+   "group": "Colour — declared",
+   "sourceLine": 33,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold-border",
+   "value": "#d1ad67",
+   "group": "Colour — declared",
+   "sourceLine": 34,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold-dim",
+   "value": "#806a3f",
+   "group": "Colour — declared",
+   "sourceLine": 35,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold-text",
+   "value": "#e0c58e",
+   "group": "Colour — declared",
+   "sourceLine": 36,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold-text-strong",
+   "value": "#f4e1b9",
+   "group": "Colour — declared",
+   "sourceLine": 37,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold-surface",
+   "value": "#262117",
+   "group": "Colour — declared",
+   "sourceLine": 38,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold-surface-strong",
+   "value": "#3a3016",
+   "group": "Colour — declared",
+   "sourceLine": 39,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--gold-ink",
+   "value": "#17120a",
+   "group": "Colour — declared",
+   "sourceLine": 40,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--warn-surface",
+   "value": "#1a1710",
+   "group": "Colour — declared",
+   "sourceLine": 41,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--success",
+   "value": "#9ed6b4",
+   "group": "Colour — declared",
+   "sourceLine": 42,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--success-surface",
+   "value": "#1a2a21",
+   "group": "Colour — declared",
+   "sourceLine": 43,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--error",
+   "value": "#efb0ad",
+   "group": "Colour — declared",
+   "sourceLine": 44,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--error-surface",
+   "value": "#2b1d1d",
+   "group": "Colour — declared",
+   "sourceLine": 45,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--error-border",
+   "value": "#724342",
+   "group": "Colour — declared",
+   "sourceLine": 46,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--row-selected",
+   "value": "#1b1e17",
+   "group": "Colour — declared",
+   "sourceLine": 47,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--row-hover",
+   "value": "#171a20",
+   "group": "Colour — declared",
+   "sourceLine": 48,
+   "disposition": "Accepted palette decisions (pre-#32 declared set)",
+   "wiringRecord": "wired in source; carried verbatim"
+  },
+  {
+   "name": "--warn-surface-strong",
+   "value": "#332c1c",
+   "group": "Colour — List A promotions",
+   "sourceLine": 50,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--warn-border",
+   "value": "#4b4330",
+   "group": "Colour — List A promotions",
+   "sourceLine": 51,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--text-body-soft",
+   "value": "#c3c8d0",
+   "group": "Colour — List A promotions",
+   "sourceLine": 52,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--mark-mine",
+   "value": "#a08748",
+   "group": "Colour — List A promotions",
+   "sourceLine": 53,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--mark-others",
+   "value": "#6c88a6",
+   "group": "Colour — List A promotions",
+   "sourceLine": 54,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--mark-search",
+   "value": "#5c7590",
+   "group": "Colour — List A promotions",
+   "sourceLine": 55,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--info",
+   "value": "#9fb6cc",
+   "group": "Colour — List A promotions",
+   "sourceLine": 56,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--info-surface",
+   "value": "#1a2430",
+   "group": "Colour — List A promotions",
+   "sourceLine": 57,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--success-border",
+   "value": "#2f4a38",
+   "group": "Colour — List A promotions",
+   "sourceLine": 58,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--success-fill",
+   "value": "#20342a",
+   "group": "Colour — List A promotions",
+   "sourceLine": 59,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--error-surface-quiet",
+   "value": "#1a1213",
+   "group": "Colour — List A promotions",
+   "sourceLine": 60,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--gold-pressed",
+   "value": "#b3893f",
+   "group": "Colour — List A promotions",
+   "sourceLine": 61,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--control-track",
+   "value": "#3a4048",
+   "group": "Colour — List A promotions",
+   "sourceLine": 62,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--surface-video",
+   "value": "#07080a",
+   "group": "Colour — List A promotions",
+   "sourceLine": 63,
+   "disposition": "List A colour promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--warn-text",
+   "value": "#f0d39b",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 65,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--text-off",
+   "value": "#4d545e",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 66,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--badge-ink-bright",
+   "value": "#ffffff",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 67,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--text-action-hover",
+   "value": "#fff",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 68,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--success-text",
+   "value": "#a9c9b7",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 69,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--success-border-badge",
+   "value": "#2f5c44",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 70,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--error-border-hover",
+   "value": "#a05a58",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 71,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--error-text",
+   "value": "#d7b3b0",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 72,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--gold-border-quiet",
+   "value": "#5d5036",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 73,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--text-clip",
+   "value": "#e2dfd7",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 74,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--text-spec-caption",
+   "value": "#d7c9aa",
+   "group": "Colour — List A preserve-as-token",
+   "sourceLine": 75,
+   "disposition": "List A preserve-as-token, accepted",
+   "wiringRecord": "declared and consumed; value unchanged — Batch 4 ledger"
+  },
+  {
+   "name": "--type-h1-size",
+   "value": "23px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 77,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-h2-size",
+   "value": "21px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 78,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-transcript-size",
+   "value": "14.5px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 79,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-body-size",
+   "value": "13.5px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 80,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-row-size",
+   "value": "13.5px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 81,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-row-family",
+   "value": "var(--font-ui)",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 81,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-row-leading",
+   "value": "1.2",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 81,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-row-weight",
+   "value": "500",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 81,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-clip-size",
+   "value": "14.5px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 82,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-clip-source-size",
+   "value": "12px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 83,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-control-size",
+   "value": "13px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 84,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-label-size",
+   "value": "12.5px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 85,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-meta-size",
+   "value": "12px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 86,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-micro-size",
+   "value": "11.5px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 87,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-micro-family",
+   "value": "var(--font-ui)",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 87,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-micro-leading",
+   "value": "1.4",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 87,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-micro-weight",
+   "value": "400",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 87,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-eyebrow-size",
+   "value": "10.5px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 88,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-badge-size",
+   "value": "10px",
+   "group": "Type size leaves — flattened from TYPE_TOKENS composites",
+   "sourceLine": 89,
+   "disposition": "Accepted T-A flattening of TYPE_TOKENS composites",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-micro-tight-size",
+   "value": "11px",
+   "group": "Type size leaves — List A",
+   "sourceLine": 91,
+   "disposition": "List A type size promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--type-spec-caption-size",
+   "value": "9.5px",
+   "group": "Type size leaves — List A",
+   "sourceLine": 92,
+   "disposition": "List A type size promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--type-dialog-title-size",
+   "value": "14px",
+   "group": "Type size leaves — List A",
+   "sourceLine": 93,
+   "disposition": "List A type size promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--type-wordmark-size",
+   "value": "15px",
+   "group": "Type size leaves — List A",
+   "sourceLine": 94,
+   "disposition": "List A type size promotions, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--font-ui",
+   "value": "Inter,sans-serif",
+   "group": "Font-family tokens — referenced by every T-A role family leaf",
+   "sourceLine": 96,
+   "disposition": "Accepted T-A emission; stacks authoritative per DEFERRED.md D-1",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--font-mono",
+   "value": "ui-monospace,Menlo,monospace",
+   "group": "Font-family tokens — referenced by every T-A role family leaf",
+   "sourceLine": 97,
+   "disposition": "Accepted T-A emission; stacks authoritative per DEFERRED.md D-1",
+   "wiringRecord": "wired — T-A tally"
+  },
+  {
+   "name": "--type-chip-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 99,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-chip-size",
+   "value": "12px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 99,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-chip-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 99,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-chip-weight",
+   "value": "500",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 99,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-chip-weight-strong",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 99,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-control-sm-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 100,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-control-sm-size",
+   "value": "11.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 100,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-control-sm-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 100,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-control-sm-weight",
+   "value": "500",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 100,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-control-sm-weight-strong",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 100,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-body-sm-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 101,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-body-sm-size",
+   "value": "12px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 101,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-body-sm-leading",
+   "value": "1.55",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 101,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-body-sm-weight",
+   "value": "400",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 101,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-micro-flat-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 102,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-micro-flat-size",
+   "value": "11.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 102,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-micro-flat-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 102,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-micro-flat-weight",
+   "value": "400",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 102,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-subhead-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 103,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-subhead-size",
+   "value": "12.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 103,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-subhead-leading",
+   "value": "1.3",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 103,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-subhead-weight",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 103,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-pill-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 104,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-pill-size",
+   "value": "10.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 104,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-pill-leading",
+   "value": "1.2",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 104,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-pill-weight",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 104,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-admin-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 105,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-admin-size",
+   "value": "10.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 105,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-admin-leading",
+   "value": "1.4",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 105,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-admin-weight",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 105,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-admin-tracking",
+   "value": ".06em",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 105,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-timecode-family",
+   "value": "var(--font-mono)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 106,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-timecode-size",
+   "value": "11.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 106,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-timecode-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 106,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-timecode-weight",
+   "value": "400",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 106,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-timecode-weight-medium",
+   "value": "500",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 106,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-timecode-weight-strong",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 106,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-panel-body-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 107,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-panel-body-size",
+   "value": "12.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 107,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-panel-body-leading",
+   "value": "1.55",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 107,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-panel-body-weight",
+   "value": "400",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 107,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-action-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 108,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-action-size",
+   "value": "13.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 108,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-action-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 108,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-action-weight",
+   "value": "700",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 108,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-menu-item-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 109,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-menu-item-size",
+   "value": "12.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 109,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-menu-item-leading",
+   "value": "1.3",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 109,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-menu-item-weight",
+   "value": "500",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 109,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-badge-numeral-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 110,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-badge-numeral-size",
+   "value": "10px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 110,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-badge-numeral-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 110,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-badge-numeral-weight",
+   "value": "700",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 110,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-action-sm-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 111,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-action-sm-size",
+   "value": "12px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 111,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-action-sm-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 111,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-action-sm-weight",
+   "value": "700",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 111,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-card-title-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 112,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-card-title-size",
+   "value": "13px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 112,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-card-title-leading",
+   "value": "1.3",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 112,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-card-title-weight",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 112,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-header-title-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 113,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-header-title-size",
+   "value": "13.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 113,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-header-title-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 113,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-header-title-weight",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 113,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-menu-row-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 114,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-menu-row-size",
+   "value": "13px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 114,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-menu-row-leading",
+   "value": "1.2",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 114,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-menu-row-weight",
+   "value": "500",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 114,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-input-mono-family",
+   "value": "var(--font-mono)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 115,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-input-mono-size",
+   "value": "12.5px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 115,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-input-mono-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 115,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-input-mono-weight",
+   "value": "400",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 115,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-playhead-family",
+   "value": "var(--font-mono)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 116,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-playhead-size",
+   "value": "14px",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 116,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-playhead-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 116,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-playhead-weight",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 116,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-family",
+   "value": "var(--font-ui)",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 117,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-leading",
+   "value": "1",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 117,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-weight",
+   "value": "600",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 117,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-weight-strong",
+   "value": "700",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 117,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-eyebrow-tracking",
+   "value": ".08em",
+   "group": "Type role leaves — List T-A · 19 value sets",
+   "sourceLine": 117,
+   "disposition": "Accepted T-A role value sets",
+   "wiringRecord": "wired — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-state-word-family",
+   "value": "var(--type-chip-family)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 119,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-state-word-size",
+   "value": "var(--type-chip-size)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 119,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-state-word-leading",
+   "value": "var(--type-chip-leading)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 119,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-state-word-weight",
+   "value": "var(--type-chip-weight)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 119,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-inline-name-family",
+   "value": "var(--type-chip-family)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 120,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-inline-name-size",
+   "value": "var(--type-chip-size)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 120,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-inline-name-leading",
+   "value": "var(--type-chip-leading)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 120,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-inline-name-weight",
+   "value": "var(--type-chip-weight)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 120,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-inline-name-weight-strong",
+   "value": "var(--type-chip-weight-strong)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 120,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-cell-truncated-family",
+   "value": "var(--type-micro-flat-family)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 121,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-cell-truncated-size",
+   "value": "var(--type-micro-flat-size)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 121,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-cell-truncated-leading",
+   "value": "var(--type-micro-flat-leading)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 121,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-cell-truncated-weight",
+   "value": "var(--type-micro-flat-weight)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 121,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-counter-family",
+   "value": "var(--type-timecode-family)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 122,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-counter-size",
+   "value": "var(--type-timecode-size)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 122,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-counter-leading",
+   "value": "var(--type-timecode-leading)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 122,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-counter-weight",
+   "value": "var(--type-timecode-weight)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 122,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-counter-weight-medium",
+   "value": "var(--type-timecode-weight-medium)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 122,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-counter-weight-strong",
+   "value": "var(--type-timecode-weight-strong)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 122,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-mono-meta-family",
+   "value": "var(--type-timecode-family)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 123,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-mono-meta-size",
+   "value": "var(--type-timecode-size)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 123,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-mono-meta-leading",
+   "value": "var(--type-timecode-leading)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 123,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-mono-meta-weight",
+   "value": "var(--type-timecode-weight)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 123,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-mono-caption-family",
+   "value": "var(--type-timecode-family)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 124,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-mono-caption-size",
+   "value": "var(--type-timecode-size)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 124,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-mono-caption-leading",
+   "value": "var(--type-timecode-leading)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 124,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-mono-caption-weight",
+   "value": "var(--type-timecode-weight)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 124,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-entity-name-family",
+   "value": "var(--type-menu-item-family)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 125,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-entity-name-size",
+   "value": "var(--type-menu-item-size)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 125,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-entity-name-leading",
+   "value": "var(--type-menu-item-leading)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 125,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-entity-name-weight",
+   "value": "var(--type-menu-item-weight)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 125,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-avatar-initials-family",
+   "value": "var(--type-badge-numeral-family)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 126,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-avatar-initials-size",
+   "value": "var(--type-badge-numeral-size)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 126,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-avatar-initials-leading",
+   "value": "var(--type-badge-numeral-leading)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 126,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--type-avatar-initials-weight",
+   "value": "var(--type-badge-numeral-weight)",
+   "group": "Type role leaves — List T-A · 8 alias roles",
+   "sourceLine": 126,
+   "disposition": "Accepted T-A alias roles",
+   "wiringRecord": "wired as aliases — _ta-wire-tally.json"
+  },
+  {
+   "name": "--radius-chip",
+   "value": "5px",
+   "group": "Radius — accepted five-way split plus List A",
+   "sourceLine": 128,
+   "disposition": "Accepted radius five-way split plus List A additions",
+   "wiringRecord": "wired — Batch 2/4 ledgers"
+  },
+  {
+   "name": "--radius-control",
+   "value": "6px",
+   "group": "Radius — accepted five-way split plus List A",
+   "sourceLine": 129,
+   "disposition": "Accepted radius five-way split plus List A additions",
+   "wiringRecord": "wired — Batch 2/4 ledgers"
+  },
+  {
+   "name": "--radius-field-group",
+   "value": "7px",
+   "group": "Radius — accepted five-way split plus List A",
+   "sourceLine": 130,
+   "disposition": "Accepted radius five-way split plus List A additions",
+   "wiringRecord": "wired — Batch 2/4 ledgers"
+  },
+  {
+   "name": "--radius-panel",
+   "value": "8px",
+   "group": "Radius — accepted five-way split plus List A",
+   "sourceLine": 131,
+   "disposition": "Accepted radius five-way split plus List A additions",
+   "wiringRecord": "wired — Batch 2/4 ledgers"
+  },
+  {
+   "name": "--radius-window",
+   "value": "10px",
+   "group": "Radius — accepted five-way split plus List A",
+   "sourceLine": 132,
+   "disposition": "Accepted radius five-way split plus List A additions",
+   "wiringRecord": "wired — Batch 2/4 ledgers"
+  },
+  {
+   "name": "--radius-pill",
+   "value": "999px",
+   "group": "Radius — accepted five-way split plus List A",
+   "sourceLine": 133,
+   "disposition": "Accepted radius five-way split plus List A additions",
+   "wiringRecord": "wired — Batch 2/4 ledgers"
+  },
+  {
+   "name": "--radius-hairline",
+   "value": "3px",
+   "group": "Radius — accepted five-way split plus List A",
+   "sourceLine": 134,
+   "disposition": "Accepted radius five-way split plus List A additions",
+   "wiringRecord": "wired — Batch 2/4 ledgers"
+  },
+  {
+   "name": "--radius-mark",
+   "value": "2px",
+   "group": "Radius — accepted five-way split plus List A",
+   "sourceLine": 135,
+   "disposition": "Accepted radius five-way split plus List A additions",
+   "wiringRecord": "wired — Batch 2/4 ledgers"
+  },
+  {
+   "name": "--control-h-primary",
+   "value": "34px",
+   "group": "Control height — flattened from --btn-h",
+   "sourceLine": 137,
+   "disposition": "Accepted flattening of the --btn-h composite",
+   "wiringRecord": "wired — Batch 2 ledger"
+  },
+  {
+   "name": "--control-h-toolbar",
+   "value": "32px",
+   "group": "Control height — flattened from --btn-h",
+   "sourceLine": 138,
+   "disposition": "Accepted flattening of the --btn-h composite",
+   "wiringRecord": "wired — Batch 2 ledger"
+  },
+  {
+   "name": "--control-h-inline",
+   "value": "28px",
+   "group": "Control height — flattened from --btn-h",
+   "sourceLine": 139,
+   "disposition": "Accepted flattening of the --btn-h composite",
+   "wiringRecord": "wired — Batch 2 ledger"
+  },
+  {
+   "name": "--control-h-micro",
+   "value": "24px",
+   "group": "Control height — flattened from --btn-h",
+   "sourceLine": 140,
+   "disposition": "Accepted flattening of the --btn-h composite",
+   "wiringRecord": "wired — Batch 2 ledger"
+  },
+  {
+   "name": "--dialog-w-standard",
+   "value": "540px",
+   "group": "Dialog width — flattened from --dialog-w",
+   "sourceLine": 142,
+   "disposition": "Accepted flattening of the --dialog-w composite",
+   "wiringRecord": "wired — Batch 2 ledger"
+  },
+  {
+   "name": "--dialog-w-wide",
+   "value": "560px",
+   "group": "Dialog width — flattened from --dialog-w",
+   "sourceLine": 143,
+   "disposition": "Accepted flattening of the --dialog-w composite",
+   "wiringRecord": "wired — Batch 2 ledger"
+  },
+  {
+   "name": "--gutter-wide",
+   "value": "15px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 145,
+   "disposition": "List A responsive pair, accepted; wired in Batch 3",
+   "wiringRecord": "wired — _b3-wire-ledger.json (byToken counts)"
+  },
+  {
+   "name": "--gutter-narrow",
+   "value": "13px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 146,
+   "disposition": "List A responsive pair, accepted; wired in Batch 3",
+   "wiringRecord": "wired — _b3-wire-ledger.json (byToken counts)"
+  },
+  {
+   "name": "--table-gap-wide",
+   "value": "11px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 147,
+   "disposition": "List A responsive pair, accepted; wired in Batch 3",
+   "wiringRecord": "wired — _b3-wire-ledger.json (byToken counts)"
+  },
+  {
+   "name": "--table-gap-narrow",
+   "value": "9px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 148,
+   "disposition": "List A responsive pair, accepted; wired in Batch 3",
+   "wiringRecord": "wired — _b3-wire-ledger.json (byToken counts)"
+  },
+  {
+   "name": "--rail-w-wide",
+   "value": "440px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 149,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--rail-w-narrow",
+   "value": "348px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 150,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--setup-rail-w-wide",
+   "value": "258px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 151,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--setup-rail-w-narrow",
+   "value": "208px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 152,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--stage-h-wide",
+   "value": "720px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 153,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--stage-h-narrow",
+   "value": "688px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 154,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--col-comments-wide",
+   "value": "104px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 155,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--col-comments-narrow",
+   "value": "100px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 156,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--thread-indent-wide",
+   "value": "54px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 157,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--thread-indent-narrow",
+   "value": "48px",
+   "group": "Responsive pairs — emitted, deliberately NOT wired (see report)",
+   "sourceLine": 158,
+   "disposition": "Accepted as emitted-only; branch expressions deliberately left in place",
+   "wiringRecord": "declared, 0 consumers in Research — remains unwired under the recorded class-C/class-D responsive dispositions"
+  },
+  {
+   "name": "--app-w",
+   "value": "1280px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 160,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--app-h",
+   "value": "800px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 161,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--titlebar-h",
+   "value": "30px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 162,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--header-h",
+   "value": "50px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 163,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--row-h-source",
+   "value": "38px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 164,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--row-h-clip",
+   "value": "34px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 165,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--thead-h",
+   "value": "30px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 166,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--toolbar-h",
+   "value": "44px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 167,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--select-bar-h",
+   "value": "40px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 168,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--measure-clip",
+   "value": "68ch",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 169,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--border-w",
+   "value": "1px",
+   "group": "Layout scalars — single-valued at both widths",
+   "sourceLine": 170,
+   "disposition": "Accepted layout scalars",
+   "wiringRecord": "wired — Batch 1/2 ledgers"
+  },
+  {
+   "name": "--space-2",
+   "value": "2px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-3",
+   "value": "3px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-4",
+   "value": "4px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-5",
+   "value": "5px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-6",
+   "value": "6px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-7",
+   "value": "7px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-8",
+   "value": "8px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-10",
+   "value": "10px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-12",
+   "value": "12px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-14",
+   "value": "14px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-16",
+   "value": "16px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-17",
+   "value": "17px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--space-24",
+   "value": "24px",
+   "group": "Spacing scale — List A promotions A3-A17",
+   "sourceLine": 170,
+   "disposition": "List A spacing promotions A3–A17, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--control-h-26",
+   "value": "26px",
+   "group": "Fixed dimensions — List A promotions A19, A22, A25",
+   "sourceLine": 170,
+   "disposition": "List A fixed-dimension promotions A19, A22, A25, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--control-h-42",
+   "value": "42px",
+   "group": "Fixed dimensions — List A promotions A19, A22, A25",
+   "sourceLine": 170,
+   "disposition": "List A fixed-dimension promotions A19, A22, A25, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--size-w-96",
+   "value": "96px",
+   "group": "Fixed dimensions — List A promotions A19, A22, A25",
+   "sourceLine": 170,
+   "disposition": "List A fixed-dimension promotions A19, A22, A25, accepted",
+   "wiringRecord": "wired — Batch 4 ledger"
+  },
+  {
+   "name": "--transcript-pad-wide",
+   "value": "13px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--transcript-pad-narrow",
+   "value": "11px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--header-pad-wide",
+   "value": "13px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--header-pad-narrow",
+   "value": "10px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--header-gap-wide",
+   "value": "15px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--header-gap-narrow",
+   "value": "9px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--kw-strip-gap-wide",
+   "value": "10px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--kw-strip-gap-narrow",
+   "value": "8px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--kw-strip-pad-wide",
+   "value": "12px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--kw-strip-pad-narrow",
+   "value": "10px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--kw-pop-w-wide",
+   "value": "288px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--kw-pop-w-narrow",
+   "value": "250px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--wholog-pop-w-wide",
+   "value": "214px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--wholog-pop-w-narrow",
+   "value": "190px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--row-menu-w-wide",
+   "value": "232px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--row-menu-w-narrow",
+   "value": "208px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--src-filter-w-wide",
+   "value": "200px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--src-filter-w-narrow",
+   "value": "146px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--queue-title-measure-wide",
+   "value": "240px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--queue-title-measure-narrow",
+   "value": "150px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--queue-menu-w-wide",
+   "value": "400px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--queue-menu-w-narrow",
+   "value": "336px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--legend-gap-wide",
+   "value": "12px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--legend-gap-narrow",
+   "value": "9px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--logged-card-w-wide",
+   "value": "320px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--logged-card-w-narrow",
+   "value": "268px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--transcript-lead-wide",
+   "value": "52px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--transcript-lead-narrow",
+   "value": "44px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--transcript-gap-wide",
+   "value": "15px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--transcript-gap-narrow",
+   "value": "11px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--lang-list-h-wide",
+   "value": "168px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--lang-list-h-narrow",
+   "value": "132px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--lang-menu-w-wide",
+   "value": "318px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--lang-menu-w-narrow",
+   "value": "280px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--companion-inset-wide",
+   "value": "26px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--companion-inset-narrow",
+   "value": "16px",
+   "group": "Responsive pairs — List A promotions, declared; branch expressions preserved",
+   "sourceLine": 170,
+   "disposition": "List A responsive pairs, accepted; cmp branch expressions preserved",
+   "wiringRecord": "wired — Batch 7 ledger; --header-gap-* wired in the A40 batch"
+  },
+  {
+   "name": "--bp-compact",
+   "value": "1024px",
+   "group": "Breakpoint — List A A61",
+   "sourceLine": 170,
+   "disposition": "List A A61, accepted",
+   "wiringRecord": "declared; cmp comparison preserved in logic — Batch 7 ledger"
+  },
+  {
+   "name": "--shadow-overlay",
+   "value": "0 34px 80px rgb(0 0 0 / 68%)",
+   "group": "Elevation — accepted #21 shadow promotions",
+   "sourceLine": 170,
+   "disposition": "Accepted #21 shadow promotions",
+   "wiringRecord": "wired — Batch 5 ledger"
+  },
+  {
+   "name": "--shadow-popover",
+   "value": "0 18px 44px rgb(0 0 0 / 55%)",
+   "group": "Elevation — accepted #21 shadow promotions",
+   "sourceLine": 170,
+   "disposition": "Accepted #21 shadow promotions",
+   "wiringRecord": "wired — Batch 5 ledger"
+  },
+  {
+   "name": "--field-glow",
+   "value": "0 0 0 3px rgb(196 155 80 / 14%)",
+   "group": "Elevation — accepted #21 shadow promotions",
+   "sourceLine": 170,
+   "disposition": "Accepted #21 shadow promotions",
+   "wiringRecord": "wired — Batch 5 ledger"
+  },
+  {
+   "name": "--shadow-window",
+   "value": "0 30px 80px rgb(0 0 0 / 55%)",
+   "group": "Elevation — accepted #21 shadow promotions",
+   "sourceLine": 170,
+   "disposition": "Accepted #21 shadow promotions",
+   "wiringRecord": "wired — Batch 5 ledger"
+  },
+  {
+   "name": "--focus-ring-w",
+   "value": "2px",
+   "group": "Focus metrics — #21 accepted focus decisions, Batch 6",
+   "sourceLine": 170,
+   "disposition": "Accepted #21 focus decisions (class A)",
+   "wiringRecord": "wired — Batch 6 ledger"
+  },
+  {
+   "name": "--focus-ring-offset",
+   "value": "2px",
+   "group": "Focus metrics — #21 accepted focus decisions, Batch 6",
+   "sourceLine": 170,
+   "disposition": "Accepted #21 focus decisions (class A)",
+   "wiringRecord": "wired — Batch 6 ledger"
+  },
+  {
+   "name": "--focus-ring-offset-field",
+   "value": "1px",
+   "group": "Focus metrics — #21 accepted focus decisions, Batch 6",
+   "sourceLine": 170,
+   "disposition": "Accepted #21 focus decisions (class A)",
+   "wiringRecord": "wired — Batch 6 ledger"
+  }
+ ],
+ "approvedRules": [
+  {
+   "selector": "*",
+   "declaration": "box-sizing:border-box",
+   "disposition": "base reset, carried verbatim"
+  },
+  {
+   "selector": "body",
+   "declaration": "margin:0;background:var(--desk);font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased",
+   "disposition": "base reset, carried verbatim",
+   "note": "font-family is a source literal, not --font-ui; see preservedLiteralExceptions"
+  },
+  {
+   "selector": "a / a:hover",
+   "declaration": "color:var(--gold) · hover color:#e0bd76",
+   "disposition": "carried verbatim",
+   "note": "hover hex is a preserved source literal"
+  },
+  {
+   "selector": "input,select,textarea,button",
+   "declaration": "font:inherit;color:inherit",
+   "disposition": "base reset, carried verbatim"
+  },
+  {
+   "selector": "::selection",
+   "declaration": "background:#5a4724;color:var(--gold-text-strong)",
+   "disposition": "carried verbatim",
+   "note": "background hex is a preserved source literal"
+  },
+  {
+   "selector": "@keyframes vpulse",
+   "declaration": "to{background-position:-200% 0}",
+   "disposition": "carried verbatim"
+  },
+  {
+   "selector": ":focus-visible",
+   "declaration": "outline:var(--focus-ring-w) solid var(--gold);outline-offset:var(--focus-ring-offset)",
+   "disposition": "Approved — class A, Batch 6 (L179 outline#1, outline-offset#2)"
+  },
+  {
+   "selector": "input:focus-visible,textarea:focus-visible,select:focus-visible",
+   "declaration": "outline:var(--focus-ring-w) solid var(--gold);outline-offset:var(--focus-ring-offset-field)",
+   "disposition": "Approved — class A, Batch 6 (L180 outline#1, outline-offset#2)"
+  }
+ ],
+ "componentRuleNote": "The system ships tokens plus these global base/focus rules only. Component appearance in the source is inline per element; no component class API was ever approved, so none is invented here. Adopters compose components from the tokens.",
+ "preservedLiteralExceptions": [
+  {
+   "id": "a:hover colour",
+   "value": "#e0bd76",
+   "reason": "source literal in the approved rule; no accepted token exists for it"
+  },
+  {
+   "id": "::selection background",
+   "value": "#5a4724",
+   "reason": "source literal in the approved rule; no accepted token exists for it"
+  },
+  {
+   "id": "body font-family",
+   "value": "Inter,system-ui,sans-serif",
+   "reason": "source literal; differs from --font-ui (Inter,sans-serif) — reconciliation deferred as D-1"
+  },
+  {
+   "id": "L3687 Sources table column template",
+   "reason": "class D preserve-as-literal; eight-track responsive grid template pair"
+  },
+  {
+   "id": "L3690 Clips table column template",
+   "reason": "class D preserve-as-literal; three tracks collapse to 0px at 1024"
+  },
+  {
+   "id": "L4092 header project-name width cap",
+   "reason": "class D preserve-as-literal; max-width:118px appended in a compact-only branch"
+  },
+  {
+   "id": "L4101 keyword strip padding",
+   "reason": "class D preserve-as-literal; two-axis shorthand pair"
+  },
+  {
+   "id": "L4109 blocker note padding",
+   "reason": "class D preserve-as-literal; three-value shorthand, inline axis only"
+  },
+  {
+   "id": "L4111 duplicate notice padding",
+   "reason": "class D preserve-as-literal; both axes move"
+  },
+  {
+   "id": "L4125 transcript scroll padding",
+   "reason": "class D preserve-as-literal; all three values move"
+  },
+  {
+   "id": "class C structural folds",
+   "reason": "cmp conditions selecting copy, hiding cells or switching grid templates — real responsive behaviour, no token proposed"
+  },
+  {
+   "id": "zero-bearing values",
+   "reason": "unitless 0 is never a substitution candidate (audit rule R6)"
+  }
+ ],
+ "deferredExceptions": [
+  {
+   "id": "D-1",
+   "item": "TYPE_TOKENS spec wording vs emitted font stacks",
+   "status": "deferred; emitted stacks authoritative, neither stack to change until reviewed"
+  },
+  {
+   "id": "emitted-not-wired responsive pairs",
+   "historicalGroupAsDeclared": "the source group comment 'Responsive pairs — emitted, deliberately NOT wired' covers 14 declarations = 7 pairs: --gutter-*, --table-gap-*, --rail-w-*, --setup-rail-w-*, --stage-h-*, --col-comments-*, --thread-indent-*",
+   "correctedCurrentStatus": "2 of those 7 pairs are WIRED and must not be described as emitted-only: --gutter-wide/--gutter-narrow (19 / 71 var() consumers in the frozen source) and --table-gap-wide/--table-gap-narrow (90 / 114 consumers), both wired in Batch 3. The genuinely emitted-not-wired remainder is 5 pairs = 10 declarations: --rail-w-*, --setup-rail-w-*, --stage-h-*, --col-comments-* and --thread-indent-*, each with 0 consumers in Research.",
+   "dispositionOfTheRemaining5": "unchanged and pre-existing: their consumers carry the already-recorded class-C 'preserve' (structural folds, copy/fold ternaries, zero-bearing branches) and class-D 'preserve as literal; no token' dispositions from the accepted remaining-token-audit responsive rows. No new exception is created by this correction.",
+   "supportingReferences": [
+    "VERA remaining token audit.dc.html — accepted decisions 1–29 / section 12, responsive rows carrying class C and class D (e.g. L3687 and L3690 grid templates, L3904 zero-branch row padding, L4091/L4093/L4094 structural folds)",
+    "_b3-wire-ledger.json — byToken: --table-gap-wide 90, --table-gap-narrow 114, --gutter-wide 19, --gutter-narrow 71",
+    "_b7-wire-ledger.json — the 17 Batch 7 pairs, distinct from this group",
+    "_a40-wire-ledger.json — --header-gap-* wired as the 18th pair",
+    "_32-final-coverage-index.json → emittedNotWiredReconciliation"
+   ],
+   "distinctFrom": "the completed 17 Batch 7 pairs plus --header-gap-* (A40); those are wired one-consumer-each (--companion-inset-* has 2)",
+   "status": "declared in the package because the declarations themselves are accepted; 5 pairs remain unwired in Research under the dispositions above"
+  },
+  {
+   "id": "row 13a",
+   "item": "fixed-height precondition hold (L3862)",
+   "status": "HELD — precondition not met; not wired, not fixed here"
+  }
+ ],
+ "limitations": [
+  {
+   "id": "row 13a",
+   "text": "Fixed-height-precondition hold remains in force. Nothing in this package or the adoption specimen resolves it."
+  },
+  {
+   "id": "focus defect 1",
+   "text": "Focus ring depends on element type, not focusability: inline outline:none on inputs outranks the field rule, so the outline shorthand does not paint and only outline-offset applies. NOT fixed, NOT accepted."
+  },
+  {
+   "id": "focus defect 2",
+   "text": "Hover-revealed row actions are not reachable-visible by keyboard. NOT fixed, untouched."
+  },
+  {
+   "id": "#54",
+   "text": "Compact who-logged clipping at 1024 remains. NOT fixed; the adoption specimen does not reproduce or mask it."
+  },
+  {
+   "id": "keyboard proof",
+   "text": "Real Tab / Shift-Tab keyboard-focus proof (decision 3 / A_VERIFY D3) is PENDING for Codex / final verification. No synthetic focus result in this outcome is a keyboard proof."
+  },
+  {
+   "id": "cumulative acceptance",
+   "text": "Final cumulative Research acceptance coverage is PENDING for final verification. No producer acceptance is claimed for this candidate package."
+  }
+ ],
+ "missingApprovedDispositions": [],
+ "consumptionBoundary14": {
+  "statement": "#14 may consume this package only by link-import of the exact versioned file and by referencing tokens through var().",
+  "allowed": [
+   "<link rel=\"stylesheet\" href=\"./issue32-shared-system-v1.0.0.css\">",
+   "var(--token) reads in any #14 markup",
+   "reporting a needed token that does not exist"
+  ],
+  "notAllowed": [
+   "redeclaring or overriding any shared variable locally",
+   "copying palette, type, spacing, radius, shadow or focus values as literals",
+   "forking or editing the package file",
+   "adding tokens without a recorded approved disposition",
+   "treating this candidate as an accepted release"
+  ],
+  "note": "No #14 implementation is part of this outcome."
+ },
+ "revisions": [
+  {
+   "revision": "r1 — documentation-only correction",
+   "date": "2026-09-03",
+   "changed": [
+    "deferredExceptions['emitted-not-wired responsive pairs'] wording",
+    "tokenSummary.groups entry wording for the emitted group",
+    "wiringRecord/disposition text on the 14 declarations of that group"
+   ],
+   "tokensAltered": 0,
+   "valuesAltered": 0,
+   "namesAltered": 0,
+   "rulesAltered": 0,
+   "newExceptions": 0,
+   "tokenTextEntriesTouched": 14,
+   "previousManifest": {
+    "file": "issue32-shared-system-v1.0.0.manifest (pre-correction 2026-09-03).json",
+    "sha256": "85b976381c323c6533c62bdf89d47d1ee9ba921b1570ebee1129a884c0ee4f28",
+    "bytes": 94096,
+    "lines": 2737
+   },
+   "unchangedArtifacts": {
+    "research": {
+     "file": "VERA Redesign.dc.html",
+     "sha256": "22d5e1ce03b7fc7a03dbc12b4e4b266185270affb109ad8a458e82e5f738012d"
+    },
+    "package": {
+     "file": "issue32-shared-system-v1.0.0.css",
+     "sha256": "7c086633b9a5be03c9bcd16f6f8fa909bea216f10019ddcb706c71e5e7370248"
+    },
+    "specimen": {
+     "file": "Script-to-Timeline Shared System Adoption.dc.html",
+     "sha256": "38a411195bfeddb172e230646aef104f4a2a89a07b73ec0ca230f85d4b335921"
+    }
+   },
+   "note": "the package CSS itself is untouched; only this manifest's descriptive text changed. The manifest hash recorded inside package.sha256 still refers to the CSS and is unchanged."
+  }
+ ]
+}

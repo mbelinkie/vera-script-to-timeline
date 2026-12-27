@@ -20,6 +20,9 @@ type EntityVersion = PositiveSafeInteger
 type ContentHash = str
 
 
+type TransitionMenuItem = str
+
+
 type ProjectRelativePath = str
 
 
@@ -100,10 +103,109 @@ class MediaReferenceSource(TypedDict):
     mediaReferenceId: EntityId
 
 
-class CaptureRevisionSource(TypedDict):
-    kind: Literal["capture_revision"]
+class PageRasterRectV2(TypedDict):
+    x: NonNegativeSafeInteger
+    y: NonNegativeSafeInteger
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+type WarningCode = str
+
+
+class LocalPageCaptureIdentityV2(TypedDict):
+    schema: Literal["vera.local-page-capture.v1"]
+    projectId: EntityId
     captureId: EntityId
     revisionId: EntityId
+    artifactId: EntityId
+    rasterDigest: ContentHash
+    byteLength: PositiveSafeInteger
+    provenanceId: EntityId
+    provenanceDigest: ContentHash
+    profileId: EntityId
+    profileVersion: Literal[1, 2]
+    profileDigest: ContentHash
+    settingsDigest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+    viewportWidth: PositiveSafeInteger
+    viewportHeight: PositiveSafeInteger
+    deviceScaleFactor: float
+    region: PageRasterRectV2
+    committedAt: str
+    warningCodes: list[WarningCode]
+    status: Literal["ready", "review_required"]
+    useDecisionId: NotRequired[EntityId]
+    selectionReferenceDigest: NotRequired[ContentHash]
+
+
+class ResearchPageRevisionSourceV2(TypedDict):
+    kind: Literal["research_page_revision"]
+    researchProjectId: EntityId
+    sourceId: EntityId
+    pageId: EntityId
+    revision: PositiveSafeInteger
+    revisionHash: ContentHash
+    captureId: EntityId
+    rasterDigest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+class ResearchSavedPageSourceV2(TypedDict):
+    kind: Literal["research_saved_page"]
+    researchProjectId: EntityId
+    sourceId: EntityId
+    savedPageId: EntityId
+    savedPageDigest: ContentHash
+    pictureWidth: PositiveSafeInteger
+    pictureHeight: PositiveSafeInteger
+    rasterDigest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+class PagePlacementPinV2(TypedDict):
+    schema: Literal["vera.page-placement-pin.v1"]
+    placementId: EntityId
+    pageId: EntityId
+    revision: PositiveSafeInteger
+    revisionHash: ContentHash
+    captureId: EntityId
+    cuedGroupIds: list[EntityId]
+    placementVersion: PositiveSafeInteger
+
+
+class Change(TypedDict):
+    groupId: EntityId
+    direction: Literal["on", "off"]
+
+
+class PageSpotlightCueV2(TypedDict):
+    id: EntityId
+    anchor: WordInpointAnchor
+    changes: list[Change]
+
+
+class Target(TypedDict):
+    kind: Literal["auto"]
+
+
+class Target1(TypedDict):
+    kind: Literal["group"]
+    groupId: EntityId
+
+
+class Target2(TypedDict):
+    kind: Literal["box"]
+    rect: PageRasterRectV2
+
+
+class PageFramingV2(TypedDict):
+    startPercent: float
+    endPercent: float
+    target: Target | Target1 | Target2
 
 
 class GraphicRevisionSource(TypedDict):
@@ -153,6 +255,79 @@ class ImageMotionV14(TypedDict):
 type ImageMotionV1 = ImageMotionV13 | ImageMotionV14
 
 
+class YouTubePresentationPlayerRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class YouTubePresentationCommentRectV2(TypedDict):
+    revisionId: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+    textRight: NotRequired[float]
+
+
+class YouTubePresentationCapturePinV2(TypedDict):
+    captureId: EntityId
+    revisionId: EntityId
+    rasterDigest: ContentHash
+
+
+class YouTubePresentationTemplatePinV2(TypedDict):
+    projectRevisionId: str
+    packageDigest: ContentHash
+
+
+class YouTubePresentationWordRefV2(TypedDict):
+    transcriptVersionId: str
+    trackId: str
+    trackVersion: PositiveSafeInteger
+    tokenId: str
+
+
+class YouTubePresentationWordV2(TypedDict):
+    ref: YouTubePresentationWordRefV2
+    text: str
+    ordinal: NonNegativeSafeInteger
+
+
+class YouTubePresentationCropV2(TypedDict):
+    x: float
+    y: float
+    width: float
+
+
+class YouTubePresentationFrameV2(TypedDict):
+    id: EntityId
+    first: YouTubePresentationWordV2
+    last: YouTubePresentationWordV2
+    crop: YouTubePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["whole_player", "video", "details", "top_comment"]]
+
+
+class YouTubePresentationBoxV2(TypedDict):
+    id: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class YouTubePresentationHighlightV2(TypedDict):
+    id: EntityId
+    on: YouTubePresentationWordV2
+    off: NotRequired[YouTubePresentationWordV2]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[YouTubePresentationBoxV2]
+
+
 class SelectedSourceRange(TypedDict):
     startFrame: NonNegativeSafeInteger
     durationFrames: PositiveSafeInteger
@@ -162,6 +337,7 @@ class PrimaryVisualPayload1(TypedDict):
     kind: Literal["on_camera"]
     presenterChoiceId: EntityId | None
     framing: NotRequired[Literal["wide", "tight"]]
+    framingBy: NotRequired[Literal["vera"]]
 
 
 class PrimaryVisualPayload2(TypedDict):
@@ -186,6 +362,94 @@ class SlotRelation3(TypedDict):
 type SlotRelation = SlotRelation1 | SlotRelation2 | SlotRelation3
 
 
+class LowerThirdValuesV2(TypedDict):
+    country: Literal[
+        "albania",
+        "andorra",
+        "armenia",
+        "australia",
+        "austria",
+        "azerbaijan",
+        "belarus",
+        "belgium",
+        "bosnia-and-herzegovina",
+        "bulgaria",
+        "canada",
+        "croatia",
+        "cyprus",
+        "czechia",
+        "denmark",
+        "estonia",
+        "finland",
+        "france",
+        "georgia",
+        "germany",
+        "greece",
+        "hungary",
+        "iceland",
+        "ireland",
+        "israel",
+        "italy",
+        "latvia",
+        "lithuania",
+        "luxembourg",
+        "malta",
+        "moldova",
+        "monaco",
+        "montenegro",
+        "morocco",
+        "netherlands",
+        "north-macedonia",
+        "norway",
+        "poland",
+        "portugal",
+        "romania",
+        "russia",
+        "san-marino",
+        "serbia",
+        "serbia-and-montenegro",
+        "slovakia",
+        "slovenia",
+        "spain",
+        "sweden",
+        "switzerland",
+        "turkiye",
+        "ukraine",
+        "united-kingdom",
+        "yugoslavia",
+        "otis",
+    ]
+    year: NotRequired[int]
+    topLineOverride: str | None
+    bottomLineOverride: str | None
+    badgeOverrideAssetId: str | None
+
+
+class LowerThirdV2(TypedDict):
+    templateRevision: ContentHash
+    values: LowerThirdValuesV2
+
+
+type TableDatum = list[str]
+
+
+type HighlightRow = int
+
+
+type ColumnWidth = float
+
+
+class TableValuesV2(TypedDict):
+    title: str
+    tableData: list[TableDatum]
+    layout: Literal["auto", "single", "two_groups"]
+    highlightRows: list[HighlightRow]
+    tableTextSize: float
+    shrinkToFit: bool
+    columnWidths: NotRequired[list[ColumnWidth]]
+    highlightWord: NotRequired[WordInpointAnchor]
+
+
 class ItalicSpan(TypedDict):
     start: NonNegativeSafeInteger
     end: NonNegativeSafeInteger
@@ -203,8 +467,95 @@ class QuoteBoxV2(TypedDict):
     citationText: str
     citationOverridden: NotRequired[Literal[True]]
     italicSpan: ItalicSpan | None
+    templateProjectRevisionId: NotRequired[str]
     templateRevision: str
     backgroundPayloadId: EntityId
+
+
+class ResolveClipV2(TypedDict):
+    trackKind: Literal["audio", "video"]
+    trackIndex: int
+    offset: int
+    durationFrames: int
+    sourceStartFrame: NotRequired[int]
+    sourceEndFrame: NotRequired[int]
+    name: NotRequired[str]
+    mediaId: str
+    dormant: NotRequired[bool]
+    framing: NotRequired[str | dict[str, float | bool]]
+
+
+type PresenterWordMarksV2 = str
+
+
+PresenterReadingWordsV2 = TypedDict(
+    "PresenterReadingWordsV2",
+    {
+        "startTokenId": EntityId,
+        "endTokenId": EntityId,
+        "from": NonNegativeSafeInteger,
+        "to": NonNegativeSafeInteger,
+        "wordMarks": PresenterWordMarksV2,
+    },
+)
+
+
+class PresenterReadingChoiceV2(TypedDict):
+    id: EntityId
+    readingId: EntityId
+    words: PresenterReadingWordsV2
+    chosenBy: Literal["editor", "suggestion"]
+    timingAccepted: NotRequired[Literal[True]]
+
+
+class Words(TypedDict):
+    startTokenId: EntityId
+    endTokenId: EntityId
+    wordMarks: PresenterWordMarksV2
+
+
+class PresenterPickupV2(TypedDict):
+    id: EntityId
+    words: Words
+    note: str
+
+
+class At(TypedDict):
+    tokenId: EntityId
+    fromReadingId: EntityId | None
+    toReadingId: EntityId | None
+
+
+class Flag(TypedDict):
+    note: str
+    clearedTiming: bool
+
+
+class PresenterCutV2(TypedDict):
+    id: EntityId
+    at: At
+    flag: NotRequired[Flag]
+    keptJumpCut: NotRequired[Literal[True]]
+    coverPayloadId: NotRequired[EntityId]
+
+
+class PresenterShortlistedTakeV2(TypedDict):
+    id: EntityId
+
+
+class Place(TypedDict):
+    afterTokenId: EntityId | None
+    beforeTokenId: EntityId | None
+
+
+class PresenterRemovedSentenceV2(TypedDict):
+    id: EntityId
+    text: str | None
+    wordMarks: PresenterWordMarksV2
+    place: Place
+    readings: list[PresenterReadingChoiceV2]
+    pickups: NotRequired[list[PresenterPickupV2]]
+    cuts: NotRequired[list[PresenterCutV2]]
 
 
 class PlacementDuration(TypedDict):
@@ -249,6 +600,11 @@ class RowGapV2(TypedDict):
     sectionId: EntityId | None
     afterRowId: EntityId | None
     beforeRowId: EntityId | None
+
+
+class OriginalFollowingSection(TypedDict):
+    rowId: EntityId
+    sectionId: EntityId
 
 
 class StashSectionV2(TypedDict):
@@ -318,6 +674,8 @@ type RowAudioRoleV2 = Literal["music", "ambience", "effects", "dialogue"]
 
 class Settings(TypedDict):
     gainDb: NotRequired[float]
+    level: NotRequired[Literal["low"]]
+    fadeInMs: NotRequired[NonNegativeSafeInteger]
     fadeOutMs: NotRequired[NonNegativeSafeInteger]
 
 
@@ -432,6 +790,7 @@ class StashResearchQuoteSnapshotV2(TypedDict):
     citationText: str
     citationOverridden: NotRequired[Literal[True]]
     italicSpan: ItalicSpan | None
+    templateProjectRevisionId: NotRequired[str]
     templateRevision: str
     spokenText: str
 
@@ -499,14 +858,16 @@ type BoundaryBefore = (
 )
 
 
-type SourceReference = (
-    MediaReferenceSource
-    | CaptureRevisionSource
-    | GraphicRevisionSource
-    | UnresolvedVisualSource
-    | IntentionalPlaceholderSource
-    | UrlSource
-)
+class CaptureRevisionSource(TypedDict):
+    kind: Literal["capture_revision"]
+    captureId: EntityId
+    revisionId: EntityId
+    identity: NotRequired[LocalPageCaptureIdentityV2]
+
+
+class YouTubePresentationPlayerV2(TypedDict):
+    measured: NotRequired[YouTubePresentationPlayerRectV2]
+    correction: NotRequired[YouTubePresentationPlayerRectV2]
 
 
 class ReturnSlot(TypedDict):
@@ -541,6 +902,13 @@ class TimedPlacement3(TypedDict):
 type TimedPlacement = TimedPlacement1 | TimedPlacement2 | TimedPlacement3
 
 
+class TableV2(TypedDict):
+    templateRevision: Literal[
+        "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274"
+    ]
+    values: TableValuesV2
+
+
 class UnplacedPlacement(TypedDict):
     kind: Literal["unplaced"]
     reason: str
@@ -567,53 +935,12 @@ type SupportingItemPlacement = (
 )
 
 
-class SupportingItemV2(TypedDict):
-    id: EntityId
-    version: EntityVersion
-    orderKey: str
-    role: Literal[
-        "picture", "audio_cue", "citation", "editor_note", "draft_note", "reference"
-    ]
-    content: str
-    pictureKind: NotRequired[
-        Literal[
-            "unresolved_visual",
-            "clip",
-            "image",
-            "capture",
-            "graphic",
-            "intentional_placeholder",
-        ]
-    ]
-    source: NotRequired[SourceReference]
-    placement: SupportingItemPlacement
-    displayAttachment: NotRequired[DisplayAttachment]
-
-
-class StandaloneVisualPayloadV2(TypedDict):
-    kind: Literal["visual"]
-    payloadId: EntityId
-    displayName: NotRequired[str]
-    pictureKind: Literal[
-        "clip",
-        "image",
-        "capture",
-        "graphic",
-        "intentional_placeholder",
-        "unresolved_visual",
-        "wall_of_text",
-    ]
-    source: SourceReference | WallOfTextSource
-    audioPolicy: Literal["mute", "quiet", "full"]
-    framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
-    imageMotion: NotRequired[ImageMotionV1]
-
-
-class VisualOnlyAdditionalV2(TypedDict):
-    payload: StandaloneVisualPayloadV2
-    visualOnlyTiming: VisualOnlyTimingV2
-    researchClip: NotRequired[ResearchClipSnapshotV2]
-    frameBinding: NotRequired[ResearchFrameBindingV2]
+class ResolveCutV2(TypedDict):
+    narrationFrames: NotRequired[int]
+    narrationSourceStartFrame: NotRequired[int]
+    narrationAudioHash: NotRequired[ContentHash]
+    clips: list[ResolveClipV2]
+    fulfilsRequest: NotRequired[bool]
 
 
 class StashOriginV2(TypedDict):
@@ -725,11 +1052,35 @@ type StashResearchItemV2 = (
 
 class ScriptSettings(TypedDict):
     presenterStillOverride: NotRequired[PresenterStillReference]
+    transitionMenu: NotRequired[list[TransitionMenuItem]]
+
+
+type SourceReference = (
+    MediaReferenceSource
+    | CaptureRevisionSource
+    | ResearchPageRevisionSourceV2
+    | ResearchSavedPageSourceV2
+    | GraphicRevisionSource
+    | UnresolvedVisualSource
+    | IntentionalPlaceholderSource
+    | UrlSource
+)
+
+
+class YouTubePresentationV2(TypedDict):
+    enabled: bool
+    capture: YouTubePresentationCapturePinV2
+    template: YouTubePresentationTemplatePinV2
+    player: NotRequired[YouTubePresentationPlayerV2]
+    topComment: NotRequired[YouTubePresentationCommentRectV2]
+    frames: list[YouTubePresentationFrameV2]
+    groups: list[YouTubePresentationHighlightV2]
 
 
 class NarratedVisualPayloadV2(TypedDict):
     kind: Literal["visual"]
     payloadId: EntityId
+    youtubePresentation: NotRequired[YouTubePresentationV2]
     displayName: NotRequired[str]
     pictureKind: Literal[
         "unresolved_visual",
@@ -742,6 +1093,9 @@ class NarratedVisualPayloadV2(TypedDict):
     source: SourceReference
     sourceUsage: SourceUsage | None
     audioPolicy: Literal["mute", "quiet"]
+    pagePin: NotRequired[PagePlacementPinV2]
+    pageCues: NotRequired[list[PageSpotlightCueV2]]
+    pageFraming: NotRequired[PageFramingV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
     researchClip: NotRequired[ResearchClipSnapshotV2]
@@ -779,11 +1133,36 @@ class PrimaryVisualSequence(TypedDict):
     version: EntityVersion
 
 
+class SupportingItemV2(TypedDict):
+    id: EntityId
+    version: EntityVersion
+    orderKey: str
+    role: Literal[
+        "picture", "audio_cue", "citation", "editor_note", "draft_note", "reference"
+    ]
+    content: str
+    pictureKind: NotRequired[
+        Literal[
+            "unresolved_visual",
+            "clip",
+            "image",
+            "capture",
+            "graphic",
+            "intentional_placeholder",
+        ]
+    ]
+    source: NotRequired[SourceReference]
+    placement: SupportingItemPlacement
+    displayAttachment: NotRequired[DisplayAttachment]
+
+
 class OverlayEventV2(TypedDict):
     id: EntityId
     payload: NarratedVisualPayloadV2
     timing: TimedPlacement
     quoteBox: NotRequired[QuoteBoxV2]
+    lowerThird: NotRequired[LowerThirdV2]
+    table: NotRequired[TableV2]
     version: EntityVersion
 
 
@@ -797,17 +1176,32 @@ class DirectionBlock(TypedDict):
     version: EntityVersion
 
 
-class VisualOnlyBlockV2(TypedDict):
-    type: Literal["visual_only"]
-    id: EntityId
-    orderKey: str
+class StandaloneVisualPayloadV2(TypedDict):
+    kind: Literal["visual"]
+    payloadId: EntityId
+    youtubePresentation: NotRequired[YouTubePresentationV2]
+    displayName: NotRequired[str]
+    pictureKind: Literal[
+        "clip",
+        "image",
+        "capture",
+        "graphic",
+        "intentional_placeholder",
+        "unresolved_visual",
+        "wall_of_text",
+    ]
+    source: SourceReference | WallOfTextSource
+    audioPolicy: Literal["mute", "quiet", "full"]
+    pagePin: NotRequired[PagePlacementPinV2]
+    pageCues: NotRequired[list[PageSpotlightCueV2]]
+    pageFraming: NotRequired[PageFramingV2]
+    framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
+    imageMotion: NotRequired[ImageMotionV1]
+
+
+class VisualOnlyAdditionalV2(TypedDict):
     payload: StandaloneVisualPayloadV2
     visualOnlyTiming: VisualOnlyTimingV2
-    additionalVisuals: NotRequired[list[VisualOnlyAdditionalV2]]
-    clearedNarration: NotRequired[ClearedNarration]
-    stashChecklist: NotRequired[StashChecklistV2]
-    stashOrigin: NotRequired[StashOriginV2]
-    version: EntityVersion
     researchClip: NotRequired[ResearchClipSnapshotV2]
     frameBinding: NotRequired[ResearchFrameBindingV2]
 
@@ -833,11 +1227,28 @@ class RowAudioSpanIntentV2(TypedDict):
     review: NotRequired[RowAudioReviewV2]
 
 
+class VisualOnlyBlockV2(TypedDict):
+    resolveCut: NotRequired[ResolveCutV2]
+    type: Literal["visual_only"]
+    id: EntityId
+    orderKey: str
+    payload: StandaloneVisualPayloadV2
+    visualOnlyTiming: VisualOnlyTimingV2
+    additionalVisuals: NotRequired[list[VisualOnlyAdditionalV2]]
+    clearedNarration: NotRequired[ClearedNarration]
+    stashChecklist: NotRequired[StashChecklistV2]
+    stashOrigin: NotRequired[StashOriginV2]
+    version: EntityVersion
+    researchClip: NotRequired[ResearchClipSnapshotV2]
+    frameBinding: NotRequired[ResearchFrameBindingV2]
+
+
 class AttachedFootageV2(TypedDict):
     clip: VisualOnlyBlockV2
 
 
 class NarrationBlockV2(TypedDict):
+    resolveCut: NotRequired[ResolveCutV2]
     type: Literal["narration"]
     id: EntityId
     orderKey: str
@@ -856,6 +1267,11 @@ class NarrationBlockV2(TypedDict):
     version: EntityVersion
     attachedFootage: NotRequired[AttachedFootageV2]
     unattachedVisuals: NotRequired[list[UnattachedVisualV2]]
+    presenterReadings: NotRequired[list[PresenterReadingChoiceV2]]
+    presenterPickups: NotRequired[list[PresenterPickupV2]]
+    presenterCuts: NotRequired[list[PresenterCutV2]]
+    presenterShortlist: NotRequired[list[PresenterShortlistedTakeV2]]
+    presenterRemoved: NotRequired[list[PresenterRemovedSentenceV2]]
 
 
 type StashedRowV2 = (
@@ -868,6 +1284,7 @@ class RowStashBundleV2(TypedDict):
     rows: list[StashedRowV2]
     supportingItems: list[SupportingItemV2]
     originalGap: NotRequired[RowGapV2]
+    originalFollowingSection: NotRequired[OriginalFollowingSection]
 
 
 type DraftBlock = (

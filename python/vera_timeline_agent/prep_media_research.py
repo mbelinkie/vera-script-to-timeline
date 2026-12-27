@@ -10,7 +10,7 @@ import re
 import stat
 import tempfile
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from http.client import HTTPException
@@ -75,6 +75,7 @@ def acquire_research_cut(
     *,
     research_origin: str = DEFAULT_RESEARCH_ORIGIN,
     catalog_origin: str = DEFAULT_CATALOG_ORIGIN,
+    bearer: str | Callable[[], str] | None = None,
 ) -> Path | ResearchAcquisitionFailure:
     """Return the authorized package path for one frozen logged clip.
 
@@ -91,13 +92,16 @@ def acquire_research_cut(
 
     research_base = _loopback_origin(research_origin, "Research origin")
     catalog_base = _loopback_origin(catalog_origin, "catalog origin")
-    token = _bearer_token()
+
+    def token() -> str:
+        return _bearer_token(bearer() if callable(bearer) else bearer)
+
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     catalog_path = (
         f"/api/projects/{quote(clip.project_id, safe='')}/clips/"
         f"{quote(clip.clip_id, safe='')}"
     )
-    _assert_current_catalog(opener, catalog_base, catalog_path, token, clip)
+    _assert_current_catalog(opener, catalog_base, catalog_path, token(), clip)
 
     if _existing_package(package, root):
         verify_cut(package, pin, require_revision=True)
@@ -116,7 +120,7 @@ def acquire_research_cut(
         opener,
         "POST",
         research_base + cut_path,
-        token,
+        token(),
         {
             "clipIds": [clip.clip_id],
             "authorizationConfirmed": True,
@@ -126,7 +130,7 @@ def acquire_research_cut(
 
     # A completed HTTP response is always followed by an exact catalog check,
     # including a recognized source-download failure.
-    _assert_current_catalog(opener, catalog_base, catalog_path, token, clip)
+    _assert_current_catalog(opener, catalog_base, catalog_path, token(), clip)
 
     if response.oversized:
         raise ResearchCutError("Research cut response exceeded its size limit.")
@@ -156,14 +160,12 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
     Timeline record anchors.
     """
     from .build_stage_receipt import hash_file
-    from .media_preparation import (
-        MediaPreparationError,
-        MediaTools,
-        inspect_logged_cut_audio,
-    )
+    from .logged_clip_audio import inspect_logged_cut_audio, logged_audio_timestamp_end
+    from .media_preparation import MediaPreparationError, MediaTools
     from .music_input import inspect_music
     from .research_cut_binding import (
         copy_cut,
+        cut_commits_transcript_clock,
         verified_transcript_clock,
         verify_cut,
     )
@@ -204,10 +206,19 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
         manifest = _json_object(
             (cut / f"{clip.clip_id}.json").read_bytes(), "Research cut manifest"
         )
-        # The ordinary cutter defines MP4 time as clip-relative; when a
-        # stronger transcript-clock binding exists, use that actual source
-        # origin rather than assuming the first decoded frame is at the
-        # requested export start.
+        # Only genuinely uncommitted legacy cuts can use clip-relative time.
+        # Presence is separate from exact clock/digest verification.
+        try:
+            committed = cut_commits_transcript_clock(video)
+        except (OSError, ValueError) as error:
+            raise ResearchCutError(
+                "Logged clip source clock could not be inspected."
+            ) from error
+        if committed and "transcriptClock" not in manifest:
+            raise ResearchCutError(
+                "Logged clip commits to a source clock but the manifest has no "
+                "transcriptClock."
+            )
         if "transcriptClock" in manifest:
             clock = verified_transcript_clock(cut, snapshot, media)
             if clock is None:
@@ -224,8 +235,19 @@ def prepare_logged_clip_audio(snapshot: Json, folder: Path, output: Path) -> Jso
             source_at_audio_origin = start + media.audio_origin
         offset_start = start - source_at_audio_origin
         offset_end = end - source_at_audio_origin
-        if offset_start < 0 or offset_end > Fraction(
-            media.audio_samples, int(media.audio["sample_rate"])
+        try:
+            timestamped_end = logged_audio_timestamp_end(
+                media.audio, media.audio_frames
+            )
+        except MediaPreparationError as error:
+            raise ResearchCutError(
+                "Logged clip timestamped audio end could not be verified."
+            ) from error
+        if (
+            offset_start < 0
+            or media.audio_origin + offset_end > timestamped_end
+            or offset_end
+            > Fraction(media.audio_samples, int(media.audio["sample_rate"]))
         ):
             raise ResearchCutError(
                 "Logged clip audio does not cover the exact saved window."
@@ -435,8 +457,8 @@ def _loopback_origin(value: str, label: str) -> str:
     return f"http://{authority}"
 
 
-def _bearer_token() -> str:
-    token = os.environ.get("VERA_RESEARCH_BEARER", "")
+def _bearer_token(bearer: str | None = None) -> str:
+    token = os.environ.get("VERA_RESEARCH_BEARER", "") if bearer is None else bearer
     if not token or len(token) > 4096 or not re.fullmatch(r"[\x21-\x7e]+", token):
         raise ResearchCutError("VERA_RESEARCH_BEARER is missing or invalid.")
     return token

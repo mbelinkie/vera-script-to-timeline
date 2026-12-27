@@ -29,6 +29,53 @@ def _ceil(value: Fraction) -> int:
     return -((-value.numerator) // value.denominator)
 
 
+def _is_complete(
+    source_start: int, source_end: int, audio_record: dict[str, Any]
+) -> bool:
+    return source_start == _integer(
+        audio_record.get("sourceFirstSample"), "source first sample"
+    ) and source_end == _integer(
+        audio_record.get("sourceExclusiveSample"), "source exclusive sample", 1
+    )
+
+
+def _sidecar_edges(
+    source_start: int,
+    source_end: int,
+    source_rate: int,
+    audio_record: dict[str, Any],
+    timeline_rate: Fraction,
+) -> tuple[int, int]:
+    """Exact sidecar edges for sound whose source samples are not 48 kHz samples.
+
+    The complete prepared interval is the whole sidecar. Any other interval must
+    start and end on the source sample that a whole timeline frame rounds up to.
+    """
+    first = _integer(audio_record.get("resampledFirstSample"), "resampled first sample")
+    offset = _object(audio_record.get("boundaryOffset"), "source audio start offset")
+    start = Fraction(first, _SAMPLE_RATE) - Fraction(
+        _integer(offset.get("numerator"), "source audio start offset"),
+        _integer(offset.get("denominator"), "source audio start offset", 1),
+    )
+
+    if _is_complete(source_start, source_end, audio_record):
+        if _ceil(start * source_rate) != source_start:
+            raise ValueError("source audio start differs from its sidecar")
+        exclusive = _integer(
+            audio_record.get("resampledExclusiveSample"), "resampled exclusive sample"
+        )
+        return 0, exclusive - first
+
+    def sidecar_sample(source_sample: int, edge: str) -> int:
+        frames = (Fraction(source_sample, source_rate) - start) * timeline_rate
+        time = start + (frames.numerator // frames.denominator) / timeline_rate
+        if time < start or _ceil(time * source_rate) != source_sample:
+            raise ValueError(f"fractional source audio {edge} is unsupported")
+        return _ceil(time * _SAMPLE_RATE) - first
+
+    return sidecar_sample(source_start, "start"), sidecar_sample(source_end, "end")
+
+
 def endpoint_plan(
     event: dict[str, Any], audio_record: dict[str, Any], timeline_rate: Fraction
 ) -> tuple[int, int, int] | None:
@@ -63,9 +110,6 @@ def endpoint_plan(
     exclusive_sample = (
         _ceil(Fraction(source_end * _SAMPLE_RATE, source_rate)) - resampled_first
     )
-    if not 0 <= first_sample < exclusive_sample <= decoded_samples:
-        raise ValueError("source interval exceeds the verified PCM sidecar")
-
     record = _object(event.get("recordRange"), "record range")
     record_start = _integer(record.get("startFrame"), "record start")
     record_end = _integer(record.get("endFrame"), "record end", record_start + 1)
@@ -77,7 +121,15 @@ def endpoint_plan(
     exact_end = (
         Fraction(source_end, source_rate) - Fraction(resampled_first, _SAMPLE_RATE)
     ) * timeline_rate
-    if exact_start.denominator == exact_end.denominator == 1:
+    aligned = exact_start.denominator == exact_end.denominator == 1
+    if source_rate != _SAMPLE_RATE and not aligned:
+        # Rounding to a 44.1 kHz sample and back can miss the sidecar's own edge.
+        first_sample, exclusive_sample = _sidecar_edges(
+            source_start, source_end, source_rate, audio_record, timeline_rate
+        )
+    if not 0 <= first_sample < exclusive_sample <= decoded_samples:
+        raise ValueError("source interval exceeds the verified PCM sidecar")
+    if aligned:
         if (
             exact_start < 0
             or exact_end <= exact_start
@@ -90,22 +142,20 @@ def endpoint_plan(
     if samples_per_frame.denominator != 1:
         raise ValueError("timeline frame does not map to integer PCM samples")
     frame_samples = samples_per_frame.numerator
-    if exact_start.denominator != 1 or first_sample % frame_samples:
-        raise ValueError("fractional source audio start is unsupported")
-    if source_start != _integer(
-        audio_record.get("sourceFirstSample"), "source first sample"
-    ) or source_end != _integer(
-        audio_record.get("sourceExclusiveSample"), "source exclusive sample", 1
-    ):
-        raise ValueError("fractional endpoint requires the complete prepared interval")
+    if source_rate == _SAMPLE_RATE:
+        if exact_start.denominator != 1 or first_sample % frame_samples:
+            raise ValueError("fractional source audio start is unsupported")
+        if not _is_complete(source_start, source_end, audio_record):
+            raise ValueError(
+                "fractional endpoint requires the complete prepared interval"
+            )
 
-    exact_frames = Fraction(source_end - source_start, source_rate) * timeline_rate
+    # Picture rounds up to whole timeline frames, so the sound always ends less than
+    # one frame before it: at most 1000/1001 of a frame, from 24, 25 and 30 fps.
+    exact_frames = Fraction(exclusive_sample - first_sample, frame_samples)
     if _ceil(exact_frames) != record_frames:
         raise ValueError("record range does not round the selected source duration")
     envelope_samples = record_frames * frame_samples
-    remainder = envelope_samples - (exclusive_sample - first_sample)
-    if remainder < 0 or 2 * remainder >= frame_samples:
-        raise ValueError("source endpoint is outside the bounded frame envelope")
     channels = _integer(audio_record.get("channels"), "audio channels", 1)
     if channels not in {1, 2}:
         raise ValueError("unsupported source audio channel count")

@@ -1,0 +1,3276 @@
+[
+{
+"keep": [
+1,
+46
+]
+},
+{
+"add": [
+"<span style=\"color:#5b626c\">Adapter</span>",
+"<sc-for list=\"{{ hAdapters }}\" as=\"h\" hint-placeholder-count=\"2\"><button type=\"button\" onClick=\"{{ h.pick }}\" aria-pressed=\"{{ h.on }}\" style=\"{{ h.style }}\">{{ h.label }}</button></sc-for>",
+"<span style=\"color:#5b626c;margin-left:8px\">Viewport</span>"
+]
+},
+{
+"keep": [
+48,
+48
+]
+},
+{
+"add": [
+"<span style=\"color:#5b626c;margin-left:8px\">Scenario</span>",
+"<button type=\"button\" onClick=\"{{ hPrev }}\" aria-label=\"Previous scenario (Alt+Up)\" style=\"{{ hBtn }}\">◀</button>",
+"<select aria-label=\"Scenario\" value=\"{{ hScenario }}\" onChange=\"{{ hPick }}\" style=\"height:26px;border:1px solid #8f98a3;background:#ffffff;color:#2b2f36;font:500 12px/1 ui-monospace,Menlo,monospace\">",
+"<sc-for list=\"{{ hScenarios }}\" as=\"o\" hint-placeholder-count=\"3\"><option value=\"{{ o.id }}\">{{ o.label }}</option></sc-for>",
+"</select>",
+"<button type=\"button\" onClick=\"{{ hNext }}\" aria-label=\"Next scenario (Alt+Down)\" style=\"{{ hBtn }}\">▶</button>",
+"</div>",
+"<div style=\"display:flex;gap:8px;align-items:center;flex-wrap:wrap\">",
+"<sc-if value=\"{{ hHasCases }}\" hint-placeholder-val=\"{{ false }}\"><span style=\"color:#5b626c\">Case</span>",
+"<sc-for list=\"{{ hCases }}\" as=\"h\" hint-placeholder-count=\"2\"><button type=\"button\" onClick=\"{{ h.pick }}\" aria-pressed=\"{{ h.on }}\" style=\"{{ h.style }}\">{{ h.label }}</button></sc-for></sc-if>",
+"<span style=\"color:#5b626c\">Controlled state</span>",
+"<sc-for list=\"{{ hStates }}\" as=\"h\" hint-placeholder-count=\"2\"><button type=\"button\" onClick=\"{{ h.pick }}\" aria-pressed=\"{{ h.on }}\" style=\"{{ h.style }}\">{{ h.label }}</button></sc-for>",
+"<button type=\"button\" onClick=\"{{ hReset }}\" style=\"{{ hBtn }}\">Reset scenario</button>",
+"<button type=\"button\" data-run-checks=\"1\" onClick=\"{{ hRunChecks }}\" style=\"{{ hBtn }}\">Run checks</button>",
+"</div>",
+"<div data-hprov=\"1\" style=\"display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:10px;row-gap:3px;max-width:1240px;font:500 12px/1.45 ui-monospace,Menlo,monospace;color:#2b2f36\">",
+"<span style=\"color:#5b626c\">View</span><span data-hview=\"1\">{{ hView }}</span>",
+"<sc-for list=\"{{ hProv }}\" as=\"p\" hint-placeholder-count=\"3\"><span style=\"color:#5b626c\">{{ p.k }}</span><span style=\"text-wrap:wrap\">{{ p.v }}</span></sc-for>",
+"</div>"
+]
+},
+{
+"keep": [
+57,
+76
+]
+},
+{
+"add": [
+"<div style=\"display:grid;gap:0;min-width:0\">",
+"<span style=\"color:#f2efe8;white-space:nowrap;font:600 17px/22px var(--font-ui)\">Harbor Lights Explainer</span>",
+"<span style=\"font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.3 var(--type-micro-flat-family);color:#7b828c;white-space:nowrap\">Project · Harbor Lights</span>"
+]
+},
+{
+"keep": [
+108,
+109
+]
+},
+{
+"keep": [
+134,
+134
+]
+},
+{
+"add": [
+"",
+"<div style=\"flex:1 1 auto;min-height:0;display:flex;min-width:0\">",
+"<div data-scroller=\"1\" onScroll=\"{{ onScroll }}\" onClick=\"{{ surfaceClick }}\" style=\"{{ scrollerStyle }}\">"
+]
+},
+{
+"keep": [
+157,
+213
+]
+},
+{
+"add": [
+"<button type=\"button\" data-ready-item=\"1\" onClick=\"{{ ri.go }}\" style=\"display:grid;grid-template-columns:52px minmax(0,1fr);column-gap:8px;align-items:baseline;width:100%;padding:6px 8px;border:1px solid #2a2f38;border-radius:6px;background:#1c2028;color:#e7e4dd;text-align:left;cursor:pointer\" style-hover=\"background:#232833;border-color:#3a4048\" style-focus=\"outline:2px solid #f4e1b9;outline-offset:1px\"><span style=\"font:600 11px/1.45 var(--type-counter-family);color:#e0a49c\">{{ ri.row }}</span><span style=\"display:grid;gap:1px;min-width:0\"><span style=\"font:500 12px/1.4 var(--font-ui);text-wrap:wrap\">{{ ri.text }}</span><span style=\"font:500 11px/1.35 var(--font-ui);color:#9aa1ab;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">{{ ri.sub }}</span></span></button>"
+]
+},
+{
+"keep": [
+215,
+223
+]
+},
+{
+"add": [
+"<span style=\"font:500 11px/1.4 var(--font-ui);color:#9aa1ab;text-wrap:wrap\">This computer can’t generate Resolve until these files are located. VERA doesn’t transfer media; collaborators share files outside VERA.</span>"
+]
+},
+{
+"keep": [
+225,
+241
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#8b929e;text-wrap:wrap\">Editor display only. The configured presenter is still used when temporary VO is constructed.</span>"
+]
+},
+{
+"keep": [
+243,
+254
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#8b929e;text-wrap:wrap\">Scales narration, visual cards, controls and spacing together. Thumbnail size stays independent. Display only — script content, voiceover, timing estimates and cue anchors are unchanged.</span>"
+]
+},
+{
+"keep": [
+256,
+310
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ sec.showName }}\" hint-placeholder-val=\"{{ false }}\"><span data-rail-name=\"1\" style=\"{{ sec.nameStyle }}\">{{ sec.name }}</span></sc-if>"
+]
+},
+{
+"keep": [
+311,
+320
+]
+},
+{
+"add": [
+"<sc-for list=\"{{ sec.bases }}\" as=\"bs\" hint-placeholder-count=\"2\"><span id=\"{{ bs.id }}\" data-source-label=\"{{ bs.on }}\" aria-hidden=\"{{ bs.hidden }}\" style=\"{{ bs.style }}\">{{ bs.t }}</span></sc-for>"
+]
+},
+{
+"keep": [
+322,
+352
+]
+},
+{
+"keep": [
+407,
+407
+]
+},
+{
+"keep": [
+409,
+411
+]
+},
+{
+"keep": [
+413,
+413
+]
+},
+{
+"add": [
+"<h2 data-section=\"{{ r.id }}\" style=\"{{ r.sectionStyle }}\"><span style=\"{{ r.sectionTitleStyle }}\">{{ r.sectionTitle }}</span><sc-if value=\"{{ r.sectionTag }}\" hint-placeholder-val=\"{{ false }}\"><span data-section-tag=\"1\" style=\"{{ r.sectionTagStyle }}\">{{ r.sectionTag }}</span></sc-if></h2>"
+]
+},
+{
+"keep": [
+417,
+417
+]
+},
+{
+"keep": [
+421,
+422
+]
+},
+{
+"keep": [
+424,
+425
+]
+},
+{
+"keep": [
+428,
+438
+]
+},
+{
+"add": [
+"<span aria-hidden=\"true\" style=\"{{ bf.nameStyle }}\">{{ bf.name }}</span>",
+"<sc-if value=\"{{ bf.tag }}\" hint-placeholder-val=\"{{ false }}\"><span aria-hidden=\"true\" data-corner-tag=\"{{ bf.tag }}\" style=\"{{ bf.tagStyle }}\">{{ bf.tag }}</span></sc-if>"
+]
+},
+{
+"keep": [
+440,
+441
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ bf.missing }}\" hint-placeholder-val=\"{{ false }}\"><span aria-hidden=\"true\" data-bed-missing=\"{{ bf.id }}\" onClick=\"{{ bf.toggle }}\" style=\"display:inline-flex;gap:4px;align-items:center;margin-top:3px;padding:2px 6px;border:1px solid #d9b26a;border-radius:4px;background:#fdf6e7;color:#7a5314;font:600 11px/1.3 var(--font-ui);white-space:nowrap;cursor:pointer\"><span>⚠</span><span>{{ bf.missingText }}</span></span></sc-if>"
+]
+},
+{
+"keep": [
+443,
+445
+]
+},
+{
+"add": [
+"<p aria-label=\"{{ r.proseAria }}\" data-prose=\"{{ r.id }}\" style=\"{{ r.proseStyle }}\">"
+]
+},
+{
+"keep": [
+447,
+449
+]
+},
+{
+"add": [
+"<span style=\"{{ w.wrapStyle }}\">"
+]
+},
+{
+"keep": [
+451,
+451
+]
+},
+{
+"add": [
+"<button type=\"button\" data-cap=\"1\" contenteditable=\"false\" id=\"{{ w.capOpenId }}\" onMouseEnter=\"{{ w.enter }}\" onMouseLeave=\"{{ w.leave }}\" onFocus=\"{{ w.enter }}\" onBlur=\"{{ w.leave }}\" aria-label=\"{{ w.ariaOpen }}\" style=\"{{ w.capOpenStyle }}\">{{ w.capOpenGlyph }}</button>"
+]
+},
+{
+"keep": [
+453,
+454
+]
+},
+{
+"add": [
+"<button type=\"button\" data-cap=\"1\" data-overlay-cap=\"open\" contenteditable=\"false\" id=\"{{ o.id }}\" onMouseEnter=\"{{ o.enter }}\" onMouseLeave=\"{{ o.leave }}\" onFocus=\"{{ o.enter }}\" onBlur=\"{{ o.leave }}\" aria-label=\"{{ o.aria }}\" style=\"{{ o.style }}\">{{ o.glyph }}</button>"
+]
+},
+{
+"keep": [
+456,
+457
+]
+},
+{
+"add": [
+"<span data-w=\"{{ w.key }}\" style=\"{{ w.style }}\">{{ w.text }}</span>"
+]
+},
+{
+"keep": [
+459,
+459
+]
+},
+{
+"add": [
+"<button type=\"button\" data-cap=\"1\" data-overlay-cap=\"close\" contenteditable=\"false\" onMouseEnter=\"{{ o.enter }}\" onMouseLeave=\"{{ o.leave }}\" onFocus=\"{{ o.enter }}\" onBlur=\"{{ o.leave }}\" aria-label=\"{{ o.aria }}\" style=\"{{ o.style }}\">{{ o.glyph }}</button>"
+]
+},
+{
+"keep": [
+461,
+462
+]
+},
+{
+"add": [
+"<button type=\"button\" data-cap=\"1\" contenteditable=\"false\" onMouseEnter=\"{{ w.enter }}\" onMouseLeave=\"{{ w.leave }}\" onFocus=\"{{ w.enter }}\" onBlur=\"{{ w.leave }}\" aria-label=\"{{ w.ariaClose }}\" style=\"{{ w.capCloseStyle }}\">{{ w.capCloseGlyph }}</button>"
+]
+},
+{
+"keep": [
+464,
+465
+]
+},
+{
+"keep": [
+468,
+469
+]
+},
+{
+"keep": [
+493,
+494
+]
+},
+{
+"add": [
+"</p>"
+]
+},
+{
+"keep": [
+496,
+497
+]
+},
+{
+"add": [
+"<div style=\"min-height:26px\"><sc-if value=\"{{ r.voCap }}\" hint-placeholder-val=\"{{ false }}\"><span id=\"{{ r.voCapId }}\" aria-hidden=\"true\" style=\"{{ r.voCapStyle }}\"></span></sc-if></div>"
+]
+},
+{
+"keep": [
+499,
+501
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#6d5316;text-wrap:wrap\">△ This row's clip audio is the primary sound. Narration here needs a choice.</span>"
+]
+},
+{
+"keep": [
+503,
+510
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#8c2f26;text-wrap:wrap\">{{ r.confirmDelete }}</span>"
+]
+},
+{
+"keep": [
+512,
+520
+]
+},
+{
+"keep": [
+522,
+544
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-pill-weight) var(--type-pill-size)/var(--type-pill-leading) var(--type-pill-family);color:#6d5316;white-space:nowrap\">{{ v.chipLabel }}</span>",
+"<sc-if value=\"{{ v.cornerTag }}\" hint-placeholder-val=\"{{ false }}\"><span aria-hidden=\"true\" data-corner-tag=\"{{ v.cornerTag }}\" style=\"{{ v.cornerTagStyle }}\">{{ v.cornerTag }}</span></sc-if>"
+]
+},
+{
+"keep": [
+546,
+547
+]
+},
+{
+"add": [
+"<span style=\"{{ v.frameRoStyle }}\">{{ v.frameValueLabel }}</span>"
+]
+},
+{
+"keep": [
+549,
+555
+]
+},
+{
+"add": [
+"<div tabindex=\"0\" role=\"button\" data-slot=\"{{ v.id }}\" aria-expanded=\"{{ v.expandedAria }}\" aria-label=\"{{ v.cardAria }}\" onClick=\"{{ v.cardClick }}\" onKeyDown=\"{{ v.cardKey }}\" onFocus=\"{{ v.focusCard }}\" onBlur=\"{{ v.blurCard }}\" onMouseEnter=\"{{ v.enter }}\" onMouseLeave=\"{{ v.leave }}\" style=\"{{ v.cardStyle }}\">"
+]
+},
+{
+"keep": [
+557,
+557
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ v.cornerTag }}\" hint-placeholder-val=\"{{ false }}\"><span aria-hidden=\"true\" data-corner-tag=\"{{ v.cornerTag }}\" style=\"{{ v.cornerTagStyle }}\">{{ v.cornerTag }}</span></sc-if>"
+]
+},
+{
+"keep": [
+559,
+559
+]
+},
+{
+"keep": [
+561,
+565
+]
+},
+{
+"add": [
+"<span style=\"{{ v.typeStyle }}\">{{ v.typeLabel }}</span>"
+]
+},
+{
+"keep": [
+567,
+571
+]
+},
+{
+"keep": [
+574,
+574
+]
+},
+{
+"add": [
+"<span style=\"flex:0 1 auto;min-width:0;display:inline-flex;gap:4px;align-items:center;padding:1px 6px;border:1px solid #d9b26a;border-radius:4px;background:#fdf6e7;color:#7a5314;font:600 11px/1.3 var(--font-ui)\"><span aria-hidden=\"true\">⚠</span><span>{{ v.offlineText }}</span></span>"
+]
+},
+{
+"keep": [
+576,
+580
+]
+},
+{
+"keep": [
+582,
+582
+]
+},
+{
+"keep": [
+591,
+602
+]
+},
+{
+"add": [
+"<span style=\"{{ v.frameRoStyle }}\">{{ v.frameValueLabel }}</span>"
+]
+},
+{
+"keep": [
+604,
+612
+]
+},
+{
+"add": [
+"<span style=\"display:flex;align-items:baseline;gap:5px;min-width:0;font:500 11px/1.35 var(--font-ui);color:#4a515b;text-wrap:wrap\"><span aria-hidden=\"true\" style=\"flex:0 0 auto;font:700 9.5px/1 var(--font-ui);color:#5f3f73\">◆</span><span>{{ v.hlLine }}</span></span>"
+]
+},
+{
+"keep": [
+614,
+625
+]
+},
+{
+"keep": [
+630,
+640
+]
+},
+{
+"keep": [
+642,
+644
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#2b2f36;text-wrap:wrap\">{{ v.sourceName }}</span>"
+]
+},
+{
+"keep": [
+646,
+650
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.5 var(--type-body-sm-family);color:#2b2f36;text-wrap:wrap\">{{ v.fullTranscript }}</span>"
+]
+},
+{
+"keep": [
+652,
+681
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#5b3a36;text-wrap:wrap\">The project keeps this Still Image’s thumbnail, title, word range and Slow push. VERA doesn’t transfer the image file. Get it from the collaborator who logged it, outside VERA, then locate it here so this computer can generate Resolve.</span>"
+]
+},
+{
+"keep": [
+683,
+688
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#5b626c;text-wrap:wrap\">{{ v.provenance }}</span>"
+]
+},
+{
+"keep": [
+690,
+694
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-body-sm-weight) var(--type-body-sm-size)/1.45 var(--type-body-sm-family);color:#5b626c;text-wrap:wrap\">{{ v.detailNote }}</span>"
+]
+},
+{
+"keep": [
+696,
+703
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ v.dormToggle }}\" hint-placeholder-val=\"{{ false }}\"><button type=\"button\" data-dormant-toggle=\"1\" aria-expanded=\"{{ v.dormExpanded }}\" onClick=\"{{ v.dormPick }}\" style=\"display:block;justify-self:stretch;width:100%;min-height:28px;height:auto;margin:6px 0 0;padding:5px 10px;border:1px solid #c9cdd3;border-radius:4px;background:#f5f6f7;color:#4b525d;font:600 11.5px/1.35 var(--font-ui);text-align:left;white-space:normal;text-wrap:wrap;cursor:pointer\" style-hover=\"background:#eceef1\" style-focus=\"outline:2px solid #c49b50;outline-offset:2px\">{{ v.dormLabel }}</button></sc-if>"
+]
+},
+{
+"keep": [
+705,
+706
+]
+},
+{
+"add": [
+"<div style=\"{{ r.addZoneStyle }}\"></div>"
+]
+},
+{
+"keep": [
+712,
+714
+]
+},
+{
+"keep": [
+716,
+716
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ r.seam }}\" hint-placeholder-val=\"{{ false }}\"><div data-seam=\"{{ r.seamKey }}\" onMouseEnter=\"{{ r.seamEnter }}\" onMouseLeave=\"{{ r.seamLeave }}\" style=\"{{ r.seamStyle }}\"><div style=\"{{ r.seamLeftStyle }}\"><button type=\"button\" data-addrow=\"{{ r.seamKey }}\" id=\"{{ r.addRowId }}\" aria-expanded=\"{{ r.addRowExpanded }}\" aria-label=\"{{ r.addRowAria }}\" onClick=\"{{ r.addRowPick }}\" onFocus=\"{{ r.seamFocus }}\" onBlur=\"{{ r.seamBlur }}\" style=\"{{ r.addRowStyle }}\" style-focus=\"outline:2px solid #c49b50;outline-offset:2px\">+ Add row</button></div><div style=\"{{ r.seamRightStyle }}\"><sc-if value=\"{{ r.seamHasTr }}\" hint-placeholder-val=\"{{ false }}\"><button type=\"button\" data-tr-trigger=\"{{ r.trKey }}\" data-tr-state=\"{{ r.trState }}\" id=\"{{ r.trId }}\" aria-haspopup=\"dialog\" aria-expanded=\"{{ r.trExpanded }}\" aria-label=\"{{ r.trAria }}\" onClick=\"{{ r.trPick }}\" onFocus=\"{{ r.seamFocus }}\" onBlur=\"{{ r.seamBlur }}\" style=\"{{ r.trStyle }}\" style-focus=\"outline:2px solid #c49b50;outline-offset:2px\">{{ r.trText }}</button></sc-if></div></div></sc-if>"
+]
+},
+{
+"keep": [
+723,
+741
+]
+},
+{
+"add": [
+"<span style=\"font:700 10px/1.3 var(--font-ui);letter-spacing:.08em;text-transform:uppercase;color:#9aa1ab\">Out</span><span data-tr-out=\"1\" style=\"font:500 12px/1.4 var(--font-ui);color:#e7e4dd;text-wrap:wrap;min-width:0\">{{ trOut }}</span>"
+]
+},
+{
+"keep": [
+743,
+743
+]
+},
+{
+"add": [
+"<span style=\"font:700 10px/1.3 var(--font-ui);letter-spacing:.08em;text-transform:uppercase;color:#9aa1ab\">In</span><span data-tr-in=\"1\" style=\"font:500 12px/1.4 var(--font-ui);color:#e7e4dd;text-wrap:wrap;min-width:0\">{{ trIn }}</span>"
+]
+},
+{
+"keep": [
+745,
+748
+]
+},
+{
+"add": [
+"<sc-for list=\"{{ trItems }}\" as=\"ti\" hint-placeholder-count=\"4\"><button type=\"button\" data-tr-item=\"{{ ti.id }}\" data-tr-focus=\"{{ ti.focus }}\" aria-pressed=\"{{ ti.on }}\" onClick=\"{{ ti.pick }}\" style=\"{{ ti.style }}\" style-hover=\"background:#232833\" style-focus=\"outline:2px solid #f4e1b9;outline-offset:-2px\"><span aria-hidden=\"true\" style=\"{{ ti.markStyle }}\"></span><span style=\"display:grid;gap:1px;min-width:0\"><span style=\"display:flex;align-items:center;gap:6px;min-width:0;font:600 12.5px/1.3 var(--font-ui)\"><span>{{ ti.name }}</span></span><sc-if value=\"{{ ti.sub }}\" hint-placeholder-val=\"{{ false }}\"><span style=\"font:500 11px/1.3 var(--font-ui);color:#9aa1ab;text-wrap:wrap\">{{ ti.sub }}</span></sc-if></span></button></sc-for>"
+]
+},
+{
+"keep": [
+750,
+787
+]
+},
+{
+"add": [
+"<span style=\"font:500 11.5px/1.45 var(--font-ui);color:#e3c7c2;text-wrap:wrap\">{{ trWarnText }}</span>"
+]
+},
+{
+"keep": [
+789,
+789
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ trWarnNote }}\" hint-placeholder-val=\"{{ false }}\"><span style=\"font:500 11px/1.4 var(--font-ui);color:#c7a9a4;text-wrap:wrap\">{{ trWarnNote }}</span></sc-if>"
+]
+},
+{
+"keep": [
+791,
+797
+]
+},
+{
+"add": [
+"<span style=\"font:500 11px/1.4 var(--font-ui);color:#9aa1ab;text-wrap:wrap\">Picture only. Narration, clip sound, music and cue anchors are unchanged.</span>"
+]
+},
+{
+"keep": [
+799,
+802
+]
+},
+{
+"add": [
+"<span style=\"font:500 11.5px/1.45 var(--font-ui);color:#aab1ba;text-wrap:wrap\">Effects this project offers, in popup order. Adding, reordering or removing here never adds a transition to the script.</span>"
+]
+},
+{
+"keep": [
+804,
+808
+]
+},
+{
+"add": [
+"<span style=\"flex:1 1 auto;min-width:0;display:grid;gap:1px\"><span style=\"display:flex;align-items:center;gap:5px;min-width:0;font:600 12.5px/1.3 var(--font-ui);color:#f2efe8\"><span>{{ mi.name }}</span></span><span style=\"font:500 11px/1.3 var(--font-ui);color:#9aa1ab;text-wrap:wrap\">{{ mi.uses }}</span></span>"
+]
+},
+{
+"keep": [
+810,
+815
+]
+},
+{
+"add": [
+"<span style=\"font:600 11.5px/1.4 var(--font-ui);color:#f0d39b;text-wrap:wrap\">{{ mi.confirmText }}</span>"
+]
+},
+{
+"keep": [
+817,
+817
+]
+},
+{
+"add": [
+"<span style=\"font:500 11px/1.4 var(--font-ui);color:#9aa1ab;text-wrap:wrap\">{{ mi.keepNote }}</span>"
+]
+},
+{
+"keep": [
+819,
+830
+]
+},
+{
+"add": [
+"<sc-for list=\"{{ trOffItems }}\" as=\"oi\" hint-placeholder-count=\"1\"><div data-tr-off=\"{{ oi.id }}\" style=\"display:flex;align-items:center;gap:6px;padding:6px 6px 6px 8px;border:1px dashed #3a4048;border-radius:6px;min-width:0\"><span style=\"flex:1 1 auto;min-width:0;display:grid;gap:1px\"><span style=\"font:600 12.5px/1.3 var(--font-ui);color:#c3c8d0\">{{ oi.name }}</span><span style=\"font:500 11px/1.3 var(--font-ui);color:#9aa1ab;text-wrap:wrap\">{{ oi.uses }}</span></span><button type=\"button\" data-tr-addback=\"{{ oi.id }}\" onClick=\"{{ oi.add }}\" aria-label=\"{{ oi.aria }}\" style=\"flex:0 0 auto;height:28px;padding:0 8px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 11.5px/1 var(--font-ui);cursor:pointer\" style-focus=\"outline:2px solid #f4e1b9;outline-offset:2px\">Add to menu</button></div></sc-for>"
+]
+},
+{
+"keep": [
+832,
+836
+]
+},
+{
+"add": [
+"<span role=\"status\" data-tr-lib-state=\"{{ trLibState }}\" style=\"font:500 11px/1.4 var(--font-ui);color:#9aa1ab;text-wrap:wrap;min-width:0\">{{ trLibStatus }}</span>",
+"<sc-if value=\"{{ trLibUnavailable }}\" hint-placeholder-val=\"{{ false }}\"><div role=\"alert\" data-tr-lib-unavailable=\"1\" style=\"display:grid;gap:6px;padding:8px 10px;border:1px solid #7a6334;border-radius:6px;background:#262117\"><span style=\"font:600 12px/1.35 var(--font-ui);color:#f0d39b\">Can’t read the Resolve effects library</span><span style=\"font:500 11.5px/1.45 var(--font-ui);color:#e7dcc4;text-wrap:wrap\">Resolve didn’t return its list of transitions. Your project menu still works, and nothing in the script changed.</span><button type=\"button\" data-tr-lib-retry=\"1\" onClick=\"{{ trLibRetry }}\" style=\"min-height:28px;padding:4px 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12px/1.2 var(--font-ui);cursor:pointer;text-align:left;justify-self:start\" style-focus=\"outline:2px solid #f4e1b9;outline-offset:2px\">Try again</button></div></sc-if>"
+]
+},
+{
+"keep": [
+839,
+840
+]
+},
+{
+"add": [
+"<sc-for list=\"{{ g.items }}\" as=\"li\" hint-placeholder-count=\"3\"><div data-tr-lib-row=\"{{ li.id }}\" style=\"display:flex;align-items:center;gap:6px;min-height:32px;padding:2px 2px 2px 6px;border-radius:6px;min-width:0\"><span style=\"flex:1 1 auto;min-width:0;display:grid;gap:1px\"><span style=\"display:flex;align-items:center;gap:5px;min-width:0;font:600 12.5px/1.3 var(--font-ui);color:#f2efe8\"><span style=\"min-width:0\">{{ li.name }}</span></span><span style=\"font:500 11px/1.3 var(--font-ui);color:#9aa1ab;text-wrap:wrap\">{{ li.origin }}</span></span><sc-if value=\"{{ li.added }}\" hint-placeholder-val=\"{{ false }}\"><span data-tr-lib-added=\"{{ li.id }}\" style=\"flex:0 0 auto;padding:0 6px;font:600 11.5px/1 var(--font-ui);color:#a9d3b9;white-space:nowrap\">✓ On menu</span></sc-if><sc-if value=\"{{ li.canAdd }}\" hint-placeholder-val=\"{{ false }}\"><button type=\"button\" data-tr-lib-add=\"{{ li.id }}\" aria-label=\"{{ li.aria }}\" onClick=\"{{ li.add }}\" style=\"flex:0 0 auto;height:26px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 11.5px/1 var(--font-ui);cursor:pointer\" style-focus=\"outline:2px solid #f4e1b9;outline-offset:2px\">Add</button></sc-if></div></sc-for>"
+]
+},
+{
+"keep": [
+842,
+843
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ trLibNote }}\" hint-placeholder-val=\"{{ false }}\"><span role=\"status\" aria-live=\"polite\" style=\"font:600 11.5px/1.4 var(--font-ui);color:#a9d3b9;text-wrap:wrap\">{{ trLibNote }}</span></sc-if>",
+"<span style=\"font:500 11px/1.4 var(--font-ui);color:#9aa1ab;text-wrap:wrap;padding-top:8px;border-top:1px solid #2a2f38\">Adding puts an effect on this project’s menu. Nothing is applied to the script.</span>"
+]
+},
+{
+"keep": [
+846,
+847
+]
+},
+{
+"add": [
+"<span style=\"font:500 12px/1.45 var(--font-ui);color:#e7e4dd;text-wrap:wrap\">{{ trAddText }}</span>"
+]
+},
+{
+"keep": [
+849,
+859
+]
+},
+{
+"add": [
+"<span style=\"font:500 11px/1.3 var(--font-ui);color:#9aa1ab;text-wrap:wrap\">{{ musicPanelSub }}</span>"
+]
+},
+{
+"keep": [
+861,
+864
+]
+},
+{
+"add": [
+"<sc-for list=\"{{ musicPanelRows }}\" as=\"d\" hint-placeholder-count=\"2\"><div style=\"display:grid;grid-template-columns:minmax(64px,auto) minmax(0,1fr);column-gap:10px;align-items:baseline;min-width:0\"><span style=\"font:600 11px/1.45 var(--font-ui);color:#8b929e\">{{ d.l }}</span><span style=\"font:500 12px/1.45 var(--font-ui);color:#e7e4dd;text-wrap:wrap;min-width:0\">{{ d.v }}</span></div></sc-for>"
+]
+},
+{
+"keep": [
+866,
+866
+]
+},
+{
+"keep": [
+873,
+888
+]
+},
+{
+"add": [
+"<span style=\"font:500 11px/1.35 var(--font-ui);color:#9aa1ab;text-wrap:wrap;flex:1 1 140px;min-width:0\">Choose your own copy on this computer.</span>"
+]
+},
+{
+"keep": [
+890,
+895
+]
+},
+{
+"keep": [
+1017,
+1017
+]
+},
+{
+"keep": [
+1173,
+1200
+]
+},
+{
+"keep": [
+1215,
+1216
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ neverTrue }}\" hint-placeholder-val=\"{{ false }}\">",
+"<button type=\"button\" onClick=\"{{ openHoverPreview }}\" onMouseEnter=\"{{ holdPreview }}\" onMouseLeave=\"{{ releasePreview }}\" aria-label=\"{{ hoverPreviewAria }}\" style=\"{{ hoverPreviewStyle }}\">"
+]
+},
+{
+"keep": [
+1219,
+1230
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.4 var(--type-micro-flat-family);color:#8b929e;text-wrap:wrap\">{{ trimSource }}</span>"
+]
+},
+{
+"keep": [
+1232,
+1236
+]
+},
+{
+"keep": [
+1238,
+1239
+]
+},
+{
+"keep": [
+1241,
+1241
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ neverTrue }}\" hint-placeholder-val=\"{{ false }}\">"
+]
+},
+{
+"keep": [
+1243,
+1258
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.4 var(--type-micro-flat-family);color:#8b929e\">Source transcript — activate a word to seek</span>",
+"<div style=\"{{ transcriptBoxStyle }}\">"
+]
+},
+{
+"keep": [
+1261,
+1261
+]
+},
+{
+"add": [
+"<button type=\"button\" onClick=\"{{ tw.seek }}\" aria-label=\"{{ tw.aria }}\" style=\"{{ tw.style }}\">{{ tw.text }}</button>"
+]
+},
+{
+"keep": [
+1264,
+1265
+]
+},
+{
+"add": [
+"<span style=\"font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.4 var(--type-micro-flat-family);color:#8b929e;text-wrap:wrap\">{{ transcriptNote }}</span>"
+]
+},
+{
+"keep": [
+1267,
+1273
+]
+},
+{
+"add": [
+"<sc-if value=\"{{ neverTrue }}\" hint-placeholder-val=\"{{ false }}\">"
+]
+},
+{
+"keep": [
+1285,
+1285
+]
+},
+{
+"add": [
+"<span style=\"padding:var(--space-4) var(--space-8);font:var(--type-micro-flat-weight) var(--type-micro-flat-size)/1.35 var(--type-micro-flat-family);color:#7b828c;text-wrap:wrap\">{{ menuLabel }}</span>"
+]
+},
+{
+"keep": [
+1287,
+1396
+]
+},
+{
+"keep": [
+1426,
+1427
+]
+},
+{
+"keep": [
+1430,
+1453
+]
+},
+{
+"add": [
+"const STORE_KEY = \"vera-s03v3-authoring-doc\";"
+]
+},
+{
+"keep": [
+1455,
+1571
+]
+},
+{
+"keep": [
+1637,
+1643
+]
+},
+{
+"keep": [
+1648,
+1649
+]
+},
+{
+"keep": [
+1651,
+1652
+]
+},
+{
+"add": [
+"const BANK_ORDER = BANK.map(r => r.id);"
+]
+},
+{
+"keep": [
+1654,
+1672
+]
+},
+{
+"add": [
+"  newer: [\"r7\", { r: \"r8\", mod: r => { V(r, \"v8b\").outTextAt = \"disappears\"; }, emph: { cut: [\"beneath the surface.\"], caps: [[\"v8b\", \"close\"]], dur: [\"v8b\"], ocNew: 1 } }, \"r9\"],",
+"  i123: { note: \"Verified program audio omits “beneath the surface”. A picture trim alone is not deletion evidence.\","
+]
+},
+{
+"keep": [
+1675,
+1686
+]
+},
+{
+"add": [
+"    newer: [\"r5\", { r: \"r6\", mod: r => { const v = V(r, \"v6b\"); v.outTextAt = \"the sensor opening\"; v.returnText = \"sits just below it.\"; }, emph: { caps: [[\"v6b\", \"close\"]], dur: [\"v6b\"], ret: [\"v6b\"] } }, \"r7\"],"
+]
+},
+{
+"keep": [
+1688,
+1689
+]
+},
+{
+"add": [
+"  { key: \"C03b\", label: \"C03b · Graphic starts later\", title: \"Graphic starts later\", summary: \"Graphic 2 starts later\", carriedCard: \"v13b\","
+]
+},
+{
+"keep": [
+1691,
+1698
+]
+},
+{
+"add": [
+"  newer: [\"r3\", { group: { tone: \"new\", added: 1 }, rows: [{ r: \"r4\", emph: { ordOnly: [\"v4a\"] } }] }, \"r5\"],"
+]
+},
+{
+"keep": [
+1700,
+1728
+]
+},
+{
+"add": [
+"// r13: a replaced or traded clip stays visible on the changed side as a REMOVED card in its former slot",
+"const GONE = (r, id, title) => {",
+"  const i = r.visuals.findIndex(v => v.id === id), old = DEEP(r.visuals[i]);",
+"  Object.assign(old, { id: id + \"z\", gone: true, goneCue: old.cue, goneFrom: old.cueText || null, goneTo: old.outTextAt || null, cue: null, level: 0, parent: null }, title ? { title } : {});",
+"  delete old.cueText; delete old.outTextAt; delete old.returnText; old.returnAt = null;",
+"  return { i, old };",
+"};",
+"const NAME = (id, t) => r => { V(r, id).title = t; };"
+]
+},
+{
+"keep": [
+1729,
+1730
+]
+},
+{
+"add": [
+"  older: [\"r2\", { r: \"r3\", mod: NAME(\"v3a\", \"harbour-mouth-wide_0812.mov\"), emph: { cards: [\"v3a\"] } }, \"r4\"],",
+"  newer: [\"r2\", { r: \"r3\", mod: r => { const g = GONE(r, \"v3a\", \"harbour-mouth-wide_0812.mov\");",
+"    Object.assign(r.visuals[g.i], fromLib(\"gulls\", { quiet: true, media: { total: 40, in: 1.5, out: null } }), { title: \"gull-liftoff_0731.mov\" }); r.visuals.splice(g.i + 1, 0, g.old); },",
+"    emph: { cards: [\"v3a\"], caps: [[\"v3a\", \"open\"], [\"v3a\", \"close\"]], dur: [\"v3a\"] } }, \"r4\"],"
+]
+},
+{
+"keep": [
+1734,
+1739
+]
+},
+{
+"add": [
+"  newer: [\"r4\", { r: \"r5\", mod: r => { r.visuals.splice(1, 0, newClip({ id: \"v5c\", level: 1, parent: \"v5a\", cueText: \"Salt and algae\", returnText: \"which changes\", outTextAt: \"around the opening,\", title: \"salt-crystal-cu_0915.mov\", source: \"salt-crystal-cu_0915.mov\", soundLabel: \"No sound\" })); },",
+"    emph: { cards: [\"v5c\"], caps: [[\"v5c\", \"open\"], [\"v5c\", \"close\"], [\"v5a\", \"close\", 0], [\"v5a\", \"open\", 1]], dur: [\"v5a\", \"v5c\"], retNew: [\"v5c\"] } }, \"r6\"],"
+]
+},
+{
+"keep": [
+1741,
+1742
+]
+},
+{
+"add": [
+""
+]
+},
+{
+"keep": [
+1743,
+1751
+]
+},
+{
+"add": [
+"  older: [\"r6\", { r: \"r7\", mod: NAME(\"v7b\", \"channel-light-dusk_0809.mov\") }, \"r8\"],",
+"  newer: [\"r6\", { r: \"r7\", mod: r => { const v = V(r, \"v7b\"); Object.assign(v, { title: \"channel-light-dusk_0809.mov\", gone: true, goneFrom: v.cueText, goneTo: v.outTextAt, level: 0, parent: null }); v.cue = null; delete v.cueText; delete v.outTextAt; delete v.returnText; v.returnAt = null; }, emph: {} }, \"r8\"],"
+]
+},
+{
+"keep": [
+1754,
+1765
+]
+},
+{
+"add": [
+"  summary: \"Row break removed · bridging Graphic spans both source rows\", rel: \"2 rows → 1 · one merge\",",
+"  older: [\"r7\", { group: { tone: \"neutral\", keep: 1, merged: 1, header: \"2 ROWS\", rel: \"2 rows → 1 · one merge\" }, rows: [\"r8\", \"r9\"] }, \"r10\"],",
+"  newer: [\"r7\", { group: { tone: \"new\", merged: 1, header: \"MERGED ROW\", rel: \"2 rows → 1 · one merge\" }, rows: [{ build: MERGE, emph: { cards: [\"v8g\"], caps: [[\"v8g\", \"open\"], [\"v8g\", \"close\"]] } }] }, \"r10\"],"
+]
+},
+{
+"keep": [
+1769,
+1772
+]
+},
+{
+"add": [
+"    s05: { blocked: \"SENSOR RESPONSE · ONE EVENT is offline locally — this atomic merge is blocked. Existing v3 Footage remains evidence. Other updates remain available.\" } } } }] });"
+]
+},
+{
+"keep": [
+1774,
+1774
+]
+},
+{
+"add": [
+"// r13: adjacent r6/r7 (spec). Each row keeps its words and range; its clip is replaced by the other row's clip.",
+"const C13A = \"sensor-housing-cu_0812.mov\", C13B = \"channel-light-dusk_0809.mov\";",
+"const TRADE = (id, title, oldTitle, img, media) => r => { V(r, id).title = oldTitle; const g = GONE(r, id); Object.assign(r.visuals[g.i], fromLib(img, { media }), { title }); r.visuals.splice(g.i + 1, 0, g.old); };"
+]
+},
+{
+"keep": [
+1775,
+1775
+]
+},
+{
+"add": [
+"  summary: \"Clip-to-row pairings change · words stay in place\",",
+"  older: [\"r5\", { r: \"r6\", mod: NAME(\"v6b\", C13A) }, { r: \"r7\", mod: NAME(\"v7b\", C13B) }, \"r8\"],",
+"  newer: [\"r5\",",
+"    { r: \"r6\", mod: TRADE(\"v6b\", C13B, C13A, \"blink\", { total: 30, in: 8.0, out: null }), emph: { cards: [\"v6b\"], caps: [[\"v6b\", \"open\"], [\"v6b\", \"close\"]], dur: [\"v6b\"] } },",
+"    { r: \"r7\", mod: TRADE(\"v7b\", C13A, C13B, \"sensor\", { total: 26, in: 0.8, out: null }), emph: { cards: [\"v7b\"], caps: [[\"v7b\", \"open\"], [\"v7b\", \"close\"]], dur: [\"v7b\"] } }, \"r8\"],"
+]
+},
+{
+"keep": [
+1781,
+1798
+]
+},
+{
+"add": [
+"// r13: spec neighbours — r7/r11 around M1 (C15a, C15b); C15c adds the destination r12…r16 (contiguous with r11, so no gap)",
+"const W15 = [\"r7\", \"r8\", \"r9\", \"r10\", \"r11\"], W15C = W15.concat([\"r12\", \"r13\", \"r14\", \"r15\", \"r16\"]);",
+"const S15 = \"M1 · Harbor Tide Bed · one document-wide audio item\";"
+]
+},
+{
+"keep": [
+1800,
+1801
+]
+},
+{
+"add": [
+"  { key: \"C15a\", label: \"C15a · Added\", summary: S15, older: W15, newer: W15, beds: { older: {} }, bedNew: [\"M1\"],"
+]
+},
+{
+"keep": [
+1803,
+1803
+]
+},
+{
+"add": [
+"  { key: \"C15b\", label: \"C15b · Removed\", summary: S15, older: W15, newer: W15, bedGone: [\"M1\"],"
+]
+},
+{
+"keep": [
+1805,
+1805
+]
+},
+{
+"add": [
+"  { key: \"C15c\", label: \"C15c · Moved across sections\", summary: S15, rel: \"One bed · two locations · one move\",",
+"    older: W15C, newer: W15C,"
+]
+},
+{
+"keep": [
+1808,
+1813
+]
+},
+{
+"add": [
+"  older: [{ r: \"r18\" }, { r: \"r19\" }, { r: \"r20\" }, { r: \"r21\" }], newer: [{ r: \"r18\" }, { r: \"r19\" }, { r: \"r20\", emph: { dur: [\"v20a\"] } }, { r: \"r21\" }], bedEmph: [\"M2\"],"
+]
+},
+{
+"keep": [
+1815,
+1821
+]
+},
+{
+"add": [
+"// r12 C17 checkpoint literals. r13 mark rule: #123 (conflict) marks each side's own change; S05 marks the Script view only (Resolve stays plain, see load()).",
+"const C17A_SCRIPT = r => { sub(r, \"in a phrase that is easier\", \"in words that are easier\"); };",
+"const C17A_RESOLVE = r => { V(r, \"v15a\").outTextAt = \"all at once.\"; };",
+"reg({ id: \"C17\", scope: \"C\", title: \"Script and Resolve changed the same row\", states: [\"Default\"], resolveLabel: \"Current Resolve · edited since v3\", cases: ["
+]
+},
+{
+"keep": [
+1823,
+1823
+]
+},
+{
+"add": [
+"    script: [\"r14\", { r: \"r15\", mod: C17A_SCRIPT, emph: { words: [\"in words\"] } }, \"r16\"],",
+"    resolve: [\"r14\", { r: \"r15\", mod: C17A_RESOLVE, emph: { caps: [[\"v15a\", \"close\"]], dur: [\"v15a\"] } }, \"r16\"],",
+"    combined: [\"r14\", { r: \"r15\", mod: r => { C17A_SCRIPT(r); C17A_RESOLVE(r); } }, \"r16\"],",
+"    prov: { script: \"The keeper described the change in words that are easier to remember than the graph. (Narration otherwise unchanged; both Graphics unchanged.)\",",
+"      resolve: \"Narration and Graphics unchanged, except Graphic 1 ends on “all at once.” instead of “the recorded signal.”\" },",
+"    i123: { options: [\"Accept Resolve\", \"Keep current script\", \"Combine both changes\", \"Defer\"], consBy: { \"Combine both changes\": \"Script keeps its narration rewrite and records Graphic 1's earlier end on Reconcile.\" } },",
+"    s05: { fixedBlocked: \"Resolve changed this row too. Review Resolve changes first.\", route: \"Review Resolve changes\", blockedCons: \"Resolve stays unchanged — blocked. Reconcile this row before updating the timeline.\" } },"
+]
+},
+{
+"keep": [
+1829,
+1831
+]
+},
+{
+"add": [
+"    prov: { script: \"She called it “gradual, then abrupt,” because the water moved steadily while the reported value jumped all at once.\",",
+"      resolve: \"Verified current Resolve program audio keeps the accepted narration. Resolve retimes Graphic 1 to begin on “slow, then sudden,”.\" },"
+]
+},
+{
+"keep": [
+1832,
+1835
+]
+},
+{
+"add": [
+"  newer: [\"r8\", { group: { tone: \"neutral\" }, rows: [",
+"    { r: \"r9\", mod: r => { r.visuals.push(newClip({ id: \"v9x\", cueText: \"The shot ends before we can see\", title: \"gauge-screen-flatline_0814.mov\", source: \"gauge-screen-flatline_0814.mov\", soundLabel: \"Quiet sound\", linkNote: \"Continues after heading ↓\" })); },",
+"      emph: { cards: [\"v9x\"], caps: [[\"v9x\", \"open\"], [\"v9x\", \"close\"], [\"v9a\", \"close\"]], dur: [\"v9a\"] } },",
+"    { r: \"r10\", mod: r => { r.visuals.unshift(newClip({ id: \"v10x\", cue: 0, outTextAt: \"what the sensor reported at the piling.\", title: \"gauge-screen-flatline_0814.mov\", source: \"gauge-screen-flatline_0814.mov\", soundLabel: \"Quiet sound\", linkNote: \"↑ Continued from before heading\" })); V(r, \"v10a\").cue = null; V(r, \"v10a\").cueText = \"For most of\"; },",
+"      emph: { cards: [\"v10x\"], caps: [[\"v10x\", \"open\"], [\"v10x\", \"close\"], [\"v10a\", \"open\"]] } }] }, \"r11\"],",
+"  i123: { fixedBlocked: \"One script visual cannot cross a section heading.\", blockedCons: \"No script change. Resolve keeps the visual until its section boundary is reconciled.\" } }] });"
+]
+},
+{
+"keep": [
+1840,
+1846
+]
+},
+{
+"add": [
+"const I03REQ = NAME(\"v17a\", \"Technician cleaning algae from the sensor housing.\");"
+]
+},
+{
+"keep": [
+1847,
+1848
+]
+},
+{
+"add": [
+"  older: [\"r16\", { r: \"r17\", mod: I03REQ }, \"r18\"],",
+"  newer: [\"r16\", { r: \"r17\", mod: r => { I03REQ(r); const i = r.visuals.findIndex(v => v.id === \"v17a\"); r.visuals[i] = newClip({ id: \"v17f\", cue: 0, outTextAt: \"reading changed.\", title: \"housing-waterline_0911.mov\", source: \"housing-waterline_0911.mov\", soundLabel: \"Quiet sound\" }); },",
+"    emph: { cards: [\"v17f\"], caps: [[\"v17f\", \"open\"], [\"v17f\", \"close\"]] } }, \"r18\"],"
+]
+},
+{
+"keep": [
+1851,
+1859
+]
+},
+{
+"add": [
+"  newer: [\"r5\", { r: \"r6\", mod: I06NEW, emph: { caps: [[\"v6b\", \"open\"]], ret: [\"v6b\"] } }, \"r7\"],"
+]
+},
+{
+"keep": [
+1861,
+1877
+]
+},
+{
+"add": [
+"  summary: \"Graphic 2 still starts later in Resolve\", carried: \"Deferred last review\", carriedCard: \"v13b\","
+]
+},
+{
+"keep": [
+1879,
+1879
+]
+},
+{
+"add": [
+"  newer: [\"r12\", { r: \"r13\", mod: r => { V(r, \"v13b\").cueText = \"50,000 views.\"; }, emph: { caps: [[\"v13b\", \"open\"]], dur: [\"v13b\"] } }, \"r14\"],"
+]
+},
+{
+"keep": [
+1881,
+1890
+]
+},
+{
+"add": [
+"  panel: [\"2 updates since timeline v4\", \"1 skipped last update · 1 new script change\"],"
+]
+},
+{
+"keep": [
+1893,
+1894
+]
+},
+{
+"add": [
+"// r13: O03 has its own story (spec): r15 changed again in the script after the review opened",
+"reg({ id: \"O03\", scope: \"O\", title: \"Reviewed row changed again\", states: [\"Newer script version\"], cases: [{",
+"  badge: \"Newer script version available\","
+]
+},
+{
+"keep": [
+1897,
+1897
+]
+},
+{
+"add": [
+"  newer: [\"r14\", { r: \"r15\", mod: r => { sub(r, \"in a phrase that is easier\", \"in words that are easier\"); }, emph: { words: [\"in words\"] } }, \"r16\"],",
+"  alt: { on: \"Update row\", newer: [\"r14\", { r: \"r15\", mod: r => { sub(r, \"in a phrase that is easier\", \"in plain words that are easier\"); }, emph: { words: [\"in plain words\"] } }, \"r16\"] },",
+"  s05: { lines: [\"!This row has a newer script version. Continuing will use the version shown in this review.\", \"@Update row\"],"
+]
+},
+{
+"keep": [
+1901,
+1902
+]
+},
+{
+"keep": [
+1913,
+1920
+]
+},
+{
+"add": [
+"// r13: section markers follow the row rule — removed marker red, renamed title boxed green, moved marker \"Moved from here\" / \"Moved here\""
+]
+},
+{
+"keep": [
+1921,
+1921
+]
+},
+{
+"add": [
+"  { key: \"O07a\", label: \"O07a · Removed\", marker: \"Zero-duration Resolve marker\", older: [\"r2\", { r: \"r3\" }], newer: [\"r2\", { r: \"r3\", mod: r => { r.section = Object.assign({}, r.section, { gone: true }); }, emph: { sec: \"gone\" } }],"
+]
+},
+{
+"keep": [
+1923,
+1923
+]
+},
+{
+"add": [
+"  { key: \"O07b\", label: \"O07b · Renamed\", marker: \"Zero-duration Resolve marker\", older: [\"r18\", { r: \"r19\", mod: secT(\"Conclusion\") }], newer: [\"r18\", { r: \"r19\", emph: { sec: \"changed\" } }],"
+]
+},
+{
+"keep": [
+1925,
+1925
+]
+},
+{
+"add": [
+"  { key: \"O07c\", label: \"O07c · Moved\", marker: \"Zero-duration Resolve marker\", older: [\"r17\", { r: \"r18\", mod: secT(\"Closing the Loop\") }, { r: \"r19\", mod: noSec }],",
+"    newer: [\"r17\", { r: \"r18\", mod: r => { r.section = { id: \"s-moved\", title: \"Closing the Loop\", gone: true }; }, emph: { sec: \"from\" } }, { r: \"r19\", emph: { sec: \"to\" } }],"
+]
+},
+{
+"keep": [
+1927,
+1931
+]
+},
+{
+"add": [
+"  \"Unbounded\": [\"VERA can't bound the conflict. Reconcile Resolve changes before updating the timeline.\", \"@Review Resolve changes\"] };"
+]
+},
+{
+"keep": [
+1933,
+1934
+]
+},
+{
+"add": [
+"// r13: O04 retired — the frozen plan is C09, C05, C01 (spec); C16 stays Blocked · not submitted",
+"const O09P = { \"Partial update failure\": [\"Update incomplete. Timeline v3 remains current. Baseline not updated.\", \"1 verified\", \"1 attempted — not verified\", \"1 not attempted\", \"1 blocked · not submitted\"],"
+]
+},
+{
+"keep": [
+1936,
+1936
+]
+},
+{
+"add": [
+"  \"Complete\": [\"All 3 selected updates verified in v4. Timeline v4 is now current. 1 blocked update remains outstanding.\"],"
+]
+},
+{
+"keep": [
+1938,
+1938
+]
+},
+{
+"add": [
+"const O09F = [[\"C09\", \"Verified in v4\"], [\"C05\", \"Attempted — not verified\"], [\"C01\", \"Not attempted\"], [\"C16\", \"Blocked · not submitted\"]];",
+"const O09V = [[\"C09\", \"Verified in v4\"], [\"C05\", \"Verified in v4\"], [\"C01\", \"Verified in v4\"], [\"C16\", \"Blocked · not submitted\"]];"
+]
+},
+{
+"keep": [
+1939,
+1939
+]
+},
+{
+"add": [
+"  results: { \"Partial update failure\": O09F, \"Retry\": O09F, \"Complete\": O09V, \"Resolve-only preservation\": O09V } }] });"
+]
+},
+{
+"keep": [
+1944,
+1955
+]
+},
+{
+"add": [
+"  \"CR-O\": { a: \"s05\", title: \"S05 COMBINED REVIEW\", members: [[\"C09\"], [\"C05\"], [\"C01\"], [\"C16\", \"Audio offline\"]] } };"
+]
+},
+{
+"keep": [
+1957,
+1994
+]
+},
+{
+"add": [
+"const PILOT_ROWS = [\"r5\", \"r18\", \"r9\"];"
+]
+},
+{
+"keep": [
+2074,
+2137
+]
+},
+{
+"add": [
+"    this._key = (e) => {"
+]
+},
+{
+"keep": [
+2144,
+2181
+]
+},
+{
+"add": [
+"      if (s.menu && !e.target.closest(\"[role=menu]\")) this.closeMenu(false);"
+]
+},
+{
+"keep": [
+2183,
+2237
+]
+},
+{
+"keep": [
+2239,
+2243
+]
+},
+{
+"add": [
+"      const inMenu = e && e.target && e.target.closest && e.target.closest(\"[role=menu]\");"
+]
+},
+{
+"keep": [
+2245,
+2246
+]
+},
+{
+"add": [
+"      if (s.hoverPreview) { patch.hoverPreview = null; patch.previewFocus = false; }"
+]
+},
+{
+"keep": [
+2251,
+2254
+]
+},
+{
+"add": [
+"    document.addEventListener(\"keydown\", this._key);"
+]
+},
+{
+"keep": [
+2256,
+2429
+]
+},
+{
+"add": [
+"  bare(w) { return (w || \"\").toLowerCase().replace(/[^a-z0-9]/g, \"\"); }",
+"  wordsOf(row) { return row.words ? row.words.split(/\\s+/).filter(Boolean) : []; }"
+]
+},
+{
+"keep": [
+2433,
+2437
+]
+},
+{
+"add": [
+"      for (let j = 0; j < seq.length; j++) if (this.bare(words[i + j]) !== this.bare(seq[j])) { ok = false; break; }"
+]
+},
+{
+"keep": [
+2439,
+2494
+]
+},
+{
+"keep": [
+2497,
+2497
+]
+},
+{
+"add": [
+"    this.setState({ rows, undo: [{ label, rows: before }].concat(this.state.undo).slice(0, 20), redo: [], undoMenu: false, menu: null }, after);"
+]
+},
+{
+"keep": [
+2499,
+2499
+]
+},
+{
+"keep": [
+2514,
+2516
+]
+},
+{
+"keep": [
+2518,
+2530
+]
+},
+{
+"keep": [
+2533,
+2536
+]
+},
+{
+"keep": [
+2539,
+2539
+]
+},
+{
+"keep": [
+2545,
+2545
+]
+},
+{
+"keep": [
+2547,
+2551
+]
+},
+{
+"keep": [
+2553,
+2555
+]
+},
+{
+"add": [
+"    const patch = { rows: JSON.parse(JSON.stringify(r[0].rows)), redo: r.slice(1), undo };"
+]
+},
+{
+"keep": [
+2558,
+2567
+]
+},
+{
+"add": [
+"      if (v.cue === null || v.cue === undefined) return;",
+"      list.push({ slot: v, kind: \"authored\", start: Math.min(v.cue, n - 1) });"
+]
+},
+{
+"keep": [
+2571,
+2672
+]
+},
+{
+"add": [
+"      if (!ws.length || !this.spokenCount(ws, 0, ws.length - 1)) { (row._ordVO || []).forEach((id, k) => { map[id] = k + 1; }); return; }"
+]
+},
+{
+"keep": [
+2674,
+2718
+]
+},
+{
+"keep": [
+2735,
+2771
+]
+},
+{
+"keep": [
+2774,
+2781
+]
+},
+{
+"keep": [
+2789,
+2801
+]
+},
+{
+"add": [
+"  playerWidth() { return Math.max(this.minW(), Math.min(this.maxW(), this.state.playerW || (this.state.compact ? 300 : 336))); }"
+]
+},
+{
+"keep": [
+2803,
+2810
+]
+},
+{
+"add": [
+"      const end = (m.out === null || m.out === undefined) ? m.total : m.out;"
+]
+},
+{
+"keep": [
+2812,
+2812
+]
+},
+{
+"add": [
+"      if (next >= end) this.setState({ playerPos: m.in, playerPlaying: false });"
+]
+},
+{
+"keep": [
+2814,
+2896
+]
+},
+{
+"keep": [
+2899,
+2946
+]
+},
+{
+"keep": [
+3004,
+3227
+]
+},
+{
+"add": [
+"    const cleaned = clone.textContent.replace(/\\s+/g, \" \").trim();",
+"    if (!cleaned || cleaned === rowNow.words) return;"
+]
+},
+{
+"keep": [
+3244,
+3252
+]
+},
+{
+"add": [
+"    this.commit(\"Edit narration\", rows => {"
+]
+},
+{
+"keep": [
+3262,
+3262
+]
+},
+{
+"add": [
+"      row.words = cleaned;"
+]
+},
+{
+"keep": [
+3264,
+3264
+]
+},
+{
+"add": [
+"        if (anchors[v.id]) {",
+"          const at = this.findWord(newWords, anchors[v.id]);",
+"          v.cue = at === null ? null : at;",
+"        }",
+"        if (returns[v.id]) {",
+"          const at = this.findWord(newWords, returns[v.id]);",
+"          v.returnAt = at === null ? null : at;",
+"        }"
+]
+},
+{
+"keep": [
+3269,
+3343
+]
+},
+{
+"add": [
+"        ? (parentKind === \"oc\" ? \"↩ On Camera resumes\" : \"↩ \" + (SHORT_NAME[parentKind] || \"Visual\") + \" \" + (parentOrd || \"\") + \" resumes\")",
+"        : (seg.resume ? \"↩ On Camera resumes\" : \"On Camera\");"
+]
+},
+{
+"keep": [
+3346,
+3349
+]
+},
+{
+"add": [
+"        chipLabel: label, retOf: seg.kind === \"return\" && seg.of ? seg.of.id : \"\","
+]
+},
+{
+"keep": [
+3351,
+3352
+]
+},
+{
+"add": [
+"          padding: \"var(--space-4) var(--space-8)\", border: \"var(--border-w) dashed \" + parentTheme.border,"
+]
+},
+{
+"keep": [
+3354,
+3433
+]
+},
+{
+"add": [
+"        borderRadius: \"var(--radius-chip)\", background: \"#fdf1ef\", color: ERR, textWrap: \"wrap\","
+]
+},
+{
+"keep": [
+3435,
+3482
+]
+},
+{
+"add": [
+"        font: \"400 var(--type-transcript-size)/1.6 var(--font-ui)\", color: \"#16181c\", textWrap: \"wrap\""
+]
+},
+{
+"keep": [
+3484,
+3488
+]
+},
+{
+"add": [
+"      soundLine: slot.soundLabel || (isClip && m ? (primaryAudio ? \"Full sound\" : (slot.quiet ? \"Quiet sound\" : \"No sound\")) : \"\"),"
+]
+},
+{
+"keep": [
+3490,
+3581
+]
+},
+{
+"add": [
+"        + (this.imgMissing(slot) ? \". Image file needed on this computer\" : \"\")"
+]
+},
+{
+"keep": [
+3583,
+3584
+]
+},
+{
+"add": [
+"      cardClick: () => {"
+]
+},
+{
+"keep": [
+3586,
+3586
+]
+},
+{
+"keep": [
+3589,
+3591
+]
+},
+{
+"keep": [
+3593,
+3595
+]
+},
+{
+"add": [
+"          if (zero && slot.img && isClip && e.key === \"Enter\" && this.state.hoverPreview) { this.openPlayer(row.id, slot.id); return; }"
+]
+},
+{
+"keep": [
+3597,
+3601
+]
+},
+{
+"add": [
+"        if (zero && slot.img) { patch.hoverPreview = { id: slot.id, rowId: row.id, rect: this.rectOf(e.currentTarget) }; patch.previewFocus = true; }"
+]
+},
+{
+"keep": [
+3603,
+3605
+]
+},
+{
+"keep": [
+3608,
+3608
+]
+},
+{
+"add": [
+"          if (this.state.previewFocus && !this.state.previewHeld) this.setState({ hoverPreview: null, previewFocus: false });"
+]
+},
+{
+"keep": [
+3611,
+3614
+]
+},
+{
+"add": [
+"        if (zero && slot.img) patch.hoverPreview = { id: slot.id, rowId: row.id, rect: this.rectOf(e.currentTarget) };"
+]
+},
+{
+"keep": [
+3616,
+3705
+]
+},
+{
+"add": [
+"        font: \"var(--type-body-sm-weight) var(--type-body-sm-size)/1.3 var(--type-body-sm-family)\", color: ERR, textWrap: \"wrap\""
+]
+},
+{
+"keep": [
+3707,
+4062
+]
+},
+{
+"add": [
+"    if (!row || !this.wordsOf(row).length) return;",
+"    const id = this.nextMusicId(), n = this.wordsOf(row).length;",
+"    const entry = { label: \"Add audio bed \" + id + \" · \" + src.title, rows: JSON.parse(JSON.stringify(s.rows)), bed: JSON.parse(JSON.stringify(s.bed)), defs: JSON.parse(JSON.stringify(s.musicDefs)) };"
+]
+},
+{
+"keep": [
+4069,
+4072
+]
+},
+{
+"add": [
+"      bed: Object.assign({}, s.bed, { [id]: { s: { r: row.id, w: 0 }, e: { r: row.id, w: n - 1 } } }),"
+]
+},
+{
+"keep": [
+4074,
+4078
+]
+},
+{
+"add": [
+"    this.flash(\"Added \" + id + \" · drag ♪⌋ to extend · undo in the header\");"
+]
+},
+{
+"keep": [
+4080,
+4085
+]
+},
+{
+"add": [
+"    const entry = { label: \"Add audio bed \" + id + \" · \" + title, rows: JSON.parse(JSON.stringify(s.rows)), bed: JSON.parse(JSON.stringify(s.bed)), defs: JSON.parse(JSON.stringify(s.musicDefs)) };"
+]
+},
+{
+"keep": [
+4087,
+4162
+]
+},
+{
+"add": [
+"    // r13: settle guard — a layout that flips between two measurements must not re-render forever",
+"    if (this._bRows !== rows) { this._bRows = rows; this._bN = 0; }",
+"    if (sig !== this._bSig && (this._bN = (this._bN || 0) + 1) <= 10) { this._bSig = sig; this.setState({ bedMeas: m }); }"
+]
+},
+{
+"keep": [
+4164,
+4249
+]
+},
+{
+"add": [
+"      const where = (a) => \"“\" + this.bedWord(a) + \"”, row \" + this.bedRowNo(a);"
+]
+},
+{
+"keep": [
+4251,
+4252
+]
+},
+{
+"add": [
+"        aria: (bed.draft ? \"New audio bed \" + id + \" (not yet added), \" : \"Audio bed \" + id + \", \") + name + \", \" + (edge === \"s\" ? \"starts\" : \"ends\") + \" on \" + where(bed[edge]) + \". Drag, or use the arrow keys, to move the \" + (edge === \"s\" ? \"start\" : \"end\") + \".\","
+]
+},
+{
+"keep": [
+4254,
+4279
+]
+},
+{
+"add": [
+"          backgroundImage: \"linear-gradient(to right, \" + \"#b7791f\" + \" 0 1px, \" + AUD + \" 1px 3px, \" + \"#b7791f\" + \" 3px 4px)\" });"
+]
+},
+{
+"keep": [
+4281,
+4286
+]
+},
+{
+"add": [
+"          missing ? { top: (top - hit - 1) + \"px\", height: \"4px\", backgroundColor: \"transparent\", backgroundOrigin: \"content-box\", backgroundImage: \"linear-gradient(\" + \"#b7791f\" + \" 0 1px, \" + AUD + \" 1px 3px, \" + \"#b7791f\" + \" 3px 4px)\" } : {});"
+]
+},
+{
+"keep": [
+4288,
+4295
+]
+},
+{
+"add": [
+"        id, mid: id, name, dur: bed.durLabel || (bed.e.dur ? bed.e.dur.toFixed(1) + \"s\" : \"~\" + this.bedSecs(bed).toFixed(1) + \"s\"),"
+]
+},
+{
+"keep": [
+4297,
+4297
+]
+},
+{
+"add": [
+"        aria: (id === s.remoteEx ? \"Example, not seeded content. \" : \"\") + \"Audio bed \" + id + \", \" + name + \", from \" + where(bed.s) + (bed.e.dur ? \", plays \" + bed.e.dur.toFixed(1) + \"s and ends \" + this.bedEndText(bed) : \" to \" + where(bed.e)) + \". \" + (missing ? \"Audio file needed on this computer. \" : \"\") + (isOpen ? \"Settings shown.\" : \"Activate for settings.\"),"
+]
+},
+{
+"keep": [
+4299,
+4324
+]
+},
+{
+"add": [
+"      const quiet = timedCount === 1;"
+]
+},
+{
+"keep": [
+4326,
+4378
+]
+},
+{
+"add": [
+"      const quietOrdinal = broll && row.visuals.filter(v => v.kind !== \"oc\" && v.kind !== \"undefined\").length === 1;"
+]
+},
+{
+"keep": [
+4380,
+4408
+]
+},
+{
+"add": [
+"          display: \"inline\", borderRadius: \"var(--radius-mark)\","
+]
+},
+{
+"keep": [
+4410,
+4495
+]
+},
+{
+"add": [
+"            if (last && last._sig === sig && !w.hasOpen && !w.hasClose && !w.overlayOpens.length && !w.overlayCloses.length) { last.text += w.text; return; }"
+]
+},
+{
+"keep": [
+4497,
+4537
+]
+},
+{
+"add": [
+"    const pinned = spoken || (row._ordVO || []).length ? row.visuals.filter(v => ordMap[v.id] && s.pins[v.id]) : [];"
+]
+},
+{
+"keep": [
+4539,
+4600
+]
+},
+{
+"add": [
+"      editable: pick ? \"false\" : \"true\","
+]
+},
+{
+"keep": [
+4602,
+4618
+]
+},
+{
+"add": [
+"        position: \"absolute\", zIndex: 5, right: \"3px\","
+]
+},
+{
+"keep": [
+4620,
+4642
+]
+},
+{
+"add": [
+"      proseAria: \"Spoken narration, row \" + (index + 1),",
+"      proseStyle: { margin: 0, textAlign: \"left\", fontWeight: 400, fontSize: this.fs(\"var(--type-transcript-size)\"), lineHeight: 1.8, fontFamily: \"var(--font-ui)\", color: \"#2b2f36\", textWrap: \"wrap\" },"
+]
+},
+{
+"keep": [
+4645,
+4653
+]
+},
+{
+"add": [
+"        fontFamily: \"var(--font-ui)\", color: \"#16181c\", textWrap: \"wrap\""
+]
+},
+{
+"keep": [
+4655,
+4821
+]
+},
+{
+"add": [
+"        menuItems = [{ label: \"Add next visual (sequential)\", style: st, pick: () => this.addVisual(row.id, false) }];",
+"        if (base) menuItems.push({ label: \"Add cutaway, then return to \" + baseName, meta: \"full-frame visual over the \" + baseName + \" base\", style: st, pick: () => this.addVisual(row.id, true) });"
+]
+},
+{
+"keep": [
+4827,
+4837
+]
+},
+{
+"keep": [
+4853,
+4861
+]
+},
+{
+"keep": [
+4863,
+4896
+]
+},
+{
+"keep": [
+4898,
+4920
+]
+},
+{
+"add": [
+"        menuLabel = \"Audio picker for \" + nid + \" · starts on “\" + String(this.wordsOf(row)[0] || \"\").replace(/[.,;:!?]+$/, \"\") + \"”, row \" + (s.rows.indexOf(row) + 1);"
+]
+},
+{
+"keep": [
+4922,
+4967
+]
+},
+{
+"add": [
+"      return { row: \"Row \" + (ri + 1), text: \"Audio file needed on this computer\", sub: (id === s.remoteEx ? \"EXAMPLE · \" : \"\") + id + \" · \" + this.bedName(id) + \" · \" + ((s.musicDefs[id] || {}).file || {}).name, go: () => this.goReady(b.s.r, '[data-bed-face=\"' + id + '\"]') };"
+]
+},
+{
+"keep": [
+4969,
+4982
+]
+},
+{
+"keep": [
+4984,
+4996
+]
+},
+{
+"add": [
+"      const vh = window.innerHeight, gap = 6, edge = 10;"
+]
+},
+{
+"keep": [
+4999,
+4999
+]
+},
+{
+"add": [
+"      const nat = Math.min(m.h || 318, 460), below = vh - ab - gap - edge, above = at - gap - edge;"
+]
+},
+{
+"keep": [
+5001,
+5002
+]
+},
+{
+"add": [
+"      return above > below ? { top: Math.max(edge, at - gap - above), maxH: above } : { top: ab + gap, maxH: below };"
+]
+},
+{
+"keep": [
+5004,
+5076
+]
+},
+{
+"add": [
+"        if (s.hoverPreview) { patch.hoverPreview = null; patch.previewFocus = false; }"
+]
+},
+{
+"keep": [
+5081,
+5183
+]
+},
+{
+"add": [
+"      musicPanelAria: (activeMusicId && activeMusicId === s.remoteEx ? \"Example \" : \"\") + \"Audio bed \" + (activeMusicId || \"M1\") + \" settings\","
+]
+},
+{
+"keep": [
+5185,
+5186
+]
+},
+{
+"add": [
+"      musicPanelSub: activeBed && activeBed.e && activeBed.e.dur ? activeMusicId + \" · \" + activeBed.e.dur.toFixed(1) + \"s selected · drag ⌈♪ in the script to move the start\" : activeBed ? activeMusicId + (((s.musicDefs || {})[activeMusicId] || {}).by ? \" · by \" + s.musicDefs[activeMusicId].by : \"\") + \" · ~\" + this.bedSecs(activeBed).toFixed(1) + \"s · drag ⌈♪ or ♪⌋ in the script to move\" : \"\","
+]
+},
+{
+"keep": [
+5188,
+5262
+]
+},
+{
+"add": [
+"      setMusicTrim: (e) => this.setState({ musicTrim: Object.assign({}, s.musicTrim, { [activeMusicId]: parseFloat(e.target.value) }) }),",
+"      setMusicFade: (e) => this.setState({ musicFade: Object.assign({}, s.musicFade, { [activeMusicId]: parseFloat(e.target.value) }) }),"
+]
+},
+{
+"keep": [
+5265,
+5321
+]
+},
+{
+"add": [
+"      hoverPreviewOpen: !!(hp && hpSlot && hpSlot.img && !(s.player && s.player.slotId === hp.id)),"
+]
+},
+{
+"keep": [
+5323,
+5339
+]
+},
+{
+"add": [
+"        backgroundSize: \"cover\", backgroundPosition: \"center\""
+]
+},
+{
+"keep": [
+5342,
+5368
+]
+},
+{
+"add": [
+"          display: \"grid\", gap: cmp ? \"var(--space-6)\" : \"var(--space-8)\","
+]
+},
+{
+"keep": [
+5370,
+5424
+]
+},
+{
+"add": [
+"        maxHeight: \"96px\", overflowY: \"auto\", padding: \"var(--space-6) var(--space-8)\","
+]
+},
+{
+"keep": [
+5426,
+5496
+]
+},
+{
+"add": [
+"    if (q.get(\"scenario\") && (SCN_BY[q.get(\"scenario\")] || (COMPOS[q.get(\"scenario\")] && COMPOS[q.get(\"scenario\")].a === adapter))) scn[adapter] = q.get(\"scenario\");",
+"    this.setState({ outline: false, view: \"doc\", compact: q.get(\"viewport\") === \"compact\" || this.props.viewport === \"1024 × 768\", adapter, scn, caseKey: {}, surface: {}, cstate: {}, dec: {}, sel: {}, used: {}, done: {}, ctx: {}, crFocus: {}, run: {}, active: {}, testOn: false, testReport: \"\", pilot: false, tr: {}, trMenu: TR_MENU0.slice(), pilotBlocks: PILOT_ROWS.slice(), pilotSeq: 0, trPop: null, trDraft: null, hoverSeam: null, focusSeam: null, trLibSim: \"available\", trLib: \"idle\", trQuery: \"\", trAdv: false, trLibNote: \"\", pilotExtra: null }, () => { this.load(); });"
+]
+},
+{
+"keep": [
+5499,
+5499
+]
+},
+{
+"keep": [
+5502,
+5503
+]
+},
+{
+"add": [
+"      if (e.key === \"Escape\" && (this.state.expanded || this.state.hoverSlot || this.state.hoverPreview || this.state.musicOpen || this.state.player)) { const pl = !!this.state.player; this.setState({ expanded: null, hoverSlot: null, hoverPreview: null, previewFocus: false, musicOpen: null, musicHover: null }, () => { if (pl) this.closePlayer(); }); }"
+]
+},
+{
+"keep": [
+5505,
+5506
+]
+},
+{
+"keep": [
+5509,
+5509
+]
+},
+{
+"add": [
+"  componentWillUnmount() { document.removeEventListener(\"keydown\", this._key); clearTimeout(this._settle); }"
+]
+},
+{
+"keep": [
+5511,
+5517
+]
+},
+{
+"keep": [
+5526,
+5561
+]
+},
+{
+"add": [
+"    const one = (scn, cs, key, st, extra) => { let sf = s.surface[key] || def; if (sf === \"RESULT\" && (a !== \"i123\" || (s.dec[key] || {})[\"\"] !== \"Combine both changes\" || !cs.combined)) sf = def; return Object.assign({ scn, cs, key, st, surface: sf }, extra || {}); };"
+]
+},
+{
+"keep": [
+5563,
+5565
+]
+},
+{
+"add": [
+"      return c.cr.map(x => one(x.scn, x.cs, c.key + \":\" + x.key, x.st, Object.assign({ item: true, member: x.key, carried: x.cs.carried }, v4 ? v4Of(run.res[x.key]) : {}))); }"
+]
+},
+{
+"keep": [
+5567,
+5590
+]
+},
+{
+"add": [
+"        const structural = all.some(bl => bl.some(b => isObj(b) && (b.nc || (b.group && (b.group.added || b.group.removed || b.group.merged || /moved/i.test(b.group.header || \"\"))))));"
+]
+},
+{
+"keep": [
+5592,
+5604
+]
+},
+{
+"add": [
+"      // r13 mark rule: only the newer side is marked — inbound marks RESOLVE, outbound marks SCRIPT; a two-sided conflict (#123 C17) marks each side",
+"      const neutral = vn === \"combined\" || (c.a === \"s05\" ? sp.surface === \"RESOLVE\" : (sp.surface === \"SCRIPT\" && !sp.cs.script));",
+"      const rs = this.derive(blocks, sp.key.replace(/[^A-Za-z0-9]/g, \"_\") + \"-\" + vn, neutral ? \"old\" : \"new\", fx);"
+]
+},
+{
+"keep": [
+5606,
+5613
+]
+},
+{
+"add": [
+"      rs.forEach(r => { r._sec = i; this._rowSec[r.id] = i; r._bedEmph = neutral ? null : (sp.cs.bedEmph || null); r._bedNew = neutral ? null : (sp.cs.bedNew || null); r._bedGone = neutral ? null : (sp.cs.bedGone || null); r._carried = sp.carried || \"\"; r._carriedCard = sp.cs.carriedCard || \"\"; });"
+]
+},
+{
+"keep": [
+5615,
+5636
+]
+},
+{
+"add": [
+"        _emph: { cards: (e.cards || []).map(x => vmap[x]), frame: (e.frame || []).map(x => vmap[x]), caps: (e.caps || []).map(x => [vmap[x[0]], x[1], x[2]]), phrases: e.words || [], cutPhrases: e.cut || [],",
+"          dur: (e.dur || []).map(x => vmap[x]), ret: (e.ret || []).map(x => vmap[x]), retNew: (e.retNew || []).map(x => vmap[x]), ocNew: !!e.ocNew, sec: e.sec || null }, _ordVO: (e.ordOnly || []).map(x => vmap[x]) });"
+]
+},
+{
+"keep": [
+5639,
+5645
+]
+},
+{
+"add": [
+"      else if (b.group) b.rows.forEach((x, i) => mk(x, tone === \"old\" && !b.group.keep ? null : b.group, i, b.rows.length));"
+]
+},
+{
+"keep": [
+5647,
+5689
+]
+},
+{
+"add": [
+"    const E = Object.assign({ cards: [], frame: [], caps: [], words: [], cut: [], dur: [], ret: [], retNew: [] }, row._emph || {});",
+"    // r13 mark rule: green = new, red = gone, nothing else red. Changed cards keep their media-type fill.",
+"    const SEM = { old: \"#a3261d\", new: \"#2d6a45\", neutral: \"#6b7480\" };",
+"    const NEWC = SEM.new, GONEC = SEM.old, AMBER = \"#b7791f\";"
+]
+},
+{
+"keep": [
+5692,
+5693
+]
+},
+{
+"add": [
+"    const mark = (st, c, dashed) => Object.assign({}, st, { outline: \"3px \" + (dashed ? \"dashed \" : \"solid \") + c, outlineOffset: \"3px\" });",
+"    const tagStyle = (c) => ({ position: \"absolute\", top: \"-11px\", right: \"10px\", zIndex: 4, padding: \"1px 5px\", borderRadius: \"3px\", background: c, color: \"#ffffff\", font: \"700 9.5px/1.3 var(--font-ui)\", letterSpacing: \".08em\", textTransform: \"uppercase\", whiteSpace: \"nowrap\", pointerEvents: \"none\" });",
+"    const pill = (t, c) => ({ t, style: { flex: \"0 1 auto\", minWidth: 0, display: \"inline-flex\", alignItems: \"center\", padding: \"1px 6px\", border: \"1px solid \" + c, borderRadius: \"4px\", background: \"#ffffff\", color: c, font: \"600 11px/1.3 var(--font-ui)\" } });",
+"    const roFrame = (it) => { if (!it.frameOn) return; const on = (it.frameOptions || []).find(f => f.checked === \"true\" || f.checked === true);",
+"      it.frameRoStyle = Object.assign({}, on && on.style ? on.style : { padding: \"0 8px\", font: \"600 11px/18px var(--font-ui)\" }, { cursor: \"default\" }); };"
+]
+},
+{
+"keep": [
+5694,
+5694
+]
+},
+{
+"add": [
+"      it.badges = []; it.cornerTag = \"\"; it.cornerTagStyle = {};",
+"      roFrame(it);",
+"      if (it.isChip) {",
+"        const rid = it.retOf || \"\", isNew = E.retNew.indexOf(rid) >= 0;",
+"        it.chipStyle = Object.assign({}, it.chipStyle, { position: \"relative\" });",
+"        if (rid && (isNew || E.ret.indexOf(rid) >= 0)) { it.chipStyle = mark(it.chipStyle, NEWC); if (isNew) { it.cornerTag = \"New\"; it.cornerTagStyle = tagStyle(NEWC); } }",
+"        return;",
+"      }"
+]
+},
+{
+"keep": [
+5696,
+5696
+]
+},
+{
+"add": [
+"      { const bc = it.blurCard, sid0 = it.id; it.blurCard = (e) => { if (bc) bc(e); if (this.state.hoverSlot === sid0) this.setState({ hoverSlot: null }); }; }"
+]
+},
+{
+"keep": [
+5697,
+5701
+]
+},
+{
+"add": [
+"      // too-short footage: amber ring with its label (red is reserved for removal)",
+"      const short = !!it.isShort && !v.gone && !v.dormant;",
+"      it.cardStyle = Object.assign({}, it.cardStyle, { boxShadow: short ? \"0 0 0 2px \" + AMBER : (v.offline ? \"0 0 0 1.5px \" + AMBER : \"none\") });",
+"      if (short) { const sp = pill(\"Footage may be too short\", \"#7a5314\"); sp.style = Object.assign({}, sp.style, { borderColor: \"#d9b26a\", background: \"#fdf6e7\" }); it.badges.push(sp); }",
+"      it.advisoryStyle = Object.assign({}, it.advisoryStyle, { border: \"var(--border-w) solid #e3c98f\", background: \"#fdf6e7\", color: \"#7a5314\" });",
+"      if (v.dormant) { { const dp = pill(\"Dormant · hidden in Resolve · preserved\", \"#4b525d\"); dp.style = Object.assign({}, dp.style, { whiteSpace: \"normal\", overflow: \"visible\", textOverflow: \"clip\", flex: \"1 1 auto\", maxWidth: \"100%\", textWrap: \"wrap\" }); it.badges.push(dp); } it.cardStyle = Object.assign({}, it.cardStyle, { opacity: 0.72, boxShadow: \"none\" }); it.ordLabel = \"\"; }",
+"      if (v.bounds) it.badges.push(pill(v.bounds, \"#4b525d\"));"
+]
+},
+{
+"keep": [
+5705,
+5705
+]
+},
+{
+"add": [
+"      if (row._carried && row._carriedCard && v._lid === row._carriedCard) { const cp = pill(row._carried, \"#6d5828\"); cp.style = Object.assign({}, cp.style, { background: \"#fbf4e4\", borderColor: \"#c9a85e\", whiteSpace: \"nowrap\" }); it.badges.push(cp); }"
+]
+},
+{
+"keep": [
+5706,
+5706
+]
+},
+{
+"add": [
+"        it.cardStyle = mark(it.cardStyle, NEWC, v.kind === \"graphic\" && v.overlay);",
+"        it.cornerTag = \"New\"; it.cornerTagStyle = tagStyle(NEWC); it.cardAria = \"New. \" + it.cardAria;"
+]
+},
+{
+"keep": [
+5709,
+5711
+]
+},
+{
+"add": [
+"        it.cardStyle = mark(Object.assign({}, it.cardStyle, { position: \"relative\", backgroundImage: \"linear-gradient(rgb(255 255 255 / 45%), rgb(255 255 255 / 45%))\", boxShadow: \"none\" }), GONEC);",
+"        it.thumbWrapStyle = Object.assign({}, it.thumbWrapStyle, { opacity: 0.5 });",
+"        it.cornerTag = \"Removed\"; it.cornerTagStyle = tagStyle(GONEC); it.cardAria = \"Removed. \" + it.cardAria;"
+]
+},
+{
+"keep": [
+5714,
+5715
+]
+},
+{
+"add": [
+"      if (v.linkNote) it.badges.push(pill(v.linkNote, \"#4b525d\"));"
+]
+},
+{
+"keep": [
+5718,
+5719
+]
+},
+{
+"add": [
+"        E.dur.indexOf(v.id) >= 0 ? { outline: \"2px solid \" + NEWC, outlineOffset: \"1px\", borderRadius: \"3px\", padding: \"0 3px\", color: \"#1f4d32\" } : {});"
+]
+},
+{
+"keep": [
+5721,
+5721
+]
+},
+{
+"add": [
+"      if (E.frame.indexOf(v.id) >= 0 && it.frameOn) { it.frameRoStyle = Object.assign({}, it.frameRoStyle, { outline: \"2px solid \" + col, outlineOffset: \"2px\" }); it.frameEmph = row._tone; }",
+"      if ((row._ordVO || []).indexOf(v.id) >= 0) it.anchorId = v.id;"
+]
+},
+{
+"keep": [
+5725,
+5725
+]
+},
+{
+"add": [
+"    // C02: picture returns to the presenter after the shortened Footage — a new On Camera card plus its resumes strip",
+"    if (E.ocNew) {",
+"      const k = o.items.findIndex(it => it.isCard && /-oc-\\d+$/.test(it.id));",
+"      if (k >= 0) {",
+"        const card = o.items[k];",
+"        card.cardStyle = mark(card.cardStyle, NEWC); card.cornerTag = \"New\"; card.cornerTagStyle = tagStyle(NEWC);",
+"        o.items.splice(k, 0, { isChip: true, isCard: false, id: \"\", anchorId: \"\", retOf: \"\", chipLabel: \"↩ On Camera resumes\", badges: [], tr: false, cornerTag: \"\", cornerTagStyle: {},",
+"          chipStyle: mark({ display: \"flex\", alignItems: \"center\", flexWrap: \"wrap\", gap: \"var(--space-4) var(--space-6)\", minWidth: 0, padding: \"var(--space-4) var(--space-8)\", border: \"var(--border-w) dashed \" + TYPE_THEME.oc.border, borderRadius: \"var(--radius-pill)\", background: TYPE_THEME.oc.wash, position: \"relative\" }, NEWC),",
+"          chipRailStyle: { display: \"none\" }, chipThumb: false, chipThumbStyle: {}, chipThumbAlt: \"\", frameOn: false, frameOptions: [], frameGroupStyle: {}, frameGroupAria: \"\", frameRoStyle: {}, frameValueLabel: \"\",",
+"          blockStyle: { display: \"grid\", position: \"relative\" }, insZoneStyle: { minHeight: \"10px\" } });",
+"      }",
+"    }",
+"    o.voCap = (row._ordVO || []).length ? \"1\" : \"\"; o.voCapId = o.voCap ? \"cap-\" + row._ordVO[0] : \"\";",
+"    o.voCapStyle = { display: \"block\", width: \"1px\", height: \"18px\" };",
+"    const capSeen = {};",
+"    const capHit = (id, edge) => { const k = id + \"|\" + edge; capSeen[k] = capSeen[k] === undefined ? 0 : capSeen[k] + 1; const n = capSeen[k]; return E.caps.some(c => c[0] === id && c[1] === edge && (c[2] === undefined || c[2] === n)); };"
+]
+},
+{
+"keep": [
+5726,
+5727
+]
+},
+{
+"add": [
+"      (w.overlayOpens || []).forEach(m => { m.aria = this.stripAria(m.aria); if (capHit(m.slotId, \"open\")) m.style = ring(m.style); });",
+"      if (w.hasOpen && w.slotId && w.capOpenGlyph && capHit(w.slotId, \"open\")) w.capOpenStyle = ring(w.capOpenStyle);",
+"      if (w.hasClose && w.slotId && w.capCloseGlyph && capHit(w.slotId, \"close\")) w.capCloseStyle = ring(w.capCloseStyle);",
+"      (w.overlayCloses || []).forEach(m => { m.aria = this.stripAria(m.aria); if (capHit(m.slotId, \"close\")) m.style = ring(m.style); });",
+"      if (!w.dir && E.cut.some(([a, b]) => w.abs >= a && w.abs <= b)) w.style = Object.assign({}, w.style, { color: \"#6b2a24\", fontWeight: 400, textDecoration: \"line-through\", textDecorationColor: GONEC, textDecorationThickness: \"1.5px\" });",
+"      // changed words: one green box around the phrase (no wash)",
+"      const rg = !w.dir && E.words.find(([a, b]) => w.abs >= a && w.abs <= b);",
+"      if (rg && row._tone !== \"old\") {",
+"        const first = w.abs === rg[0], last = w.abs === rg[1], line = \"2px solid \" + NEWC;",
+"        if (last) w.text = String(w.text).replace(/\\s+$/, \"\");",
+"        w.style = Object.assign({}, w.style, { borderTop: line, borderBottom: line, borderLeft: first ? line : \"none\", borderRight: last ? line : \"none\",",
+"          paddingLeft: first ? \"2px\" : 0, paddingRight: last ? \"2px\" : 0, marginRight: last ? \".28em\" : 0, WebkitBoxDecorationBreak: \"clone\", boxDecorationBreak: \"clone\",",
+"          borderRadius: first && last ? \"3px\" : first ? \"3px 0 0 3px\" : last ? \"0 3px 3px 0\" : 0 });",
+"      }"
+]
+},
+{
+"keep": [
+5740,
+5740
+]
+},
+{
+"add": [
+"    // section markers follow the row rule",
+"    o.sectionTitleStyle = {}; o.sectionTag = \"\"; o.sectionTagStyle = {};",
+"    if (E.sec && row.section) {",
+"      const bx = (c) => ({ outline: \"2px solid \" + c, outlineOffset: \"3px\", borderRadius: \"3px\" });",
+"      const m = E.sec;",
+"      if (m === \"gone\") { o.sectionTitleStyle = Object.assign(bx(GONEC), { color: \"#6b2a24\", textDecoration: \"line-through\", textDecorationColor: GONEC, textDecorationThickness: \"2px\" }); o.sectionTag = \"Removed\"; }",
+"      if (m === \"changed\") o.sectionTitleStyle = bx(NEWC);",
+"      if (m === \"from\") { o.sectionTitleStyle = Object.assign(bx(GONEC), { color: \"#8b929e\" }); o.sectionTag = \"Moved from here\"; }",
+"      if (m === \"to\") { o.sectionTitleStyle = bx(NEWC); o.sectionTag = \"Moved here\"; }",
+"      o.sectionTagStyle = { display: \"inline-block\", marginLeft: \"14px\", verticalAlign: \"3px\", padding: \"1px 6px\", borderRadius: \"3px\", background: m === \"to\" || m === \"changed\" ? NEWC : GONEC, color: \"#ffffff\", font: \"700 10px/1.3 var(--font-ui)\", letterSpacing: \".08em\", textTransform: \"uppercase\", whiteSpace: \"nowrap\" };",
+"    }"
+]
+},
+{
+"keep": [
+5741,
+5742
+]
+},
+{
+"keep": [
+5744,
+5744
+]
+},
+{
+"add": [
+"      row._bedEmph && row._bedEmph.indexOf(String(bf.id).split(\"~\")[0]) >= 0 ? { outline: \"2px solid \" + NEWC, outlineOffset: \"1px\", borderRadius: \"3px\", padding: \"1px 3px\", color: \"#1f4d32\" } : {}); });"
+]
+},
+{
+"keep": [
+5746,
+5764
+]
+},
+{
+"add": [
+"      if (host) Object.assign(host, { dormToggle: true, dormExpanded: open ? \"true\" : \"false\", dormLabel: (open ? \"▾ \" : \"▸ \") + \"Dormant · hidden in Resolve · preserved\","
+]
+},
+{
+"keep": [
+5766,
+5804
+]
+},
+{
+"add": [
+"    const nm = cs.title || scn.title;",
+"    const v = { key, idx: i, hasRail: !!sp.item, name: nm, summary: cs.summary || nm, showName: !!cs.summary && cs.summary !== nm, badges: [], lines: [], axes: [], acts: [], after: [], ghosts: [], hasCheck: false,"
+]
+},
+{
+"keep": [
+5806,
+5806
+]
+},
+{
+"add": [
+"    const order = a === \"i123\" ? [\"RESOLVE\", \"SCRIPT\"] : [\"SCRIPT\", \"RESOLVE\"];",
+"    const shown = order.concat(sp.surface === \"RESULT\" ? [\"RESULT\"] : []);"
+]
+},
+{
+"keep": [
+5808,
+5809
+]
+},
+{
+"add": [
+"    v.tabOnId = sp.surface === \"RESULT\" ? \"base-\" + sid + \"-RESULT\" : \"tab-\" + sid + \"-\" + sp.surface;"
+]
+},
+{
+"keep": [
+5811,
+5812
+]
+},
+{
+"add": [
+"      return { key: k, label: k, id: \"tab-\" + sid + \"-\" + k, on: on ? \"true\" : \"false\", tab: on || (sp.surface === \"RESULT\" && ti === 0) ? \"0\" : \"-1\", style: L.tab(on), pick: () => this.setSurf(key, k, false),"
+]
+},
+{
+"keep": [
+5814,
+5822
+]
+},
+{
+"add": [
+"    v.bases = shown.map(k => ({ id: \"base-\" + sid + \"-\" + k, t: labelOf(k), on: sp.surface === k ? \"1\" : \"0\", hidden: sp.surface === k ? \"false\" : \"true\", style: Object.assign({}, L.base, { gridArea: \"1 / 1\", visibility: sp.surface === k ? \"visible\" : \"hidden\" }) }));"
+]
+},
+{
+"keep": [
+5824,
+5921
+]
+},
+{
+"add": [
+"    const R = { combos: 0, registry: SCN.length, ids: SCN.map(x => x.id).join(\",\"), dupIds: [], clipped: [], collisions: [], lanes: [], badControls: [], rail: [], harness: [], labels: [], lifecycle: [], marks: [], errors: [] };"
+]
+},
+{
+"keep": [
+5923,
+5966
+]
+},
+{
+"add": [
+"              // r13 mark rule: the side that did not make the change carries no change tag, outline or box",
+"              specs.forEach(sp => { if (sp.cs.script && a === \"i123\") return; const plain = a === \"s05\" ? sf === \"RESOLVE\" : sf === \"SCRIPT\"; const secEl = document.querySelector('[data-change=\"' + sp.key + '\"] [role=tabpanel]'); if (!plain || !secEl) return;",
+"                if (secEl.querySelector(\"[data-corner-tag]\")) R.marks.push(tag + \" \" + sp.key + \" change tag on the plain side\");",
+"                const hot = Array.from(secEl.querySelectorAll(\"*\")).find(e => /rgb\\(45, 106, 69\\)|rgb\\(163, 38, 29\\)/.test(getComputedStyle(e).outlineColor) && getComputedStyle(e).outlineStyle !== \"none\"); if (hot) R.marks.push(tag + \" \" + sp.key + \" change outline on the plain side: \" + (hot.textContent || \"\").slice(0, 24)); });"
+]
+},
+{
+"keep": [
+5967,
+6006
+]
+},
+{
+"add": [
+"      if (!r1 || r1.phase !== \"failed\" || r1.plan.join() !== \"C09,C05,C01\") L.push(\"CR-O submit did not freeze C09,C05,C01 as a partial failure\");"
+]
+},
+{
+"keep": [
+6008,
+6010
+]
+},
+{
+"add": [
+"      if (!r2 || r2.phase !== \"done\" || r2.res.C16 !== \"Blocked · not submitted\" || [\"C09\", \"C05\", \"C01\"].some(m => r2.res[m] !== \"Verified in v4\")) L.push(\"CR-O Retry results wrong\");",
+"      if (lbl().length !== 4 || lbl().some(t => t !== \"Current Resolve · v4\")) L.push(\"complete label \" + lbl().join(\"|\"));"
+]
+},
+{
+"keep": [
+6013,
+6021
+]
+},
+{
+"add": [
+"    this.setState({ testReport: [\"CHECKS · combos \" + R.combos + \" · registry \" + R.registry + \" scenarios\", \"ids \" + R.ids, \"duplicate ids:\" + lim(R.dupIds), \"clipping:\" + lim(R.clipped), \"collisions:\" + lim(R.collisions), \"connector lane conflicts:\" + lim(lanes), \"C12 lanes:\" + lim(info), \"control problems:\" + lim(R.badControls), \"rail structure:\" + lim(R.rail), \"harness select/legend/content:\" + lim(R.harness), \"O09 source labels:\" + lim(R.labels), \"mark rule (plain side):\" + lim(R.marks), \"lifecycle smoke:\" + lim(R.lifecycle), \"errors:\" + lim(R.errors)].join(\"\\n\") });"
+]
+},
+{
+"keep": [
+6023,
+6041
+]
+},
+{
+"add": [
+"    this.setState({ pilotBlocks: blocks, pilotSeq: n, tr, trPop: null, trDraft: null, hoverSeam: null }, () => { this.load(); setTimeout(() => { const el = document.getElementById(\"ar-\" + this.safeId(id)); if (el) el.focus({ preventScroll: true }); }, 90); });"
+]
+},
+{
+"keep": [
+6046,
+6055
+]
+},
+{
+"keep": [
+6060,
+6065
+]
+},
+{
+"add": [
+"    if (!v) return \"No visual\";"
+]
+},
+{
+"keep": [
+6067,
+6163
+]
+},
+{
+"keep": [
+7484,
+7502
+]
+},
+{
+"add": [
+"      const b = nx ? byKey[\"R:\" + src.logical + \">\" + nx.logical] : null, sk = b ? b.key : \"R:\" + src.logical + \">end\", h = hov(sk);"
+]
+},
+{
+"keep": [
+7504,
+7536
+]
+},
+{
+"add": [
+"      hReset: () => this.pilotReset(), hRunChecks: () => this.runPilotChecks() };"
+]
+},
+{
+"keep": [
+7538,
+7638
+]
+},
+{
+"add": [
+"  async runPilotChecks() {",
+"    const R = { pass: [], fail: [] }, ok = (c, m) => { (c ? R.pass : R.fail).push(m); };",
+"    const idle = (ms) => new Promise(r => setTimeout(r, ms || 200));",
+"    const wait = (patch, reload) => new Promise(r => this.setState(patch, () => { if (reload) this.load(); setTimeout(r, reload ? 500 : 220); }));",
+"    const $ = (q) => document.querySelector(q), $$ = (q) => Array.from(document.querySelectorAll(q)), box = (e) => e.getBoundingClientRect();",
+"    const hit = (A, B) => A.left < B.right - 0.5 && B.left < A.right - 0.5 && A.top < B.bottom - 0.5 && B.top < A.bottom - 0.5;",
+"    const trJ = () => JSON.stringify(this.state.tr || {}), nTr = () => Object.keys(this.state.tr || {}).length, TT = () => this.state.tr || {};",
+"    const tops = () => { const sc = $(\"[data-scroller]\"), o = box(sc).top - sc.scrollTop; return $$(\"[data-rowband]\").map(e => Math.round(box(e).top - o)).join(\",\"); };",
+"    const click = async (q, ms) => { const el = typeof q === \"string\" ? $(q) : q; if (!el) throw new Error(\"missing \" + q); el.click(); await idle(ms || 260); };",
+"    const esc = async () => { const p = $(\"[data-tr-pop]\") || document.activeElement || document.body; p.dispatchEvent(new KeyboardEvent(\"keydown\", { key: \"Escape\", bubbles: true })); await idle(); };",
+"    const setVal = async (q, v, evt) => { const el = $(q); if (!el) throw new Error(\"missing \" + q); const proto = el.tagName === \"SELECT\" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;",
+"      Object.getOwnPropertyDescriptor(proto, \"value\").set.call(el, v); el.dispatchEvent(new Event(evt || (el.tagName === \"SELECT\" ? \"change\" : \"input\"), { bubbles: true })); await idle(); };",
+"    const T = (k) => '[data-tr-trigger=\"' + k + '\"]', P0 = \"[data-tr-pop] \", view = () => ($(\"[data-tr-pop]\") || { getAttribute: () => \"\" }).getAttribute(\"data-tr-view\");",
+"    const items = () => $$(P0 + \"[data-tr-item]\").map(e => e.getAttribute(\"data-tr-item\")).join();",
+"    const popOk = (V, tag) => { const pop = $(\"[data-tr-pop]\"), sc = $(\"[data-scroller]\"); if (!pop) { ok(false, V + \" · popover open · \" + tag); return; } const P = box(pop), S = box(sc);",
+"      ok(P.left >= S.left && P.right <= S.left + sc.clientWidth && P.top >= S.top - 1 && P.bottom <= S.bottom + 1, V + \" · popover fully visible · \" + tag);",
+"      ok(!$$(\"[data-tr-pop], [data-tr-pop] *\").some(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== \"visible\"), V + \" · no horizontal overflow in popover · \" + tag); };",
+"    const words = () => { const txt = [document.querySelector(\"[data-state-panel]\"), $(\"[data-tr-pop]\")].filter(Boolean).map(e => e.textContent).join(\" \") + \" \" + $$(\"[data-tr-trigger],[data-addrow],[data-tr-pop] [aria-label]\").map(e => e.getAttribute(\"aria-label\") || \"\").join(\" \"); return txt; };",
+"    const noRowNum = (V, tag) => { const w = words(); ok(!/\\brows? \\d|\\brow \\w+ \\d/i.test(w), V + \" · no row numbers in pilot text or accessible names · \" + tag); ok(!/Crossfade/i.test(w), V + \" · no “Crossfade” alias · \" + tag); };",
+"    const start = this.state.compact;",
+"    this.setState({ testOn: true, testReport: \"Running transitions pilot checks…\" });",
+"    for (const cmp of [false, true]) {"
+]
+},
+{
+"keep": [
+8300,
+8301
+]
+},
+{
+"add": [
+"        await wait({ compact: cmp, tr: {}, trMenu: TR_MENU0.slice(), pilotBlocks: PILOT_ROWS.slice(), pilotSeq: 0, pilotExtra: null, trPop: null, hoverSeam: null, focusSeam: null, trLibSim: \"available\", trLib: \"idle\" }, true); await idle(500);",
+"        const sc = $(\"[data-scroller]\"); sc.scrollTop = 0; await idle();",
+"        ok(nTr() === 0 && !$('[data-tr-state=\"effect\"],[data-tr-state=\"warn\"]'), V + \" · starts with zero effects: every picture change is a cut\");",
+"        const trig = $$(\"[data-tr-trigger]\"), adds = $$(\"[data-addrow]\");",
+"        ok(trig.length === 3 && adds.length === 3, V + \" · 3 Transition points (2 between rows, 1 between visuals) and 3 Add row\");",
+"        const seams = $$(\"[data-seam]\"), last = seams[seams.length - 1];",
+"        ok(!!last && !last.querySelector(\"[data-tr-trigger]\") && !!last.querySelector(\"[data-addrow]\"), V + \" · below the last row: Add row only\");",
+"        ok(trig.concat(adds).every(e => getComputedStyle(e).opacity === \"0\"), V + \" · untouched cuts are quiet at rest\");",
+"        noRowNum(V, \"at rest\");",
+"        const t0 = tops();",
+"        const obst = () => $$(\"[data-slot], [data-lane] > span, [data-prose], [data-addrow], [data-tr-trigger], [data-dormant-toggle], [data-rowid] [role=group]\").filter(o => { const q = box(o); return q.width > 0 && q.height > 0; });",
+"        for (const el of trig.concat(adds)) {",
+"          const k = el.getAttribute(\"data-addrow\") || el.getAttribute(\"data-tr-trigger\"), what = (el.hasAttribute(\"data-addrow\") ? \"Add row \" : \"Transition \") + k;",
+"          await wait({ hoverSeam: k });",
+"          const e2 = document.getElementById(el.id), B = box(e2), S = box(sc);",
+"          ok(getComputedStyle(e2).opacity === \"1\" && tops() === t0, V + \" · hover reveals without layout shift · \" + what);",
+"          const bad = obst().filter(o => o !== e2 && !o.contains(e2) && hit(B, box(o)));",
+"          ok(!bad.length, V + \" · clear of cards, prose, connector lanes, controls · \" + what);",
+"          ok(B.left >= S.left && B.right <= S.left + sc.clientWidth, V + \" · inside the frame · \" + what);"
+]
+},
+{
+"keep": [
+8421,
+8421
+]
+},
+{
+"add": [
+"        await wait({ hoverSeam: null });",
+"        const K1 = \"R:r5>r18\", K2 = \"R:r18>r9\", KV = \"V:r5:v5a>v5b\";",
+"        const ROUTE = { [K1]: [\"Ferry wake crossing the piling\", \"Presenter · Wide\"], [K2]: [\"Presenter · Wide\", \"Narrow opening at the housing\"], [KV]: [\"Sensor housing at the waterline\", \"Ferry wake crossing the piling\"] };",
+"        for (const k of [KV, K1, K2]) {",
+"          const id = $(T(k)).id;",
+"          await click(T(k), 320);",
+"          ok(view() === \"pick\" && items() === \"cross-dissolve,push,x-whip-pan,cut\", V + \" · list: Cross Dissolve, Push, Whip Pan (example), Cut · \" + k);",
+"          ok($(P0 + \"[data-tr-out]\").textContent === ROUTE[k][0] && $(P0 + \"[data-tr-in]\").textContent === ROUTE[k][1], V + \" · names the pictures: \" + ROUTE[k].join(\" → \"));",
+"          ok(!!document.activeElement && document.activeElement.getAttribute(\"data-tr-item\") === \"cross-dissolve\", V + \" · focus starts on the first project effect · \" + k);",
+"          popOk(V, \"list \" + k); noRowNum(V, \"list \" + k);",
+"          ok(tops() === t0, V + \" · opening moves nothing · \" + k);",
+"          await esc();",
+"          ok(!$(\"[data-tr-pop]\") && document.activeElement && document.activeElement.id === id && nTr() === 0, V + \" · Escape dismisses, focus returns, still a cut · \" + k);"
+]
+},
+{
+"keep": [
+8968,
+8968
+]
+},
+{
+"add": [
+"        await click(T(K1)); await click(P0 + \"[data-tr-x]\");",
+"        ok(nTr() === 0, V + \" · ✕ without choosing leaves the cut\");",
+"        // add, options, seconds",
+"        await click(T(K1)); await click(P0 + '[data-tr-item=\"cross-dissolve\"]');",
+"        ok(view() === \"set\" && (TT()[K1] || {}).fx === \"cross-dissolve\" && TT()[K1].dur === 12 && nTr() === 1, V + \" · choosing Cross Dissolve adds it (12 frames) and opens its options\");",
+"        ok($(P0 + \"[data-tr-secs]\").textContent === \"= 0.50 s at 24 fps\" && !!$(P0 + '[data-tr-param=\"align\"]') && !!$(P0 + '[data-tr-param=\"ease\"]') && !$(P0 + '[data-tr-seg^=\"dir:\"]'), V + \" · Cross Dissolve: Duration (0.50 s at 24 fps), Alignment, Ease · no Direction\");",
+"        popOk(V, \"Cross Dissolve options\"); noRowNum(V, \"options\");",
+"        await setVal(P0 + \"[data-tr-dur-input]\", \"18\"); $(P0 + \"[data-tr-dur-input]\").dispatchEvent(new KeyboardEvent(\"keydown\", { key: \"Enter\", bubbles: true })); await idle();",
+"        await setVal(P0 + '[data-tr-param=\"align\"]', \"Start on Edit\");",
+"        ok(TT()[K1].dur === 18 && TT()[K1].p.align === \"Start on Edit\" && $(P0 + \"[data-tr-secs]\").textContent === \"= 0.75 s at 24 fps\", V + \" · 18 frames = 0.75 s; Alignment Start on Edit\");",
+"        await click(P0 + \"[data-tr-done]\");",
+"        ok(!$(\"[data-tr-pop]\") && document.activeElement.id === \"tr-\" + this.safeId(K1) && $(T(K1)).textContent.trim() === \"Cross Dissolve · 18 frames\" && tops() === t0, V + \" · Done; label “Cross Dissolve · 18 frames”; focus returns; nothing moved\");",
+"        await click(T(K1));",
+"        ok(view() === \"set\" && $(P0 + '[data-tr-param=\"align\"]').value === \"Start on Edit\", V + \" · clicking the label reopens its options\");",
+"        await esc();",
+"        // second use of the same effect keeps independent options",
+"        await click(T(KV)); await click(P0 + '[data-tr-item=\"cross-dissolve\"]');",
+"        await click(P0 + '[data-tr-dur=\"-\"]'); await setVal(P0 + '[data-tr-param=\"ease\"]', \"In\");",
+"        ok(TT()[KV].dur === 11 && TT()[KV].p.ease === \"In\" && TT()[K1].dur === 18 && TT()[K1].p.align === \"Start on Edit\" && TT()[K1].p.ease === \"None\", V + \" · two Cross Dissolves keep independent options\");",
+"        await esc();",
+"        // whip example: direction + more options + short handle remedies + reset",
+"        await click(T(K2)); await click(P0 + '[data-tr-item=\"x-whip-pan\"]');",
+"        ok(!!$(P0 + '[data-tr-seg=\"dir:Right\"]') && !$(P0 + \"[data-example-tag]\") && !$(P0 + '[data-tr-range=\"blur\"]'), V + \" · Whip Pan (example) has Direction; Motion blur stays under More options\");",
+"        await click(P0 + '[data-tr-seg=\"dir:Right\"]'); await click(P0 + \"[data-tr-adv]\"); await setVal(P0 + '[data-tr-range=\"blur\"]', \"80\");",
+"        ok(TT()[K2].p.dir === \"Right\" && TT()[K2].p.blur === 80, V + \" · direction Right, Motion blur 80\");",
+"        const wn = $(P0 + \"[data-tr-warn]\");",
+"        ok(!!wn && /^⚠ Not enough picture/.test(wn.textContent.trim()) && /Presenter · Wide has 4 frames of picture after the cut/.test(wn.textContent) && !/\\brows? \\d/i.test(wn.textContent) && $(T(K2)).getAttribute(\"data-tr-state\") === \"warn\", V + \" · warning names the short picture (Presenter · Wide), not a row\");",
+"        ok(!!$(P0 + '[data-tr-fix=\"shorten\"]') && !!$(P0 + '[data-tr-fix=\"align\"]') && !!$(P0 + '[data-tr-fix=\"cut\"]'), V + \" · remedies: shorten, End on Edit, use cut\");",
+"        popOk(V, \"Whip Pan options with warning\");",
+"        await click(P0 + '[data-tr-fix=\"align\"]');",
+"        ok(TT()[K2].p.align === \"End on Edit\" && !$(P0 + \"[data-tr-warn]\") && TT()[K2].dur === 12, V + \" · End on Edit fits at 12 frames\");",
+"        await click(P0 + \"[data-tr-reset]\");",
+"        ok(JSON.stringify(TT()[K2]) === JSON.stringify(this.trInit(\"x-whip-pan\")) && TT()[K1].dur === 18 && TT()[KV].dur === 11, V + \" · Reset restores only this instance's starting options\");",
+"        await click(P0 + '[data-tr-fix=\"shorten\"]');",
+"        ok(TT()[K2].dur === 8 && !$(P0 + \"[data-tr-warn]\"), V + \" · Shorten fits at 8 frames\");",
+"        await click(P0 + \"[data-tr-done]\");",
+"        // Push direction",
+"        await click(T(K1)); await click(P0 + \"[data-tr-back]\"); await click(P0 + '[data-tr-item=\"push\"]');",
+"        ok(TT()[K1].fx === \"push\" && TT()[K1].dur === 18 && !!$(P0 + '[data-tr-seg=\"dir:Up\"]'), V + \" · changing to Push keeps duration and shows Direction\");",
+"        await click(P0 + \"[data-tr-remove]\");",
+"        ok(!TT()[K1] && view() === \"pick\", V + \" · Remove transition returns to cut\"); await esc();",
+"        // rows and visuals",
+"        const before = trJ();",
+"        await click('[data-addrow=\"' + K1 + '\"]', 600);",
+"        ok($$(\"[data-rowband]\").length === 4 && trJ() === before && $$('[data-tr-state=\"cut\"]').length === 2, V + \" · Add row in a cut gap: two new cuts, effects unchanged\");",
+"        await click('[data-addrow=\"R:r9>end\"]', 600);",
+"        ok($$(\"[data-rowband]\").length === 5 && trJ() === before, V + \" · Add row after the last row: new boundary is a cut\");",
+"        await click('[data-addrow=\"' + K2 + '\"]');",
+"        ok(!!$(P0 + \"[data-tr-addgo]\") && $$(\"[data-rowband]\").length === 5, V + \" · Add row where an effect exists asks first\"); noRowNum(V, \"add row confirm\");",
+"        await esc();",
+"        ok(trJ() === before && $$(\"[data-rowband]\").length === 5, V + \" · cancel keeps the effect, adds nothing\");",
+"        const nb = this.trBounds().length;",
+"        await wait({ pilotExtra: { r: \"r18\", v: { id: \"vchk\", kind: \"clip\", level: 0, title: \"Field notebook close-up\", cueText: \"This entry was written\", endMode: \"word\", quiet: true } } }, true); await idle(300);",
+"        ok(this.trBounds().length > nb && trJ() === before, V + \" · adding a visual creates new picture changes, all cuts (check-only insertion)\");",
+"        await wait({ pilotExtra: null }, true); await idle(300);",
+"        // project menu: reorder, add from library, states",
+"        await click(T(KV)); await click(P0 + \"[data-tr-back]\"); await click(P0 + \"[data-tr-editmenu]\");",
+"        await click(P0 + '[data-tr-dn=\"cross-dissolve\"]');",
+"        ok(this.state.trMenu.join() === \"push,cross-dissolve,x-whip-pan\" && trJ() === before, V + \" · reordering the menu changes no transition\");",
+"        await click(P0 + \"[data-tr-addfx]\", 100);",
+"        ok(view() === \"lib\" && $(P0 + \"[data-tr-lib-state]\").getAttribute(\"data-tr-lib-state\") === \"loading\", V + \" · Add transition… shows loading\");",
+"        await idle(800);",
+"        ok($(P0 + \"[data-tr-lib-state]\").getAttribute(\"data-tr-lib-state\") === \"ready\" && $$(P0 + \"[data-tr-lib-row]\").length === TR_LIB.length && TR_LIB.length > 30, V + \" · browser lists all \" + TR_LIB.length + \" simulated transitions (built-in, Fusion, example)\");",
+"        ok(!!$(P0 + '[data-tr-lib-row=\"x-whip-pan\"]') && !$(P0 + '[data-tr-lib-row=\"x-whip-pan\"] [data-example-tag]') && !!$(P0 + '[data-tr-lib-added=\"cross-dissolve\"]') && !$(P0 + '[data-tr-lib-add=\"cross-dissolve\"]'), V + \" · on-menu effects show ✓ On menu and can’t be added twice; example is labeled\");",
+"        popOk(V, \"library\");",
+"        await setVal(P0 + \"[data-tr-lib-search]\", \"dissolve\");",
+"        ok($$(P0 + \"[data-tr-lib-row]\").length === 6 && /6 of/.test($(P0 + \"[data-tr-lib-state]\").textContent), V + \" · search “dissolve” → 6\");",
+"        await click(P0 + '[data-tr-lib-add=\"blur-dissolve\"]');",
+"        ok(this.state.trMenu.join() === \"push,cross-dissolve,x-whip-pan,blur-dissolve\" && trJ() === before && !!$(P0 + '[data-tr-lib-added=\"blur-dissolve\"]'), V + \" · adding Blur Dissolve puts it on the menu only\");",
+"        await setVal(P0 + \"[data-tr-lib-search]\", \"zzqx\");",
+"        ok($(P0 + \"[data-tr-lib-state]\").getAttribute(\"data-tr-lib-state\") === \"empty\" && /No transitions match/.test($(P0 + \"[data-tr-lib-state]\").textContent), V + \" · no-results state\");",
+"        await esc();",
+"        ok(view() === \"lib\" && this.state.trQuery === \"\", V + \" · Escape clears the search first\");",
+"        await click(P0 + \"[data-tr-back]\");",
+"        ok(view() === \"menu\" && !!$(P0 + '[data-tr-mi=\"blur-dissolve\"]'), V + \" · back to the menu shows Blur Dissolve\");",
+"        await esc(); await click(T(\"R:r5>nr1\"));",
+"        ok(items() === \"push,cross-dissolve,x-whip-pan,blur-dissolve,cut\", V + \" · popup follows the edited menu\");",
+"        await esc();",
+"        await wait({ trLibSim: \"unavailable\", trLib: \"idle\" });",
+"        await click(T(KV)); await click(P0 + \"[data-tr-back]\"); await click(P0 + \"[data-tr-editmenu]\"); await click(P0 + \"[data-tr-addfx]\", 900);",
+"        ok(!!$(P0 + \"[data-tr-lib-unavailable]\") && !$(P0 + \"[data-tr-lib-row]\"), V + \" · unavailable library: honest message, no invented list\");",
+"        await click(P0 + \"[data-tr-lib-retry]\", 900);",
+"        ok(!!$(P0 + \"[data-tr-lib-unavailable]\"), V + \" · Try again stays unavailable while Resolve doesn’t answer\");",
+"        await wait({ trLibSim: \"available\" }); await click(P0 + \"[data-tr-lib-retry]\", 900);",
+"        ok($$(P0 + \"[data-tr-lib-row]\").length === TR_LIB.length && trJ() === before, V + \" · Try again recovers; still no script change\");",
+"        await click(P0 + \"[data-tr-back]\");",
+"        // removal keep / replace / cancel",
+"        await click(P0 + '[data-tr-rm=\"cross-dissolve\"]');",
+"        ok(/used at 1 boundary/.test(($(P0 + \"[data-tr-confirm]\") || {}).textContent || \"\"), V + \" · removing Cross Dissolve shows 1 use\");",
+"        await click(P0 + '[data-tr-rmcancel=\"cross-dissolve\"]');",
+"        ok(this.state.trMenu.indexOf(\"cross-dissolve\") >= 0, V + \" · Cancel removes nothing\");",
+"        await click(P0 + '[data-tr-rm=\"cross-dissolve\"]'); await click(P0 + '[data-tr-keep=\"cross-dissolve\"]');",
+"        ok(this.state.trMenu.indexOf(\"cross-dissolve\") < 0 && TT()[KV].fx === \"cross-dissolve\" && TT()[KV].dur === 11 && TT()[KV].p.ease === \"In\", V + \" · Keep: off the menu; existing use keeps its options\");",
+"        await esc(); await click(T(KV));",
+"        ok(view() === \"set\" && $(P0 + \"[data-tr-fxname]\").textContent === \"Cross Dissolve\", V + \" · kept use still opens its options\");",
+"        await click(P0 + '[data-tr-dur=\"+\"]');",
+"        ok(TT()[KV].dur === 12, V + \" · kept use stays editable\");",
+"        await click(P0 + \"[data-tr-back]\");",
+"        ok(items() === \"cross-dissolve,push,x-whip-pan,blur-dissolve,cut\" && /kept here/.test($(P0 + '[data-tr-item=\"cross-dissolve\"]').textContent), V + \" · kept effect listed only on its own boundary\");",
+"        await esc(); await click(T(\"R:r5>nr1\"));",
+"        ok(items() === \"push,x-whip-pan,blur-dissolve,cut\", V + \" · new choices no longer offer Cross Dissolve\");",
+"        await click(P0 + \"[data-tr-editmenu]\");",
+"        await click(P0 + '[data-tr-addback=\"cross-dissolve\"]');",
+"        await click(P0 + '[data-tr-rm=\"cross-dissolve\"]'); await click(P0 + '[data-tr-repl=\"push\"]');",
+"        ok(TT()[KV].fx === \"push\" && TT()[KV].dur === 12 && this.state.trMenu.indexOf(\"cross-dissolve\") < 0, V + \" · Replace: Cross Dissolve use becomes Push, duration kept\");",
+"        await click(P0 + '[data-tr-rm=\"x-whip-pan\"]'); await click(P0 + '[data-tr-repl=\"cut\"]');",
+"        ok(!TT()[K2] && TT()[KV].fx === \"push\", V + \" · Replace with Cut removes only Whip Pan uses\");",
+"        await esc();",
+"        { let lane = 0; $$(\"[data-rowid]\").forEach(rw => { const sg = Array.from(rw.querySelectorAll(\"[data-lane]\")).map(l => Array.from(l.children).map(box).filter(q => q.width > 0 && q.height > 0));",
+"            for (let x = 0; x < sg.length; x++) for (let y = x + 1; y < sg.length; y++) for (const A of sg[x]) for (const B of sg[y]) if (hit(A, B)) lane++; });",
+"          ok(lane === 0, V + \" · connector lanes stay distinct\"); }",
+"      } catch (err) { ok(false, V + \" · error \" + err.message); }",
+"    }",
+"    await wait({ compact: start, tr: {}, trMenu: TR_MENU0.slice(), pilotBlocks: PILOT_ROWS.slice(), pilotSeq: 0, pilotExtra: null, trPop: null, hoverSeam: null, focusSeam: null, trLibSim: \"available\", trLib: \"idle\", trQuery: \"\", trLibNote: \"\" }, true);",
+"    window.__pilotTest = R;",
+"    this.setState({ testReport: [\"TRANSITIONS PILOT CHECKS (r9) · \" + R.pass.length + \" passed · \" + R.fail.length + \" failed\", \"failed:\" + (R.fail.length ? \"\\n  \" + R.fail.join(\"\\n  \") : \" none\"), \"passed:\\n  \" + R.pass.join(\"\\n  \")].join(\"\\n\") });"
+]
+},
+{
+"keep": [
+9787,
+9789
+]
+},
+{
+"add": [
+"    if (!s.scn || !s.rows || !this._specs) return { rows: [], sections: [], hScenarios: [], hAdapters: [], hWidths: [], hStates: [], hCases: [], footNotes: [], footBtns: [], footExtra: [], panelLines: [], hSurfaces: [], hProv: [], hView: \"\", neverTrue: false };"
+]
+},
+{
+"keep": [
+9791,
+9795
+]
+},
+{
+"add": [
+"      base: { font: \"400 \" + (cmp ? \"10.5px\" : \"11px\") + \"/1.35 var(--font-ui)\", color: \"#aab1ba\", textWrap: \"wrap\", minWidth: 0 },"
+]
+},
+{
+"keep": [
+9797,
+9806
+]
+},
+{
+"add": [
+"    const consS = { font: \"400 \" + (cmp ? \"10.5px\" : \"11px\") + \"/1.35 var(--font-ui)\", color: \"#aab1ba\", textWrap: \"wrap\", minWidth: 0 };",
+"    const reasonS = { font: \"400 \" + (cmp ? \"11px\" : \"11.5px\") + \"/1.5 var(--font-ui)\", color: \"#f0c9c5\", background: \"#2b1d1d\", border: \"1px solid #724342\", borderRadius: \"var(--radius-chip)\", padding: \"4px 7px\", textWrap: \"wrap\", minWidth: 0 };",
+"    const lineS = { font: \"400 \" + (cmp ? \"10.5px\" : \"11px\") + \"/1.4 var(--font-ui)\", color: \"#c3c8d0\", textWrap: \"wrap\", minWidth: 0 };"
+]
+},
+{
+"keep": [
+9810,
+9815
+]
+},
+{
+"add": [
+"        // r13: bed chip gets the change outline + corner tag; the bar stays purple",
+"        bf.tag = \"\"; bf.tagStyle = {}; bf.nameStyle = { font: \"600 12px/1.2 var(--font-ui)\", color: \"#16181c\", whiteSpace: \"nowrap\", flex: \"0 0 auto\" };",
+"        const bTag = (c) => ({ position: \"absolute\", top: \"-11px\", right: \"6px\", zIndex: 4, padding: \"1px 5px\", borderRadius: \"3px\", background: c, color: \"#ffffff\", font: \"700 9.5px/1.3 var(--font-ui)\", letterSpacing: \".08em\", textTransform: \"uppercase\", whiteSpace: \"nowrap\", pointerEvents: \"none\" });",
+"        if (be0 && be0.indexOf(bid) >= 0) { bf.faceStyle = Object.assign({}, bf.faceStyle, { position: \"relative\", outline: \"3px solid #2d6a45\", outlineOffset: \"3px\", borderRadius: \"4px\" }); bf.tag = \"New\"; bf.tagStyle = bTag(\"#2d6a45\"); }",
+"        if (bg0 && bg0.indexOf(bid) >= 0) { bf.faceStyle = Object.assign({}, bf.faceStyle, { position: \"relative\", outline: \"3px solid #a3261d\", outlineOffset: \"3px\", borderRadius: \"4px\" }); bf.tag = \"Removed\"; bf.tagStyle = bTag(\"#a3261d\"); bf.nameStyle = Object.assign({}, bf.nameStyle, { color: \"#6b2a24\", textDecoration: \"line-through\", textDecorationColor: \"#a3261d\", textDecorationThickness: \"1.5px\" }); }"
+]
+},
+{
+"keep": [
+9818,
+9825
+]
+},
+{
+"add": [
+"          if (C === \"#a3261d\") (r.beds || []).forEach(bs => { if (!on(bs.id)) return; bs.spineStyle = Object.assign({}, bs.spineStyle, { opacity: 0.55, backgroundColor: \"transparent\", backgroundOrigin: \"content-box\", backgroundImage: \"repeating-linear-gradient(to bottom, #6e4b8f 0 5px, transparent 5px 9px)\" }); [\"startTickStyle\", \"endTickStyle\"].forEach(k => { if (bs[k]) bs[k] = Object.assign({}, bs[k], { opacity: 0.55 }); }); });",
+"          (r.chunks || []).forEach(ch => (ch.words || []).forEach(w => (w.bedPres || []).concat(w.bedPosts || []).forEach(m => { if (on(String(m.capKey || \"\").replace(/-[se]$/, \"\"))) m.style = Object.assign({}, m.style, { outline: \"2px solid \" + C, outlineOffset: \"1px\", borderRadius: \"3px\", marginLeft: \"4px\", marginRight: \"4px\" }); })));"
+]
+},
+{
+"keep": [
+9828,
+9853
+]
+},
+{
+"add": [
+"      lines: v.lines.map(t => ({ t: t[0] === \"!\" ? t.slice(1) : t, style: (t[0] === \"⚠\" || t[0] === \"!\") ? Object.assign({}, lineS, { color: \"#f0d39b\", padding: \"6px 8px\", border: \"1px solid #7a6334\", borderRadius: \"6px\", background: \"#262117\" }) : lineS })),"
+]
+},
+{
+"keep": [
+9855,
+9860
+]
+},
+{
+"add": [
+"      summaryStyle: { font: \"600 \" + (cmp ? \"12.5px\" : \"13.5px\") + \"/1.4 var(--font-ui)\", color: \"#f2efe8\", textWrap: \"wrap\", minWidth: 0 },",
+"      nameStyle: { font: \"700 \" + (cmp ? \"10px\" : \"10.5px\") + \"/1.3 var(--font-ui)\", letterSpacing: \".07em\", textTransform: \"uppercase\", color: \"#aab1ba\", textWrap: \"wrap\", minWidth: 0 },"
+]
+},
+{
+"keep": [
+9862,
+9867
+]
+},
+{
+"add": [
+"      statusStyle: { margin: \"2px 0 0\", display: \"flex\", gap: \"6px\", alignItems: \"baseline\", minWidth: 0, font: \"600 \" + (cmp ? \"11px\" : \"11.5px\") + \"/1.35 var(--font-ui)\", color: v.undecided ? \"#b3bac3\" : \"#eef0f2\", textWrap: \"wrap\" },"
+]
+},
+{
+"keep": [
+9869,
+9885
+]
+},
+{
+"add": [
+"    const txtL = (t, i) => ({ t, style: { font: (i === 0 ? \"600 14px/1.4 \" : \"400 13px/1.5 \") + \"var(--font-ui)\", color: i === 0 ? \"#f2efe8\" : \"#d9dce2\", textWrap: \"wrap\", flex: \"1 1 100%\", minWidth: 0 } });"
+]
+},
+{
+"keep": [
+9887,
+9958
+]
+},
+{
+"add": [
+"      hSurfaces: [],",
+"      hProv: c.scn.id !== \"C17\" ? [] : [[\"Common ancestor\", \"Accepted S03 r15 exactly · “slow, then sudden” · transparent Graphic 1 · full-frame Graphic 2\"], [\"Current script\", (c.cs.prov || {}).script || \"\"], [\"Current Resolve\", (c.cs.prov || {}).resolve || \"\"]].map(([k, v]) => ({ k, v })),",
+"      hView: (a === \"i123\" ? \"#123 inbound\" : \"S05 outbound\") + \" · \" + c.key + (a === \"s05\" && c.scn.id === \"C17\" ? \" · Blocked\" : \"\"),"
+]
+},
+{
+"keep": [
+9960,
+9961
+]
+},
+{
+"add": [
+"      hPick: (e) => !SCN_BY[e.target.value] && !COMPOS[e.target.value] ? null : go({ pilot: false, outline: false, trPop: null, scn: Object.assign({}, s.scn, { [a]: e.target.value }) }),"
+]
+},
+{
+"keep": [
+9963,
+9968
+]
+},
+{
+"add": [
+"        const ctx = {}; Object.keys(s.ctx || {}).forEach(k => { if (k.split(\":\").slice(1).join(\":\").indexOf(c.key) !== 0) ctx[k] = s.ctx[k]; });",
+"        go({ dec: strip(s.dec), sel: strip(s.sel), used: strip(s.used), cstate: strip(s.cstate), surface: strip(s.surface), done: strip(s.done), run: strip(s.run), active: strip(s.active), ctx, allOpen: false, player: null, playerPlaying: false, hoverPreview: null, previewFocus: false, dormOpen: {}, musicOpen: null, musicHover: null, hoverSlot: null });",
+"        setTimeout(() => { const sc = document.querySelector(\"[data-scroller]\"); if (sc) { sc.scrollTop = 0; sc.scrollLeft = 0; } }, 60);"
+]
+},
+{
+"keep": [
+9970,
+9971
+]
+},
+{
+"add": [
+"        border: \"none\", borderRadius: \"0\", background: \"#0f1116\", boxShadow: \"0 0 0 1px #262b33, var(--shadow-window)\", overflow: \"hidden\" },"
+]
+},
+{
+"keep": [
+9973,
+10003
+]
+},
+{
+"add": [
+"          numStyle: { font: \"700 11px/1.3 var(--font-ui)\", color: \"#9aa1ab\" }, nameStyle: { font: \"600 12.5px/1.35 var(--font-ui)\", color: \"#f2efe8\", textWrap: \"wrap\", minWidth: 0 },"
+]
+},
+{
+"keep": [
+10005,
+10010
+]
+},
+{
+"add": [
+"      footNotes, footNoteStyle: { font: \"500 \" + (cmp ? \"11px\" : \"11.5px\") + \"/1.3 var(--font-ui)\", color: \"#c3c8d0\", textWrap: \"wrap\", minWidth: 0 },"
+]
+},
+{
+"keep": [
+10012,
+10017
+]
+},
+{
+"add": [
+"      countNumStyle: { whiteSpace: \"nowrap\", font: \"700 \" + (cmp ? \"12px\" : \"12.5px\") + \"/1.25 var(--font-ui)\", color: s.done[c.key] === \"reconcile\" ? \"#a7d3ba\" : \"#f2efe8\" }, // r13: nowrap + text-wrap:wrap froze the browser on long frozen-run counts (O09)",
+"      countSubStyle: { font: \"600 \" + (cmp ? \"10.5px\" : \"11px\") + \"/1.3 var(--font-ui)\", color: /deferred/.test(countSub) ? \"#f0d39b\" : \"#9aa1ab\", textWrap: \"wrap\" },"
+]
+},
+{
+"keep": [
+10020,
+10023
+]
+},
+{
+"add": [
+"    if (c.pilot) Object.assign(out, this.pilotVals(out, cmp));"
+]
+},
+{
+"keep": [
+10025,
+10033
+]
+}
+]

@@ -11,6 +11,7 @@
     "test:fast": "vitest run --maxWorkers=1"
   },
   "dependencies": {
+    "@vera/contracts": "0.0.0",
     "@vera/project-authorization": "0.0.0",
     "@vera/project-documents": "0.0.0"
   },

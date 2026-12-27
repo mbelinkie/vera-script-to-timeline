@@ -24,6 +24,15 @@ uv run --frozen python -m vera_timeline_agent.presenter_takes \
   "/path/to/recording.mov" --audio "/path/to/sound.wav" --sync-only
 ```
 
+To find out which sound belongs to which clip, give a shoot's files in any
+order. Each clip is paired, "check sync" or without separate sound. When
+multiple sound files match equally well, it says "check sync" without choosing
+one. Nothing is changed or saved:
+
+```sh
+uv run --frozen python -m vera_timeline_agent.presenter_pairing /path/to/files/*
+```
+
 ## The script
 
 Three kinds of script file work:
@@ -35,7 +44,9 @@ Three kinds of script file work:
   table is bold, the report says the script does not give the camera state.
 - **A prompter file** (RTF or plain text). Each paragraph is a script row.
   `(on)` and `(off)` mark what is on camera and what is covered by footage.
-- `[guide]` pronunciations are understood in all of them.
+  VERA's own prompter export works too: it uses `[OC]` and `[VO]`, and
+  everything else in square brackets is a direction or a note, not spoken.
+- `[guide]` pronunciations are understood in the others.
 
 **The row is the unit.** A take is matched against a whole script row. The
 on-camera and voiceover marks inside a row are recorded word by word, but
@@ -173,10 +184,14 @@ recorded by #45 is allowed.
 
 The files beside `takes.json` are:
 
-- **`approvals.json`** (`presenter-approvals/1`): human-only decisions and an
+- **`approvals.json`** (`presenter-approvals/1` or `/2`): human-only decisions and an
   append-only UTC history of revisions, stored separately from analysis. Even
   temporary-voice, pickup and no-spoken-line decisions pin the script wording
-  and complete row order so a later inserted passage cannot inherit a choice.
+  and complete row roster so a later inserted passage cannot inherit a choice.
+  Existing v1 files remain readable without migration. Explicit choices after
+  edits can upgrade the local sidecar to v2, using logical decision keys so
+  reused positional row IDs cannot overwrite another passage. Prior events
+  and snapshots are preserved; undo targets the proven current passage.
   Older state-only non-take decisions remain readable but require an explicit
   reapproval before being trusted by `list`.
 - **`approved-performance.json`** (`approved-performance/1`): versioned,
@@ -244,8 +259,15 @@ whose row disappeared is still shown under `orphanedDecisions`, never
 silently attached to a different row. Changes to the script or source, missing
 or shifted reads, changed speech timing, invalid saved trims or ambiguous
 matches mark affected takes `needs_another_look`. An alternate becoming stale
-also blocks the whole approval until reviewed. Non-take decisions whose
-saved script wording or row order changes are likewise marked for review.
+also blocks the whole approval until reviewed. For every decision state,
+unchanged lexical wording retains its choice across moves, capitalization,
+spacing and ordinary punctuation edits. Significant punctuation (such as
+`3.5` versus `35`) remains distinct. Identical repeated passages retain choices
+by occurrence order only when their full-roster count stays the same. Changed
+wording requires a new explicit choice; new rows need recording or another
+explicit timing choice. Split/merged passages are never mapped by guesswork.
+`scriptChange` identifies moves, formatting-only edits, new or changed rows,
+and orphan classifications; old cuts in orphan diagnostics are review-only.
 
 `possibleAbruptJoins` lists adjacent verified takes when the measured clear
 space on either side of the cut is under ten source-video frames. This is a
@@ -309,19 +331,23 @@ recorded-word index, measured source-video time and timing precision, pinned
 to the original camera file's SHA-256.
 **Old analyses without this sidecar must be re-run through #45.** The saved
 human `approvals.json` is a separate file, never silently changed by #47;
-if the new analysis differs, the existing approval is marked stale and must be
-reviewed using #46. No approximate or substituted word is assigned invented
-timing.
+after a script edit rerun #45 against the exact current script and prepare
+current V2 inputs. Unchanged passages can retain their choices, but changed
+wording or unsafe recording evidence requires review using #46. No
+approximate or substituted word is assigned invented timing.
 
 The command requires an exact, unambiguous correspondence between each
 analyzed `row-N` passage and one active **spoken** V2 narration block and its
 frozen token UUIDs/UTF-16 offsets. Camera markers `(on)/(off)` and
-`(OC)/(VO)` are recognized; standalone `[SECTION:]`, `[BEAT]` and prompter
-annotation cues are not extra passages. If a section, extra cue, beat split,
+`[OC]/[VO]` (or `(OC)/(VO)` in older exports) are recognized; directions,
+`[SECTION:]`, `[BEAT]` and prompter annotation cues are not extra passages. If a section, extra cue, beat split,
 duplicate wording, token discrepancy or reordering prevents proving the
 mapping, the command **refuses instead of guessing**. Multiple unresolved
-approval rows (`undecided`, `needs_pickup`, `needs_another_look`) and orphaned
-saved decisions are named together before any output is written.
+approval rows (`undecided`, `needs_pickup`, `needs_another_look`) and unresolved
+orphaned saved decisions are named together before any output is written.
+Proven deletions and explicitly superseded choices remain visible in approval
+history but are not timing inputs or conform blockers; no deleted row is
+inserted into the snapshot. Unclassified or ambiguous orphans still block.
 
 The immutable output folder is required to **not exist** yet. It contains:
 
@@ -378,3 +404,214 @@ export VERA_MFA_HOME="$HOME/.local/share/vera/word-timing-v2"
 
 `ffmpeg` and `ffprobe` must be on the path. A missing engine stops the
 command with the reason; nothing falls back to another engine.
+
+## Every take's reading of every sentence (#1961)
+
+The command above suggests one read of each passage. This one reads VERA's own
+script and reports everything it found, for the Presenter takes screen. It uses
+the same engines, take rules and cuts, and suggests nothing.
+
+```sh
+uv run --frozen python -m vera_timeline_agent.presenter_readings \
+  "/path/to/recording.mov" --script "/path/to/script.json" --out "/path/to/folder"
+```
+
+Add `--audio` for separate sound, and `--shot-on` / `--shot-at` when the shoot
+date and time are known (they are never read from the file or guessed). Sound on
+its own is accepted, but needs `--frame-rate`, such as `24000/1001`: its cuts are
+counted on that grid, and VERA refuses to change it for a recording later.
+
+The script is a `presenter-script/v1`. Whoever writes it decides the sentences
+and camera states, so there is no second sentence rule here:
+
+```json
+{
+  "schemaVersion": "presenter-script/v1",
+  "projectId": "<uuid>",
+  "script": {"documentId": "<uuid>", "revision": 4, "digest": "sha256:<hex>"},
+  "rows": [
+    {
+      "rowId": "<uuid>",
+      "words": [{"id": "<uuid>", "text": "Hello.", "camera": "on"}],
+      "sentences": [{"from": 0, "to": 1}]
+    }
+  ]
+}
+```
+
+`words` are the row's spoken words, in order; `camera` is `on`, `off` or
+`unknown`. `sentences` cover every word once, and `to` is not included.
+
+It prints one JSON object a line: `progress` (`stage`, `step`, `steps`), then
+`finished`. A reason for stopping goes to standard error. It writes:
+
+- `presenter-analysis.json`: a `presenter-analysis-submission/v1`, checked
+  against the contract before it is written.
+- `analysis-notes.json`: what that format has no place for. Sentences nobody
+  read, takes that fit another row equally well, ambiguous repeated sentences,
+  sentences skipped because most words were different, script words with nothing
+  to say, and off-script speech. `takesThatFitOtherSentences` lists the take's
+  `order`, `rowId`, possible global `sentenceIndices` (zero-based), and
+  `heardRanges` (half-open recording word-index ranges of the withheld readings).
+
+How to read the result:
+
+- A **take** is one attempt at a row. It has a reading for each sentence it said
+  any of, as long as more words were the script's than were replaced. An
+  abandoned start or a late pickup counts from two words, whatever came next.
+  When sentences in one row have identical normalized spoken words, a take
+  retains definite readings for those sentences only if every occurrence has
+  its own reading, in order, at separate nonoverlapping heard ranges in that
+  take. The readings need not match the script word for word.
+  Otherwise the ambiguous readings are withheld; the take and its source span
+  remain, as do any distinct sentence readings. Independent pickups do not
+  establish which occurrence was intended.
+- **Times** come only from the engines: `measured` from the aligner, `estimated`
+  where only the recogniser placed the word, `missing` otherwise. When several
+  changed words cannot be told apart ("kinda" for "kind of"), none gets a time.
+- One changed word at either end of a sentence belongs to the reading. If more
+  differ, the reading stops at the last word said as written.
+- A take's `span` holds the whole take. If its first or last word has no time,
+  the span runs to the nearest timed word outside the take.
+- **No clean cut** always has a reason. `word_not_placed` also covers a cut that
+  might take in a neighbouring word with no time.
+- **Quiet gaps** lie between two timed words. None is given beside a word with
+  no time, because the quiet might be that word.
+- A dash standing on its own is a word in VERA's script. Nobody can say it, so
+  it is listed as `omitted` with no time, even in a perfect read.
+
+## Importing recordings (#1966)
+
+VERA does the whole job from chosen files: checks each one, makes previews,
+pairs separate sound, finds the takes and lists them in the project. The local
+authoring service runs it, one step of one file at a time. Editors and producers
+only; viewers are refused, for looking too. There is no screen yet.
+
+**Where things are.** Originals are read in place and never copied, changed or
+uploaded. A private folder beside the identity file
+(`presenter-imports-<database>`, or `VERA_PRESENTER_IMPORT_ROOT`) holds the list
+with each file's location, the previews, each analysis and a `worker.log` per
+file. No reply and nothing published contains a location. If the folder cannot
+be used, importing is unavailable and writing still works.
+
+**Routes**, all under `/authoring/projects/<id>/presenter-import`:
+
+| Request | What it does |
+|---|---|
+| `GET` | Every file with its status, progress, time left and sync |
+| `POST /choose` | Opens this Mac's file chooser; answers when it closes |
+| `POST /cancel`, `/files/<id>/cancel` | Stops everything unfinished, or one file |
+| `POST /files/<id>/retry` | Carries on from the step that stopped |
+| `POST /files/<id>/sync` | `{"sound": "separate" or "camera", "nudgeFrames": 0}`. The nudge is the whole amount, positive is later |
+| `POST /files/<id>/pair` | Compares a clip with every sound file listed |
+| `POST /files/<id>/use-as-recording` | Treats a sound file no clip uses as a recording |
+
+**Statuses.** `waiting`, `checking`, `preparing`, `lining_up_sound`,
+`finding_takes`, `publishing` and `done` need nobody. These wait for a person,
+while other files carry on:
+
+- `cant_read`: missing, damaged, not a recording, or without sound. Retry.
+- `check_sync`: no sound file could be trusted, or one chosen with the clip could
+  not be read. Set the sync, use the camera sound, or add the right file and
+  retry the clip. Nothing is listed until then.
+- `not_matched`: nobody says any of this script. It is not listed. Retry.
+- `unused_sound`: there are clips in the list and none uses it. It is not read as
+  a recording by itself, because that could list the same takes twice. Pair it
+  with its clip, or use it as a recording.
+- `failed`, with a reason such as `engine_missing`, `uneven_frame_rate`,
+  `changed` or `not_allowed`; and `cancelled`. Retry.
+
+**Rules worth knowing**
+
+- The same bytes are one recording, whatever the file is called.
+- After a restart it carries on by itself. The step that was interrupted runs
+  again; finished steps and files do not.
+- Access is checked again before every step, for the person who added the file.
+- A nudge moves the published times by whole frames and recognises nothing
+  again. Readings keep their IDs. It is refused if speech would fall outside the
+  recording. Changing to the camera sound does run the engines again.
+- Speech heard on the camera's sound, where the separate sound did not reach,
+  does not move with a nudge. Such a reading can get a new ID after a nudge of
+  more than two frames; a saved choice still finds the old one.
+- Phone recordings with an uneven frame rate are refused, because cuts are
+  counted in frames.
+- A picture the preview maker cannot take still has its takes found;
+  `previewProblem` says why there is no preview.
+- The shoot date and time come only from Apple's tag that states local time.
+  Other files have none, because their usual tag may be UTC or local.
+- A recording of sound only is counted on the project's frame rate.
+- Time left uses the speed measured in this project. Before the first file is
+  done it assumes 1.5 times the recording's length (#45), and
+  `remainingBasis` is `earlier_measurement`.
+
+### Mac checks: not yet done
+
+**None of this is proven.** It was built where there is no Mac file chooser and
+no speech engine; tests use stand-ins for both. Use a test project and synthetic
+speech first, not private footage.
+
+1. Set the engine variables from "Engine settings" above in the shell that
+   starts VERA, with `ffmpeg` and `ffprobe` on the path. Start `npm run
+   serve:authoring` as usual. In a second Terminal window, set `P` to the
+   project's ID and `VERA_STT_QA_AUTHORING_TOKEN` to the same value, then:
+
+   ```sh
+   vera() { curl -sS -H "Authorization: Bearer $VERA_STT_QA_AUTHORING_TOKEN" "$@"; }
+   API="http://127.0.0.1:38429/v1/projects/$P/presenter-import"
+   vera "$API" | python3 -m json.tool        # empty list, canChooseFiles true
+   ```
+
+2. **File chooser.** Make synthetic speech from the project's own script and a
+   clip that holds it:
+
+   ```sh
+   say -o /tmp/line.aiff "the first two rows of the script, word for word"
+   ffmpeg -f lavfi -i color=gray:s=1280x720:r=25 -i /tmp/line.aiff -shortest \
+     -c:v libx264 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 \
+     -color_trc bt709 -color_range tv -c:a pcm_s16le "$HOME/Desktop/take 1.mov"
+   vera -X POST "$API/choose"
+   ```
+
+   Check that the chooser opens **in front of** other windows, allows several
+   files, and that the answer holds names and no folders. Run it again and press
+   Cancel: it should answer with `"added": 0`. Run it again and press Ctrl-C in
+   Terminal: the chooser should close. Note any permission macOS asks for, and
+   try a file on an external drive and one in iCloud Drive.
+3. **Real engines.** Repeat the `GET` until the clip is `done`, with
+   `"takes": 1`. Then open the analysis named there with
+   `vera "http://127.0.0.1:38429/v1/projects/$P/presenter-recordings/analyses/<id>"`
+   and check that the words and times are right. If it is `failed`, read
+   `worker.log` in the private folder.
+4. **Cancel and restart.** Choose a second clip. While it says `finding_takes`,
+   run `vera -X POST "$API/cancel"`, wait 15 seconds, and check in Activity
+   Monitor that no `python`, `micromamba` or `mfa` process from it is left.
+   Retry it, quit VERA with Ctrl-C part-way, start it again, and check that it
+   finishes by itself and `vera "http://127.0.0.1:38429/v1/projects/$P/presenter-recordings"`
+   lists each recording once.
+5. **Speed.** Write down the recording's length, the time from `choose` to
+   `done`, and what `remainingMs` said at the start and half-way. The only
+   earlier measurement is 5 to 6 minutes for a 4-minute recording. Do it with a
+   recording of 20 minutes or more as well: nothing that long has been run.
+6. Only then, one import of each `test files/presenter sample*`, which stay on
+   the Mac. Compare each original's `shasum -a 256` before and after.
+
+## The project catalogue (#1956)
+
+VERA keeps its own record of recordings, takes and readings, separate from the
+files above. The format is `contracts/presenter-recordings-v1.schema.json`, and
+`tests/data/presenter_recordings/example.v1.json` is the shared example to test
+against. The take finder hands over a `presenter-analysis-submission/v1`; VERA
+checks it against the saved script and gives out every permanent ID.
+
+- Nothing published is ever edited. Publishing the same content again returns
+  the first result.
+- A reading keeps its ID when a later analysis finds the same source, within two
+  frames, with the same words said for the same script words. It is always
+  compared with its first record, so small moves cannot add up. If its own
+  sentence was reworded it is a new reading, and the old one stays. A reading
+  with no cut and no timed words must start at the same heard word instead.
+- So one ID always means the same `words` at the same positions. Look for a saved
+  reading in its recording's latest analysis first; if it is not there, ask for
+  it by ID.
+- Take numbers belong to a row and are never reused.
+- File names only. The Mac keeps where each file is.

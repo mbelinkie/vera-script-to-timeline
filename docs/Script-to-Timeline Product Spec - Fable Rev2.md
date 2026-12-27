@@ -423,6 +423,8 @@ constraint at most, not the data model).
 
 ### 6.3 Row and block types (Phase 1 model; interface arrives with its phase)
 
+*Amended 2026-12-07 (Producer): citations and production notes are comment types.* (object table rows for video marker and citation.)
+
 | Type | Readable rendering | Build behavior | Phase |
 | ---- | ------------------ | -------------- | ----- |
 | section | Heading spanning the document | Chapter marker; optional timeline marker | 1 |
@@ -432,8 +434,8 @@ constraint at most, not the data model).
 | note/draft | Ordinary scratch text | Excluded unless promoted | 1 |
 | host-visibility span | OC or VO state over a narration range | Emits prompter markers; validates host visibility | 1 |
 | visual event | Right-column card linked to highlighted words | Places a clip/still/graphic over the compiled time range | 1 |
-| video marker | Margin marker with expandable production note | Emits a point timeline marker; contributes no duration | 2 |
-| citation | Linked source | Preserved in script/build report; no timeline item by default | 2 |
+| production-note comment (was *video marker*) | Comment of type `production note` in the margin, with expandable note | Emits a point Resolve marker, read from note-type comments (milestone 6); contributes no duration | 2 |
+| citation comment (was *citation*) | Comment of type `citation`: linked source, no replies, its own colour | Emits nothing: not in the build report or script export; no timeline item. Citations on Tables become a Source field on the Table card, only if the EV24 Table template offers one | 2 |
 | clip | Title plus transcript excerpt | Resolves a stable clip reference and places chosen source/audio range | 4 |
 | subtitle copy | English viewer-facing text plus source-language badge | Compiles reviewed branded captions without changing source evidence | 8 |
 | graphic | Template name plus human-readable semantic values | Resolves a pinned template version and inputs | 9 |
@@ -444,7 +446,7 @@ constraint at most, not the data model).
 - Typing stays immediate. A blank right cell behaves like text until the
   writer types @, pastes a URL, drags an asset, or chooses Insert.
 - Insert opens the choices available in the current phase: placeholder, local
-  image/video, video marker, citation (Phase 2); clip search (Phase 4);
+  image/video, production-note and citation comments (Phase 2); clip search (Phase 4);
   webpage/image capture (Phase 5); graphic template, music cue (Phase 9).
 - Selecting a structured card opens a right-hand inspector with timing, audio,
   crop, fit, template inputs, provenance, and build status.
@@ -467,18 +469,22 @@ constraint at most, not the data model).
 
 ### 6.5 Prompter export (Phase 2)
 
-The prompter export contains only spoken host narration, in document order. It
-excludes direction blocks, citations, visual notes, asset transcripts,
-graphics data, and excluded drafts. It always begins with a state marker and
-adds a new marker only when host visibility changes. Default formatting places
-(OC) or (VO) on its own line immediately before the first affected word, even
-when the transition occurs inside an authoring paragraph; paragraph wording
-and order are unchanged. Section headings may be included as non-spoken
+*Amended 2026-12-22 (Producer, TL#2009): stage directions go in, and no script
+issue blocks the export. Rules: `docs/prototypes/issue-153/r3/rules.md`.*
+
+The prompter export contains the spoken host narration and every stage
+direction, in document order; directions are in square brackets. It
+excludes citations, visual notes, asset transcripts,
+graphics data, and excluded drafts. Its spoken words always begin with a state
+marker, and a new marker is added only when host visibility changes. [OC] or
+[VO] is in line with the words, immediately before the first affected word;
+paragraph wording and order are unchanged. Section headings may be included as non-spoken
 navigation labels through an export option.
 
 The export records the source document revision and is deterministic: the same
-revision and settings produce the same text file. Validation blocks export if
-any spoken range has no camera state.
+revision and settings produce the same text file. A spoken range with no camera
+state is always labeled [OC] and returned as a warning. Only a script that
+can't be read, or that changed since it was saved, is refused.
 
 **Performance-beat sidecar (contract from Phase 2; consumed in Phase 6).**
 Every prompter export additionally freezes a machine-readable sidecar: the
@@ -575,6 +581,8 @@ a contract boundary if the Phase 2 spike fails).
 - Moving a typed subtree between Draft and Extras or promoting an Idea is one
   atomic collaborative transaction — IDs preserved for moves, new IDs for
   explicit duplicates.
+
+*Amended 2026-12-07 (Producer): citations and production notes are comment types. A comment has a type: ordinary, citation (no replies, its own colour) or production note (section 6.13). Comments are stored beside the script and rechecked after each edit; they follow their words through split and join, otherwise go `stale` with a Reattach button.*
 
 A comment thread anchors to a text range, block/card, Idea, Extra, or point
 between blocks. It supports replies, stable-user mentions, resolve/reopen, and
@@ -690,23 +698,30 @@ or baked representation that preserves required visible English subtitles; a
 manual-completion item alone is not an acceptable fallback for required
 non-English dialogue.
 
-### 6.13 Script video markers (Phase 2)
+### 6.13 Production-note comments (Phase 2; formerly script video markers)
 
-The writer inserts a point marker anywhere the compiled video has a semantic
+*Amended 2026-12-07 (Producer): citations and production notes are comment types.*
+
+The writer adds a production note anywhere the compiled video has a semantic
 position: on a specific word, at the start/end of a clip, or between two
-blocks. The marker has a stable ID and an editable production note intended
-for work that will be completed in Resolve.
+blocks. A production note is a comment of type `production note` (section 6.8
+comment types: ordinary, citation, production note). It has a stable ID and an
+editable note intended for work that will be completed in Resolve. Comments are
+stored beside the script, not inside it, and are rechecked after each edit.
 
-- The script margin shows a marker icon at its anchor; selecting it opens the
-  note without adding visible syntax to the narration.
-- The first nonempty note line becomes the Resolve marker name; the complete
-  note becomes its description. Script-originated markers use a consistent
-  project color and identity metadata where the delivery adapter supports it.
-- Markers move with their semantic anchor when preceding duration or document
-  order changes; they never affect runtime and never appear in rendered video.
+- The script margin shows the note at its anchor; selecting it opens the note
+  without adding visible syntax to the narration.
+- The build reads note-type comments (milestone 6). The first nonempty note
+  line becomes the Resolve marker name; the complete note becomes its
+  description. The marker is a point marker. Script-originated markers use a
+  consistent project color and identity metadata where the delivery adapter
+  supports it.
+- Notes follow their words through split and join, and never affect runtime or
+  appear in rendered video.
 - If the anchored content is removed or its mapping becomes ambiguous, the
-  marker becomes `unplaced` and requires reattachment or dismissal — never
-  silent deletion or reattachment to unrelated content.
+  comment becomes `stale` with a Reattach button and requires reattachment or
+  dismissal — never silent deletion or reattachment to unrelated content.
+  Stale notes are omitted from compilation with a visible warning.
 - Rebuilds update or remove the matching script-owned timeline marker by
   stable identity instead of duplicating it. Editor-created Resolve markers
   are Resolve-owned and remain protected.
@@ -904,7 +919,7 @@ the schema, unenforced until their phase or deferral revives):
 - `HostVisibilitySpan { id, range, state: on_camera | voiceover, source, version }`
 - `VisualEvent { id, range, source, presentationMode, framingPolicy, motionPreset, audioPolicy, layer, transitionIn, transitionOut, timingOverrides, status }`
 - `CompiledEventTiming { eventId, startMs, endMs, startFrame, endFrame, timingPrecision, alignmentVersion }`
-- `ScriptVideoMarker { id, anchor, note, color, state: placed | unplaced, version }` (Phase 2)
+- Production notes and citations are `CommentThread` records with `type: ordinary | citation | productionNote` (Phase 2; amended 2026-12-07); citations refuse replies. They are stored beside the script, not inside it.
 
 **Clip usage and subtitles (Phases 4 and 8)**
 
@@ -1280,7 +1295,7 @@ marketing):
 | Fusion/template behavior | Native interchange, baked asset, or placeholder | Live versioned Fusion insertion when tested |
 | Music cue and mix intent | Native interchange when tested; otherwise baked/manual, reported | Versioned placement with tested gain/fade/ducking, verified |
 | Required non-English subtitles | Tested native/title/baked visible representation | Versioned branded representation, verified |
-| Script video markers | Native interchange when tested; otherwise report | Native stable-ID marker placement and verification |
+| Production-note comments (script video markers) | Native interchange when tested; otherwise report | Native stable-ID marker placement and verification |
 | Resolve-side timeline verification | User-confirmed after import | Automated against canonical manifest |
 | Review render and Drive handoff | Manual | Optional durable automation |
 | Update behavior | New immutable import package / new timeline | Phase 10: three-way review, selective plan, new verified timeline by default |
@@ -1325,8 +1340,8 @@ marketing):
 7. Resolve every visual source into a verified immutable artifact; classify
    boundaries and compile effective transitions, validating duration and
    handles (Phase 5).
-8. Emit the canonical timeline manifest — including every placed/unplaced
-   marker — plus a human-readable build report. **Manifest emission is
+8. Emit the canonical timeline manifest — including every placed/stale
+   production-note comment — plus a human-readable build report. **Manifest emission is
    deterministic: the same frozen inputs produce a byte-identical manifest.**
 9. Generate and parse-verify interchange against the manifest, materialize
    project-relative media, and finalize the immutable Resolve Import Package.
@@ -1697,17 +1712,17 @@ one paragraph, hovers each to see its words highlight (and the reverse), and
 builds a preview in which the cuts land where the words say.
 
 **Slice 2.5 — Prompter export.** Section 6.5 exactly, deterministic, with
-validation blocking export when any spoken range lacks a camera state.
-*Done when:* the producer exports the example script's narration and the (OC)/
-(VO) markers appear exactly at transitions with wording and order untouched;
+a warning, not a refusal, when any spoken range lacks a camera state.
+*Done when:* the producer exports the example script's narration and the [OC]/
+[VO] markers appear exactly at transitions with wording and order untouched;
 exporting twice yields identical files.
 
-**Slice 2.6 — Markers and citations.** Section 6.13 point markers on a word,
-clip boundary, or between blocks, with notes, placed/unplaced state, and
-compile-through to the manifest; citation rows preserved in script and report.
-*Done when:* the producer places two markers, builds, and finds them as named
+**Slice 2.6 — Markers and citations.** *Amended 2026-12-07 (Producer): citations and production notes are comment types.* Section 6.13 production-note comments on a word,
+clip boundary, or between blocks, with notes, placed/stale state, and
+compile-through to the manifest (the Resolve marker build itself is milestone 6).
+*Done when:* the producer places two production notes, builds, and finds them as named
 Resolve markers at semantically correct positions; deleting anchored text
-makes the marker visibly unplaced rather than gone.
+makes the note visibly stale (with Reattach) rather than gone.
 
 **Slice 2.7 — Build from the app.** Pair the local agent with the project
 (one-time token); the Preview action freezes the current saved revision,
@@ -2307,7 +2322,7 @@ and the phase where it becomes enforceable.
 | Imported Free timeline differs from package | Preserve package, accept user-reported discrepancy; never claim automated Free verification | 1 |
 | Workstation sleeps/restarts, Resolve closed | Persist job state; resume from last verified stage when agent and app return | 1 |
 | Preview requested with unacknowledged local changes | Wait for sync or freeze the acknowledged revision and identify exclusions explicitly | 2 |
-| Script marker loses its anchor | Mark `unplaced`, omit from compilation with a visible warning, require reattachment or dismissal | 2 |
+| Production-note comment loses its anchor | Mark `stale`, omit from compilation with a visible warning, require reattachment or dismissal | 2 |
 | Review render fails | Retain verified timeline and earlier artifacts; retry render without regenerating dependencies | 2 |
 | Drive upload fails or auth expires | Keep verified local MP4; expose reauth/retry; never rebuild to retry delivery | 2 |
 | Comment/typed anchor ambiguous after concurrent deletion | Mark stale, require explicit reattachment; never bind to nearby content silently | 3 |
@@ -2533,7 +2548,8 @@ lands in `DECISIONS.md`.
 
 | Decision | Phase | Recommended default |
 | -------- | ----- | ------------------- |
-| Presence/cursor performance targets and history-retention limits | 3 | Measure on representative scripts during Slice 3.2, then set; retention must preserve checkpoint replay and attribution |
+| Presence/cursor performance targets | 3 | Measure on representative scripts during Slice 3.2, then set |
+| History-retention limits | 3 | **Decided by the Producer, December 22, 2026 ([#540](https://github.com/mbelinkie/vera-script-to-timeline/issues/540)):** keep every saved edit for now. Nothing is deleted or trimmed; the services warn when saved history takes too much space. Any later limit must preserve checkpoint replay and attribution |
 | Webpage capture viewport, settle policy, consent-banner treatment | 5 | 1920×1080 viewport, fixed settle timeout, banners handled by profile where safe, else visible in preview for manual region choice |
 | Contain-background treatment for mismatched stills | 5 | Project background preset; start with black, revisit with brand |
 | Initial transition library and default duration | 5 | Cut, cross-dissolve, dip-to-color; 12-frame default; picture-only |

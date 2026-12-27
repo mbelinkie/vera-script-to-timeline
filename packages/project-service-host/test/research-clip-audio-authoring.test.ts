@@ -75,9 +75,20 @@ describe("#800 / #961 logged clip audio intent", () => {
       expect(preparation?.headers.get("cache-control")).toContain("no-store");
       const { preparedReceipt } = prepared;
       const place = (patch = {}) => post("insert", { preparedReceipt, ...patch });
+      const policy = { cueId: id(20), acknowledgeNarrationOverlap: undefined, overlapPolicy: "allow_overlap" };
+      const policyPreparation = await post("prepare", policy);
+      expect(policyPreparation?.status).toBe(200);
+      const { preparedReceipt: policyReceipt } = await policyPreparation!.json() as { preparedReceipt: string };
+      expect((await place(policy))?.status).toBe(422);
+      expect((await place({ ...policy, acknowledgeNarrationOverlap: true }))?.status).toBe(400);
       // A second worker invocation would now refuse, including on the success path.
       state.workerExit = 4;
       await setWorker();
+      const policyResult = await place({ ...policy, preparedReceipt: policyReceipt });
+      expect(await policyResult!.json()).toMatchObject({ ok: true, document: { rowAudioSpans: [{
+        role: "dialogue", id: policy.cueId, settings: { overlapPolicy: "allow_overlap", fadeInMs: 0, fadeOutMs: 0 },
+        timing: { sourceInFrame: 0, timelineOut: { anchor: { tokenId: row.tokens[1]!.id } } },
+      }] } });
       const unrelatedEdit = { ...document, title: document.title + " (edited)", rowEditRevision: body.expectedDocumentRevision + 1 };
       const response = await place({ document: unrelatedEdit, expectedDocumentRevision: unrelatedEdit.rowEditRevision });
       expect(response?.status).toBe(200);
@@ -180,7 +191,10 @@ describe("#800 / #961 logged clip audio intent", () => {
       const stashPlace = { action: "place", timelineProjectId: document.projectId, document: captured.document,
         expectedDocumentRevision: captured.document.rowEditRevision, itemId: saved.id, cueId: body.cueId,
         placement: body.placement, authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
-      expect((await send({ ...stashPlace, acknowledgeNarrationOverlap: false }))?.status).toBe(400);
+      // #1194: nobody is asked to confirm the overlap, so none is claimed.
+      const unasked = await (await send({ ...stashPlace, acknowledgeNarrationOverlap: false }))!.json() as { ok: boolean; document: ScriptDocumentV2 };
+      expect(unasked.ok, JSON.stringify(unasked)).toBe(true);
+      expect(unasked.document.rowAudioSpans![0]!.settings).toEqual({ overlapPolicy: "allow_overlap", fadeInMs: 0, fadeOutMs: 0 });
       expect((await send({ ...stashPlace, placement: { ...body.placement, expectedRowVersion: row.version + 1 } }))?.status).toBe(409);
       state.visible = false;
       expect((await send(stashPlace))?.status).toBe(403);

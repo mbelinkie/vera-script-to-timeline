@@ -1,0 +1,772 @@
+/** The project's permanent record of presenter recordings, takes and readings.
+ *
+ * It holds what was found in the footage. Choices live in the script document
+ * and suggestions are worked out later; neither belongs here. */
+import { randomUUID } from "node:crypto";
+
+import type { PrincipalRef } from "@vera/contracts";
+import type {
+  AnalysisSummary, CatalogueRecording, NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1,
+  PresenterReadingRecordV1, PresenterRecordingsV1, PublishedTake, ReadingEvidence, Recording,
+  RecordingFacts, ScriptDocumentV2, ScriptSentence,
+} from "@vera/contracts/v2";
+import {
+  ProjectAuthError, type ProjectAuthorizationService, ProjectSerializationConflictError,
+  type SqlClient,
+} from "@vera/project-authorization";
+import {
+  presenterRecordingStatusV2, type PresenterAvailabilityV2, type PresenterRecordingStatusV2, type SavedScriptV2,
+} from "@vera/contracts/presenter-recording-status";
+import {
+  presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
+} from "@vera/contracts/presenter-recording-list";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import * as formatsModule from "ajv-formats";
+import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
+
+import { fingerprint, ProjectDocumentError, requireUuid, sha256 } from "./model.js";
+import { SavedVersions, STORED_VERSION_COLUMNS, type OpenedVersion, type StoredVersion } from "./version-storage.js";
+
+/** A whole shoot day of word times; far larger than an ordinary request. */
+export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
+/** A new analysis may move a cut this far and still be the same reading. */
+export const SAME_READING_FRAMES = 2;
+const MAX_READING_IDS = 5_000;
+const EPSILON_MS = 1e-3;
+/** Saved scripts read at a time when looking for a sentence that was changed and typed back. */
+const EARLIER_SCRIPTS_PAGE = 50;
+
+/** Which recordings' files are there. One left out is unknown. Only a computer holding the files can answer. */
+export type PresenterAvailabilityPort =
+  (projectId: string, recordingIds: readonly string[]) => Promise<ReadonlyMap<string, PresenterAvailabilityV2>>;
+
+/** The recording status of the saved script, which `script` names exactly. */
+export interface PresenterStatusView extends PresenterRecordingStatusV2 {
+  projectId: string;
+  script: { documentId: string; revision: number; digest: string };
+  entries: PresenterRecordingListEntryV2[];
+  /** The day of the latest recording, where its date is known. */
+  lastShotOn: string | null;
+}
+
+export interface PresenterAnalysisReceipt {
+  /** True when this exact analysis had already been published; nothing changed. */
+  duplicateDelivery: boolean;
+  analysis: PresenterAnalysisV1;
+}
+
+const ajv = new Ajv2020({ strict: true, strictTypes: false });
+formatsModule.default.default(ajv);
+ajv.addSchema(recordingsSchema);
+const validSubmission = ajv.compile<PresenterAnalysisSubmissionV1>({
+  $ref: recordingsSchema.$id + "#/$defs/PresenterAnalysisSubmissionV1",
+});
+
+type Where = Readonly<Record<string, string | number>>;
+const refuse = (reason: string, where: Where = {}): never => {
+  throw new ProjectDocumentError("invalid_request", 400, { reason, ...where });
+};
+const mismatch = (reason: string, where: Where = {}): never => {
+  throw new ProjectDocumentError("content_mismatch", 409, { reason, ...where });
+};
+const missing = (): ProjectDocumentError => new ProjectDocumentError("not_found", 404);
+const unavailable = (): ProjectDocumentError => new ProjectDocumentError("service_unavailable", 503);
+
+const msPerFrame = (rate: string): number => {
+  const [numerator, denominator] = rate.split("/").map(Number) as [number, number];
+  return denominator * 1000 / numerator;
+};
+
+/** Spoken identity of a word: capitals and ordinary punctuation never count, but
+ * anything that changes what is said does (3.5 is not 35). Same rule as
+ * passage_signature in presenter_approvals.py. */
+export function spokenKey(text: string): string {
+  const value = text.normalize("NFC").toLowerCase()
+    .replace(/\u2019/gu, "'").replace(/[\u2010\u2011]/gu, "-");
+  const chars = [...value];
+  const is = (pattern: RegExp, char: string | undefined) => char !== undefined && pattern.test(char);
+  const alphanumeric = /[\p{L}\p{N}]/u, digit = /\p{Nd}/u;
+  const parts: string[] = [];
+  let run = "";
+  const flush = () => { if (run) parts.push(run); run = ""; };
+  chars.forEach((char, i) => {
+    const before = chars[i - 1], after = chars[i + 1];
+    if (/[\p{L}\p{N}\p{M}]/u.test(char) ||
+        (/[.,:/]/u.test(char) && is(digit, before) && is(digit, after)) ||
+        (/['-]/u.test(char) && is(alphanumeric, before) && is(alphanumeric, after)) ||
+        (/[.+\-\u2212\u2013\u2014]/u.test(char) && is(digit, after)) ||
+        (/[%‰]/u.test(char) && is(digit, before))) {
+      run += char;
+    } else if (/[-\u2212\u2013\u2014]/u.test(char)) {
+      const following = chars.slice(i + 1).join("").trimStart();
+      flush();
+      if (char === "\u2212" || (is(digit, before) && char !== "\u2014") || /^\.?\p{Nd}/u.test(following)) {
+        parts.push(char);
+      }
+    } else {
+      flush();
+      if (/[\p{S}%‰&@#/]/u.test(char)) parts.push(char);
+    }
+  });
+  flush();
+  return is(alphanumeric, value) ? parts.join(" ") : "";
+}
+
+// --- What a submission must prove about itself -----------------------------
+
+function checkRecording(facts: RecordingFacts, recording: number): void {
+  const { state, offsetMs } = facts.sync;
+  if (facts.hasPicture !== (facts.pictureSize !== null)) refuse("picture_size", { recording });
+  if (!facts.hasPicture && facts.separateSound) refuse("sound_only_with_separate_sound", { recording });
+  if ((facts.separateSound === null) !== (state === "not_needed") ||
+      (state === "not_needed" && offsetMs !== null) ||
+      (state === "paired" && offsetMs === null)) refuse("sync", { recording });
+  if (facts.separateSound?.sha256 === facts.file.sha256) refuse("sync", { recording });
+  if (facts.shotAt !== null && facts.shotOn === null) refuse("shoot_time_without_date", { recording });
+  if (facts.durationMs <= 0) refuse("duration", { recording });
+}
+
+function checkReading(
+  reading: ReadingEvidence, sentence: ScriptSentence, facts: RecordingFacts,
+  span: { startFrame: number; endFrame: number }, where: Where,
+): void {
+  const frame = msPerFrame(facts.frameRate);
+  const { cut, said, words, differences, quietGaps } = reading;
+  if ((cut === null) !== (reading.noCutReason !== null)) refuse("cut", where);
+  if (cut && (cut.startFrame >= cut.endFrame || cut.startFrame < span.startFrame ||
+      cut.endFrame > span.endFrame)) refuse("cut", where);
+  // Everything timed must lie inside the cut, or inside the take without one.
+  const bounds = cut ?? span;
+  const from = bounds.startFrame * frame - EPSILON_MS;
+  const to = Math.min(bounds.endFrame * frame, facts.durationMs) + EPSILON_MS;
+
+  if (words.length !== sentence.words.length ||
+      words.some((word, i) => word.scriptWordId !== sentence.words[i]!.id)) refuse("reading_words", where);
+
+  // Differences tell apart words that were said as written from all others.
+  const changedWords = new Set<number>(), changedSaid = new Set<number>();
+  const omitted = new Set<number>();
+  let lastScript = 0, lastSaid = 0;
+  for (const { kind, scriptFrom, scriptTo, saidFrom, saidTo } of differences) {
+    if (scriptFrom < lastScript || saidFrom < lastSaid || scriptTo < scriptFrom || saidTo < saidFrom ||
+        scriptTo > words.length || saidTo > said.words.length ||
+        (scriptTo > scriptFrom) !== (kind !== "added") ||
+        (saidTo > saidFrom) !== (kind !== "omitted")) refuse("differences", where);
+    for (let i = scriptFrom; i < scriptTo; i++) {
+      changedWords.add(i);
+      if (kind === "omitted") omitted.add(i);
+    }
+    for (let i = saidFrom; i < saidTo; i++) changedSaid.add(i);
+    lastScript = scriptTo;
+    lastSaid = saidTo;
+  }
+  if (reading.reachesStart !== !changedWords.has(0) ||
+      reading.reachesEnd !== !changedWords.has(words.length - 1)) refuse("reaches_ends", where);
+
+  let nextHeard = said.firstHeard, clock = 0;
+  const placed = new Set<number>();
+  words.forEach((word, i) => {
+    const at = { ...where, word: i };
+    if (word.heard) {
+      if (word.heard.first < nextHeard || word.heard.last < word.heard.first ||
+          word.heard.last >= said.firstHeard + said.words.length || omitted.has(i)) refuse("heard_words", at);
+      for (let n = word.heard.first - said.firstHeard; n <= word.heard.last - said.firstHeard; n++) {
+        // A word said as written cannot rest on a changed or added one, or the reverse.
+        if (changedSaid.has(n) !== changedWords.has(i)) refuse("heard_words", at);
+        placed.add(n);
+      }
+      nextHeard = word.heard.last + 1;
+    } else if (!changedWords.has(i)) refuse("heard_words", at);
+    if (word.timing === "missing") return;
+    if (word.endMs <= word.startMs || word.startMs < clock - EPSILON_MS ||
+        word.startMs < from || word.endMs > to) refuse("word_times", at);
+    clock = word.endMs;
+  });
+  if (said.words.some((_, i) => !placed.has(i) && !changedSaid.has(i))) refuse("said_words", where);
+
+  const timed = words.flatMap((word) => word.timing === "missing" ? [] : [word]);
+  let lastGap = timed[0]?.startMs ?? 0;
+  for (const { startMs, endMs } of quietGaps) {
+    if (startMs < lastGap - EPSILON_MS || endMs <= startMs || !timed.length || endMs > timed.at(-1)!.endMs + EPSILON_MS ||
+        Math.ceil((startMs - EPSILON_MS) / frame) > Math.floor((endMs + EPSILON_MS) / frame) ||
+        timed.some((word) => word.timing === "measured" &&
+          startMs < word.endMs - EPSILON_MS && endMs > word.startMs + EPSILON_MS)) refuse("quiet_gaps", where);
+    lastGap = endMs;
+  }
+}
+
+/** Everything that can be checked without the database. */
+export function checkedPresenterSubmission(input: unknown, projectId: string): PresenterAnalysisSubmissionV1 {
+  if (!validSubmission(input)) {
+    // Only the place is reported: the refused value may itself be a local path.
+    return refuse("schema", { at: validSubmission.errors?.[0]?.instancePath ?? "" });
+  }
+  if (requireUuid(input.projectId) !== projectId) mismatch("project");
+  const bySource = new Map<string, RecordingFacts>();
+  input.recordings.forEach((facts, i) => {
+    if (bySource.has(facts.file.sha256)) refuse("repeated_recording", { recording: i });
+    bySource.set(facts.file.sha256, facts);
+    checkRecording(facts, i);
+  });
+  const orders = new Map<string, Map<number, number>>();
+  input.takes.forEach((take, i) => {
+    const facts = bySource.get(take.recordingSha256) ?? refuse("unknown_recording", { take: i });
+    if (take.span.startFrame >= take.span.endFrame ||
+        take.span.endFrame > Math.ceil((facts.durationMs - EPSILON_MS) / msPerFrame(facts.frameRate))) {
+      refuse("take_span", { take: i });
+    }
+    const order = orders.get(take.recordingSha256) ?? new Map<number, number>();
+    orders.set(take.recordingSha256, order);
+    if (order.has(take.order)) refuse("take_order", { take: i });
+    order.set(take.order, take.span.startFrame);
+    const read = new Set<number>();
+    take.readings.forEach((reading, j) => {
+      const where = { take: i, reading: j };
+      const sentence = input.sentences[reading.sentenceIndex];
+      if (!sentence || sentence.rowId !== take.rowId || read.has(reading.sentenceIndex)) {
+        return refuse("reading_sentence", where);
+      }
+      read.add(reading.sentenceIndex);
+      checkReading(reading, sentence, facts, take.span, where);
+    });
+  });
+  for (const order of orders.values()) {
+    const starts = [...order].sort(([a], [b]) => a - b).map(([, start]) => start);
+    if (starts.some((start, i) => i > 0 && start < starts[i - 1]!)) refuse("take_order");
+  }
+  return input;
+}
+
+/** The rows and words must be this project's own saved script, word for word. */
+function checkSentences(sentences: readonly ScriptSentence[], document: ScriptDocumentV2): void {
+  const places = new Map<string, { row: string; index: number; at: number; text: string }>();
+  const rows = new Set<string>();
+  let at = 0;
+  for (const block of document.activeDraft.blocks) {
+    if (block.type !== "narration") continue;
+    rows.add(block.id);
+    block.tokens.filter((token) => token.spoken !== false).forEach((token, index) => {
+      places.set(token.id, { row: block.id, index, at: at++, text: token.value });
+    });
+  }
+  let last = -1;
+  sentences.forEach(({ rowId, words }, sentence) => {
+    if (!rows.has(rowId)) mismatch("script_row", { sentence });
+    let previous: number | undefined;
+    for (const word of words) {
+      const place = places.get(word.id);
+      if (!place || place.row !== rowId || place.text !== word.text || place.at <= last ||
+          (previous !== undefined && place.index !== previous + 1)) {
+        return mismatch("script_words", { sentence });
+      }
+      previous = place.index;
+      last = place.at;
+    }
+  });
+}
+
+// --- Which readings and takes are already known ----------------------------
+
+/** Where a reading sits in its source, in milliseconds on the sound's own clock
+ * when separate sound is paired, so correcting sync leaves readings alone. */
+interface Position {
+  cut: readonly [number, number] | null;
+  speech: readonly [number, number] | null;
+  /** Its first word's place among the words heard: all there is to go by without a cut or a timed word. */
+  heard: number;
+}
+
+function positionOf(reading: ReadingEvidence, facts: RecordingFacts): Position & { sound: string | null } {
+  const paired = facts.sync.state === "paired" && facts.separateSound;
+  const shift = paired ? facts.sync.offsetMs! : 0;
+  const frame = msPerFrame(facts.frameRate);
+  const timed = reading.words.flatMap((word) => word.timing === "missing" ? [] : [word]);
+  return {
+    sound: paired ? paired.sha256 : null,
+    cut: reading.cut && [reading.cut.startFrame * frame + shift, reading.cut.endFrame * frame + shift],
+    speech: timed.length ? [timed[0]!.startMs + shift, timed.at(-1)!.endMs + shift] : null,
+    heard: reading.said.firstHeard,
+  };
+}
+
+/** How many frames apart two readings are, or null when they are not the same place. */
+function framesApart(a: ReturnType<typeof positionOf>, b: ReturnType<typeof positionOf>, frame: number): number | null {
+  if (a.sound !== b.sound) return null;
+  if (![a.cut, a.speech, b.cut, b.speech].some(Boolean)) return a.heard === b.heard ? 0 : null;
+  const [one, two] = a.cut && b.cut ? [a.cut, b.cut] : [a.speech, b.speech];
+  if (!one || !two) return null;
+  const apart = Math.max(Math.abs(one[0] - two[0]), Math.abs(one[1] - two[1])) / frame;
+  return apart <= SAME_READING_FRAMES + 1e-6 ? apart : null;
+}
+
+/** The words matched and the words said. A different script wording is a different
+ * reading, because saved choices point at positions in its words. */
+const wordsDigest = (reading: ReadingEvidence, sentence: ScriptSentence): string => fingerprint({
+  script: sentence.words.map(({ text }) => spokenKey(text)),
+  said: reading.said.words.map(spokenKey).filter(Boolean).join(" "),
+});
+
+/** Closest pairs first; ties go to the earlier entry. Each side is used once. */
+function pairUp(candidates: { incoming: number; known: string; distance: number }[]): Map<number, string> {
+  const pairs = new Map<number, string>(), used = new Set<string>();
+  for (const { incoming, known } of candidates.sort((a, b) => a.distance - b.distance)) {
+    if (pairs.has(incoming) || used.has(known)) continue;
+    pairs.set(incoming, known);
+    used.add(known);
+  }
+  return pairs;
+}
+
+interface KnownReading { reading_id: string; recording_id: string; take_id: string; words_digest: string; position_json: string }
+interface KnownTake { take_id: string; row_id: string; take_number: string; recording_id: string; start_frame: string; end_frame: string }
+interface AnalysisRow { analysis_json: string; content_digest: string }
+
+const verified = <T>(json: string, digest: string): T => {
+  if (sha256(json) !== digest) throw unavailable();
+  return JSON.parse(json) as T;
+};
+
+export class PresenterRecordingsService {
+  constructor(
+    private readonly authorization: ProjectAuthorizationService,
+    private readonly newId: () => string = randomUUID,
+    private readonly now: () => Date = () => new Date(),
+    private readonly availability?: PresenterAvailabilityPort,
+  ) {}
+
+  private async authorized<T>(
+    projectId: string, principal: PrincipalRef, action: "view_document" | "work_beside_script",
+    work: (db: SqlClient, actor: string) => Promise<T>, sessionId?: string,
+  ): Promise<T> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        return await this.authorization.withAuthorizedMutation(projectId, principal, action, work, sessionId);
+      } catch (error) {
+        if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
+        const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+        // 23505: another publish took the same number or recorded the same file first.
+        if (error instanceof ProjectSerializationConflictError ||
+            code === "40001" || code === "40P01" || code === "23505") continue;
+        throw unavailable();
+      }
+    }
+    throw unavailable();
+  }
+
+  /** Every recording and a summary of every analysis. */
+  async list(projectIdInput: string, principal: PrincipalRef): Promise<PresenterRecordingsV1> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      const recordings = await this.recordings(db, projectId);
+      const analyses = await db.query<{
+        analysis_id: string; sequence: string; published_at: Date | string; published_by: string;
+        script_document_id: string; script_revision: string; script_digest: string; recording_ids: string[];
+      }>(
+        "SELECT a.analysis_id,a.sequence::text,a.published_at,a.published_by,a.script_document_id," +
+          "a.script_revision::text,a.script_digest,array_agg(r.recording_id::text ORDER BY r.import_order) AS recording_ids " +
+          "FROM stt_presenter_analyses a " +
+          "JOIN stt_presenter_analysis_recordings f ON f.project_id=a.project_id AND f.analysis_id=a.analysis_id " +
+          "JOIN stt_presenter_recordings r ON r.project_id=f.project_id AND r.recording_id=f.recording_id " +
+          "WHERE a.project_id=$1 GROUP BY a.project_id,a.analysis_id ORDER BY a.sequence",
+        [projectId],
+      );
+      return {
+        schemaVersion: "presenter-recordings/v1", projectId, recordings,
+        analyses: analyses.rows.map((row): AnalysisSummary => ({
+          analysisId: row.analysis_id, sequence: Number(row.sequence),
+          publishedAt: new Date(row.published_at).toISOString(), publishedBy: row.published_by,
+          script: { documentId: row.script_document_id, revision: Number(row.script_revision),
+            digest: row.script_digest },
+          recordingIds: row.recording_ids as AnalysisSummary["recordingIds"],
+        })),
+      };
+    });
+  }
+
+  private async recordings(db: SqlClient, projectId: string): Promise<CatalogueRecording[]> {
+    const found = await db.query<{ recording_id: string; import_order: string; analysis_id: string; facts_json: string }>(
+      "SELECT DISTINCT ON (r.import_order) r.recording_id,r.import_order::text,f.analysis_id,f.facts_json " +
+        "FROM stt_presenter_recordings r " +
+        "JOIN stt_presenter_analysis_recordings f ON f.project_id=r.project_id AND f.recording_id=r.recording_id " +
+        "JOIN stt_presenter_analyses a ON a.project_id=f.project_id AND a.analysis_id=f.analysis_id " +
+        "WHERE r.project_id=$1 ORDER BY r.import_order,a.sequence DESC",
+      [projectId],
+    );
+    return found.rows.map((row): CatalogueRecording => ({
+      recordingId: row.recording_id, importOrder: Number(row.import_order),
+      latestAnalysisId: row.analysis_id, ...JSON.parse(row.facts_json) as RecordingFacts,
+    }));
+  }
+
+  /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */
+  async status(projectIdInput: string, principal: PrincipalRef): Promise<PresenterStatusView> {
+    const projectId = requireUuid(projectIdInput);
+    const saved = await this.authorized(projectId, principal, "view_document", async (db) => {
+      const head = (await db.query<{ document_id: string; revision: string; document_json: string; content_digest: string }>(
+        "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
+      )).rows[0];
+      if (!head) throw missing();
+      const scripts = await db.query<StoredVersion & { analysis_id: string; revision: string }>(
+        "SELECT a.analysis_id,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_presenter_analyses a " +
+          "JOIN stt_document_revisions r ON r.project_id=a.project_id AND r.revision=a.script_revision " +
+          "WHERE a.project_id=$1 AND EXISTS (SELECT 1 FROM stt_presenter_readings x " +
+          "WHERE x.project_id=a.project_id AND x.first_analysis_id=a.analysis_id) ORDER BY r.revision",
+        [projectId],
+      );
+      const readings = await db.query<{ record_json: string }>(
+        "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 ORDER BY reading_id", [projectId],
+      );
+      return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId) };
+    });
+    const { head, recordings } = saved;
+    const readings = saved.readings.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
+    const recordedScripts = new Map(saved.scripts.map((row): [string, SavedScriptV2] => [row.analysis_id,
+      { revision: Number(row.revision), document: verified<ScriptDocumentV2>(row.document_json, row.content_digest) }]));
+    // Asked outside the transaction: looking for files can be slow. No answer means unknown.
+    const availability = recordings.length === 0 ? undefined :
+      await this.availability?.(projectId, recordings.map(({ recordingId }) => recordingId)).catch(() => undefined);
+    const offline = readings.filter(({ recordingId }) => availability?.get(recordingId) === "offline")
+      .map(({ analysisId }) => recordedScripts.get(analysisId)?.revision ?? 0);
+    const earlier = offline.length === 0 ? [] :
+      await this.earlierScripts(projectId, principal, Math.min(...offline), Number(head.revision));
+    const document = verified<ScriptDocumentV2>(head.document_json, head.content_digest);
+    const status = presenterRecordingStatusV2({
+      document, readings, recordings, recordedScripts, earlier, ...(availability && { availability }),
+    });
+    const words = presenterEntryWordsV2(document, status);
+    const dates = await this.entryDates(projectId, principal, presenterEntryQuestionsV2(document, status, recordedScripts), Number(head.revision));
+    return {
+      projectId, script: { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest },
+      ...status,
+      entries: status.entries.map((entry, index) => ({
+        ...entry, ...words[index]!,
+        changedAt: entry.kind === "changed" ? dates.get(entry) ?? null : null,
+        addedAt: entry.kind === "never_recorded" ? dates.get(entry) ?? null : null,
+      })),
+      lastShotOn: recordings.flatMap(({ shotOn }) => shotOn ?? []).sort().at(-1) ?? null,
+    };
+  }
+
+  /**
+   * The save that first had each entry as it is now. It looks halfway each
+   * time, so a long History costs a few reads. Words changed there and back
+   * more than once can get the date of an earlier change. Without a version it
+   * needs, because that one is damaged, an entry has no date.
+   */
+  private async entryDates(
+    projectId: string, principal: PrincipalRef, questions: readonly PresenterEntryQuestionV2[], headRevision: number,
+  ): Promise<Map<PresenterEntryQuestionV2["entry"], string>> {
+    const dates = new Map<PresenterEntryQuestionV2["entry"], string>();
+    if (questions.length === 0) return dates;
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      dates.clear();
+      const saves = (await db.query<{ revision: string; created_at: Date | string }>(
+        "SELECT revision::text,created_at FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND revision>=$2 AND revision<=$3 ORDER BY stt_document_revisions.revision",
+        [projectId, Math.min(...questions.map(({ after }) => after)), headRevision],
+      )).rows;
+      const versions = new SavedVersions(db, projectId);
+      const read = new Map<number, NarrationBlockV2[] | null>();
+      const rowsAt = async (index: number) => {
+        const known = read.get(index);
+        if (known !== undefined) return known;
+        const saved = (await db.query<StoredVersion>(
+          "SELECT " + STORED_VERSION_COLUMNS + " FROM stt_document_revisions r WHERE r.project_id=$1 AND r.revision=$2",
+          [projectId, saves[index]!.revision],
+        )).rows[0]!;
+        let rows: NarrationBlockV2[] | null = null;
+        try {
+          const { activeDraft } = verified<ScriptDocumentV2>((await versions.open(saved)).document_json, saved.content_digest);
+          rows = activeDraft.blocks.flatMap((block) => block.type === "narration" ? [block] : []);
+        } catch (error) {
+          if (!(error instanceof ProjectDocumentError)) throw error;
+        }
+        read.set(index, rows);
+        return rows;
+      };
+      questions: for (const { entry, after, asNow } of questions) {
+        let before = saves.findIndex(({ revision }) => Number(revision) === after);
+        let since = saves.length - 1;
+        if (before < 0 || before >= since) continue;
+        const first = await rowsAt(before);
+        if (first === null || asNow(first)) continue;
+        while (since - before > 1) {
+          const middle = Math.floor((before + since) / 2);
+          const rows = await rowsAt(middle);
+          if (rows === null) continue questions;
+          if (asNow(rows)) since = middle;
+          else before = middle;
+        }
+        dates.set(entry, new Date(saves[since]!.created_at).toISOString());
+      }
+      return dates;
+    });
+  }
+
+  private async opened<R extends StoredVersion>(db: SqlClient, projectId: string, rows: readonly R[]): Promise<OpenedVersion<R>[]> {
+    const versions = new SavedVersions(db, projectId), opened: OpenedVersion<R>[] = [];
+    for (const row of rows) opened.push(await versions.open(row));
+    return opened;
+  }
+
+  /** All of them: leaving some out could bring back a sentence whose offline recording must wait. */
+  private async earlierScripts(
+    projectId: string, principal: PrincipalRef, after: number, before: number,
+  ): Promise<{ revision: number; rows: NarrationBlockV2[] }[]> {
+    const scripts: { revision: number; rows: NarrationBlockV2[] }[] = [];
+    // Most rows stay the same from one save to the next, so each version is kept once.
+    const versions = new Map<string, NarrationBlockV2>();
+    for (let from = after; ;) {
+      const page = await this.authorized(projectId, principal, "view_document", async (db) => this.opened(db, projectId, (await db.query<
+        StoredVersion & { revision: string }
+      >(
+        "SELECT r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_document_revisions r " +
+          "WHERE r.project_id=$1 AND r.revision>$2 AND r.revision<$3 ORDER BY r.revision LIMIT $4",
+        [projectId, from, before, EARLIER_SCRIPTS_PAGE],
+      )).rows));
+      for (const row of page) {
+        const { activeDraft } = verified<ScriptDocumentV2>(row.document_json, row.content_digest);
+        scripts.push({ revision: Number(row.revision), rows: activeDraft.blocks.flatMap((block) => {
+          if (block.type !== "narration") return [];
+          const key = JSON.stringify([block.id, block.state, block.plainDirection, block.text, block.tokens]);
+          const known = versions.get(key) ?? block;
+          versions.set(key, known);
+          return [known];
+        }) });
+      }
+      if (page.length < EARLIER_SCRIPTS_PAGE) return scripts;
+      from = scripts.at(-1)!.revision;
+    }
+  }
+
+  async getAnalysis(
+    projectIdInput: string, principal: PrincipalRef, analysisIdInput: string,
+  ): Promise<PresenterAnalysisV1> {
+    const projectId = requireUuid(projectIdInput), analysisId = requireUuid(analysisIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      const found = await db.query<AnalysisRow>(
+        "SELECT analysis_json,content_digest FROM stt_presenter_analyses WHERE project_id=$1 AND analysis_id=$2",
+        [projectId, analysisId],
+      );
+      if (!found.rows[0]) throw missing();
+      return verified<PresenterAnalysisV1>(found.rows[0].analysis_json, found.rows[0].content_digest);
+    });
+  }
+
+  /** Saved choices outlive the analysis that made them. Unknown IDs are left out. */
+  async getReadings(
+    projectIdInput: string, principal: PrincipalRef, readingIds: readonly string[],
+  ): Promise<PresenterReadingRecordV1[]> {
+    const projectId = requireUuid(projectIdInput);
+    const ids = [...new Set(readingIds.map(requireUuid))];
+    if (ids.length > MAX_READING_IDS) refuse("too_many_readings");
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      const found = await db.query<{ record_json: string }>(
+        "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 AND reading_id=ANY($2::uuid[]) ORDER BY reading_id",
+        [projectId, ids],
+      );
+      return found.rows.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
+    });
+  }
+
+  /** Adds one analysis and changes nothing already published. The content is the
+   * idempotency key, so a retry by anyone returns the first result. */
+  async publish(
+    projectIdInput: string, principal: PrincipalRef, input: unknown, writeSessionId?: string,
+  ): Promise<PresenterAnalysisReceipt> {
+    const projectId = requireUuid(projectIdInput);
+    const sessionId = writeSessionId === undefined ? undefined : requireUuid(writeSessionId);
+    let checked: { submission: PresenterAnalysisSubmissionV1; digest: string } | undefined;
+    return await this.authorized(projectId, principal, "work_beside_script", async (db, actor) => {
+      if (!checked) {
+        const submission = checkedPresenterSubmission(input, projectId);
+        checked = { submission, digest: fingerprint(submission) };
+      }
+      const { submission, digest } = checked;
+      const prior = await db.query<AnalysisRow>(
+        "SELECT analysis_json,content_digest FROM stt_presenter_analyses WHERE project_id=$1 AND submission_digest=$2",
+        [projectId, digest],
+      );
+      if (prior.rows[0]) {
+        return { duplicateDelivery: true,
+          analysis: verified<PresenterAnalysisV1>(prior.rows[0].analysis_json, prior.rows[0].content_digest) };
+      }
+      await this.checkScript(db, projectId, submission);
+      return { duplicateDelivery: false, analysis: await this.add(db, projectId, actor, submission, digest) };
+    }, sessionId);
+  }
+
+  private async checkScript(db: SqlClient, projectId: string, { script, sentences }: PresenterAnalysisSubmissionV1): Promise<void> {
+    const found = await db.query<StoredVersion & { document_id: string }>(
+      "SELECT r.document_id," + STORED_VERSION_COLUMNS +
+        " FROM stt_document_revisions r WHERE r.project_id=$1 AND r.revision=$2",
+      [projectId, script.revision],
+    );
+    const saved = found.rows[0];
+    if (!saved || saved.document_id !== requireUuid(script.documentId) || saved.content_digest !== script.digest) {
+      return mismatch("script_revision");
+    }
+    checkSentences(sentences, verified<ScriptDocumentV2>(
+      (await new SavedVersions(db, projectId).open(saved)).document_json, saved.content_digest));
+  }
+
+  private async add(
+    db: SqlClient, projectId: string, actor: string, submission: PresenterAnalysisSubmissionV1, digest: string,
+  ): Promise<PresenterAnalysisV1> {
+    const analysisId = this.newId();
+    const { next } = (await db.query<{ next: string }>(
+      "SELECT (COALESCE(max(sequence),0)+1)::text AS next FROM stt_presenter_analyses WHERE project_id=$1", [projectId],
+    )).rows[0]!;
+
+    // Recordings: the same bytes are the same recording, whatever the file is called now.
+    const registered = await db.query<{ recording_id: string; source_sha256: string; facts_json: string; import_order: string }>(
+      "SELECT DISTINCT ON (r.import_order) r.recording_id,r.source_sha256,r.import_order::text,f.facts_json " +
+        "FROM stt_presenter_recordings r JOIN stt_presenter_analysis_recordings f " +
+        "ON f.project_id=r.project_id AND f.recording_id=r.recording_id WHERE r.project_id=$1 ORDER BY r.import_order",
+      [projectId],
+    );
+    const known = new Map(registered.rows.map((row) => [row.source_sha256, row]));
+    let importOrder = Number(registered.rows.at(-1)?.import_order ?? 0);
+    const newRecordings: { recording_id: string; source_sha256: string; import_order: number }[] = [];
+    const recordings = submission.recordings.map((facts, recording): Recording => {
+      const old = known.get(facts.file.sha256);
+      if (!old) {
+        const recordingId = this.newId();
+        newRecordings.push({ recording_id: recordingId, source_sha256: facts.file.sha256, import_order: ++importOrder });
+        return { recordingId, ...facts };
+      }
+      // Frame numbers in earlier analyses only stay true on the same frame grid.
+      const before = JSON.parse(old.facts_json) as RecordingFacts;
+      if (msPerFrame(before.frameRate) !== msPerFrame(facts.frameRate) || before.hasPicture !== facts.hasPicture ||
+          fingerprint(before.pictureSize) !== fingerprint(facts.pictureSize)) mismatch("recording_changed", { recording });
+      return { recordingId: old.recording_id, ...facts };
+    });
+    const bySource = new Map(recordings.map((recording) => [recording.file.sha256, recording]));
+    const recordingIds = recordings.map(({ recordingId }) => recordingId);
+
+    // Readings: match each one to the first published record of it, if any.
+    const oldReadings = (await db.query<KnownReading>(
+      "SELECT r.reading_id,r.recording_id,r.take_id,r.words_digest,r.position_json FROM stt_presenter_readings r " +
+        "JOIN stt_presenter_analyses a ON a.project_id=r.project_id AND a.analysis_id=r.first_analysis_id " +
+        "WHERE r.project_id=$1 AND r.recording_id=ANY($2::uuid[]) ORDER BY a.sequence,r.reading_id",
+      [projectId, recordingIds],
+    )).rows;
+    const lookup = new Map<string, KnownReading[]>();
+    for (const old of oldReadings) {
+      const key = old.recording_id + old.words_digest;
+      lookup.set(key, [...lookup.get(key) ?? [], old]);
+    }
+    const incoming = submission.takes.flatMap((take, takeIndex) => take.readings.map((reading) => {
+      const recording = bySource.get(take.recordingSha256)!;
+      return { takeIndex, reading, recording, position: positionOf(reading, recording),
+        words: wordsDigest(reading, submission.sentences[reading.sentenceIndex]!) };
+    }));
+    const kept = pairUp(incoming.flatMap(({ recording, position, words }, index) =>
+      (lookup.get(recording.recordingId + words) ?? []).flatMap((old) => {
+        const distance = framesApart(position, JSON.parse(old.position_json) as typeof position, msPerFrame(recording.frameRate));
+        return distance === null ? [] : [{ incoming: index, known: old.reading_id, distance }];
+      })));
+
+    // Takes: the same performance in the same row keeps its number. A shared
+    // reading proves it; otherwise most of the shorter take must overlap.
+    const rowIds = [...new Set(submission.takes.map(({ rowId }) => rowId.toLowerCase()))];
+    // Order by the column: the bare name would mean the text selected beside it.
+    const oldTakes = (await db.query<KnownTake>(
+      "SELECT take_id,row_id,take_number::text,recording_id,start_frame::text,end_frame::text FROM stt_presenter_takes " +
+        "WHERE project_id=$1 AND row_id=ANY($2::uuid[]) ORDER BY row_id,stt_presenter_takes.take_number",
+      [projectId, rowIds],
+    )).rows;
+    const takeOfReading = new Map(oldReadings.map((old) => [old.reading_id, old.take_id]));
+    const shared = new Map<string, number>();
+    incoming.forEach(({ takeIndex }, index) => {
+      const old = kept.get(index);
+      if (old === undefined) return;
+      const key = takeIndex + takeOfReading.get(old)!;
+      shared.set(key, (shared.get(key) ?? 0) + 1);
+    });
+    const keptTakes = pairUp(submission.takes.flatMap((take, index) => oldTakes.flatMap((old) => {
+      if (old.row_id !== take.rowId.toLowerCase() ||
+          old.recording_id !== bySource.get(take.recordingSha256)!.recordingId) return [];
+      const start = Number(old.start_frame), end = Number(old.end_frame);
+      const overlap = Math.min(end, take.span.endFrame) - Math.max(start, take.span.startFrame);
+      const share = overlap / Math.min(end - start, take.span.endFrame - take.span.startFrame);
+      const readings = shared.get(index + old.take_id) ?? 0;
+      return readings || share > 0.5 ? [{ incoming: index, known: old.take_id, distance: -readings - Math.max(share, 0) / 2 }] : [];
+    })));
+    const highest = new Map<string, number>();
+    for (const old of oldTakes) highest.set(old.row_id, Number(old.take_number));
+    const takeById = new Map(oldTakes.map((old) => [old.take_id, old]));
+    const numbers = new Map<number, { takeId: string; number: number }>();
+    const newTakes: object[] = [];
+    // Numbers follow import order, then place in the recording.
+    const importPlace = new Map([...registered.rows.map((row) => [row.recording_id, Number(row.import_order)] as const),
+      ...newRecordings.map((row) => [row.recording_id, row.import_order] as const)]);
+    submission.takes.map((take, index) => ({ take, index, recordingId: bySource.get(take.recordingSha256)!.recordingId }))
+      .sort((a, b) => importPlace.get(a.recordingId)! - importPlace.get(b.recordingId)! || a.take.order - b.take.order)
+      .forEach(({ take, index, recordingId }) => {
+        const old = keptTakes.get(index);
+        if (old !== undefined) {
+          numbers.set(index, { takeId: old, number: Number(takeById.get(old)!.take_number) });
+          return;
+        }
+        const rowId = take.rowId.toLowerCase(), takeId = this.newId(), number = (highest.get(rowId) ?? 0) + 1;
+        highest.set(rowId, number);
+        numbers.set(index, { takeId, number });
+        newTakes.push({ take_id: takeId, row_id: rowId, take_number: number, recording_id: recordingId,
+          start_frame: take.span.startFrame, end_frame: take.span.endFrame });
+      });
+
+    const newReadings: object[] = [];
+    let place = 0;
+    const takes = submission.takes.map(({ recordingSha256, readings, rowId, order, span }, index): PublishedTake => {
+      const { recordingId } = bySource.get(recordingSha256)!, { takeId, number } = numbers.get(index)!;
+      return { takeId, rowId, number, recordingId, order, span, readings: readings.map((evidence) => {
+        const at = place++, old = kept.get(at);
+        const reading = { readingId: old ?? this.newId(), ...evidence };
+        if (old === undefined) {
+          const record: PresenterReadingRecordV1 = { analysisId, recordingId, takeId,
+            sentence: submission.sentences[evidence.sentenceIndex]!, reading };
+          newReadings.push({ reading_id: reading.readingId, recording_id: recordingId, take_id: takeId,
+            words_digest: incoming[at]!.words, position_json: JSON.stringify(incoming[at]!.position),
+            record_json: JSON.stringify(record) });
+        }
+        return reading;
+      }) };
+    });
+
+    const publishedAt = this.now().toISOString();
+    const analysis: PresenterAnalysisV1 = {
+      schemaVersion: "presenter-analysis/v1", projectId, analysisId, sequence: Number(next), publishedAt,
+      publishedBy: actor, script: submission.script, recordings: recordings as PresenterAnalysisV1["recordings"],
+      sentences: submission.sentences, takes,
+    };
+    const analysisJson = JSON.stringify(analysis);
+    await db.query(
+      "INSERT INTO stt_presenter_analyses(project_id,analysis_id,sequence,script_document_id,script_revision," +
+        "script_digest,submission_digest,analysis_json,content_digest,published_by,published_at) " +
+        "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+      [projectId, analysisId, next, submission.script.documentId, submission.script.revision,
+        submission.script.digest, digest, analysisJson, sha256(analysisJson), actor, publishedAt],
+    );
+    const insert = async (table: string, columns: string, rows: readonly object[], extra: string, values: readonly string[]) => {
+      if (!rows.length) return;
+      const names = columns.replace(/ \w+(?=,|$)/gu, "");
+      await db.query(
+        `INSERT INTO ${table}(project_id,${extra},${names}) SELECT $1,$2,${names} FROM jsonb_to_recordset($3::jsonb) AS x(${columns})`,
+        [projectId, ...values, JSON.stringify(rows)],
+      );
+    };
+    await insert("stt_presenter_recordings", "recording_id uuid,source_sha256 text,import_order bigint",
+      newRecordings, "created_by", [actor]);
+    await insert("stt_presenter_analysis_recordings", "recording_id uuid,facts_json text",
+      recordings.map(({ recordingId, ...facts }) => ({ recording_id: recordingId, facts_json: JSON.stringify(facts) })),
+      "analysis_id", [analysisId]);
+    await insert("stt_presenter_takes",
+      "take_id uuid,row_id uuid,take_number bigint,recording_id uuid,start_frame bigint,end_frame bigint",
+      newTakes, "first_analysis_id", [analysisId]);
+    await insert("stt_presenter_readings",
+      "reading_id uuid,recording_id uuid,take_id uuid,words_digest text,position_json text,record_json text",
+      newReadings, "first_analysis_id", [analysisId]);
+    return analysis;
+  }
+}

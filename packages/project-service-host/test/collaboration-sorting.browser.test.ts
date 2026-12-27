@@ -54,7 +54,7 @@ async function actorPage(browser: Browser, h: Fixture, who: string, projectId: s
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`${h.origin}/?project=${projectId}`);
+  await page.goto(`${h.origin}/classic?project=${projectId}`);
   await expect.poll(() => sync(page).innerText(), { timeout: 15_000 }).toBe("Synced");
   await saved(page);
   await expect.poll(() => page.locator("#open-sorting").isEnabled(), { timeout: 15_000 }).toBe(true);
@@ -430,6 +430,34 @@ it("#955 keeps an IME composition alive when a conflicting peer change is report
     await expect.poll(() => owner.locator("#discard-edit").isVisible()).toBe(true);
     expect(await trialOrder(owner)).toEqual([middle, first, last]);
     expect(await owner.locator("#sorting-accept").isDisabled()).toBe(true);
+
+    // The peer's Undo resolves the conflict, but does not authorize losing the refused text.
+    const refusedText = await sortingNarration(owner, last).innerText();
+    expect(refusedText).toContain("日本");
+    await expect.poll(() => editor.locator("#undo").isEnabled(), { timeout: 15_000 }).toBe(true);
+    await editor.locator("#undo").click();
+    await expect.poll(async () => (await savedBlocks(h, projectId)).map((item) => item.id), { timeout: 15_000 })
+      .toEqual([first, middle, last]);
+    await expect.poll(() => owner.locator("#sorting-conflict").isHidden(), { timeout: 15_000 }).toBe(true);
+    expect(await mounted.evaluate((node) => node.isConnected)).toBe(true);
+    expect(await sortingNarration(owner, last).innerText()).toBe(refusedText);
+    expect(await owner.locator("#discard-edit").isVisible()).toBe(true);
+    expect(await owner.locator("#sorting-accept").isDisabled()).toBe(true);
+
+    // Only explicit discard may replace the refused draft with the saved script.
+    await expect.poll(() => owner.locator("#sorting-discard").isEnabled()).toBe(true);
+    owner.once("dialog", async (dialog) => await dialog.accept());
+    await owner.locator("#discard-edit").click();
+    await expect.poll(() => owner.locator("#sorting-view").isVisible()).toBe(false);
+    await expect.poll(() => draftOrder(owner), { timeout: 15_000 }).toEqual([first, middle, last]);
+    // The rows are drawn before the live script is ready, and only then get their editors.
+    await expect.poll(() => owner.locator("#script-rows [data-narration-editor]").allInnerTexts(), { timeout: 15_000 })
+      .toEqual([...TEXTS]);
+    expect(await owner.locator("#discard-edit").isHidden()).toBe(true);
+    await saved(owner);
+    await expect.poll(() => owner.locator("#open-sorting").isEnabled(), { timeout: 15_000 }).toBe(true);
+    expect((await savedBlocks(h, projectId)).map((item) => item.id)).toEqual([first, middle, last]);
+    expect((await savedBlocks(h, projectId))[2]).toMatchObject({ text: "Closing words" });
   }, "Sorting composition survives a conflicting peer");
 }, 120_000);
 
