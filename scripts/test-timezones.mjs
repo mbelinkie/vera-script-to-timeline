@@ -8,6 +8,10 @@ import { buildTimezonePlan } from "./test-timezones-plan.mjs";
 
 export const TIMEZONES = ["UTC", "America/New_York", "Pacific/Chatham"];
 
+// Unset runs every zone. Any set value, even an empty one, names exactly one
+// zone, which runTimezones checks before running anything.
+export const requestedZones = env => env.VERA_TIMEZONE === undefined ? TIMEZONES : [env.VERA_TIMEZONE];
+
 const emptyCounts = () => ({ passed: 0, failed: 0, skipped: 0, todo: 0, cancelled: 0 });
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const requireReport = (condition, message) => {
@@ -98,12 +102,18 @@ function zoneEnvironment(env, zone) {
   // When the runner's synthetic checks run inside node:test, do not mark
   // independently launched Node test processes as children of that harness.
   delete child.NODE_TEST_CONTEXT;
+  // The suites include this runner's own tests; keep the job's choice out of them.
+  delete child.VERA_TIMEZONE;
   return child;
 }
 
 const zoneProbe = "console.log(JSON.stringify({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, offset: new Date().getTimezoneOffset() }))";
 
-export function runTimezones({ root, plan = buildTimezonePlan(root), env = process.env, spawn = spawnSync, write = console.log }) {
+export function runTimezones({ root, plan = buildTimezonePlan(root), env = process.env, spawn = spawnSync, write = console.log, zones = TIMEZONES }) {
+  const unknown = zones.filter(zone => !TIMEZONES.includes(zone));
+  if (!zones.length || unknown.length) {
+    throw new Error("Unknown or empty time zone " + JSON.stringify(unknown) + "; VERA_TIMEZONE must be unset or one of " + TIMEZONES.join(", "));
+  }
   if (!plan.suites.length || plan.suites.some(suite => !suite.files.length)) throw new Error("Empty timezone test plan");
   const reportDir = mkdtempSync(join(tmpdir(), "vera-timezones-"));
   const results = [];
@@ -114,7 +124,7 @@ export function runTimezones({ root, plan = buildTimezonePlan(root), env = proce
     for (const warning of plan.warnings ?? []) write("::warning title=Time zone test inventory::" + warning);
     write("Audited browser exclusions (" + plan.skipped.length + " entries):");
     for (const { file, test, reason } of plan.skipped) write("  SKIP " + file + (test ? " :: " + test : "") + " — " + reason);
-    for (const zone of TIMEZONES) {
+    for (const zone of zones) {
       const start = performance.now();
       const zoneResult = { zone, suites: [], probeProblems: [], counts: emptyCounts(), elapsedMs: 0 };
       results.push(zoneResult);
@@ -183,7 +193,7 @@ export function runTimezones({ root, plan = buildTimezonePlan(root), env = proce
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    process.exitCode = runTimezones({ root: fileURLToPath(new URL("..", import.meta.url)) }).ok ? 0 : 1;
+    process.exitCode = runTimezones({ root: fileURLToPath(new URL("..", import.meta.url)), zones: requestedZones(process.env) }).ok ? 0 : 1;
   } catch (error) {
     console.error("Timezone runner: " + error.message);
     process.exitCode = 1;

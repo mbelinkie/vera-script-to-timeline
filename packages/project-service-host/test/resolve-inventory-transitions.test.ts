@@ -57,6 +57,9 @@ async function app(resolveTarget?: TransitionEvidenceConfig["resolveTarget"], me
       // A signed-in host reads the prepared timing only when the account has Research.
       ...(account && { accountResearchCatalog: () => noResearch }) }, seed);
   cleanups.push(() => h.stop());
+  // The local launch credential belongs to the fixture's editor. Give it the
+  // Producer role when exercising legacy menu curation.
+  if (menu) await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "producer");
   const headers = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin", origin: h.origin, "content-type": "application/json" };
   const proof: Record<string, string> = {};
   if (account) {

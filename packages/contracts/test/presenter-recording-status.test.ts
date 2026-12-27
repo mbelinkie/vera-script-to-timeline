@@ -12,6 +12,7 @@ import {
 import { docOf, id, narration, rowOf, still } from "./support/row-direction-examples-v2.js";
 import { recordingsExample } from "./support/presenter-recordings-example.js";
 import { buildPickupScriptV2 } from "../src/pickup-script.js";
+import { compareLastPrompterExportV2 } from "../src/prompter-staleness.js";
 
 /** TL#1928. Section 3 of the plan names words a to j; "T1 0-4" is Take 1's words 0 to 4. */
 const ONE = "a b c d e f g h i j.";
@@ -851,5 +852,19 @@ describe("the catalogue's shared example", () => {
       presenterRecordingStatusV2({ document, readings, recordings, recordedScripts }).sentences.map(({ state }) => state);
     expect(read(script, first)).toEqual(["recorded", "recorded", "recorded", "recorded"]);
     expect(read(rewordedScript, first)).toEqual(["recorded", "changed", "recorded", "recorded"]);
+  });
+});
+
+it("clears last-export staleness when Recording recognizes a new reading of the changed words (TL#2014)", () => {
+  const document = docOf(rowOf(1, "Keep the blue lantern."));
+  const recording = status(document, []);
+  const last = { document, recording, lines: recording.sentences };
+  const edited = retype(document, "blue", "red");
+  expect(compareLastPrompterExportV2(last, { document: edited, recording: status(edited, []) }).count).toBe(1);
+  const newReading = heard(rowAt(edited), "keep", "lantern", T1);
+  const completed = status(edited, [newReading]);
+  expect(completed.sentences[0]?.state).toBe("recorded");
+  expect(compareLastPrompterExportV2(last, { document: edited, recording: completed })).toEqual({
+    count: 0, passageIdsNotInLastExport: [],
   });
 });
