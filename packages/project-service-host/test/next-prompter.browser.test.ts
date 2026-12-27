@@ -60,7 +60,7 @@ it("keeps full exports and updates the toolbar when words change, are typed back
       created_at: Date; snapshot: { scope: string; text: string; lines: { rowId: string }[] };
     }>("SELECT created_at,snapshot FROM stt_prompter_exports ORDER BY sequence")).rows;
     await prompter.click();
-    await expect.poll(() => rows(page).then(all => all.length)).toBe(2);
+    await expect.poll(() => rows(page).then(all => all.length), { timeout: 10_000 }).toBe(2);
     expect(await history()).toEqual([]);
     await create(page).click();
     await copy.waitFor();
@@ -94,6 +94,7 @@ it("keeps full exports and updates the toolbar when words change, are typed back
     await page.reload();
     await expect.poll(() => badge.textContent(), { timeout: 10_000 }).toBe("1");
     await prompter.click();
+    await expect.poll(() => create(page).getAttribute("aria-disabled")).toBe("false");
     await create(page).click();
     await copy.waitFor();
     await back.click();

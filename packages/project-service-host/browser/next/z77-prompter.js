@@ -1,8 +1,9 @@
 import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName, prompterChanges, prompterRequest,
   prompterRows, samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
 import { entryRange } from "./z75-recording.js";
-import { plural } from "./z75-recording-model.js";
+import { plural, recordingRangeKey } from "./z75-recording-model.js";
 import { recordingRead } from "./recording-read.js";
+import { takeRecordingPrompter } from "./sidebar-navigation.js";
 import { drawNothingLeft, drawPickups, nothingChosen, placeNodes } from "./z77-pickups.js";
 import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest, readNoMore, readToo, unlabeledPassages } from "./z77-pickups-model.js";
 
@@ -11,6 +12,8 @@ import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest
 const preferences = new WeakMap();
 export function mountPrompter(ctx) {
   const { document, frame } = ctx, view = document.defaultView;
+  const shortcut = takeRecordingPrompter(frame);
+  let initialEntries = shortcut?.entries;
   let saved = ctx.savedProject;
   const projectId = saved.project.projectId;
   const remembered = preferences.get(frame);
@@ -69,10 +72,11 @@ export function mountPrompter(ctx) {
   const create = button("Create prompter script", () => {
     if (create.getAttribute("aria-disabled") !== "true") void prepare(true);
   }, "z77-create");
-  create.setAttribute("aria-describedby", "s04-create-note");
+  create.setAttribute("aria-describedby", "s04-create-note z77-last-made");
   const noteText = span("", "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
   noteText.id = "s04-create-note";
   const lastMade = span(""), note = span("z77-note-line", noteText, lastMade);
+  lastMade.id = "z77-last-made";
   const createdText = span(""), createdScope = span("z77-created-scope"),
     created = span("z77-created", span("z77-created-when", hidden(span("", "✓")), " ", createdText), createdScope);
   const spacer = span("z77-spacer");
@@ -375,6 +379,15 @@ export function mountPrompter(ctx) {
       if (!response.ok) throw Object.assign(Error("Prompter unavailable"), { status: response.status });
       const answer = await response.json(), pair = pickups ? checkedPickups(answer, at) : checkedPrompterPair(answer, at);
       if (!isCurrent()) return;
+      if (pickups && initialEntries) {
+        const visible = initialEntries;
+        initialEntries = null;
+        choices = Object.fromEntries(pair.passages
+          .filter(passage => !passage.entries.some(entry => visible.has(recordingRangeKey(entry))))
+          .map(({ id }) => [id, { excluded: true }]));
+        // Preview the choices before offering Create, so excluded passages never flash selected.
+        if (Object.keys(choices).length) return await prepare(false);
+      }
       const made = make && (!pickups || pair.canCreate);
       if (made && (typeof pair.createdAt !== "string" || !Number.isFinite(Date.parse(pair.createdAt)))) {
         throw Error("Prompter export has no saved date");
@@ -463,6 +476,7 @@ export function mountPrompter(ctx) {
     const at = head();
     if (!saved.openView) { view.location.assign(url.href); return; }
     const shown = await saved.openView(url.href);
+    if (shown && !item && shortcut) frame.querySelector(".z75-prompter")?.focus({ preventScroll: true });
     if (!shown || !item || !samePrompterHead(at, head())) return;
     const entry = item.passage && entryRange(document, ctx.edits?.state?.()?.document ?? saved.head.document, {
       rowId: item.blockId, startTokenId: item.passage.startTokenId, endTokenId: item.passage.endTokenId,
@@ -486,7 +500,10 @@ export function mountPrompter(ctx) {
   const opensOn = () => { const read = recording(); return read?.status ? read.status.nothingRecorded ? "full" : "pickups" : !read || read.failed ? "full" : null; };
   let opened = () => {};
   const initial = new Promise(resolve => { opened = resolve; });
-  const start = () => { if (!mode && opensOn()) setMode(opensOn()); };
+  const start = () => {
+    const first = shortcut?.mode ?? opensOn();
+    if (!mode && first) setMode(first);
+  };
   let stopReading = () => {};
   // A new shoot changes what is left to record without changing the script. What is shown is compared with the answer
   // itself: a shoot can follow a colleague's edit so closely that one answer brings both, after the edit was drawn alone.

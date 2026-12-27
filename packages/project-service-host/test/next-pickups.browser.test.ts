@@ -312,6 +312,44 @@ it("opens on the full script before the first shoot, and lists every row in Pick
   await page.context().close();
 });
 
+it.each([1400, 1024])("opens the five on-camera pickups from Recording and returns to the same filter at %i wide", async width => {
+  const page = await open(chosen, { width, query: "&panel=recording" });
+  const picture = page.locator('[data-z75-filter="picture"]');
+  const entries = page.locator("[data-z75-entry]");
+  await entries.nth(11).waitFor();
+  await picture.click();
+  await page.getByRole("menuitemradio", { name: "On camera" }).click();
+  expect(await page.locator(".z75-count").innerText()).toBe("5 of 12");
+  const marked = entries.filter({ hasText: ENTRY });
+  expect(await marked.innerText()).toContain("Note: " + NOTE);
+  await marked.click();
+  await page.getByRole("button", { name: "Pickup script", exact: true }).click();
+  await expect.poll(() => count(page)).toBe("Pickups · 5 of 12 passages");
+  expect(await page.locator(".z77-check:checked").evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label"))))
+    .toEqual([expect.stringMatching(/^Read “The band is the line/u), expect.stringMatching(/^Read “Across the channel/u),
+      expect.stringMatching(/^Read “We still need a closer view/u), expect.stringMatching(/^Read “This entry was written/u),
+      expect.stringMatching(/^Read “The lesson is simple/u)]);
+  await page.getByRole("button", { name: "← Back to script" }).click();
+  await page.getByRole("button", { name: "Picture: On camera" }).waitFor();
+  const shortcut = page.getByRole("button", { name: "Pickup script", exact: true });
+  await expect.poll(() => shortcut.evaluate(node => node === document.activeElement)).toBe(true);
+  expect(await page.locator(".z75-count").innerText()).toBe("5 of 12");
+  expect(await marked.getAttribute("aria-current")).toBe("true");
+  await page.locator("[data-prompter-btn]").click();
+  await expect.poll(() => count(page)).toBe("Pickups · 12 of 12 passages");
+  await page.context().close();
+});
+
+it("calls the Recording shortcut Prompter script before the first shoot and opens the full script", async () => {
+  const page = await open(unshot, { query: "&panel=recording" });
+  await page.getByRole("button", { name: "Prompter script", exact: true }).click();
+  await page.locator(".z77-row").first().waitFor();
+  expect(await page.getByRole("button", { name: "Full script" }).getAttribute("aria-pressed")).toBe("true");
+  await page.getByRole("button", { name: "← Back to script" }).click();
+  await page.getByRole("button", { name: "Prompter script", exact: true }).waitFor();
+  await page.context().close();
+});
+
 it("dates pickup exports, labels missing words and counts a new pickup without changing what is recorded", async () => {
   const h = await pickupScript();
   try {
@@ -327,8 +365,10 @@ it("dates pickup exports, labels missing words and counts a new pickup without c
     if (row?.type !== "narration" || !row.presenterPickups?.length) throw Error("Fixture needs a marked pickup");
     const status = await (await fetch(`${h.origin}/v1/projects/${h.projectId}/presenter-recordings/status`,
       { headers: { authorization: h.bearers.editor! } })).json() as PresenterStatusView;
+    const markedStart = row.presenterPickups[0]?.words.startTokenId;
     const sentence = status.sentences.find(line => line.rowId === row.id && line.state === "recorded" &&
-      line.startTokenId !== row.presenterPickups![0]!.words.startTokenId)!;
+      line.startTokenId !== markedStart);
+    if (!sentence) throw Error("Fixture needs another recorded sentence");
     const { startTokenId, endTokenId } = sentence;
     const from = row.tokens.findIndex(token => token.id === startTokenId);
     const to = row.tokens.findIndex(token => token.id === endTokenId);

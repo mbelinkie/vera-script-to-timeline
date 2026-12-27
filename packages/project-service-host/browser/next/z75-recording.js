@@ -2,7 +2,8 @@
 import { cssZoom } from "./z34-connectors.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import {
-  bySection, chosenOption, entryKey, entryNote, FILTERS, filterEntries, filtering, KINDS, offeredOptions, pictureName, plural, quoteParts,
+  bySection, chosenOption, entryKey, entryNote, FILTERS, filterEntries, filtering, KINDS, offeredOptions,
+  pickupNote, pictureName, plural, quoteParts, recordedLabel,
 } from "./z75-recording-model.js";
 
 const FONT = "400 12.5px Inter";
@@ -192,7 +193,17 @@ export function createRecordingList(document, { read, view, retry, select }) {
     quote.append("“");
     for (const [text, changed] of partsOf(entry, width)) quote.append(changed ? el("mark", "", text) : text);
     quote.append("”");
-    node.append(head, quote, el("span", "z75-note", entryNote(entry, read.status.lastShotOn)));
+    node.append(head, quote);
+    if (entry.kind === "pickup") {
+      const shot = read.status.sentences.find(line => line.startTokenId === entry.startTokenId);
+      node.append(el("span", "z75-note", shot?.state === "recorded" ? recordedLabel(shot.shotOn) : "Marked for pickup"));
+      const note = pickupNote(entry);
+      if (note) {
+        const detail = el("span", "z75-note");
+        detail.append(el("strong", "", "Note:"), " " + note);
+        node.append(detail);
+      }
+    } else node.append(el("span", "z75-note", entryNote(entry, read.status.lastShotOn)));
     return node;
   }
 

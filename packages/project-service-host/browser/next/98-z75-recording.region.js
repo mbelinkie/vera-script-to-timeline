@@ -1,10 +1,11 @@
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { keepRecordingRead, recordingRead, startRecordingRead } from "./recording-read.js";
-import { closeExtrasAddress, rememberArrival, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { closeExtrasAddress, openRecordingPrompter, rememberArrival, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { cssZoom } from "./z34-connectors.js";
 import { createRecordingList, entryRange, lineBoxes } from "./z75-recording.js";
+import { filterEntries, recordingRangeKey } from "./z75-recording-model.js";
 
 const showing = ctx => Boolean(ctx.savedProject) &&
   row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "recording";
@@ -57,6 +58,21 @@ export default {
     boxes.className = "z75-words";
     boxes.setAttribute("aria-hidden", "true");
     const list = createRecordingList(document, { read, view: reader, retry: () => void read.refresh(request), select: goTo });
+    const shortcut = document.createElement("button");
+    shortcut.type = "button";
+    shortcut.className = "z75-prompter";
+    const labelShortcut = () => {
+      shortcut.hidden = !read.status;
+      shortcut.textContent = read.status?.nothingRecorded ? "Prompter script" : "Pickup script";
+    };
+    shortcut.addEventListener("click", () => {
+      const status = read.status;
+      if (!status || ctx.edits?.state()?.restoreLocked) return;
+      openRecordingPrompter(saved, view, ctx.frame, status.nothingRecorded ? { mode: "full" } : {
+        mode: "pickups", entries: new Set(filterEntries(status.entries, reader.filters).map(recordingRangeKey)),
+      });
+    });
+    labelShortcut();
     let title;
 
     /** r6.3 marks the words themselves only where the presenter's video is missing. */
@@ -108,6 +124,7 @@ export default {
       button.setAttribute("aria-label", "Close the sidebar.");
       button.setAttribute("data-z40-side-close", "1");
       button.addEventListener("click", close);
+      button.before(shortcut);
       title?.remove();
       title = next;
       const panel = ctx.requireSlot("sidePanel");
@@ -127,7 +144,7 @@ export default {
       boxes.remove();
     });
     ctx.onResize(render);
-    ctx.defer(read.subscribe(() => { list.render(); mark(); }));
+    ctx.defer(read.subscribe(() => { labelShortcut(); list.render(); mark(); }));
     ctx.onRedrawSettled?.(mark);
     // The words move with every edit above them and with the window.
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(mark));

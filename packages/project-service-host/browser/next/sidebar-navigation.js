@@ -51,6 +51,18 @@ export function prompterAddress(href) {
   return url.href;
 }
 
+// A Recording shortcut applies only to this opening of Prompter.
+const recordingPrompter = new WeakMap();
+export function openRecordingPrompter(saved, view, frame, selection) {
+  recordingPrompter.set(frame, selection);
+  openAddress(saved, view, prompterAddress(view.location.href));
+}
+export function takeRecordingPrompter(frame) {
+  const selection = recordingPrompter.get(frame);
+  recordingPrompter.delete(frame);
+  return selection;
+}
+
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
   if (state === "closed") return null;
