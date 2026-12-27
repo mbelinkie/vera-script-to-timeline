@@ -241,10 +241,12 @@ it("enables the first keyboard Build after the notice acknowledgement settles", 
     const dana = await open("owner");
     let release = () => {};
     const held = new Promise<void>(resolve => { release = resolve; });
-    const alex = await open("editor", "", page => page.route("**/build-requests/*/seen", async route => {
-      await held;
-      await route.continue();
-    }));
+    const alex = await open("editor", "", async page => {
+      await page.route("**/build-requests/*/seen", async route => {
+        await held;
+        await route.continue();
+      });
+    });
     try {
       await press(button(dana, "Build"));
       await press(button(dana, "Ask someone to build"));
