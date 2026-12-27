@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { PageAuthoringService, ProjectDocumentError } from "@vera/project-documents";
+import { pageWriteRestorations } from "../../project-documents/src/page-authoring.js";
 import { buildBaseHistory, ids } from "../../contracts/test/page-revision-scenario.js";
 import { applyRowEditV2, findYouTubePresentationOwnerV2 } from "@vera/contracts/authoring-v2";
 import { presentationTimeBase } from "@vera/contracts/research-presentation-timing";
@@ -1221,6 +1222,38 @@ describe("live collaboration", () => {
         forged.destroy();
         await h.collaboration.closeWriteSession(h.projectId, session.writeSessionId!);
       }
+      if (delay === 0) {
+        // A collaborator really saves more than sixteen pages of intervening
+        // history. The cue and its owner remain unchanged throughout.
+        const next = structuredClone(first.document);
+        const section = next.activeDraft.blocks[0]!;
+        if (section.type !== "section") throw new Error("Missing section fixture");
+        let expectedRevision = first.revision;
+        for (let i = 0; i < 257; i++) {
+          section.title = "Peer save " + i;
+          section.version++;
+          const receipt = await h.documents.putDocument(h.projectId, h.editor, {
+            expectedRevision, clientMutationId: randomUUID(), document: next,
+          });
+          expect(receipt.revision).toBe(++expectedRevision);
+        }
+        await h.collaboration.flush(h.projectId);
+        await settle(la);
+        const later = await head();
+        expect(later.revision).toBeGreaterThanOrEqual(first.revision + 257);
+        expect(payloadOf(later.document)).toEqual(payloadOf(first.document));
+        // A plausible inverse of the text prune with an invented cue ID
+        // enters the same history-proof path, but has no authoritative match.
+        const invented = structuredClone(saved.document);
+        payloadOf(invented).pageCues![0]!.id = randomUUID();
+        expect(pageWriteRestorations(later.document, invented).restorations.get(occurrenceId))
+          .toMatchObject({ kind: "cue_history" });
+        const db = await h.pool.connect();
+        try {
+          await expect(h.documents.assertLivePageWrites(db, h.projectId, later.document, invented))
+            .rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+        } finally { db.release?.(); }
+      }
       a.undo(); await settle(la);
       expect(a.state).toBe("synced");
       expect(payloadOf((await head()).document)).toEqual(payloadOf(saved.document));
@@ -1253,6 +1286,63 @@ describe("live collaboration", () => {
       expect(a.state).toBe("synced");
       expect(payloadOf((await head()).document)).toEqual(payloadOf(second.document));
     } finally { await h.hub.close(); }
+  }, 120_000);
+
+  it("#2274 retains a refused Undo and queued typing, then saves fresh typing after recovery", async () => {
+    const h = await harness(["hello world", "peer row"]);
+    const [row, other] = h.rowIds as [string, string];
+    let complete!: () => void;
+    const save = vi.fn(() => new Promise<void>(resolve => { complete = resolve; }));
+    const a = client({ restoreDraftStore: { load: () => [], save } }), b = client();
+    const guard = vi.spyOn(h.documents, "assertLivePageWrites");
+    try {
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      const lb = await link(h.hub, h.projectId, h.editor, b);
+      await settle(la, lb);
+      editRow(a, row, text => text + " accepted");
+      await settle(la, lb);
+      expect(rowText(b, row)).toBe("hello world accepted");
+      guard.mockClear();
+      // The real host rejection/transaction rollback, at the same guard
+      // that refuses a Page history proof. The next frame is already queued.
+      guard.mockRejectedValueOnce(new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" }));
+      a.undo();
+      await Promise.resolve();
+      editRow(a, other, text => text + " queued");
+      await settle(la, lb);
+      expect(a.failure).toBe("update_refused");
+      expect(a.hasPendingRestoreDraft).toBe(true);
+      expect(a.isDocumentReady).toBe(false);
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(rowText(b, row)).toBe("hello world accepted");
+      expect(rowText(b, other)).toBe("peer row");
+      expect(a.retainedRestoreDrafts).toEqual([expect.objectContaining({ reason: "update_refused",
+        root: expect.objectContaining({ document: expect.objectContaining({ activeDraft: expect.objectContaining({
+          blocks: expect.arrayContaining([expect.objectContaining({ id: other, text: "peer row queued" })]),
+        }) }) }) })]);
+
+      // Another collaborator can save while this client retains its draft.
+      editRow(b, other, text => text + " saved by peer");
+      await settle(lb);
+      complete();
+      await vi.waitFor(() => expect(a.state).toBe("offline"));
+      const reconnected = await link(h.hub, h.projectId, h.owner, a);
+      await settle(reconnected, lb);
+      expect(a.state).toBe("synced");
+      expect(rowText(a, row)).toBe("hello world accepted");
+      expect(rowText(a, other)).toBe("peer row saved by peer");
+      expect(a.undoManager.canUndo()).toBe(false);
+      editRow(a, row, text => text + " typed next");
+      await settle(reconnected, lb);
+      expect(a.state).toBe("synced");
+      expect(a.hasAcknowledgedDocument).toBe(true);
+      expect(rowText(b, row)).toBe("hello world accepted typed next");
+      const saved = await h.documents.getDocument(h.projectId, h.owner);
+      expect(saved.document.activeDraft.blocks).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: row, text: "hello world accepted typed next" }),
+        expect.objectContaining({ id: other, text: "peer row saved by peer" }),
+      ]));
+    } finally { guard.mockRestore(); await h.hub.close(); }
   }, 30_000);
 
   it.each([0, 60_000])("restores a deleted exact Page through live Undo (delay %i)", async delay => {
