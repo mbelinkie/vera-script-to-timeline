@@ -13,6 +13,7 @@ import {
   serializeAuthoringDocumentV2,
   validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import { researchStillFixture } from "./issue-367-fixture.js";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
 import type {
   CompilerDependenciesV2,
@@ -912,5 +913,59 @@ describe("#2226 row-end and selected visual choices", () => {
     expect(cards(entire, 2)).toContain("S2 5-10");
     refusedWith(start, add(start, 2, 1, 2, "on_camera"), "CAMERA_INTERIOR_RANGE_UNSUPPORTED");
     refusedWith(start, add(start, 1, 5, 6, "on_camera"), "RANGE_UNCHANGED");
+  });
+});
+
+describe("#2343 a Research still on words can be stashed and placed again", () => {
+  const { still } = researchStillFixture(984_000);
+  const payload: NarratedVisualPayloadV2 = {
+    kind: "visual", payloadId: footage(1).payloadId, pictureKind: "image", source: footage(1).source, sourceUsage: null,
+    audioPolicy: "mute", framingPolicy: "contain", displayName: "Low light still",
+    researchStill: { ...still, credit: "Synthetic archive" }, showResearchStillCredit: true,
+  };
+  const withStill = (change: Partial<NarratedVisualPayloadV2> = {}) => {
+    const start = twoRows();
+    placed(start, 1, "F")!.payload = { ...structuredClone(payload), ...change };
+    return start;
+  };
+  const stash: StashCommand = { kind: "stash_visual", rowId: rowId(1), slotId: slotId(1, "F"), bundleId: id(60_001),
+    stashRowId: id(60_002), sectionId: null, parentRowId: null, afterRowId: null };
+  const insert = { kind: "insert_stash_visual" as const, stashRowId: id(60_002), destinationRowId: rowId(2), destinationSlotId: id(60_003) };
+
+  it("keeps its Research identity, version, credit and name through Stash, reload, Place and Undo", () => {
+    const start = withStill(), session = createRowEditSessionV2(start);
+    const result = session.apply(stash);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const stashed = session.document;
+    expect(cards(stashed, 1)).toEqual(["OC wide 0-10"]);
+    expect(stashed.stashOutline).toEqual([{ rowId: id(60_002), kind: "row", parentRowId: null, sectionId: null }]);
+    expect(session.undo().document).toEqual({ ...start, rowEditRevision: 2 });
+
+    const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(stashed));
+    if (!loaded.ok) throw new Error(JSON.stringify(loaded));
+    expect(loaded.document).toEqual(stashed);
+    const returned = act(loaded.document, insert).document;
+    expect(returned.stash?.flatMap((bundle) => bundle.rows)).toEqual([]);
+    expect(find(returned, 2).unattachedVisuals).toEqual([{ slotId: insert.destinationSlotId, version: 1, payload }]);
+    const attached = act(returned, { kind: "attach_visual_to_words", blockId: rowId(2), slotId: insert.destinationSlotId,
+      startTokenId: word(returned, 2, 5), endTokenId: word(returned, 2, 9) }).document;
+    expect(find(attached, 2).primaryVisualSequence!.slots.find((slot) => slot.id === insert.destinationSlotId)).toMatchObject({ payload });
+  });
+
+  it("never comes back as a row of its own, which could not be built", () => {
+    const stashed = act(withStill(), stash).document;
+    const destination = { sectionId: null, afterRowId: null, beforeRowId: rowId(1) };
+    for (const kind of ["restore_stash_rows", "place_stash_rows"] as const) {
+      refusedWith(stashed, { kind, rowIds: [id(60_002)], destination }, "STASH_STILL_NEEDS_WORDS");
+    }
+  });
+
+  it("still refuses a quote picture and leaves it on its words", () => {
+    const { researchStill, ...plain } = payload;
+    delete plain.showResearchStillCredit;
+    const start = twoRows();
+    placed(start, 1, "F")!.payload = { ...plain, researchQuotePicture: { researchProjectId: researchStill!.researchProjectId,
+      ownerKind: "source", ownerId: researchStill!.sourceId, revisionId: researchStill!.itemId, original: researchStill!.original } };
+    refusedWith(start, stash, "WORDLESS_RESEARCH_STILL_UNSUPPORTED");
   });
 });

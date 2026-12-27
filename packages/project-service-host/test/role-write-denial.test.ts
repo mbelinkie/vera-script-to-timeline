@@ -121,6 +121,16 @@ it("#2226 card Stash and camera commands require an Editor's current write sessi
     const stashed = applyRowEditV2(document, revision, stash);
     expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
     if (!stashed.ok) throw new Error("invalid fixture");
+    const stillDocument = structuredClone(document), stillRow = stillDocument.activeDraft.blocks[0];
+    const stillSlot = stillRow?.type === "narration" ? stillRow.primaryVisualSequence?.slots[0] : undefined;
+    if (stillSlot?.kind !== "content") throw new Error("missing still slot");
+    stillSlot.payload = { kind: "visual", payloadId: slot.payload.payloadId, pictureKind: "image", audioPolicy: "mute",
+      source: { kind: "media_reference", mediaReferenceId: randomUUID() }, sourceUsage: null,
+      researchStill: { researchProjectId: randomUUID(), itemId: randomUUID(), itemVersion: 1, sourceId: randomUUID(), title: "Synthetic still",
+        provenance: { kind: "url", sourceUrl: "https://offline.example.invalid/still.webp", inputSha256: "a".repeat(64) },
+        original: { versionId: "original-v1", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp", width: 1, height: 1 } } };
+    const stashedStill = applyRowEditV2(stillDocument, revision, stash);
+    expect(stashedStill.ok, JSON.stringify(stashedStill.diagnostics)).toBe(true);
     const target = stashed.document.activeDraft.blocks[0];
     if (target?.type !== "narration") throw new Error("missing target");
     const camera = target.primaryVisualSequence?.slots.find(s => s.kind === "content" && s.payload.kind === "on_camera");
@@ -132,6 +142,10 @@ it("#2226 card Stash and camera commands require an Editor's current write sessi
         stashRowId: stash.stashRowId, destinationRowId: row.id, destinationSlotId: randomUUID() } },
       { document: stashed.document, expectedSequenceVersion: target.primaryVisualSequence!.version,
         command: { kind: "set_on_camera_framing", blockId: row.id, slotId: camera.id, framing: "tight" } },
+      // #2343: the same two moves for a Research still.
+      { document: stillDocument, expectedRowEditRevision: revision, command: stash },
+      { document: stashedStill.document, expectedRowEditRevision: revision + 1, command: { kind: "insert_stash_visual",
+        stashRowId: stash.stashRowId, destinationRowId: row.id, destinationSlotId: randomUUID() } },
     ];
     const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);

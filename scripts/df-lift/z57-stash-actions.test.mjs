@@ -148,6 +148,25 @@ test("saved source actions match r36 variants and never wire a group member or a
   assert.equal(createPlacementChooser(model, "missing"), null);
 });
 
+test("#2343 a stashed Research still is named by its title and only goes back onto a row with words", () => {
+  const model = savedFixture();
+  const slots = [{ id: "s", kind: "content", payload: { kind: "visual", payloadId: "p", pictureKind: "image",
+    researchStill: { itemId: "item", itemVersion: 3, title: "Harbor at dawn", credit: "Archive" } } }];
+  model.stash[0].rows[0] = row("saved", "", { plainDirection: true, tokens: [], primaryVisualSequence: { id: "q", version: 1, slots } });
+  Object.assign(model.activeDraft.blocks[0], { version: 1, tokens: [{ id: "t", value: "First" }] });
+  const entry = projectZ44(model).sections.flatMap(section => section.entries).find(item => item.rowId === "saved");
+  assert.equal(entry.label, "Harbor at dawn");
+  const chooser = createPlacementChooser(model, "saved");
+  assert.ok(chooser.choices.length > 0);
+  assert.ok(chooser.choices.every(choice => choice.intent.kind === "stash_insert_intent"));
+  assert.equal(stashMenuItems(model, "saved").find(item => item.key === "copy").wired, false);
+  assert.equal(createPlacementChooser(model, "saved", true), null);
+  assert.equal(stashInsertFor(model, chooser.choices[0].intent, () => "new-slot")?.kind, "insert_stash_visual");
+  // An ordinary empty direction, with no still in it, keeps its row destinations.
+  slots[0].payload = { kind: "on_camera" };
+  assert.ok(createPlacementChooser(model, "saved").choices.some(choice => choice.intent.kind !== "stash_insert_intent"));
+});
+
 test("exact gaps include the boundaries of every section and empty headings; filtering never confirms a hidden gap", () => {
   const model = savedFixture();
   const chooser = createPlacementChooser(model, "saved");

@@ -144,6 +144,62 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
   });
 }, 120_000);
 
+it("#2343 a Research still on words is stashed and placed again with its Research record, reload and one Undo", async () => {
+  await withClip(async ({ h, rows, open }) => {
+    const rowId = rows[0]!, destinationId = rows.at(-1)!, before = await saved(h);
+    const document = structuredClone(before.document), row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Missing row");
+    const slot = row.primaryVisualSequence!.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing visual");
+    const payload = slot.payload = { kind: "visual" as const, payloadId: slot.payload.payloadId, pictureKind: "image" as const,
+      source: { kind: "media_reference" as const, mediaReferenceId: randomUUID() }, sourceUsage: null, audioPolicy: "mute" as const,
+      researchStill: { researchProjectId: randomUUID(), itemId: randomUUID(), itemVersion: 3, sourceId: randomUUID(),
+        title: "Harbor at dawn", credit: "Synthetic archive", licence: "CC BY",
+        provenance: { kind: "url" as const, sourceUrl: "https://offline.example.invalid/still.webp", inputSha256: "a".repeat(64) },
+        original: { versionId: "original-v1", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp" as const, width: 1, height: 1 } } };
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: before.revision, clientMutationId: randomUUID(), document });
+    const current = clip(h, rowId);
+    const page = await openCard(open, "editor", "&panel=stash");
+    const card = (id: string) => page.locator(`[data-z32-row="${id}"][data-z32-kind="still"]`).filter({ hasText: "Harbor at dawn" });
+    const stashIt = async () => {
+      await card(rowId).hover();
+      await card(rowId).locator("[data-vmore]").click();
+      await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    };
+    const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
+      .find(item => item.type === "narration" && item.primaryVisualSequence?.slots.some(entry =>
+        entry.kind === "content" && entry.payload.kind === "visual" && entry.payload.payloadId === payload.payloadId));
+    await stashIt();
+    await expect.poll(current, poll).toBeUndefined();
+    await expect.poll(parked, poll).toMatchObject({ primaryVisualSequence: { slots: [{ payload }] } });
+    await expect.poll(() => card(rowId).count(), poll).toBe(0);
+    await undo(page);
+    await expect.poll(current, poll).toMatchObject({ payload });
+    await expect.poll(parked, poll).toBeUndefined();
+    await stashIt();
+    await expect.poll(parked, poll).toBeTruthy();
+    await reload(page);
+    const more = page.locator(`[data-more="${(await parked())!.id}"]`);
+    await expect.poll(() => more.getAttribute("aria-label"), poll).toContain("Harbor at dawn");
+    await more.click();
+    await page.locator('[data-sact="place"]').click();
+    await page.locator("[data-place] [data-gap=" + JSON.stringify(JSON.stringify(["visual", destinationId])) + "]").click();
+    // It only goes back onto a row with words: a row of its own could not be built.
+    expect(await page.locator("[data-place] [data-gap]").count()).toBe(rows.length);
+    await page.locator("[data-placego]").click();
+    const returned = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === destinationId);
+      return row?.type === "narration" ? row.unattachedVisuals?.[0]?.payload : undefined;
+    };
+    await expect.poll(returned, poll).toEqual(payload);
+    await expect.poll(parked, poll).toBeUndefined();
+    await expect.poll(() => card(destinationId).count(), poll).toBe(1);
+    await undo(page);
+    await expect.poll(returned, poll).toBeUndefined();
+    await expect.poll(parked, poll).toMatchObject({ primaryVisualSequence: { slots: [{ payload }] } });
+  });
+}, 120_000);
+
 it("#2226 Comment posts on the exact card and its marker opens that discussion after reload", async () => {
   await withClip(async ({ h, rows, open }) => {
     const rowId = rows[0]!, original = await clip(h, rowId)();
