@@ -21,7 +21,7 @@
 .handoff-banner[data-tone="ready"] { background: #254332; }
 .handoff-notice { align-self: center; }
 .handoff-bar > .ps-actions:has(button[hidden] + .handoff-notice:empty) { display: none; }
-.ps-dialog.handoff-dialog {
+dialog.handoff-dialog {
   box-sizing: border-box;
   width: min(520px, calc(100% - 32px));
   height: auto;

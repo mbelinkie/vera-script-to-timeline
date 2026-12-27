@@ -56,15 +56,19 @@ export function refreshComments({document, frame, savedProject: saved}, request 
     if (!stopped.signal.aborted) timer = setTimeout(tick, Math.max(0, at - performance.now()));
   };
   async function tick() {
-    const headers = saved.requestHeaders ?? {};
-    if (occupied() || headers === refused) return next();
+    const accessHeaders = saved.requestHeaders ?? {};
+    if (occupied() || accessHeaders === refused) return next();
+    const observeBuild = saved.observeBuild?.();
+    const headers = observeBuild ? { ...accessHeaders, "X-VERA-Include-Build-Request": "1" } : accessHeaders;
     try {
-      const fresh = await commentsClient(headers, request).read(saved.head.projectId, AbortSignal.any([stopped.signal, AbortSignal.timeout(12_000)]));
+      const { buildHandoff, ...fresh } = await commentsClient(headers, request)
+        .read(saved.head.projectId, AbortSignal.any([stopped.signal, AbortSignal.timeout(12_000)]));
       if (stopped.signal.aborted) return;
+      observeBuild?.(buildHandoff);
       if (!occupied() && adoptComments(saved, fresh)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
     } catch (error) {
       if (stopped.signal.aborted) return;
-      if (error?.status === 401 || error?.status === 403) refused = headers;
+      if (error?.status === 401 || error?.status === 403) refused = accessHeaders;
     }
     next();
   }

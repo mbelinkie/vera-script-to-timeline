@@ -177,6 +177,7 @@ let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment, openView: views.open, openBuild: buildHandoff?.open,
+    observeBuild: buildHandoff?.observe,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     // Nothing is redrawn, so that a comment not posted yet can still be copied.
     accessEnded: () => { commentAccount?.dispose(); void explainEnd(); },
@@ -209,6 +210,7 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      if (changed || left) void buildHandoff?.refresh();
       syncSpelling();
       // An open discussion shows its writing controls at once. When the page is closing it stays as it
       // is, so that words not posted yet can still be copied.
@@ -251,7 +253,7 @@ async function remount(scriptDocument, restore) {
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('[role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
+  if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
 }
 

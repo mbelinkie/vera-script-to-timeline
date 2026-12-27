@@ -288,9 +288,18 @@ export function createAccountAuthoringHandler(
           const value = request.headers.get(key);
           if (value) headers.set(key, value);
         }
-        return await projects(new Request(origin + apiPath + url.search, {
+        const response = await projects(new Request(origin + apiPath + url.search, {
           method: request.method, headers, body: request.body ? await request.arrayBuffer() : null,
         }));
+        const commentRead = /^\/v1\/projects\/[^/]+\/comments$/u.test(apiPath);
+        if (commentRead && request.method === "GET" && response.ok && request.headers.get("x-vera-include-build-request") === "1") {
+          // Authorize the build read independently, even though it travels with the comments.
+          const build = await projects(new Request(origin + apiPath.replace(/\/comments$/u, "/build-requests"), { headers }))
+            .catch(() => new Response(null, { status: 503 }));
+          return reply(200, { ...await response.json() as Record<string, unknown>,
+            buildHandoff: build.ok ? await build.json() as unknown : { status: build.status } });
+        }
+        return response;
       }
       if (ticket) return collaboration ? await collaboration.issue(request, session.sessionId, principal, ticket[1]!) :
         reply(503, { error: "collaboration_unavailable" });

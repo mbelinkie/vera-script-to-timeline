@@ -42,7 +42,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   const bar = node("section", "", { class: "handoff-bar", "aria-label": "Build handoff" });
   const banner = node("div", "", { class: "handoff-banner" });
   const alert = node("div", "", { role: "status", class: "handoff-notice" });
-  const dialog = node("dialog", "", { class: "ps-dialog handoff-dialog", id: "r32-build", "aria-labelledby": "handoff-title" });
+  const dialog = node("dialog", "", { class: "handoff-dialog", id: "r32-build", "aria-labelledby": "handoff-title" });
   const heading = node("h2", "", { id: "handoff-title", tabindex: "-1" });
   const body = node("div", "", { class: "handoff-body" });
   const problem = node("p", "", { role: "alert", class: "handoff-problem" });
@@ -52,7 +52,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   bar.append(banner, row(edit, alert));
   frame.prepend(bar);
   frame.after(dialog);
-  let current, lastResult, confirmed, unavailable = false, busy = false, reading = false, timer;
+  let current, lastResult, confirmed, unavailable = false, busy = false, reading = false;
   let screen, shownBanner, source, submitKey, focusReturn;
   let mutation = 0;
   const producer = () => role() === "producer";
@@ -122,14 +122,14 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     }));
   }
 
-  async function refresh() {
-    if (signal.aborted || busy || reading || document.hidden) return;
-    if (!available()) { setRequest(null); return; }
-    reading = true;
-    const since = mutation;
-    try {
-      const { request } = await api(requests);
-      if (busy || since !== mutation || signal.aborted) return;
+  function receive({ request, status }) {
+    if (status) {
+      unavailable = [401, 403, 404].includes(status);
+      if (unavailable) {
+        setRequest(null);
+        dialog.close();
+      } else alert.textContent = "Can’t check the build request right now.";
+    } else {
       unavailable = false;
       const before = current;
       setRequest(request);
@@ -137,16 +137,36 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
         .some(field => request?.[field] !== before?.[field]);
       alert.textContent = "";
       if (changed && screen === "status") renderStatus();
+    }
+    drawBarVisibility();
+  }
+
+  // A comments refresh can finish after a handoff action or a direct status read.
+  function observe() {
+    if (signal.aborted || busy || reading || !available()) return;
+    const since = mutation, observedRole = role();
+    return result => {
+      if (result && !signal.aborted && !busy && since === mutation && observedRole === role()) receive(result);
+    };
+  }
+
+  async function refresh() {
+    if (signal.aborted) return;
+    if (!available()) {
+      setRequest(null);
+      dialog.close();
+      return;
+    }
+    if (busy || reading || document.hidden) return;
+    mutation++;
+    const accept = observe();
+    reading = true;
+    try {
+      accept(await api(requests));
     } catch (error) {
-      if (since !== mutation || signal.aborted) return;
-      unavailable = [401, 403, 404].includes(error.status);
-      if (unavailable) {
-        setRequest(null);
-        dialog.close();
-      } else alert.textContent = "Can’t check the build request right now.";
+      accept({ status: error.status ?? 503 });
     } finally {
       reading = false;
-      drawBarVisibility();
     }
   }
 
@@ -408,17 +428,18 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     else renderEditor(request);
   }
 
-  const poll = () => { void refresh().finally(() => {
-    if (!signal.aborted) timer = setTimeout(poll, 2_000);
-  }); };
   bar.hidden = banner.hidden = edit.hidden = true;
-  poll();
-  document.addEventListener("visibilitychange", () => { void refresh(); }, { signal });
+  void refresh();
   return {
-    open(from) { if (available()) show("status", from); },
+    observe,
+    refresh,
+    open(from) {
+      if (!available()) return;
+      show("status", from);
+      void refresh();
+    },
     stop() {
       lifetime.abort();
-      clearTimeout(timer);
       dialog.remove();
       bar.remove();
       onGuard(false);
