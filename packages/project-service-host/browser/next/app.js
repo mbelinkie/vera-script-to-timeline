@@ -2,8 +2,6 @@ import { canEditAuthoring } from "./authoring-role.js";
 import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, stashItemAddress, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { adoptComments } from "./comment-refresh.js";
-import { reattachReplay } from "./z58-discussion-state.js";
-import { commentDestination } from "./z58-discussion-model.js";
 import { revealCommentTarget } from "./comment-navigation.js";
 import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
@@ -260,10 +258,10 @@ async function remount(scriptDocument, restore) {
 
 // Read-only, page-owned jump. Recheck the current receipt immediately before
 // moving focus and after a panel switch. Never call the script/comment writer.
-async function showCommentDestination(intent, view) {
+async function showCommentDestination(intent, view, resolveDestination) {
   const receipt = mountedReceipt, cap = commentAccount;
   const matches = (current, snapshot) => {
-    const found = commentDestination(snapshot, current?.head, intent.threadId, current?.headerContext?.role);
+    const found = resolveDestination(snapshot, current?.head, intent.threadId, current?.headerContext?.role);
     return found && found.kind === intent.kind && found.rowId === intent.rowId &&
       found.projectId === intent.projectId && found.documentRevision === intent.documentRevision;
   };
@@ -296,11 +294,11 @@ const openCommentThread = (threadId, { keepCaret = false } = {}) =>
   keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
 // The canonical writer orders the confirmed attachment with ordinary script
 // history. Each replay uses this same account capability and a new editing lease.
-function submitReattachment(intent, submit) {
+function submitReattachment(intent, submit, createReplay) {
   const cap = commentAccount;
   if (!cap?.canStatus || !scriptWriter?.live || intent.projectId !== cap.projectId)
     return Promise.resolve({changed:false, denied:true});
-  const replay = reattachReplay(cap, intent.threadId, fresh => {
+  const replay = createReplay(cap, intent.threadId, fresh => {
     if (cap !== commentAccount || !cap.active) return;
     const current = mountedReceipt;
     if (current?.head.projectId === cap.projectId && adoptComments(current, fresh))

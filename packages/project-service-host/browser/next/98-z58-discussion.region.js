@@ -7,7 +7,7 @@ import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { canSaveEdit, commentToast, discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
 import { TYPE_ORDER, typeOf } from "./comment-types.js";
 import { commentDestination, discussionView, discussionPictureRequest, newDiscussionView, initialDiscussionFocus, takenTypes, beginReattach, reattachCurrent, reattachCards } from "./z58-discussion-model.js";
-import { postReply, postStatus, postCreate, postReattach, readDiscussions, saveEdit, deleteOwn, discussionWork } from "./z58-discussion-state.js";
+import { postReply, postStatus, postCreate, postReattach, readDiscussions, saveEdit, deleteOwn, discussionWork, reattachReplay } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
@@ -637,7 +637,7 @@ function mountDiscussion(ctx) {
     redraw('data-cmt-act="attach"');
     let attached = false;
     try {
-      const result = await saved.submitReattachment(intent, () => postReattach(page, intent, intent.capture, {retry:intent.retry}));
+      const result = await saved.submitReattachment(intent, () => postReattach(page, intent, intent.capture, {retry:intent.retry}), reattachReplay);
       work.reattach = result.retry ? {...intent, retry:result.retry} : null;
       if (!alive) {
         if (result.refreshRequired || result.denied) work.reattachRefreshRequired = true;
@@ -703,7 +703,7 @@ function mountDiscussion(ctx) {
       const destination = commentDestination(saved.commentDiscussions.view, saved.head, openId, saved.headerContext?.role);
       if (!saved.commentAccount?.active || !destination || "show-" + destination.kind !== action ||
           !saved.showCommentDestination) toast("The original location is no longer available.");
-      else void saved.showCommentDestination(destination, saved.commentDiscussions.view).then(shown => {
+      else void saved.showCommentDestination(destination, saved.commentDiscussions.view, commentDestination).then(shown => {
         if (!shown && alive) toast("The original location is no longer available.");
       }).catch(() => { if (alive) toast("The original location is no longer available."); });
       return;
