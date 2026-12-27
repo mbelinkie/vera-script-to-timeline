@@ -288,8 +288,10 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   if (anchor?.kind === "card" && !payloadId) return false;
   // Close goes back to the card that opened the panel; its ⋯ stands in until it has a comment marker.
   const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
-  if (!showingComments()) rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
-    "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+  if (!showingComments()) rememberOpener(card ? "comments" : null, ...[["data-cmt-marker", card?.cardId], ["data-vmore", card?.cardId],
+    // The first card of a row without words has the row's own ID on its ⋯.
+    ["data-vmore", card?.blockId]].map(([name, id]) =>
+    "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(id) + "]"));
   openingComment = true;
   let project = savedProject;
   void (async () => {
