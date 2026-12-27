@@ -77,9 +77,10 @@ it("opens the exact additional wordless logged footage by click and keyboard wit
       const described = page.waitForResponse(response => {
         const request = response.request();
         if (!response.url().endsWith("/authoring/research-media") || request.method() !== "POST") return false;
-        const body = request.postDataJSON();
+        const body = request.postDataJSON() as { action?: string; additionalPayloadId?: string };
         return body.action === "describe" && body.additionalPayloadId === visual.payload.payloadId;
       });
+      void described.catch(() => undefined); // The panel assertion may fail before the response arrives.
       if (keyboard) { await node.focus(); await page.keyboard.press(keyboard); }
       else await node.click();
       await actual.waitFor({ state: "visible" });
@@ -97,9 +98,10 @@ it("opens the exact additional wordless logged footage by click and keyboard wit
       const played = page.waitForResponse(response => {
         const request = response.request();
         if (!response.url().endsWith("/authoring/research-media") || request.method() !== "POST") return false;
-        const body = request.postDataJSON();
+        const body = request.postDataJSON() as { action?: string; additionalPayloadId?: string };
         return body.action === "saved" && body.additionalPayloadId === visual.payload.payloadId;
       });
+      void played.catch(() => undefined); // Retain the response assertion if the click succeeds.
       await actual.locator("[data-occurrence-play]").click();
       const playback = await played;
       expect(playback.status()).toBe(200);
