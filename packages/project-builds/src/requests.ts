@@ -147,7 +147,7 @@ export class ProjectBuildRequestService {
 
   async listUnread(user: User) {
     const db = await this.pool.connect();
-    let projects: { project_id: string }[];
+    let projects: readonly { project_id: string }[];
     try {
       projects = (await db.query<{ project_id: string }>(
         "SELECT project_id FROM stt_build_requests WHERE outcome IS NULL AND " +
