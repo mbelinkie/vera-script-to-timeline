@@ -128,6 +128,21 @@ describe("project image background controller", () => {
     expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: null } });
     expect(controller.solidColor()).toBe("#2f353e");
   });
+  it("clears the remembered color when Read current settings confirms a timed-out Reset", async () => {
+    const { controller, request } = setup();
+    request.mockResolvedValueOnce(view(1, solid));
+    await controller.open();
+    request.mockRejectedValueOnce(new DOMException("slow", "TimeoutError"));
+    await controller.save(true);
+    expect(controller.state().phase).toBe("uncertain");
+    expect(controller.solidColor()).toBe(solid.color);
+
+    request.mockResolvedValueOnce(view(2));
+    await controller.reload();
+    expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: null } });
+    controller.edit({ mode: "solid", color: controller.solidColor() });
+    expect(controller.state().draft).toEqual({ mode: "solid", color: "#2f353e" });
+  });
   it.each(["editor", "researcher", "viewer", "unknown", "Producer"])("denies all mutation methods for %s", async role => {
     const { controller, request, mutationId } = setup(role);
     request.mockResolvedValueOnce(view(1, solid));
