@@ -450,6 +450,10 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
       await next.locator('[data-smenu] [data-sact="edit"]').click();
       const modal = next.locator("dialog.stash-row-editor");
       await modal.waitFor();
+      await next.waitForFunction(() => {
+        const save = document.querySelector("dialog.stash-row-editor .stash-row-editor__save");
+        return save && !save.disabled;
+      });
       const prose = modal.locator("[data-narration-editor]").first();
       await prose.waitFor();
       await prose.press("End");
@@ -458,6 +462,11 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     };
     let editor = await edit();
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await editor.waitFor({ state: "detached" });
+    assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), head);
+    // The footer Cancel discards immediately; closing a dirty editor prompts.
+    editor = await edit();
+    await editor.getByRole("button", { name: "Close saved row editor", exact: true }).click();
     await editor.getByRole("button", { name: "Don’t save", exact: true }).click();
     await editor.waitFor({ state: "detached" });
     assert.deepEqual(await fixture(page, "/authoring/projects/" + copyId + "/document"), head);
