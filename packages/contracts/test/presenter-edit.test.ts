@@ -998,6 +998,19 @@ describe("saved data that is not neat", () => {
   });
 });
 
+it("keeps distinct takes from a paired sound file and plays a choice made before pairing", () => {
+  const document = docOf(rowOf(1, TWO));
+  const takes = madeTakes(document, [
+    { reads: "RR", pauseMs: 520 }, { reads: "RR" }, { reads: "RR", recording: 1 },
+  ], [{ soundOnly: true }, {}]);
+  const [sound, clip] = takes.recordings;
+  clip!.separateSound = sound!.file;
+  clip!.sync = { state: "paired", offsetMs: 520 };
+  expect(check(document, takes).rows[0]!.takes.map(({ number }) => number)).toEqual([2, 3]);
+  const chosen = choose(document, takes, [1, 1]);
+  expect(plays(chosen, check(chosen, takes))).toEqual(["T1 a b c d e f g h i j"]);
+});
+
 describe("the catalogue's shared example", () => {
   it("suggests a take for every row, across both recordings and both analyses", () => {
     const shared = recordingsExample as typeof recordingsExample & { catalogue: { recordings: PresenterTakes["recordings"] } };

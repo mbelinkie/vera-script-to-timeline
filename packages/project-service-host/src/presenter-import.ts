@@ -1,6 +1,6 @@
 import { type ChildProcessByStdio, execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, createReadStream, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync,
   rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, delimiter, isAbsolute, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
@@ -268,7 +268,8 @@ export class PresenterImport {
   private readonly root: string;
   private readonly lists = new Map<string, ImportList>();
   private readonly damaged = new Set<string>();
-  private running: { projectId: string; file: ImportFile; stop: AbortController; startedAt: number;
+  private readonly checkedOriginals = new WeakMap<ImportFile, { key: string; available: Promise<boolean> }>();
+  private running: { projectId: string; file: ImportFile; stop: AbortController; cancelled: boolean; startedAt: number;
     step: { stage: string; step: number; steps: number } | null } | undefined;
   private working: Promise<void> | undefined;
   private choosing = false;
@@ -295,7 +296,14 @@ export class PresenterImport {
   }
 
   /** Carry on with whatever a restart interrupted. */
-  resume(): void { this.start(); }
+  resume(): void {
+    for (const [projectId, { files }] of this.lists) {
+      for (const file of files) {
+        if (file.hold?.state === "cancelled") this.cleanFinding(projectId, file);
+      }
+    }
+    this.start();
+  }
 
   /** Stops the current step. It runs again next time; nothing finished is lost. */
   async close(): Promise<void> {
@@ -352,7 +360,10 @@ export class PresenterImport {
         continue;
       }
       file.hold = { state: "cancelled", reason: null };
-      if (this.running?.file === file) this.running.stop.abort();
+      if (this.running?.file === file) {
+        this.running.cancelled = true;
+        this.running.stop.abort();
+      } else this.cleanFinding(projectId, file);
     }
     this.save(projectId);
     this.start();
@@ -410,8 +421,10 @@ export class PresenterImport {
   }
 
   /** What the page may know: names and progress, never where a file is. */
-  view(projectId: string) {
-    const { files } = this.list(projectId);
+  async view(projectId: string) {
+    const files = [...this.list(projectId).files];
+    const available = new Map<ImportFile, boolean>();
+    for (const file of files) available.set(file, await this.originalAvailable(file));
     const running = this.running?.projectId === projectId ? this.running : undefined;
     const finds = (file: ImportFile) => file.facts?.kind === "clip" || file.role === "recording";
     const timed = files.filter((file) => file.stage === "done" && finds(file) && file.facts && file.workMs > 0);
@@ -431,7 +444,6 @@ export class PresenterImport {
       remainingMs: estimates.reduce<number>((sum, value) => sum + (value ?? 0), 0),
       remainingBasis: timed.length ? "this_project" as const : "earlier_measurement" as const,
       files: files.map((file, index) => {
-        const now = sizeAndTime(file.path);
         const active = running?.file === file && !file.hold;
         return {
           fileId: file.fileId, name: file.name, kind: file.facts?.kind ?? null, role: file.role,
@@ -442,8 +454,7 @@ export class PresenterImport {
           progress: active ? running.step : null,
           remainingMs: estimates[index]!,
           durationMs: file.facts?.durationMs ?? null, shotOn: file.facts?.shotOn ?? null, shotAt: file.facts?.shotAt ?? null,
-          /** The original is where it was and looks untouched. */
-          available: now !== null && now.size === file.size && now.mtimeMs === file.mtimeMs,
+          available: available.get(file)!,
           sync: file.sync && { state: file.sync.state, confirmed: file.sync.confirmed, useCameraSound: file.sync.useCameraSound,
             soundFileId: file.sync.soundId, soundName: files.find((other) => other.fileId === file.sync!.soundId)?.name ?? null,
             offsetMs: file.sync.offsetMs, nudgeFrames: file.sync.nudgeFrames, frameRate: file.sync.frameRate },
@@ -451,6 +462,22 @@ export class PresenterImport {
         };
       }),
     };
+  }
+
+  private async originalAvailable(file: ImportFile): Promise<boolean> {
+    const { path, facts } = file;
+    const now = sizeAndTime(path);
+    if (!now || now.size !== file.size) return false;
+    if (now.mtimeMs === file.mtimeMs) return true;
+    if (!facts) return false;
+    // A timestamp change alone is not a new recording. Share the read across
+    // polls, and recheck if the filesystem reports another change.
+    const key = originalKey(path, facts.sha256, now);
+    const cached = this.checkedOriginals.get(file);
+    if (cached?.key === key) return cached.available;
+    const available = verifyOriginal(path, facts.sha256, key);
+    this.checkedOriginals.set(file, { key, available });
+    return available;
   }
 
   // --- The list -------------------------------------------------------------
@@ -472,6 +499,11 @@ export class PresenterImport {
     const folder = join(this.root, projectId, file.fileId);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     return folder;
+  }
+
+  private cleanFinding(projectId: string, file: ImportFile): void {
+    try { rmSync(join(this.root, projectId, file.fileId, "finding"), { recursive: true, force: true }); }
+    catch { file.hold = { state: "cancelled", reason: "disk_unavailable" }; }
   }
 
   private analysis(projectId: string, file: ImportFile): PresenterAnalysisSubmissionV1 {
@@ -547,7 +579,7 @@ export class PresenterImport {
 
   /** One step of one file. Whatever goes wrong stays with that file. */
   private async work(projectId: string, file: ImportFile): Promise<void> {
-    const running = { projectId, file, stop: new AbortController(), startedAt: Date.now(), step: null };
+    const running = { projectId, file, stop: new AbortController(), cancelled: false, startedAt: Date.now(), step: null };
     this.running = running;
     const { stage } = file;
     try {
@@ -564,6 +596,7 @@ export class PresenterImport {
       file.hold = { state: CANT_READ.has(code) ? "cant_read" : "failed", reason: code };
     } finally {
       if (stage === "prepare" || stage === "find") file.workMs += Date.now() - running.startedAt;
+      if (running.cancelled) this.cleanFinding(projectId, file);
       this.running = undefined;
       try { this.save(projectId); }
       catch { file.hold ??= { state: "failed", reason: "disk_unavailable" }; } // Never spin on a full disk.
@@ -589,7 +622,9 @@ export class PresenterImport {
     if (same) {
       // The same bytes are one recording, whatever the copy is called. Use the copy
       // that is there now, and list it once.
-      if (sizeAndTime(same.path) === null) Object.assign(same, { path: file.path, size: before!.size, mtimeMs: before!.mtimeMs });
+      if (same.path === file.path || sizeAndTime(same.path) === null) {
+        Object.assign(same, { path: file.path, size: before!.size, mtimeMs: before!.mtimeMs });
+      }
       same.pickIds.push(...file.pickIds);
       if (same.hold && RETRYABLE.includes(same.hold.state)) this.restart(same, file.by);
       list.files.splice(list.files.indexOf(file), 1);
@@ -721,11 +756,24 @@ function resolved(path: string): string {
   try { return realpathSync(path); } catch { return path; }
 }
 
-function sizeAndTime(path: string): { size: number; mtimeMs: number } | null {
+function sizeAndTime(path: string) {
   try {
-    const { size, mtimeMs } = statSync(path);
-    return { size, mtimeMs };
+    const stat = statSync(path);
+    return stat.isFile() ? stat : null;
   } catch { return null; }
+}
+
+function originalKey(path: string, sha256: string, stat: NonNullable<ReturnType<typeof sizeAndTime>>): string {
+  return JSON.stringify([path, sha256, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
+}
+
+async function verifyOriginal(path: string, sha256: string, key: string): Promise<boolean> {
+  try {
+    const hash = createHash("sha256");
+    for await (const block of createReadStream(path)) hash.update(block as Buffer);
+    const after = sizeAndTime(path);
+    return after !== null && originalKey(path, sha256, after) === key && `sha256:${hash.digest("hex")}` === sha256;
+  } catch { return false; }
 }
 
 // --- Routes ------------------------------------------------------------------
@@ -780,7 +828,7 @@ export function createPresenterImportHandler(auth: ProjectAuthorizationService, 
       else if (action === "pair") imports.pairAgain(projectId, fileId!, principal);
       else if (action === "sync") imports.setSync(projectId, fileId!, principal, await syncBody(request));
       else if (action === "use-as-recording") imports.useAsRecording(projectId, fileId!, principal);
-      return reply(200, { ...imports.view(projectId), ...(chosen && { chosen }) });
+      return reply(200, { ...await imports.view(projectId), ...(chosen && { chosen }) });
     } catch (error) {
       if (error instanceof PresenterImportError || error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
       return reply(503, { error: "presenter_import_unavailable" });

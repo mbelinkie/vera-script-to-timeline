@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { presenterEdit } from "@vera/contracts/presenter-edit";
 import type { NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1, PresenterRecordingsV1,
   ScriptDocumentV2 } from "@vera/contracts/v2";
 import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
@@ -21,7 +22,7 @@ const python = process.env.VERA_PROOF_PYTHON ?? join(repository, ".venv", "bin",
 const worker = fileURLToPath(new URL("./presenter-import-worker.py", import.meta.url));
 const LINES = ["The gate opened at dawn. Nobody came back.", "We never found out why."];
 
-type View = ReturnType<PresenterImport["view"]> & { chosen?: { added: number; alreadyListed: string[] } };
+type View = Awaited<ReturnType<PresenterImport["view"]>> & { chosen?: { added: number; alreadyListed: string[] } };
 type FileView = View["files"][number];
 
 /** Two rows: the first covered by a picture, the second on camera. */
@@ -177,6 +178,51 @@ it("lists what it finds while one file is unreadable, one matches nothing and on
   } finally { await t.stop(); }
 });
 
+it("lists the takes from a later paired clip once, keeping the sound analysis addressable", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("ZOOM0001.wav");
+    const sound = t.named(await t.until({ "ZOOM0001.wav": "done" }), "ZOOM0001.wav");
+    const { document } = await t.h.documents.getDocument(t.h.projectId, t.h.actors.owner!);
+    const rows = async () => {
+      const { recordings } = await t.catalogue();
+      const analyses = await Promise.all(recordings.map(({ latestAnalysisId }) => t.analysis(latestAnalysisId)));
+      return presenterEdit(document, { recordings, analyses }).rows;
+    };
+    expect((await rows())[0]!.takes.map(({ recordingId }) => recordingId)).toEqual([sound.published!.recordingId]);
+
+    await t.pick("A001.mov", "ZOOM0001.wav");
+    const clip = t.named(await t.until({ "A001.mov": "done" }), "A001.mov");
+    expect(clip.sync).toMatchObject({ state: "paired", soundFileId: sound.fileId });
+    const expected = [clip.published!.recordingId];
+    expect((await rows())[0]!.takes.map(({ recordingId }) => recordingId)).toEqual(expected);
+    await t.h.restart();
+    expect((await rows())[0]!.takes.map(({ recordingId }) => recordingId)).toEqual(expected);
+    expect((await t.analysis(sound.published!.analysisId)).takes).toHaveLength(1);
+  } finally { await t.stop(); }
+});
+
+it("recognizes an unchanged original after its modification time changes", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("pickups.wav");
+    const original = join(t.originals, "pickups.wav");
+    const before = t.named(await t.until({ "pickups.wav": "done" }), "pickups.wav");
+    const { atime, mtimeMs } = await stat(original);
+    await utimes(original, atime, new Date(mtimeMs + 10_000));
+    const touched = await fingerprint(original);
+    expect(touched.mtimeMs).not.toBe(mtimeMs);
+    expect(t.named(await t.view(), "pickups.wav")).toMatchObject({ available: true, published: before.published });
+
+    const edited = await readFile(original);
+    edited[edited.length - 1] = edited[edited.length - 1]! ^ 1;
+    await writeFile(original, edited);
+    await utimes(original, atime, new Date(touched.mtimeMs));
+    expect(t.named(await t.view(), "pickups.wav").available).toBe(false);
+    expect(t.runs()).toBe(1);
+  } finally { await t.stop(); }
+});
+
 it("moves the sound without touching a choice, and can go back", async () => {
   const t = await importHost();
   try {
@@ -231,8 +277,11 @@ it("stops the speech engines on cancel, and carries on after a restart without r
     const cancelled = await t.engine();
     await t.until({ "pickups.wav": "finding_takes" });
     const { fileId } = t.named(await t.view(), "pickups.wav");
+    const finding = join(t.root, t.h.projectId, fileId, "finding");
+    expect(readdirSync(finding, { recursive: true }).some((path) => String(path).endsWith(".wav"))).toBe(true);
     expect(t.named(await t.act("cancel"), "pickups.wav").status).toBe("cancelled");
     await expect.poll(() => ended(cancelled)).toBe(true);
+    await expect.poll(() => existsSync(finding), { timeout: 2_000 }).toBe(false);
     expect(t.named(await t.view(), "A001.mov")).toMatchObject({ status: "done", published: done.published });
 
     await rm(join(t.root, "..", "engine.pid"));

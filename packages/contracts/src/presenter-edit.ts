@@ -302,6 +302,25 @@ interface Take {
   readings: Reading[];
 }
 
+function isSameSoundTake(sound: Take, clip: Take, offsetMs: number): boolean {
+  let timedMatch = false;
+  const matched = sound.readings.every((reading) => clip.readings.some((other) => {
+    if (reading.words.length !== other.words.length ||
+        !reading.words.every(({ wordId }, index) => wordId === other.words[index]!.wordId) ||
+        !sameSpokenWords(reading.evidence.said.words.join(" "), other.evidence.said.words.join(" "))) return false;
+    const words = reading.evidence.words.filter((word) => word.timing === "measured");
+    const pairedWords = other.evidence.words.filter((word) => word.timing === "measured");
+    if (!words.length || !pairedWords.length) return true;
+    // The clip's times are on its own clock. Compare positions on the recorder's clock.
+    const tolerance = 2 * Math.max(reading.frameMs, other.frameMs);
+    const aligned = Math.abs(words[0]!.startMs - (pairedWords[0]!.startMs + offsetMs)) <= tolerance &&
+      Math.abs(words.at(-1)!.endMs - (pairedWords.at(-1)!.endMs + offsetMs)) <= tolerance;
+    timedMatch ||= aligned;
+    return aligned;
+  }));
+  return matched && timedMatch;
+}
+
 interface Catalogue {
   readings: ReadonlyMap<string, Reading>;
   /** Takes that can be suggested, earliest first. */
@@ -391,7 +410,20 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
       readings: take.readings.map((reading) => readings.get(reading.readingId)!),
     })));
   }
-  return { readings, takes, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+  const paired = new Map<string, { take: Take; offsetMs: number }[]>();
+  for (const take of takes) {
+    const recording = facts.get(take.recordingId)!;
+    if (!recording.hasPicture || !recording.separateSound || recording.sync.state !== "paired" || recording.sync.offsetMs === null) continue;
+    const hash = recording.separateSound.sha256;
+    const clips = paired.get(hash) ?? [];
+    clips.push({ take, offsetMs: recording.sync.offsetMs });
+    paired.set(hash, clips);
+  }
+  // Keep all published readings addressable. Only omit the sound-only copy of a take
+  // from candidates once a paired clip actually contains that performance.
+  const candidates = takes.filter((take) => take.hasPicture ||
+    !paired.get(facts.get(take.recordingId)!.file.sha256)?.some((clip) => isSameSoundTake(take, clip.take, clip.offsetMs)));
+  return { readings, takes: candidates, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
 }
 
 // ---- where a reading can be cut --------------------------------------------
