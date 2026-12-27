@@ -188,7 +188,7 @@ describe("settings dictionary", () => {
   it("keeps the dictionary readable and blocks removal when Producer access is archived", async () => {
     const { request, changed, options } = setup();
     const settings = createProjectSettings({ ...options, archived: true, onDictionaryChanged: changed });
-    request.mockImplementation(async () => Response.json(receipt(["José"])));
+    request.mockImplementation(() => Promise.resolve(Response.json(receipt(["José"]))));
     try {
       await settings.dictionary.open();
       expect(settings.dictionary.state()).toMatchObject({ phase: "ready", words: ["José"], writable: false });
