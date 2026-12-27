@@ -35,7 +35,8 @@ import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFrom
   type ProblemReportConfig } from "./problem-reports.js";
 import { HttpMaintenanceDrain, listenQaHttp, presenterAnalysisProject } from "./http.js";
 import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
-import { createFrontDoor, readFrontDoorSecret, type FrontDoor } from "./front-door.js";
+import { contributionKey, createFrontDoor, readFrontDoorSecret, type FrontDoor } from "./front-door.js";
+import { createSharedResearchAccess } from "./shared-research.js";
 import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
@@ -101,6 +102,7 @@ export interface QaHostInfrastructure {
   /** The host's own capture service and worker. Absent, pages can't be captured here. */
   pageCapture?: PageCaptureConfig;
   researchMedia?: ResearchMediaConfig;
+  accountResearchMedia?: (projectId: string) => ResearchMediaConfig;
   scriptPreview?: ScriptPreviewConfig;
   /**
    * #1979: a signed-in person's own Research catalog, read with that person's own
@@ -108,7 +110,7 @@ export interface QaHostInfrastructure {
    * Absent, or undefined for a person, those routes refuse as they always have. Asked
    * on every request: return the same object for as long as the person's access is the same.
    */
-  accountResearchCatalog?: (principal: PrincipalRef) => AuthoringResearchCatalog | undefined;
+  accountResearchCatalog?: (principal: PrincipalRef) => AuthoringResearchCatalog | undefined | Promise<AuthoringResearchCatalog | undefined>;
   /** Optional trusted capture/template selection port; no client-supplied pins. */
   youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
   /** Optional authorized reader of an immutable pinned capture. No acquisition here. */
@@ -204,10 +206,15 @@ export async function startQaServer(
 export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "presenterImport"> {
   /** #287: the private file with the secret Research signs each request with. */
   readonly frontDoorSecretFile?: string;
+  /** Explicit opt-in once Research serves the private credential and catalog contract. */
+  readonly privateResearchOrigin?: string;
   /** Isolated tests only: synthetic ports instead of the front door. Never with a secret file. */
   readonly verifiedIdentity?: VerifiedCatalogIdentityPort;
   readonly sessions?: BrowserAccountPort;
   readonly countdownRoot: string;
+  /** #793: turn on Show contributions, signed with a key made from the front-door secret.
+   * The shared start command leaves it off until the screen it needs is there (#1186). */
+  readonly contributions?: boolean;
   /** #287: while this file exists the release is not committed yet. Research closes its
    * own doors on the same file; here it closes the build agent's, which do not pass Research. */
   readonly pendingFile?: string;
@@ -224,21 +231,28 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
       infrastructure.admission.identity.database.databaseName !== config.databaseName ||
       infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
       infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
-  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, ...rest } = infrastructure;
+  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, contributions, privateResearchOrigin, ...rest } = infrastructure;
   if (pendingFile !== undefined && !isAbsolute(pendingFile)) throw new QaStartupRefusal();
   let frontDoor: FrontDoor | undefined;
+  let researchSecret: string | undefined;
+  let contributionSigningKey = infrastructure.contributionSigningKey;
   if (frontDoorSecretFile !== undefined) {
     if (verifiedIdentity || sessions || !isAbsolute(frontDoorSecretFile)) throw new QaStartupRefusal();
-    try { frontDoor = createFrontDoor(await readFrontDoorSecret(frontDoorSecretFile, protectedCheckoutRoots())); }
-    catch { throw new QaStartupRefusal(); }
+    try {
+      researchSecret = await readFrontDoorSecret(frontDoorSecretFile, protectedCheckoutRoots());
+      frontDoor = createFrontDoor(researchSecret);
+      if (contributions) contributionSigningKey ??= contributionKey(researchSecret);
+    } catch { throw new QaStartupRefusal(); }
   }
+  if (contributions && !contributionSigningKey) throw new QaStartupRefusal();
   const ports = frontDoor ?? (verifiedIdentity && sessions ? { verifiedIdentity, sessions } : undefined);
-  if (!ports) throw new QaStartupRefusal();
+  if (!ports || (privateResearchOrigin !== undefined && !researchSecret)) throw new QaStartupRefusal();
   // The existing browser gateway consumes a trusted session and forwards only
   // independently verified bearer credentials. Sign-in is front-door-owned.
-  return await startServer(config, { ...rest,
+  return await startServer(config, { ...rest, ...(contributionSigningKey && { contributionSigningKey }),
     historySize: infrastructure.historySize ?? historySizeOutput(process.env),
-    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile);
+    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile,
+    privateResearchOrigin !== undefined && researchSecret ? { url: privateResearchOrigin, secret: researchSecret } : undefined);
 }
 
 /** A header only a proxy adds. Nothing that came through one may use this port. */
@@ -249,7 +263,8 @@ const isMachineRoute = (path: string) => path === "/v1/agent-pairing/consume" ||
 
 async function startServer(config: QaConfig | SharedCatalogConfig,
   infrastructure: QaHostInfrastructure,
-  admission?: SharedCatalogHostInfrastructure["admission"], frontDoor?: FrontDoor, pendingFile?: string): Promise<QaRunningServer> {
+  admission?: SharedCatalogHostInfrastructure["admission"], frontDoor?: FrontDoor, pendingFile?: string,
+  privateResearch?: { url: string; secret: string }): Promise<QaRunningServer> {
   const shared = config.deploymentMode === "shared-catalog";
   if (config.bindHost !== "127.0.0.1" ||
       !Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535) {
@@ -286,7 +301,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const capturesClosed = pageCapture?.close().catch(() => undefined);
       drain?.stopAccepting();
       closePreview?.();
+      // The listener closes only once every open page's live connection has ended, so they end first.
       if (shared) hub?.beginDrain();
+      else hub?.disconnectAll();
       let listenerClosed = true;
       if (server?.listening) {
         await new Promise<void>((resolve) => {
@@ -408,7 +425,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const live = hub = new CollaborationHub(collaboration);
     if (shared) await collaboration.resumePending();
     else await collaboration.recover();
-    const researchChoicePort = infrastructure.researchChoiceReadPort ??
+    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
+    const accountResearchCatalog = accountResearch?.accountResearchCatalog ?? infrastructure.accountResearchCatalog;
+    const researchChoicePort = accountResearch?.researchChoiceReadPort ?? infrastructure.researchChoiceReadPort ??
       (infrastructure.researchReaders && createResearchReaderPort(infrastructure.researchReaders, pool));
     const researchChoices = researchChoicePort
       ? new ResearchChoiceReadService(documents, researchChoicePort) : undefined;
@@ -425,11 +444,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ...(pageCapture && { capture: pageCapture.service }),
       ...(infrastructure.researchReaders && { researchFor: researchClientFor(infrastructure.researchReaders, pool) }),
     } : undefined);
+    const pageInfrastructure = accountResearch
+      ? { ...pageAuthoring, researchFor: accountResearch.researchFor } : pageAuthoring;
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       requests: new ProjectBuildRequestService(auth, documents,
         (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
+      withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
         infrastructure.acceptedSources, undefined,
@@ -446,10 +468,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         }, liveCommentAnchorResolver),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector,
-        frozenPageInputPreparer(pageAuthoring ?? {}, () =>
+        frozenPageInputPreparer(pageInfrastructure ?? {}, () =>
           pageBuildRoot ??= realpath(tmpdir()).then(root => mkdtemp(resolve(root, "vera-page-build-"))))),
       resolveInventory: new ProjectResolveInventoryService(auth, agents) });
-    const pagePort = infrastructure.pageAuthoringPort ?? (pageAuthoring && createPageAuthoringPort(pageAuthoring));
+    const pagePort = infrastructure.pageAuthoringPort ?? (pageInfrastructure && createPageAuthoringPort(pageInfrastructure));
     const recordings = new PresenterRecordingsService(auth, undefined, undefined, infrastructure.presenterAvailability);
     // It publishes from its own background job, which holds no maintenance lease.
     if (infrastructure.presenterImport && config.deploymentMode === "development-qa") {
@@ -491,7 +513,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         return pairing(request);
       }
       if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|build-requests(?:\/|$)|music-warnings$|resolve-inventory$)/u.test(path) ||
-          /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) return builds(request);
+          /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) {
+        const response = await builds(request);
+        const project = /^\/v1\/projects\/([^/]+)\/build-requests(?:$|\/[^/]+\/(?:edit|review|take-back)$)/u.exec(path);
+        if (project && request.method === "POST" && response.ok) {
+          await collaboration.refreshScriptLock(project[1]!).catch(() => undefined);
+        }
+        return response;
+      }
       return projects(request);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
@@ -515,7 +544,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const saveFootageReplacementAs = async (principal: PrincipalRef, projectId: string, input: FootageReplacementSave) => {
       await auth.authorizeRequest(projectId, principal, "edit_document");
       if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
-      const saved = await documents.saveFootageReplacement(projectId, principal, input);
+      const saved = await documents.saveFootageReplacement(projectId, principal, input,
+        shared ? (db) => collaboration.assertNoPendingPageWrite(db, projectId) : undefined);
       if (collaboration.isActive(projectId)) {
         await live.revalidate(projectId).catch(() => undefined);
         // As after any other save made here: it reaches the people editing live now.
@@ -523,8 +553,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       return saved;
     };
-    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) => saveFootageReplacementAs(
-      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
+    const enrolledPrincipal = () => auth.authenticateRequest(
+      new Request(origin, { headers: { authorization: authorization! } }), identity);
+    const saveFootageReplacement = async (projectId: string, input: FootageReplacementSave) =>
+      saveFootageReplacementAs(await enrolledPrincipal(), projectId, input);
     const savePresentationAs = async (principal: PrincipalRef, projectId: string, input: YouTubePresentationSave) => {
       const status = await collaboration.flush(projectId);
       const saved = await documents.saveYouTubePresentation(projectId, principal, input,
@@ -537,21 +569,23 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       return saved;
     };
-    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => savePresentationAs(
-      await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity), projectId, input);
+    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) =>
+      savePresentationAs(await enrolledPrincipal(), projectId, input);
     const presentationPorts = {
       ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
     };
-    const accountAuthoringFor = (principal: PrincipalRef): AccountAuthoring => {
+    const accountAuthoringFor = async (principal: PrincipalRef): Promise<AccountAuthoring> => {
       const authorizeTimelineProject = async (projectId: string, action = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
       };
-      const catalog = infrastructure.accountResearchCatalog?.(principal);
+      const catalog = await accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        readReplacementReceipt: request => documents.readFootageReplacementReceipt(principal, request),
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
+        ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
     };
     const speech = previewNarration && { narration: previewNarration, readSaved: readSavedHead };
@@ -561,11 +595,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
-          researchProjects: () => research.catalog.projects() }), speech);
+          researchProjects: () => research.catalog.projects() }), speech, undefined,
+        async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
-      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
-      infrastructure.accountResearchCatalog && infrastructure.researchMedia, speech,
+      origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
+      auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
+      Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The

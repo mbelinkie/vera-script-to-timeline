@@ -4,7 +4,7 @@ import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { examples } from "./review-pilot/examples.js";
 import { bank, base, camera, clip, cutaway, five, follow, id, narration, ORDER, rows, TEXT, type Row } from "./review-pilot/harbor.js";
-import { directionsOf, KEYS, startReviewPilot } from "./review-pilot/server.js";
+import { directionsOf, KEYS, review, startReviewPilot } from "./review-pilot/server.js";
 import { states } from "./review-pilot/r14.js";
 
 type Status = { kind: string; status: string };
@@ -239,35 +239,54 @@ describe("the remaining r14 review examples on the live script rows", () => {
     }));
   }, 120_000);
 
-  it.concurrent("reviews several changes together: counts, blocked work, and moving between them", async () => {
-    const page = await open("CR-I"), totals = page.locator("#review-totals"), primary = page.getByRole("button", { name: "Reconcile script" });
-    expect(await totals.innerText()).toBe("5 to decide\n1 blocked");
+  it.each(["1280", "1024"] as const)("CR-I keeps counts, Defer and navigation correct at %s", async size => {
+    const page = await open("CR-I", "inbound", "", size), totals = page.locator("#review-totals"), primary = page.getByRole("button", { name: "Reconcile script" });
+    const changes = page.locator(".review-change:not([data-review-plain])");
+    expect(await totals.innerText()).toBe("10 to decide\n1 blocked");
     for (const [index, choice] of ["Accept Resolve", "Keep current script", "Accept Resolve", "Combine both changes"].entries()) {
       await page.locator(".review-change").nth(index).getByRole("button", { name: choice }).click();
     }
     expect(await primary.getAttribute("aria-disabled")).toBe("true");
     await page.locator(".review-change").nth(5).getByRole("button", { name: "Defer" }).click();
-    expect([await totals.innerText(), await primary.getAttribute("aria-disabled")]).toEqual(["0 to decide\n1 deferred · 1 blocked", "false"]);
+    for (const [index, choice] of ["Accept Resolve", "Accept Resolve", "Accept Resolve", "Keep current script", "Defer"].entries()) {
+      await changes.nth(6 + index).getByRole("button", { name: choice }).click();
+    }
+    expect([await totals.innerText(), await primary.getAttribute("aria-disabled")]).toEqual(["0 to decide\n2 deferred · 1 blocked", "false"]);
     await settled(page);
-    await page.getByRole("button", { name: /^Change \d of 6/u }).click();
+    await page.getByRole("button", { name: /^Change \d+ of 11/u }).click();
     await page.getByRole("menuitem").nth(2).click();
     expect(await page.locator(".review-now strong").innerText()).toBe("Footage replaced over the same narration range");
     await page.getByRole("button", { name: "Next ›" }).click();
     expect(await page.locator(".review-now strong").innerText()).toContain("Script rewrote words");
+    await page.getByRole("button", { name: /^Change \d+ of 11/u }).click();
+    await page.getByRole("menuitem").nth(5).click();
+    await page.getByRole("button", { name: "Next ›" }).click();
+    expect(await page.locator(".review-now strong").innerText()).toBe("Cross Dissolve added between two rows");
+    await changes.nth(6).getByRole("tab", { name: "SCRIPT" }).click();
+    expect(await changes.nth(6).getByRole("button", { name: "Accept Resolve" }).getAttribute("aria-pressed")).toBe("true");
     expect(await fits(page)).toBe(true);
     await page.close();
   }, 60_000);
 
-  it.concurrent("never selects blocked work, and shows each result of an attempt", async () => {
-    let page = await open("CR-O", "outbound", "", "1024");
-    expect(await page.locator("#review-totals").innerText()).toBe("3 selected · 1 blocked\nCreates v4 · v3 is not changed");
+  it.each(["1280", "1024"] as const)("CR-O selects safe transitions and leaves blocked ones out at %s", async size => {
+    const page = await open("CR-O", "outbound", "", size);
+    expect(await page.locator("#review-totals").innerText()).toBe("5 selected · 5 blocked\nCreates v4 · v3 is not changed");
     await page.getByRole("button", { name: "Clear all" }).click();
-    expect(await page.locator("#review-totals").innerText()).toContain("0 selected · 3 skipped · 1 blocked");
+    expect(await page.locator("#review-totals").innerText()).toContain("0 selected · 5 skipped · 5 blocked");
     await page.getByRole("button", { name: "Select all safe" }).click();
-    expect(await page.locator("#review-totals").innerText()).toContain("3 selected · 1 blocked");
+    expect(await page.locator("#review-totals").innerText()).toContain("5 selected · 5 blocked");
+    const transition = page.locator(".review-change").filter({ hasText: "Cross Dissolve added between two rows" }).first();
+    await transition.getByRole("checkbox").uncheck();
+    await transition.getByRole("tab", { name: "SCRIPT" }).click();
+    expect(await transition.getByRole("checkbox").isChecked()).toBe(false);
+    expect(await transition.locator(".review-after").innerText()).toContain("Difference stays outstanding.");
+    expect(await page.locator(".review-change[data-review-plain] .review-transition").getAttribute("data-review-transition")).toBe("same");
     expect(await fits(page)).toBe(true);
     await page.close();
-    page = await open("O09", "outbound");
+  }, 60_000);
+
+  it.concurrent("shows each result of an attempt", async () => {
+    let page = await open("O09", "outbound");
     const results = () => page.locator(".review-status span:last-child").allInnerTexts();
     expect(await results()).toEqual(["Verified in v4", "Attempted — not verified", "Not attempted", "Blocked · not submitted"]);
     await page.close();
@@ -275,6 +294,68 @@ describe("the remaining r14 review examples on the live script rows", () => {
     expect(await results()).toEqual(["Verified in v4", "Verified in v4", "Verified in v4", "Blocked · not submitted"]);
     expect(await page.getByRole("button", { name: "Timeline v4 verified" }).getAttribute("aria-disabled")).toBe("true");
     await page.close();
+  }, 60_000);
+
+  it("carries the previously skipped Graphic update into O02", async () => {
+    const page = await open("O02", "outbound");
+    try {
+      const carried = page.locator(".review-change").filter({ has: page.locator(".review-rail-badge").getByText("Skipped last update") });
+      expect(await carried.getByRole("checkbox").isChecked()).toBe(true);
+      expect(await carried.locator(".review-badge").innerText()).toBe("Skipped last update");
+      await carried.getByRole("tab", { name: "RESOLVE" }).click();
+      await settled(page);
+      expect(await carried.getByRole("checkbox").isChecked()).toBe(true);
+    } finally { await page.close(); }
+  }, 60_000);
+});
+
+describe("comments that lost their place", () => {
+  it.each(["1280", "1024"] as const)("shows saved context outside the rows in both reviews at %s", async size => {
+    for (const direction of ["inbound", "outbound"]) {
+      const change = (key: string) => review(key, direction).changes[0]!;
+      const words = (key: string, row: number, first: number, length: number) => {
+        const document = change(key).older as ScriptDocumentV2;
+        const block = document.activeDraft.blocks.find(block => block.id === id(row));
+        if (block?.type !== "narration") throw new Error("Expected narration in " + key);
+        const tokens = block.tokens.slice(first, first + length);
+        const quotedText = block.text.slice(tokens[0]!.startOffset, tokens.at(-1)!.endOffset);
+        return { id: key + first, resolved: false, attachment: { status: "attached", quotedText,
+          anchor: { kind: "text", blockId: block.id, startTokenId: tokens[0]!.id, endTokenId: tokens.at(-1)!.id },
+          tokens: tokens.map(({ id, value }) => ({ id, value })) } };
+      };
+      const old = change("C02").older as ScriptDocumentV2;
+      const row = old.activeDraft.blocks.find(block => block.id === id(8));
+      if (row?.type !== "narration") throw new Error("Expected narration in C02");
+      const cut = words("C02", 8, row.tokens.findIndex(token => token.value === "beneath"), 3);
+      const joined = words("C12", 9, 0, 3);
+      const wholeRow = (row: number, body: string) => ({ id: id(row), resolved: false,
+        attachment: { status: "attached", anchor: { kind: "block", blockId: id(row) } }, messages: [{ body }] });
+      const changes = [
+        { ...change("C02"), comments: [cut, words("C02", 8, 0, 2)] },
+        { ...change("C12"), comments: [joined] },
+        { ...change("T5"), comments: [wholeRow(4, "Review the buoy shot.")] },
+        { ...change("C06"), comments: [wholeRow(11, "Check this row.")] },
+      ];
+      const [width, height] = sizes[size], page = await browser.newPage({ viewport: { width, height } });
+      await page.route("**/review.json?*", route => route.fulfill({ json: { direction, changes } }));
+      try {
+        await page.goto(origin + "/?example=C02");
+        await page.locator('#next-frame[data-state="ready"], body[data-failed]').first().waitFor();
+        expect(await page.evaluate(() => document.body.dataset.failed ?? "")).toBe("");
+        const locations = page.locator("[data-cmt-loc]");
+        const context = [cut, joined].map(thread => "“" + thread.attachment.quotedText + "”").concat("Review the buoy shot.", "Check this row.");
+        expect(await locations.locator("[data-z58-location-title]").allInnerTexts()).toEqual(Array(4).fill("Not attached to the script"));
+        expect(await locations.locator("[data-cmt-locrow]").allInnerTexts()).toEqual(context);
+        expect(await locations.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-cmt-loc")))).toEqual(["edited", "deleted", "deleted", "detached"]);
+        expect(await locations.first().evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(243, 244, 246)");
+        expect(await page.locator("#review-totals strong").innerText()).toBe(direction === "inbound" ? "4 to decide" : "3 selected · 1 blocked");
+        await page.getByRole("tab", { name: direction === "inbound" ? "SCRIPT" : "RESOLVE", exact: true }).first().click();
+        await settled(page);
+        expect(await locations.locator("[data-cmt-locrow]").allInnerTexts()).toEqual(context);
+        expect(await page.locator("[data-z20-block] [data-cmt-loc], [data-cmt-loc] button").count()).toBe(0);
+        expect(await fits(page)).toBe(true);
+      } finally { await page.close(); }
+    }
   }, 60_000);
 });
 
