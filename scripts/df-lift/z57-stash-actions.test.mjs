@@ -10,17 +10,16 @@ const row = (id, text, extra = {}) => ({ id, type: "narration", state: "active",
   overlayEvents: [], ...extra });
 const doc = (...rows) => ({ projectId, activeDraft: { blocks: rows }, stash: [] });
 
-test("an ordinary row keeps the r36 actions and offers a Wall of Text row below", () => {
+test("r36 cmRMVals: an ordinary row offers Stash, audio, Delete row and Select range, in that order", () => {
   const items = rowMenuItems(row("r1", "Across the channel, the keeper checks."));
   assert.deepEqual(items.map(item => [item.key, item.label, item.sub]), [
     ["stash", "Stash", "Leaves the script and build. Returns as a row (edited)."],
     ["music", "Add audio bed starting in this row", ""],
     ["delete", "Delete row", "Asks first."],
     ["range", "Select range", "This row starts the range; the next row you choose in this section ends it."],
-    ["add-wall", "Add Wall of Text row below", ""],
   ]);
   // Only audio remains unwired.
-  assert.deepEqual(items.map(item => item.wired), [true, false, true, true, true]);
+  assert.deepEqual(items.map(item => item.wired), [true, false, true, true]);
 });
 
 test("a row with no words names audio from the row's start, and an empty row deletes without asking", () => {
@@ -259,7 +258,7 @@ test("plain direction and visual-only row still use the ordinary action order an
   for (const value of [{ id: "v", type: "visual_only", payload: { kind: "visual", pictureKind: "clip" } },
     row("d", "[camera direction]", { plainDirection: true })]) {
     const items = rowMenuItems(value);
-    assert.deepEqual(items.map(item => item.key), ["stash", "music", "delete", "range", "add-wall"]);
+    assert.deepEqual(items.map(item => item.key), ["stash", "music", "delete", "range"]);
     assert.equal(items[1].label, "Add audio starting at this row’s start");
     assert.equal(items[2].sub, "Asks first.");
   }

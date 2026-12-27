@@ -353,7 +353,7 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const button = next.locator(`#z20-script [data-rowmenu="${row.id}"]`);
     const rowMenuId = "rm-" + row.id.replace(/[^A-Za-z0-9_-]/gu, "_");
 
-    // The ⋯ opens with Stash focused and only the audio action unwired.
+    // The ⋯ opens r36's menu: Stash first and focused; only audio remains unwired.
     await button.focus();
     await next.keyboard.press("Enter");
     assert.equal(await button.getAttribute("aria-expanded"), "true");
@@ -362,15 +362,10 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
       ["music", "Add audio bed starting in this row", "", true],
       ["delete", "Delete row", "Asks first.", false],
       ["range", "Select range", "This row starts the range; the next row you choose in this section ends it.", false],
-      ["add-wall", "Add Wall of Text row below", "", false],
     ]);
     assert.equal(await focused(next), "stash");
     await next.keyboard.press("ArrowUp");
-    assert.equal(await focused(next), "add-wall");
-    await next.keyboard.press("ArrowUp");
     assert.equal(await focused(next), "range");
-    await next.keyboard.press("ArrowDown");
-    assert.equal(await focused(next), "add-wall");
     await next.keyboard.press("ArrowDown");
     assert.equal(await focused(next), "stash");
 

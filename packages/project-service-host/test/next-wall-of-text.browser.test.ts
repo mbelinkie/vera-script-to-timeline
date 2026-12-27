@@ -193,27 +193,3 @@ it("refreshes a stale card from the collaborator's saved copy when Cancel return
     expect(await copyField(first).inputValue()).toBe("Collaborator copy");
   });
 }, 60_000);
-
-it("inserts an exclusive Wall of Text row below the selected row in one Undo step", async () => {
-  await localStudio(async (page, h, spoken, empty) => {
-    await page.locator(`[data-rowmenu="${spoken}"]`).click();
-    await page.keyboard.press("ArrowUp");
-    const add = page.getByRole("menuitem", { name: "Add Wall of Text row below" });
-    expect(await add.evaluate(node => node === node.ownerDocument.activeElement)).toBe(true);
-    await page.keyboard.press("Enter");
-    await expect.poll(() => savedTexts(h)).toEqual(["Narration", "visual_only", ""]);
-    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    const [before, wall, after] = document.activeDraft.blocks;
-    expect(before?.id).toBe(spoken);
-    expect(after?.id).toBe(empty);
-    expect(wall).toMatchObject({
-      type: "visual_only", payload: { pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "" } },
-      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
-    });
-    expect(wall).not.toHaveProperty("additionalVisuals");
-    await expect.poll(() => copyField(page).evaluate(node => node === node.ownerDocument.activeElement)).toBe(true);
-    await page.locator("#next-z11-row2 [data-undo]").click();
-    await expect.poll(() => savedTexts(h)).toEqual(["Narration", ""]);
-    await expect.poll(() => wallCard(page).count()).toBe(0);
-  });
-}, 60_000);
