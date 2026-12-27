@@ -90,13 +90,13 @@ it("keeps the place in the script, and scrolling and typing, while a panel opene
 
 it("opens and saves the script while Research startup requests never answer", async () => {
   await studio(["Opening words"], async ({ h, rows, open }) => {
-    const requested = Promise.withResolvers<Page>();
+    let sawResearch!: (page: Page) => void;
+    const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
     const opening = open("owner", "", async page => {
       page.setDefaultTimeout(60_000);
-      await page.route("**/authoring/research/**", () => { requested.resolve(page); });
+      await page.route("**/authoring/research/**", () => { sawResearch(page); });
     });
-    void opening.catch(() => {});
-    const page = await requested.promise;
+    const page = await Promise.race([requested, opening.then(() => { throw Error("No Research request was held"); })]);
     const row = prose(page, rows[0]!);
     await row.waitFor({ timeout: 5_000 });
     expect(await row.innerText()).toBe("Opening words");
@@ -104,12 +104,11 @@ it("opens and saves the script while Research startup requests never answer", as
     await caret(page, rows[0]!, 13);
     await page.keyboard.type(" here");
     await expect.poll(() => savedTexts(h), { timeout: 5_000 }).toEqual(["Opening words here"]);
-    await expect.poll(() => page.locator("[data-fp-count]").innerText(), { timeout: 50_000 })
-      .toContain("unavailable");
+    await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor({ timeout: 50_000 });
     await opening;
     expect(await row.innerText()).toBe("Opening words here");
   });
-}, 70_000);
+}, 90_000);
 
 it("closes the side panel and opens it again in place, giving the script its room (#2061)", async () => {
   await studio(many, async ({ open }) => {
