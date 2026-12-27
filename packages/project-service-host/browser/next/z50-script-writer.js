@@ -276,14 +276,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     restoreLocked: !!restoreLock, restoreVerified,
   });
   const changed = () => onChange(read());
-  const applyDocument = async (path, body) => {
+  const applyDocument = async (path, body, timeout) => {
     if (disposed) throw new Error("The script editor has closed.");
-    const response = await send(path, "POST", body);
+    const response = await send(path, "POST", body, undefined, timeout);
     const result = await response.json();
     if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message || result?.error);
     return result.document;
   };
-  const apply = (current, command, extra = {}) => applyDocument("/authoring/command", { document: current, command, ...extra });
+  const apply = (current, command, extra = {}, timeout) =>
+    applyDocument("/authoring/command", { document: current, command, ...extra }, timeout);
   const commit = (entry, next, typing) => {
     if (live) {
       if (!live.commit(document, next, entry, typing)) throw scriptMoved;
@@ -1402,9 +1403,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      */
     action(command, label, focus, reverseFocus, rowIntent) {
       // Capture the caller's command before any earlier queued operation yields.
-      // The only existing /next/ whole-row caller is single Stash; deletion and
-      // group Stash must always carry the exact captured active-Draft intent.
+      // Delete, group Stash and Add audio carry the exact captured Draft intent.
       const guarded = guardedRowAction(command) || rowIntent !== undefined;
+      const rowAudio = command.kind === "create_row_audio_span";
       if (guarded) {
         command = structuredClone(command);
         rowIntent = structuredClone(rowIntent);
@@ -1413,18 +1414,30 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
-        if (guarded && !matchesRowAction(document, rowIntent, command)) {
-          refusal = staleRangeMessage;
+        if (rowAudio && (!read().writable || !await acknowledged()))
+          return refuse("Finish saving the script before placing audio.");
+        if (guarded && (!matchesRowAction(document, rowIntent, command) || rowAudio && !same(latest(), document))) {
+          refusal = rowAudio ? "The script changed. Choose audio again." : staleRangeMessage;
           changed();
           return { ok: false, message: refusal };
         }
+        const prior = document;
         let next;
         try {
-          next = await apply(document, command);
+          next = rowAudio
+            ? await apply(prior, command, { expectedRowEditRevision: prior.rowEditRevision ?? 0 }, 135_000)
+            : await apply(prior, command);
         } catch (error) {
           refusal = error.message || "Edit could not be applied.";
           changed();
           return { ok: false, message: refusal };
+        }
+        if (rowAudio) {
+          if (!read().writable || !same(latest(), prior))
+            return refuse("The script changed. Choose audio again.");
+          const source = { kind: "file", role: "music", ...command.selection };
+          if (!matchesAudioPlacement(prior, next, source, command.cueId, { rowId: command.rowId }))
+            return refuse("The prepared audio did not match the requested row.");
         }
         commit({ document, label, focus, reverseFocus }, next);
         changed();
