@@ -82,7 +82,13 @@ class CompileStagePort:
             ]
             if (
                 len(matches) == len(final) == 1
-                and matches[0]["sourceSnapshot"]["system"] == "local_import"
+                and (
+                    matches[0]["sourceSnapshot"]["system"] == "local_import"
+                    or (
+                        matches[0]["sourceSnapshot"]["system"] == "captured_frame"
+                        and matches[0].get("selectedPage")
+                    )
+                )
                 and snapshot.file(f"source:{row['mediaReferenceId']}").suffix.lower()
                 in IMAGE_SUFFIXES
                 and matches[0]["preparedMediaRequirementKey"]

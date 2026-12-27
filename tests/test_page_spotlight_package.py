@@ -20,14 +20,19 @@ from vera_timeline_agent.build_agent_service import (
     AgentTransportRefusal,
     _freeze_page_inputs,
 )
-from vera_timeline_agent.build_compiler_bridge import invoke_bridge
-from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.build_compile_stage import CompileStagePort
+from vera_timeline_agent.build_composition import FrozenBuildSnapshot
+from vera_timeline_agent.build_jobs import NeedsAction, StageContext
+from vera_timeline_agent.build_media_stage import (
+    MediaStageAuthorization,
+    MediaStagePort,
+)
 from vera_timeline_agent.build_timeline_once import (
     BuildOptions,
     StageTimings,
     compile_prepared,
 )
-from vera_timeline_agent.media_preparation import MediaTools
+from vera_timeline_agent.media_preparation import MediaTools, PreparationAuthorization
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.page_spotlight_package import (
     MEDIA_TOKEN,
@@ -273,6 +278,7 @@ class _Case:
         return target, build
 
 
+@pytest.mark.slow
 def test_frozen_page_inputs_reach_the_compiler(tmp_path: Path) -> None:
     case = _Case(tmp_path)
     authored = canonical_json_bytes(case.document)
@@ -305,10 +311,60 @@ def test_frozen_page_inputs_reach_the_compiler(tmp_path: Path) -> None:
     assert canonical_json_bytes(case.document) == authored
     input_path = case.inputs / "bound-dependencies.json"
     input_path.write_bytes(bound)
-    needs = invoke_bridge("needs", files["build-document"], input_path).needs
-    assert [item["payloadId"] for item in needs["requirements"]] == [
-        case.payload["payloadId"]
-    ]
+    script_path = case.inputs / "document.json"
+    script_path.write_bytes(authored)
+    output = tmp_path / "output"
+    timing = output / "job" / "generating_speech" / "timing-maps.json"
+    timing.parent.mkdir(parents=True)
+    timing.write_bytes(canonical_json_bytes(case.dependencies["narrationTimingMaps"]))
+    project_id = case.document["projectId"]
+    snapshot = FrozenBuildSnapshot(
+        "snap",
+        b"",
+        project_id,
+        "free",
+        case.dependencies["build"]["buildId"],
+        "test",
+        "rev",
+        0,
+        "head",
+        "settings",
+        {"document": script_path, "dependencies": input_path, **files},
+        {},
+        {},
+        output,
+    )
+    context = StageContext(
+        project_id,
+        "job",
+        "snap",
+        "resolving_media",
+        "stage",
+        output,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+    tools = MediaTools()
+    authorization = PreparationAuthorization(
+        "frozen",
+        (case.inputs,),
+        output,
+        identity_hash(tools.fingerprint()),
+        minimum_free_bytes=0,
+    )
+    port = MediaStagePort(
+        MediaStageAuthorization(project_id, "snap", authorization, {}), tools=tools
+    )
+    port.execute(context, snapshot)
+    compiled = CompileStagePort()._checked_compile(context, snapshot)
+    (page,) = (
+        event
+        for event in compiled.result["manifest"]["events"]
+        if event["provenance"]["payloadId"] == case.payload["payloadId"]
+    )
+    assert page["pageSpotlight"]["appearance"] == APPEARANCE
 
 
 @pytest.fixture(autouse=True)
