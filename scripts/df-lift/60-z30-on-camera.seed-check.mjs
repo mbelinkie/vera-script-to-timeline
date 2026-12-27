@@ -32,10 +32,15 @@ async function assertCards(next, expected, viewport, viewer = false) {
     startTokenIndex: Number(el.getAttribute("data-next-card-start")),
     endTokenIndexExclusive: Number(el.getAttribute("data-z30-end")),
     variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
-    // Unwired controls keep r36's semantics and focus order; CSS says "Not available yet".
-    // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
-    unwired: [...el.querySelectorAll("button:not([data-vmore])")].every(control => control.hasAttribute("data-z30-unwired")) &&
-      [el, ...el.querySelectorAll("button")].every(control => !control.hasAttribute("aria-disabled")),
+    // #2226: the writable framing controls are live. This local enrollment
+    // cannot comment, and On Camera cannot change type or be deleted, so its
+    // empty action menu must be hidden (the signed-in account can comment).
+    framingActive: [...el.querySelectorAll("button[data-frame]")].every(control =>
+      !control.disabled && !control.hasAttribute("aria-disabled") && !control.hasAttribute("data-z30-unwired")),
+    emptyMenuHidden: [...el.querySelectorAll("button[data-vmore]")].every(control =>
+      control.hidden && control.getAttribute("aria-disabled") === "true" &&
+      !control.hasAttribute("aria-haspopup") && !control.hasAttribute("data-z30-unwired")),
+    rootEnabled: !el.hasAttribute("aria-disabled"),
     frames: [...el.querySelectorAll("[data-frame]")].map(control => [
       control.getAttribute("data-frame"), control.getAttribute("aria-pressed")]),
     buttons: el.querySelectorAll("button").length,
@@ -60,7 +65,9 @@ async function assertCards(next, expected, viewport, viewer = false) {
     assert.equal(card.key, card.slotId + ":" + card.startTokenIndex);
     assert.equal(card.variant, viewport);
     assert.equal(card.template, "z30-oc-" + (viewer ? "viewer-" : "") + card.framing);
-    assert.ok(card.unwired && card.rect.width > 0 && card.rect.height > 0);
+    assert.ok(card.framingActive, "Wide/Tight are enabled and no longer marked unavailable");
+    assert.ok(card.emptyMenuHidden, "local enrollment offers no empty On Camera menu");
+    assert.ok(card.rootEnabled && card.rect.width > 0 && card.rect.height > 0);
     assert.match(card.text, /On Camera/);
     assert.equal(card.buttons, viewer ? 0 : 3);
     assert.deepEqual(card.frames, viewer ? [] : [
@@ -171,30 +178,25 @@ export default {
   },
   async afterLoad({ next, viewport, saved }, { expected }) {
     await assertCards(next, expected, viewport);
-    const frame = next.locator('[data-z30-card] [data-frame]').first();
-    await frame.dispatchEvent("click");
-    await frame.dispatchEvent("keydown", { key: "Enter" });
-    await assertCards(next, expected, viewport);
-    // "Not available yet" shows only on hover or keyboard focus, and the controls do nothing.
+    // This shared seed must preserve its exact saved receipt. Real activation,
+    // persistence, reload and Undo are tested by next-card-actions.browser.test.ts;
+    // here verify native focus, enabled controls and the absence of a dead tooltip.
     const note = locator => locator.evaluate(el => {
       const after = getComputedStyle(el, "::after");
       return after.display === "none" ? null : after.content;
     });
     const card = next.locator("[data-z30-card]").first();
-    // DF-51 wires the ⋯ in a writable session: no note (its menu is checked by z51).
     const menu = card.locator("[data-vmore]");
-    await menu.hover();
-    assert.notEqual(await note(menu), '"Not available yet"');
-    await next.mouse.move(0, 0);
+    assert.equal(await menu.isVisible(), false);
     await card.focus();
-    await next.keyboard.press("Tab");
-    assert.equal(await menu.evaluate(el => el === document.activeElement), true);
-    assert.notEqual(await note(menu), '"Not available yet"');
-    await next.keyboard.press("Tab");
-    const selected = card.locator('[data-frame][aria-pressed="true"]');
-    assert.equal(await selected.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(selected), '"Not available yet"');
-    for (const key of ["ArrowRight", "ArrowLeft", "Enter", " "]) await next.keyboard.press(key);
+    for (const framing of ["Wide", "Tight"]) {
+      const control = card.getByRole("button", { name: framing, exact: true });
+      await next.keyboard.press("Tab");
+      assert.equal(await control.evaluate(el => el === document.activeElement), true,
+        "focus reaches the live " + framing + " button, skipping the empty menu");
+      assert.notEqual(await note(control), '"Not available yet"');
+      assert.equal(await control.isEnabled(), true);
+    }
     await assertCards(next, expected, viewport);
     await next.evaluate(() => document.activeElement?.blur());
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
