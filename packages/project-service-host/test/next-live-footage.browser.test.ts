@@ -224,6 +224,35 @@ it("explains Library search and filter misses and clears them at both viewports 
   });
 }, 120_000);
 
+it("becomes ready with each Library catalog read once, and also when Research refuses it (#2227)", async () => {
+  await footage(true, async ({ open }) => {
+    const page = await open("owner", "&panel=library"), clip = page.locator("[data-z41-card]");
+    const reads: string[] = [], dropped: string[] = [];
+    const catalog = (address: string) => /\/authoring\/research\/[^/]+\/projects(?:\/[^/]+\/clips)?$/u.exec(new URL(address).pathname);
+    page.on("request", request => { if (new URL(request.url()).pathname.endsWith("/clips")) reads.push(request.url()); });
+    page.on("requestfailed", request => { if (catalog(request.url())) dropped.push(request.url()); });
+    const load = async () => {
+      reads.length = 0;
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+      return page.locator("[data-fp-count]").innerText();
+    };
+    expect(await load()).toContain("1 clips");
+    expect(await clip.count()).toBe(1);
+    expect(new Set(reads).size).toBe(reads.length);
+    expect(dropped).toEqual([]);
+    for (const status of [403, 503]) {
+      await page.route(url => !!catalog(url.href), route => route.fulfill({ status, contentType: "application/json", body: '{"error":"research_unavailable"}' }));
+      expect(await load(), String(status)).toBe("Library count unavailable");
+      expect([await clip.count(), await page.locator("[data-fplace], [data-flabadd]").count()]).toEqual([0, 0]);
+      expect(await page.locator("[data-fp-label] > option").count()).toBeGreaterThan(0);
+      expect(await prose(page, await page.locator("[data-prose]").first().getAttribute("data-prose") ?? "").isVisible()).toBe(true);
+      await page.unrouteAll();
+    }
+    expect(await load()).toContain("1 clips");
+  }, quoteText, true);
+}, 120_000);
+
 it("filters real Library metadata and keeps display preferences private to the actor (#2227)", async () => {
   await footage(true, async ({ h, open }) => {
     const page = await open("owner", "&panel=library");
