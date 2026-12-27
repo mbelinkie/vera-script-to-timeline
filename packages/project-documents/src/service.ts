@@ -24,6 +24,7 @@ import {
 import {
   assertFrozenQuotePinsOnPut,
   assertFrozenYouTubePresentationsOnPut,
+  assertTransitionDefaultsRetained,
   youtubePresentationOwnerFingerprint,
   assertNoNewYouTubePresentations,
   checkedDocument,
@@ -559,6 +560,10 @@ function verifiedSettingsRow(projectId: string, row: SettingsRow): ProjectSettin
     throw unavailable();
   }
 }
+function sameLegacyTransitionMenu(before: ScriptDocumentV2, after: ScriptDocumentV2): boolean {
+  return JSON.stringify(before.scriptSettings?.transitionMenu) === JSON.stringify(after.scriptSettings?.transitionMenu);
+}
+
 function viewSettings(projectId: string, row?: SettingsRow): SettingsView {
   const settings = row ? upgradeSettingsV1(verifiedSettingsRow(projectId, row)) : null;
   return { projectId, settingsRevision: row ? int(row.settings_revision) : 0,
@@ -797,6 +802,7 @@ export class ProjectDocumentService {
     private readonly countdownVerifier?: ProjectCountdownVerifier,
     private readonly historyAuthorNames?: HistoryAuthorNames,
     private readonly localRelinks?: LocalFileRelinkVerifier,
+    private readonly onScriptEdit?: (db: SqlClient, projectId: string, actor: string) => Promise<void>,
   ) {}
 
   private async historyNames(db: SqlClient, projectId: string,
@@ -1074,8 +1080,8 @@ export class ProjectDocumentService {
     }
   }
 
-  /** The most recent actual occurrence, including an unselected or parked
-   * owner, is authoritative. Never skip an incompatible state for an older pin. */
+  /** The most recent page this visual held is authoritative, parked or not. Never skip an
+   * incompatible page for an older pin. Versions where it held no page are passed over. */
   private async lastSavedPageState(db: SqlClient, projectId: string, documentId: string,
     beforeRevision: number, payloadId: string): Promise<unknown> {
     let before = beforeRevision;
@@ -1165,6 +1171,7 @@ export class ProjectDocumentService {
     restore?: { checkpointId: string; sourceRevision: number; sourceDigest: string },
     verifiedPageCommand = false,
     trustedPresentationEdit = false,
+    fromLive = false,
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
@@ -1195,6 +1202,7 @@ export class ProjectDocumentService {
       [projectId, expected, revision, next.documentJson, next.digest, actor],
     );
     if (!changed.rows[0]) throw conflict({ currentRevision: expected });
+    if (!fromLive && current.content_digest !== next.digest) await this.onScriptEdit?.(db, projectId, actor);
     // Keep anchored comments in lockstep with the restored document as well
     // as ordinary PUTs; a comment failure rolls back revision, origin and head.
     await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
@@ -1300,41 +1308,46 @@ export class ProjectDocumentService {
     const mutationId = requireUuid(input.clientMutationId);
     const name = requireCheckpointName(input.name);
     const sourceRevision = requireRevision(input.sourceRevision);
+    return await this.authorized(projectId, principal, "create_checkpoint", (db, actor) =>
+      this.createCheckpointInTransaction(db, projectId, actor, checkpointId, mutationId, name, sourceRevision));
+  }
+
+  private async createCheckpointInTransaction(
+    db: SqlClient, projectId: string, actor: string, checkpointId: string, mutationId: string, name: string, sourceRevision: number,
+  ): Promise<CheckpointCreateReceipt> {
     const requestDigest = fingerprint({ kind: "create_checkpoint", projectId, checkpointId,
       name, sourceRevision });
-    return await this.authorized(projectId, principal, "create_checkpoint", async (db, actor) => {
-      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "create_checkpoint");
-      const prior = await db.query<{ checkpoint_id: string; request_digest: string }>(
-        "SELECT checkpoint_id,request_digest FROM stt_document_checkpoints " +
-          "WHERE project_id=$1 AND created_by=$2 AND client_mutation_id=$3",
-        [projectId, actor, mutationId],
-      );
-      if (prior.rows[0]) {
-        if (prior.rows[0].request_digest !== requestDigest || prior.rows[0].checkpoint_id !== checkpointId) {
-          throw reused();
-        }
-        const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
-        return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: true };
+    await this.assertNoForeignMutation(db, projectId, actor, mutationId, "create_checkpoint");
+    const prior = await db.query<{ checkpoint_id: string; request_digest: string }>(
+      "SELECT checkpoint_id,request_digest FROM stt_document_checkpoints " +
+        "WHERE project_id=$1 AND created_by=$2 AND client_mutation_id=$3",
+      [projectId, actor, mutationId],
+    );
+    if (prior.rows[0]) {
+      if (prior.rows[0].request_digest !== requestDigest || prior.rows[0].checkpoint_id !== checkpointId) {
+        throw reused();
       }
-      // Re-read immutable source bytes in the authorized transaction; no payload comes from the caller.
-      const revision = await db.query<StoredRevisionRow>(
-        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
-          " WHERE r.project_id=$1 AND r.revision=$2",
-        [projectId, sourceRevision],
-      );
-      if (!revision.rows[0]) throw missing();
-      const source = await new SavedVersions(db, projectId).open(revision.rows[0]);
-      verifiedRevision(projectId, source);
-      await db.query(
-        "INSERT INTO stt_document_checkpoints(project_id,checkpoint_id,name,source_revision," +
-          "document_id,document_json,source_digest,created_by,client_mutation_id,request_digest)" +
-          " VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-        [projectId, checkpointId, name, sourceRevision, source.document_id,
-          source.document_json, source.content_digest, actor, mutationId, requestDigest],
-      );
       const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
-      return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: false };
-    });
+      return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: true };
+    }
+    // Re-read immutable source bytes in the authorized transaction; no payload comes from the caller.
+    const revision = await db.query<StoredRevisionRow>(
+      "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+        " WHERE r.project_id=$1 AND r.revision=$2",
+      [projectId, sourceRevision],
+    );
+    if (!revision.rows[0]) throw missing();
+    const source = await new SavedVersions(db, projectId).open(revision.rows[0]);
+    verifiedRevision(projectId, source);
+    await db.query(
+      "INSERT INTO stt_document_checkpoints(project_id,checkpoint_id,name,source_revision," +
+        "document_id,document_json,source_digest,created_by,client_mutation_id,request_digest)" +
+        " VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+      [projectId, checkpointId, name, sourceRevision, source.document_id,
+        source.document_json, source.content_digest, actor, mutationId, requestDigest],
+    );
+    const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
+    return { ...checkpoint, approval: null, clientMutationId: mutationId, duplicateDelivery: false };
   }
 
   async getCheckpoint(
@@ -1387,34 +1400,56 @@ export class ProjectDocumentService {
     const projectId = requireUuid(projectIdInput);
     const checkpointId = requireUuid(checkpointIdInput);
     const mutationId = requireUuid(input.clientMutationId);
+    return await this.authorized(projectId, principal, "approve_checkpoint", (db, actor) =>
+      this.approveCheckpointInTransaction(db, projectId, actor, checkpointId, mutationId));
+  }
+
+  private async approveCheckpointInTransaction(
+    db: SqlClient, projectId: string, actor: string, checkpointId: string, mutationId: string,
+  ): Promise<CheckpointApprovalReceipt> {
     const requestDigest = fingerprint({ kind: "approve_checkpoint", projectId, checkpointId });
-    return await this.authorized(projectId, principal, "approve_checkpoint", async (db, actor) => {
-      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "approve_checkpoint");
-      const prior = await db.query<{ checkpoint_id: string; request_digest: string; approved_at: Date | string }>(
-        "SELECT checkpoint_id,request_digest,approved_at FROM stt_checkpoint_approvals" +
-          " WHERE project_id=$1 AND approved_by=$2 AND client_mutation_id=$3",
-        [projectId, actor, mutationId],
-      );
-      if (prior.rows[0]) {
-        if (prior.rows[0].request_digest !== requestDigest || prior.rows[0].checkpoint_id !== checkpointId) {
-          throw reused();
-        }
-        await this.selectCheckpoint(db, projectId, checkpointId);
-        return { projectId, checkpointId, clientMutationId: mutationId, approvedBy: actor,
-          approvedAt: asIso(prior.rows[0].approved_at), duplicateDelivery: true };
+    await this.assertNoForeignMutation(db, projectId, actor, mutationId, "approve_checkpoint");
+    const prior = await db.query<{ checkpoint_id: string; request_digest: string; approved_at: Date | string }>(
+      "SELECT checkpoint_id,request_digest,approved_at FROM stt_checkpoint_approvals" +
+        " WHERE project_id=$1 AND approved_by=$2 AND client_mutation_id=$3",
+      [projectId, actor, mutationId],
+    );
+    if (prior.rows[0]) {
+      if (prior.rows[0].request_digest !== requestDigest || prior.rows[0].checkpoint_id !== checkpointId) {
+        throw reused();
       }
-      const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
-      if (checkpoint.approval !== null) throw conflict();
-      await db.query(
-        "INSERT INTO stt_checkpoint_approvals(project_id,checkpoint_id,approved_by,client_mutation_id,request_digest)" +
-          " VALUES($1,$2,$3,$4,$5)",
-        [projectId, checkpointId, actor, mutationId, requestDigest],
-      );
-      const approved = await this.selectCheckpoint(db, projectId, checkpointId);
-      if (!approved.approval) throw unavailable();
-      return { projectId, checkpointId, clientMutationId: mutationId,
-        ...approved.approval, duplicateDelivery: false };
-    });
+      await this.selectCheckpoint(db, projectId, checkpointId);
+      return { projectId, checkpointId, clientMutationId: mutationId, approvedBy: actor,
+        approvedAt: asIso(prior.rows[0].approved_at), duplicateDelivery: true };
+    }
+    const checkpoint = await this.selectCheckpoint(db, projectId, checkpointId);
+    if (checkpoint.approval !== null) throw conflict();
+    await db.query(
+      "INSERT INTO stt_checkpoint_approvals(project_id,checkpoint_id,approved_by,client_mutation_id,request_digest)" +
+        " VALUES($1,$2,$3,$4,$5)",
+      [projectId, checkpointId, actor, mutationId, requestDigest],
+    );
+    const approved = await this.selectCheckpoint(db, projectId, checkpointId);
+    if (!approved.approval) throw unavailable();
+    return { projectId, checkpointId, clientMutationId: mutationId,
+      ...approved.approval, duplicateDelivery: false };
+  }
+
+  /** Approve the exact saved head in the same transaction as sending a build request.
+   * The caller holds the live-head guard before taking the saved-head lock here. */
+  async approveBuildRequestHead(
+    db: SqlClient, projectId: string, principal: PrincipalRef, checkpointId: string,
+    revision: number, digest: string,
+  ): Promise<void> {
+    await this.auth.authorizeInTransaction(db, projectId, principal, "approve_checkpoint");
+    const head = await this.readLiveBasis(db, projectId);
+    if (head.documentRevision !== revision || head.documentDigest !== digest) {
+      throw conflict({ currentRevision: head.documentRevision });
+    }
+    const actor = principal.principalId;
+    await this.createCheckpointInTransaction(db, projectId, actor, checkpointId,
+      randomUUID(), "Build request " + checkpointId, revision);
+    await this.approveCheckpointInTransaction(db, projectId, actor, checkpointId, randomUUID());
   }
 
   async restoreCheckpoint(
@@ -1482,6 +1517,9 @@ export class ProjectDocumentService {
       const frozen = snapshot.rows[0];
       if (!frozen || sha256(frozen.document_json) !== checkpoint.sourceDigest ||
           frozen.source_digest !== checkpoint.sourceDigest) throw unavailable();
+      if (!sameLegacyTransitionMenu(previousDocument, checkpoint.document)) {
+        await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
+      }
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest,
         { document: checkpoint.document, documentJson: frozen.document_json, digest: checkpoint.sourceDigest },
@@ -2247,6 +2285,9 @@ export class ProjectDocumentService {
       // or remove the frozen Research pin of an existing visual occurrence.
       // Historical checkpoint restoration and the explicit authorized Research
       // choice have separate paths and are intentionally not subject to PUT.
+      if (!sameLegacyTransitionMenu(previousDocument, document.document)) {
+        await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
+      }
       assertFrozenResearchPinsOnPut(previousDocument, document.document);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest, document);
@@ -2569,8 +2610,12 @@ export class ProjectDocumentService {
       previousDocument = checkedDocument(JSON.parse(current.document_json) as unknown,
         projectId, current.document_id).document;
     } catch { throw unavailable(); }
+    if (!sameLegacyTransitionMenu(previousDocument, next.document)) {
+      throw new ProjectDocumentInputError("Save project transitions through project settings.");
+    }
     return await this.appendDocumentHead(db, projectId, current, previousDocument, expected, actor,
-      randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next);
+      randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next,
+      undefined, false, false, true);
   }
 
   /**
@@ -2885,8 +2930,10 @@ export class ProjectDocumentService {
         throw conflict({ currentSettingsRevision: currentRevision,
           ...(current ? { currentDigest: current.content_digest } : {}) });
       }
+      const previous = current ? verifiedSettingsRow(projectId, current) : null;
+      assertTransitionDefaultsRetained(previous, settings.settings);
       await this.assertQuoteDefault(projectId, actor, settings.settings);
-      await this.assertCountdown(projectId, actor, settings.settings, current ? verifiedSettingsRow(projectId, current) : null);
+      await this.assertCountdown(projectId, actor, settings.settings, previous);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = expected + 1;
       await this.appendSettings(db, projectId, current, revision, expected, actor, mutationId, requestDigest, settings);
@@ -2937,6 +2984,7 @@ export class ProjectDocumentService {
       if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = headRevision + 1;
       const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      assertTransitionDefaultsRetained(headDoc, next.settings);
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,

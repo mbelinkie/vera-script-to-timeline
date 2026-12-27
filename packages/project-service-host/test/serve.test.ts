@@ -34,6 +34,7 @@ import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { presenterRecordingStatusV2 } from "@vera/contracts/presenter-recording-status";
 import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
@@ -643,6 +644,54 @@ describe("saved prompter export HTTP boundary", () => {
     const sidecar: unknown = JSON.parse(pair.sidecarJson);
     expect(sidecar).toHaveProperty("settings", { ...settings, includeNonSpokenAnnotations: false });
     expect(projects).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads what still needs recording for a pickup script, of exactly the version on the page (#2012)", async () => {
+    const status = { projectId, script: { documentId: saved.document.id, revision: 7, digest: view.digest }, lastShotOn: null,
+      ...presenterRecordingStatusV2({ document: saved.document, recordings: [], readings: [] }) };
+    let recording: unknown = status, code = 200;
+    const projects = vi.fn((request: Request) => {
+      expect(request.method).toBe("GET");
+      expect(request.headers.get("authorization")).toBe(`Bearer ${privateToken}`);
+      return Promise.resolve(request.url.endsWith("/presenter-recordings/status") ? Response.json(recording, { status: code }) : Response.json(view));
+    });
+    const { authorized } = await authoringRequests(projects);
+    const asked = { ...body, settings: { ...settings, includeNonSpokenAnnotations: true }, pickups: { includeContext: true, choices: {} } };
+    const response = await authorized(path, asked);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const script = await response.json() as { text: string; canCreate: boolean; passages: { id: string; entries: { kind: string }[] }[] };
+    expect(script).toMatchObject({ projectId, revision: 7, digest: view.digest, canCreate: true });
+    expect(script.passages).toHaveLength(status.entries.length);
+    expect(script.passages[0]!.entries[0]!.kind).toBe("never_recorded");
+    expect(script.text).toContain("hello");
+    expect(projects.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
+      `/v1/projects/${projectId}/document`, `/v1/projects/${projectId}/presenter-recordings/status`]);
+    // Leaving every passage out makes nothing.
+    const none = await authorized(path, { ...asked, pickups: { includeContext: true, choices: Object.fromEntries(script.passages.map(({ id }) => [id, { excluded: true }])) } });
+    expect(await none.json()).toMatchObject({ canCreate: false, text: "" });
+
+    const id = script.passages[0]!.id, reads = projects.mock.calls.length;
+    for (const pickups of [null, {}, { includeContext: true }, { includeContext: 1, choices: {} }, { includeContext: true, choices: [] },
+      { includeContext: true, choices: {}, text: "x" }, { includeContext: true, choices: { x: {} } }, { includeContext: true, choices: { [id]: { words: "x" } } },
+      { includeContext: true, choices: { [id]: { before: -1 } } }, { includeContext: true, choices: { [id]: { after: 1e6 } } }, { includeContext: true, choices: { [id]: { excluded: 1 } } }]) {
+      expect((await authorized(path, { ...asked, pickups })).status, JSON.stringify(pickups)).toBe(400);
+    }
+    expect((await authorized(path, { ...asked, settings })).status).toBe(400);
+    expect((await authorized(path, { ...asked, settings: { ...asked.settings, includeBeatNumbers: true } })).status).toBe(400);
+    expect(projects.mock.calls.length).toBe(reads);
+
+    // A row whose status can't be read is named, never left out silently.
+    const rowId = status.entries[0]!.rowId;
+    recording = { ...status, unreadableRowIds: [rowId], entries: status.entries.filter(entry => entry.rowId !== rowId), sentences: status.sentences.filter(sentence => sentence.rowId !== rowId) };
+    expect(await (await authorized(path, asked)).json()).toMatchObject({ unlisted: 1,
+      warnings: expect.arrayContaining([{ code: "PICKUP_ROW_UNREADABLE", blockId: rowId, message: expect.stringContaining("isn’t in this list") as string }]) as unknown[] });
+    recording = { ...status, script: { ...status.script, revision: 8 } };
+    const later = await authorized(path, asked);
+    expect([later.status, await later.json()]).toEqual([409, { error: "saved_script_changed" }]);
+    [recording, code] = [{ error: "private detail" }, 403];
+    const refused = await authorized(path, asked);
+    expect([refused.status, await refused.json()]).toEqual([403, { error: "saved_script_unavailable" }]);
   });
 
   it("refuses missing enrollment, other origins/sites, wrong paths and forged input before any saved read", async () => {
@@ -3787,7 +3836,7 @@ describe("development QA service bootstrap and shutdown", () => {
     }
   }, 90_000);
 
-  it("saves and reloads a Still Image with no picture chosen, and refuses every other unpicked media type", async () => {
+  it("saves and reloads a Still Image with no picture chosen, and refuses every other unpicked media type but a Web Capture", async () => {
     const h = await harness();
     try {
       const { document, source } = pictureMoveFixture();
@@ -3812,13 +3861,20 @@ describe("development QA service bootstrap and shutdown", () => {
         expectedSequenceVersion: row.primaryVisualSequence!.version + 1,
         command: { kind: "change_visual_type", blockId: row.id, slotId, to } });
       // Every media type that needs a pick is still refused with nothing picked or with a pick
-      // (the media pickers own those); only the picture-less Still Image is let through.
+      // (the media pickers own those). Only the picture-less Still Image is let through, and since
+      // #1179 a Web Capture, whose page is added on its own card by a page command.
       const media = { kind: "media_reference", mediaId: randomUUID() };
-      for (const to of [{ type: "footage" }, { type: "web_capture" }, { type: "graphic" },
+      for (const to of [{ type: "footage" }, { type: "web_capture", source: media }, { type: "web_capture", extra: true }, { type: "graphic" },
         { type: "still_image", source: media }, { type: "footage", source: media },
         { type: "still_image", extra: true }, { type: "still_image", source: undefined, description: "x" }]) {
         expect((await authorized("command", retype(to))).status, JSON.stringify(to)).toBe(400);
       }
+      const capture = await commandResult(await authorized("command", retype({ type: "web_capture" })));
+      expect(capture.ok, JSON.stringify(capture.diagnostics)).toBe(true);
+      expect(validateScriptDocumentV2(capture.document).valid).toBe(true);
+      expect((capture.document.activeDraft.blocks.find((block) => block.id === row.id) as NarrationBlockV2)
+        .primaryVisualSequence!.slots.find((slot) => slot.id === slotId)).toMatchObject({ payload: { payloadId,
+          pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", wantedPictureKind: "capture" } } });
       const still = await commandResult(await authorized("command", retype({ type: "still_image" })));
       expect(still.ok, JSON.stringify(still.diagnostics)).toBe(true);
       expect(validateScriptDocumentV2(still.document).valid).toBe(true);

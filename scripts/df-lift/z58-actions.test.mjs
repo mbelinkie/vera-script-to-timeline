@@ -89,6 +89,11 @@ test("disposed authority cannot acquire or use a lease", async () => {
   f.capability.dispose();
   assert.equal((await postStatus(f.saved,"thread","resolve",{makeId})).changed,false);
   assert.equal(f.calls.length,0);
+  // A new comment or a changed one says that access ended, not that the comments changed (#2189).
+  const {postCreate, postOwn} = await import("../../packages/project-service-host/browser/next/z58-discussion-state.js");
+  assert.deepEqual(await postCreate(f.saved, null, "note"), {posted: false, denied: true});
+  assert.deepEqual(await postOwn(f.saved, () => assert.fail("nothing to send")), {saved: false, denied: true});
+  assert.equal(f.calls.length,0);
 });
 
 test("exact replay can confirm a lost status receipt, without modifying its CAS basis", async () => {

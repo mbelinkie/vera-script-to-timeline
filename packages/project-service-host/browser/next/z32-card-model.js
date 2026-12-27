@@ -26,14 +26,16 @@ export function z32CardData(payload, pin) {
   else if (kind === "placeholder") detail = source?.kind === "intentional_placeholder" ? text(source.text) : null;
   else if (kind === "need-to-find" || pending) detail = source?.kind === "unresolved_visual" ? text(source.description) : null;
   else if (kind === "still") detail = text(payload.displayName) ?? text(payload.researchStill?.title);
-  else if (kind === "web-capture") detail = text(payload.displayName) ?? pageAddress(source);
+  else if (kind === "web-capture") detail = text(payload.displayName) ?? pageAddress(source) ??
+    (source?.identity || source?.kind === "research_page_revision" ? "Saved web page" : null);
 
   const mediaKind = kind === "still" || kind === "web-capture";
   const selected = mediaKind && !pending && (
     (source?.kind === "url" && text(source.url) !== null) ||
     (kind === "still" && source?.kind === "media_reference" && validId(source.mediaReferenceId)) ||
     (kind === "web-capture" && source?.kind === "capture_revision" &&
-      validId(source.captureId) && validId(source.revisionId))
+      validId(source.captureId) && validId(source.revisionId)) ||
+    (kind === "web-capture" && source?.kind === "research_page_revision" && validId(source.captureId) && validId(source.pageId))
   );
   return {
     kind, pending, selected, detail, payloadId: payload.payloadId,
