@@ -412,6 +412,8 @@ async function start() {
         role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
       addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
     }
+    // The region runtime loads browser-local view preferences only from the
+    // verified actor in this receipt, never from the address or a pending read.
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncSpelling(project);
