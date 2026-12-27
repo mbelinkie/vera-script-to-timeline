@@ -2958,13 +2958,14 @@ export function createAuthoringHandler(
             throw error;
           }
         }
-        const { stashWordPlacements, reversibleStashCopyId: _reversibleStashCopyId, ...result } =
-          applyRowEditV2(document, document.rowEditRevision ?? 0, command);
+        const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
         if (result.ok) {
           lastSplit = null;
-          if (stashWordPlacements?.length) await prepareStashWordPlacements?.(document.projectId,
-            request.headers.get("x-vera-write-session") ?? undefined, stashWordPlacements);
+          if (result.stashWordPlacements?.length) await prepareStashWordPlacements?.(document.projectId,
+            request.headers.get("x-vera-write-session") ?? undefined, result.stashWordPlacements);
         }
+        delete result.stashWordPlacements;
+        delete result.reversibleStashCopyId;
         return Response.json(result);
       } catch {
         return Response.json({ error: "invalid_command" }, { status: 400 });
