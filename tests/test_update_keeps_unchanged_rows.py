@@ -14,12 +14,14 @@ from typing import Any
 import pytest
 from test_timeline_rows import A, B, C, D
 from test_update_rows_in_place import (
-    enable_unverified_row_updates as enable_unverified_row_updates,
     Finished,
     RowItem,
     _blade,
     _finished,
     _holds,
+)
+from test_update_rows_in_place import (
+    enable_unverified_row_updates as enable_unverified_row_updates,
 )
 from test_update_timeline_cli import Item, _hand_clip
 from vera_timeline_agent.build_jobs import UncertainResult

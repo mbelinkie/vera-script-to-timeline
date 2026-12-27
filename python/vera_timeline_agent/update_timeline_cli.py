@@ -732,7 +732,7 @@ def update_once(
             return result
 
         for plan in plans:  # Its reason is shown as the row's own refusal.
-            if plan["rowId"] in swaps:
+            if plan["rowId"] in swaps and plan["rowId"] not in row_edits.units:
                 alone = evaluate(frozenset([plan["rowId"]]))
                 left = alone.extra
                 problem = (
@@ -747,7 +747,9 @@ def update_once(
                 )
                 if problem:
                     plan["refusal"], plan["edits"] = problem, []
-        if can_retime and any(p["group"] == planning.ROUTE_RETIME for p in plans):
+        if row_edits.units or (
+            can_retime and any(p["group"] == planning.ROUTE_RETIME for p in plans)
+        ):
             planning.analyze_selection(
                 plans,
                 lambda chosen: evaluate(chosen, chosen),

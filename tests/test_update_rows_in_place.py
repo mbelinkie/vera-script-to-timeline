@@ -872,7 +872,7 @@ def test_a_new_overlay_is_refused_if_an_editor_track_displaced_its_track(
     case.timeline.track_names["video", 2] = "Editor's track"
     _hand_clip(case, "his", 0, 3)
 
-    with pytest.raises(NeedsAction, match="Overlays.*track.*changed"):
+    with pytest.raises(NeedsAction, match=r"Overlays.*track.*changed"):
         case.run(["d"])
     assert not _calls(case)
     assert len(case.project.timelines) == 1
@@ -1398,3 +1398,24 @@ def test_naming_another_row_does_not_let_half_of_a_join_through(
         case.run(["c", "was2"])
     assert _names(case) == [("a", 0), ("b", 10), ("c", 20), ("d", 30)]
     assert len(case.project.timelines) == 1
+
+
+@pytest.mark.parametrize("full_chain", [False, True])
+def test_tied_picture_swaps_are_shown_and_chosen_together(
+    full_chain: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _script("build-1", [A, B, C])
+    new = _script("build-2", [("a", "new-a", 10), ("b", "new-b", 10), C])
+    old[0]["activeDraft"]["blocks"][0]["text"] = "One two three four five six"
+    old[0]["activeDraft"]["blocks"][1]["text"] = "Seven eight nine"
+    new[0]["activeDraft"]["blocks"][0]["text"] = "One two three"
+    new[0]["activeDraft"]["blocks"][1]["text"] = "Four five six seven eight nine"
+    assert row_changes(old[0], new[0]).units["a"][0] == ("a", "b")
+    case = Finished(tmp_path, monkeypatch, old, new)
+
+    if full_chain:
+        monkeypatch.setattr(timeline_baseline, "_MAX_CHAIN", 0)
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["a", "b"]
+    assert "Must be chosen together with Row 2" in case.said[0]
+    assert "Must be chosen together with Row 1" in case.said[0]
