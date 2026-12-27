@@ -45,7 +45,8 @@ test("first native pointer click after acknowledged typing reaches History and r
         await page.route("http://history.test/**", async route => {
           const path = new URL(route.request().url()).pathname;
           if (path === "/") return route.fulfill({ contentType: "text/html", body: html });
-          assert.match(path, /^\/packages\/(?:project-service-host|contracts)\/browser\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.js$/);
+          // The production typing module also loads the checked-in generated regions.
+          assert.match(path, /^\/packages\/(?:project-service-host|contracts)\/browser\/(?:[a-z0-9-]+\/)*[a-z0-9-]+(?:\.generated)?\.js$/);
           const body = await readFile(new URL("../.." + path, import.meta.url), "utf8");
           return route.fulfill({ contentType: "application/javascript", body });
         });
