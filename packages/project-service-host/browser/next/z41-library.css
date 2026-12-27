@@ -43,6 +43,16 @@
   flex-shrink: 0;
 }
 
+/* The logger's name can wrap this line. The first line keeps the lifted 14.85px;
+   each further line is a whole pixel tall, because a fraction here would shift
+   every locked card below off its pixels. */
+#next-side-panel [data-z41-card] [data-df-node="0.0.1.1"] {
+  line-height: 15px;
+}
+#next-side-panel [data-z41-card] [data-df-node="0.0.1.1"]::first-line {
+  line-height: 14.85px;
+}
+
 /* r36's trim mark (the lift skips <mark>): inline style of [data-ftrmark]. */
 #next-side-panel [data-z41-card] [data-ftrmark] {
   background: #f1e4c2;
