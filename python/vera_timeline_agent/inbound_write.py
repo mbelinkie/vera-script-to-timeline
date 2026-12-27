@@ -73,6 +73,7 @@ def _clip_content(event: Json) -> tuple[Any, ...]:
             for k in (
                 "pictureTreatment",
                 "youtubePageComposite",
+                "pageSpotlight",
                 "lowerThird",
                 "quoteBox",
                 "table",

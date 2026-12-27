@@ -5,7 +5,7 @@ import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, sha256, type ProjectSettings } from "@vera/project-documents";
 
 import {
-  type ProjectAuthorizationService, type SqlClient, type SqlPool,
+  ProjectAuthError, type ProjectAuthorizationService, type SqlClient, type SqlPool,
 } from "@vera/project-authorization";
 
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
@@ -131,6 +131,13 @@ export interface LatestBuildDisplay {
   readonly status: BuildStatus;
   readonly stageKey: string | null;
   readonly leaseEpoch: number;
+  readonly buildElapsedMs: number | null;
+}
+
+function verifiedElapsedMs(submitted: Date | string | null, verified: Date | string | null): number | null {
+  if (submitted == null || verified == null) return null;
+  const elapsed = new Date(verified).getTime() - new Date(submitted).getTime();
+  return Number.isSafeInteger(elapsed) && elapsed >= 0 ? elapsed : null;
 }
 
 export interface StageProgress {
@@ -261,16 +268,21 @@ export class ProjectBuildStatusService {
         expected_revision: number | string; document_digest: string;
         mode: LatestBuildDisplay["mode"]; status: BuildStatus;
         lease_epoch: number | string; lease_expires_at: Date | string | null;
-        stage_key: string | null;
+        stage_key: string | null; submitted_at: Date | string | null; verified_at: Date | string | null;
       }>(
         "SELECT s.project_id,s.id AS job_id,s.target_id,s.expected_revision,s.document_digest,s.mode," +
-          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key " +
-          "FROM (SELECT project_id,id,target_id,expected_revision,document_digest,mode " +
+          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key,s.submitted_at,v.verified_at " +
+          "FROM (SELECT project_id,id,target_id,expected_revision,document_digest,mode,submitted_at " +
           "FROM stt_build_submissions WHERE project_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1) s " +
           "JOIN stt_build_dispatches d ON d.project_id=s.project_id AND d.job_id=s.id " +
           "LEFT JOIN LATERAL (SELECT stage_key FROM stt_build_events " +
           "WHERE project_id=s.project_id AND job_id=s.id AND lease_epoch=d.lease_epoch " +
-          "ORDER BY id DESC LIMIT 1) e ON true",
+          "ORDER BY id DESC LIMIT 1) e ON true " +
+          "LEFT JOIN LATERAL (SELECT created_at AS verified_at FROM stt_build_events " +
+          "WHERE project_id=s.project_id AND job_id=s.id AND lease_epoch=d.lease_epoch " +
+          "AND ((s.mode='free' AND status='verified_package' AND evidence_kind='verified_package') " +
+          "OR (s.mode='studio' AND status='verified_native' AND evidence_kind='native_readback')) " +
+          "ORDER BY id DESC LIMIT 1) v ON true",
         [projectId],
       )).rows[0];
       if (!row) return null;
@@ -285,6 +297,7 @@ export class ProjectBuildStatusService {
         revision: safeNumber(row.expected_revision), documentDigest: row.document_digest,
         mode: row.mode, status, leaseEpoch: safeNumber(row.lease_epoch),
         stageKey: status === "running" && validStage(row.stage_key) ? row.stage_key : null,
+        buildElapsedMs: ready ? verifiedElapsedMs(row.submitted_at, row.verified_at) : null,
       };
     });
   }
@@ -656,10 +669,15 @@ export class ProjectBuildStatusService {
     if (!validId(projectId) || !validId(jobId)) return invalid();
     return await retrySerializable(async () =>
       await withBuildParticipants(this.pool, this.auth, projectId, user, jobId, async (db) => {
+        const { role } = await this.auth.authorizeInTransaction(db, projectId, user, "preview_build");
         const frozen = await loadFrozen(db, projectId, jobId);
-        await authorizeSubmitter(db, this.auth, frozen.row);
-        await this.auth.authorizeInTransaction(db, projectId, user,
-          frozen.row.build_class === "preview" ? "preview_build" : "release_build");
+        if (role !== "producer") {
+          if (user.principalId !== frozen.row.submitted_by &&
+              !(frozen.row.build_class === "preview" && frozen.row.mode === "free")) {
+            throw new ProjectAuthError("action_not_allowed", 403);
+          }
+          await authorizeSubmitter(db, this.auth, frozen.row);
+        }
         const dispatch = await dispatchForUpdate(db, projectId, jobId);
         if (!["blocked", "queued", "leased", "running", "needs_action",
           "stale_snapshot", "failed"].includes(dispatch.status)) {

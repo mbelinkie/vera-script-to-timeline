@@ -21,7 +21,7 @@ const rawReceipt = (rev: number, value: ImageBackground | null, clientMutationId
   setting: "imageBackground", value, duplicateDelivery: false,
 });
 const receipt = (rev: number, value: ImageBackground | null, id: string) => Response.json(rawReceipt(rev, value, id));
-const saved = "Saved 10:42 · applies from the next build";
+const saved = "Saved 10:42 am · applies from the next build";
 const conflict = () => Response.json({}, { status: 409 });
 function setup(role = "producer") {
   const request = vi.fn<typeof fetch>();

@@ -30,6 +30,7 @@
     "./compiler-core-v2": "./src/compiler-core-v2.ts",
     "./preview-plan-v2": "./src/preview-plan-v2.ts",
     "./row-audio-music": "./src/row-audio-music.ts",
+    "./row-audio-cue": "./src/row-audio-cue.ts",
     "./research-clip-replacement": "./src/research-clip-replacement.ts",
     "./authoring-v2-local-relink": "./src/authoring-v2-local-relink.ts",
     "./prompter-export": "./src/prompter-export.ts",

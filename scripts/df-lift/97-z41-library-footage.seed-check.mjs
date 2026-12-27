@@ -26,8 +26,10 @@ async function assertCards(next, viewport, expected) {
     scriptCount: Number(node.getAttribute("data-z41-script-count")), stashCount: Number(node.getAttribute("data-z41-stash-count")),
     variant: node.getAttribute("data-df-variant"), media: node.getAttribute("data-z41-media"),
     owner: node.parentElement.getAttribute("aria-label"),
+    // DF-71: a clip with a saved range can be placed as sound only.
+    soundOnly: [...node.querySelectorAll("[data-z71-place-audio]")].map(b => [b.textContent, b.disabled]),
     // Preview and the single-use jump are wired; nested actions stay inert.
-    inert: [...node.querySelectorAll("button")].every(b => !b.disabled &&
+    inert: [...node.querySelectorAll("button:not([data-z71-place-audio])")].every(b => !b.disabled &&
       b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
         (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
         (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1"))),
@@ -35,7 +37,7 @@ async function assertCards(next, viewport, expected) {
       node.querySelector("[data-ftrmark]").textContent !== "",
   })));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, media: "unavailable",
-    owner: "Project footage", inert: true, unsafe: false })));
+    owner: "Project footage", soundOnly: [["Place audio only", false]], inert: true, unsafe: false })));
 }
 async function assertLayout(next, viewport) {
   const errors = await next.locator(selector).evaluateAll(async nodes => {
