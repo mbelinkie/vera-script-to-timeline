@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { FootageReplacementRequest } from "@vera/project-documents";
-import type { Page } from "playwright";
+import type { Page, Response } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
@@ -110,13 +110,41 @@ it("decodes actual PNG, JPEG and WebP bytes before publishing either picture rou
   });
 }, 120_000);
 
+it("shows the signed-in Viewer a Footage picture and refuses the same frame to a non-member (#2291)", async () => {
+  await footage(true, async ({ h, open, rows }) => {
+    const row = rows[1]!;
+    let frameReply: Response | undefined;
+    const page = await open("viewer", "", page => {
+      page.on("response", response => {
+        const request = response.request();
+        if (!response.url().endsWith("/authoring/research-media") || request.method() !== "POST") return;
+        const body = request.postDataJSON() as { action?: string; clipRowId?: string };
+        if (body.action === "frame" && body.clipRowId === row) frameReply = response;
+      });
+      return Promise.resolve();
+    });
+    await expect.poll(() => frameReply?.status(), { timeout: 20_000 }).toBe(200);
+    const request = frameReply!.request();
+    expect(await request.headerValue("x-vera-write-session")).toBeNull();
+    const card = page.locator(`[data-z31-footage][data-z31-placement="${row}"][data-z31-media="frame"]`);
+    await card.waitFor({ state: "visible" });
+    expect(await card.locator('[data-df-node="0.1.0"]').evaluate(slot => (slot as HTMLElement).style.backgroundImage))
+      .toMatch(/^url\("data:image\/png;base64,/u);
+
+    const denied = await h.request("/authoring/research-media", "outsider", {
+      method: "POST", headers: { "content-type": "application/json" }, body: request.postData(),
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+  });
+}, 60_000);
+
 it("keeps the real Footage card empty on corrupt frame replies at both sizes (#1332)", async () => {
   await footage(true, async ({ open, rows }) => {
     const row = rows[1]!;
     const selector = `[data-z31-footage][data-z31-placement="${row}"]`;
     let requests = 0;
-    // Both replies are supplied here, so the two pages differ only in their bytes. (The host
-    // refuses a signed-in person's card frame: the page sends it without a write session.)
+    // Supply both replies so the two pages differ only in their bytes.
     const replyWith = (page: Page, bytes: Buffer) => page.route("**/authoring/research-media", async route => {
       const request = route.request();
       const body = request.method() === "POST" ? request.postDataJSON() as { action?: string; clipRowId?: string } : null;
