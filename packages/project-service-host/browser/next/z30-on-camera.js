@@ -1,3 +1,4 @@
+import { showPresenterOnCards } from "./presenter-image.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { insertCard } from "./z20-card-order.js";
 import * as wide from "./z30-oc-wide.generated.js";
@@ -55,7 +56,7 @@ export function renderCamera(document, viewport, card, viewer, rowId, rowName) {
   return root;
 }
 
-export function mountCamera(root, savedDocument, viewport, viewer) {
+export function mountCamera(root, savedDocument, viewport, viewer, presenter) {
   if (root.id !== "z20-script" || root.querySelector("[data-z30-card]")) throw Error("Invalid or populated Z30 root");
   const expected = new Map();
   for (const row of savedDocument.activeDraft.blocks) {
@@ -85,7 +86,12 @@ export function mountCamera(root, savedDocument, viewport, viewer) {
     right: joined.get(row.id), card,
     element: renderCamera(root.ownerDocument, viewport, card, viewer, row.id, names.get(row.id)),
   })));
-  const dispose = () => { for (const { element } of mounts) element.remove(); };
+  const stopPictures = showPresenterOnCards(presenter, mounts.map(({ element, card }) =>
+    ({ frame: element.children[1].children[0], framing: card.framing })));
+  const dispose = () => {
+    stopPictures();
+    for (const { element } of mounts) element.remove();
+  };
   try {
     for (const { right, card, element } of mounts) {
       insertCard(right, savedDocument, "z30", card.slotId, element);

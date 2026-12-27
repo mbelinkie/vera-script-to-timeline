@@ -1,4 +1,4 @@
-import { createPresenterImageAccess } from "./presenter-image-settings.js";
+import { createPresenterImage } from "./presenter-image.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
@@ -105,6 +105,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
+    presenterImage: createPresenterImage(access),
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),
     background: createImageBackgroundSettings(access),
@@ -156,7 +157,6 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   };
   return {
     ...settings,
-    presenterImage: createPresenterImageAccess(access),
     get writable() { return access.role === "producer"; },
     get archived() { return access.archived === true; },
     sharedCatalog,

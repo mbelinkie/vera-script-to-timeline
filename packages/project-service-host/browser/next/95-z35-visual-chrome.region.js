@@ -9,7 +9,7 @@ export default {
   },
   mount(ctx) {
     const mounted = mountZ35(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,
-      ctx.viewport(), z35Templates(ctx.savedProject));
+      ctx.viewport(), z35Templates(ctx.savedProject), ctx.savedProject.projectSettings?.presenterImage);
     ctx.defer(mounted.dispose);
     ctx.onResize(() => mounted.resize(ctx.viewport()));
   },

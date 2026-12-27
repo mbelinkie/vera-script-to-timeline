@@ -344,16 +344,31 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       const sequence = h.document.activeDraft.blocks.find(row => row.type === "narration");
       if (sequence?.type !== "narration") throw new Error("Expected a narration row");
       const document = structuredClone(h.document);
-      document.activeDraft.blocks = (["wide", "tight"] as const).map(framing => ({
-        ...sequence, id: randomUUID(), orderKey: framing === "wide" ? "a" : "b",
-        tokens: sequence.tokens.map(token => ({ ...token, id: randomUUID() })),
-        primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
-          id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
-          boundaryBefore: { kind: "row_start" },
-          payload: { kind: "on_camera", presenterChoiceId: null, framing },
-          playoutPolicy: "match_structural_interval",
-        }] },
-      }));
+      document.activeDraft.blocks = (["wide", "tight"] as const).map(framing => {
+        const id = randomUUID();
+        const text = "One two three";
+        const tokens = [...text.matchAll(/\S+/gu)].map(word => ({
+          id: randomUUID(), value: word[0], startOffset: word.index, endOffset: word.index + word[0].length,
+        }));
+        const camera = { kind: "on_camera", presenterChoiceId: null, framing } as const;
+        const anchor = (index: number) => ({ blockId: id, tokenId: tokens[index]!.id,
+          affinity: "before" as const, quotedWord: tokens[index]!.value, anchorVersion: 1 });
+        return { ...sequence, id, text, tokens, orderKey: framing === "wide" ? "a" : "b",
+          primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+            id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+            boundaryBefore: { kind: "row_start" }, payload: camera, playoutPolicy: "match_structural_interval",
+          }, {
+            id: randomUUID(), version: 1, kind: "content", relation: { kind: "sequential" },
+            boundaryBefore: { kind: "spoken_word", anchor: anchor(1) },
+            payload: { kind: "undefined", payloadId: randomUUID(), description: "Unselected cutaway" },
+            playoutPolicy: "match_structural_interval",
+          }, {
+            id: randomUUID(), version: 1, kind: "content", relation: { kind: "sequential" },
+            boundaryBefore: { kind: "spoken_word", anchor: anchor(2) },
+            payload: camera, playoutPolicy: "match_structural_interval",
+          }] },
+        };
+      });
       delete document.rowAudioSpans;
       delete document.rowTransitions;
       await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document });
@@ -364,12 +379,13 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       const settings = await open(h, page);
       const cards = (tab: Page) => tab.locator("[data-z30-card]");
       const thumbnails = (tab: Page) => cards(tab).locator('[data-df-node="0.1.0"]');
-      const silhouettes = () => thumbnails(page).evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundImage));
-      const layout = () => cards(page).evaluateAll(nodes => nodes.map(node =>
-        [node, node.querySelector('[data-df-node="0.1.0"]')!].map(box => {
-          const { width, height } = box.getBoundingClientRect();
-          return [width, height];
-        })));
+      const returns = (tab: Page) => tab.locator('[data-z35-framing] [data-df-node="0.1.1"]');
+      const pictures = (tab: Page) => thumbnails(tab).or(returns(tab));
+      const silhouettes = () => pictures(page).evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundImage));
+      const layout = () => cards(page).or(pictures(page)).evaluateAll(nodes => nodes.map(node => {
+        const { width, height } = node.getBoundingClientRect();
+        return [width, height];
+      }));
       const crops = async (images: ReturnType<Page["locator"]>, shade: number) => {
         await expect.poll(() => images.evaluateAll(elements => elements.map(node => (node as HTMLImageElement).naturalWidth))).toEqual([160, 160]);
         return images.evaluateAll((elements, color) => elements.map(node => {
@@ -384,6 +400,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(await cards(page).evaluateAll(nodes => nodes.map(node => node.getAttribute("data-z30-framing"))))
         .toEqual(["wide", "tight"]);
       const fallback = await silhouettes();
+      expect(fallback).toHaveLength(4);
       expect(fallback.every(background => background.includes("data:image/svg+xml"))).toBe(true);
       await page.locator("[data-set-close]").click();
       const originalLayout = await layout();
@@ -396,6 +413,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(firstCrops.map(crop => crop.correctImage)).toEqual([true, true]);
       expect(firstCrops[0]!.crop).not.toEqual(firstCrops[1]!.crop);
       expect(await crops(thumbnails(page).locator("img"), 100)).toEqual(firstCrops);
+      expect(await crops(returns(page).locator("img"), 100)).toEqual(firstCrops);
       await page.locator("[data-set-close]").click();
       expect(await layout()).toEqual(originalLayout);
       expect(await Promise.all(originalCards.map(card => card.evaluate(node => node.isConnected)))).toEqual([true, true]);
@@ -415,16 +433,17 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       await viewer.setViewportSize(size);
       const viewerSettings = await open(h, viewer);
       expect(await crops(thumbnails(viewer).locator("img"), 200)).toEqual(secondCrops);
+      expect(await crops(returns(viewer).locator("img"), 200)).toEqual(secondCrops);
       expect(await viewerSettings.locator("button, input").count()).toBe(0);
 
       // A successful HTTP response can still contain a picture the browser cannot decode.
       const imageRoute = "**/presenter-image/*";
       await page.route(imageRoute, route => route.fulfill({ contentType: "image/png", body: "broken" }));
-      const unavailable = page.waitForResponse(response => response.url().includes("/presenter-image/"));
-      await page.reload();
-      await unavailable;
-      await expect.poll(silhouettes).toEqual(fallback);
-      expect(await thumbnails(page).locator("img").count()).toBe(0);
+      const unavailable = await open(h, page);
+      await unavailable.getByRole("alert").getByText("The saved presenter image couldn’t be shown.").waitFor();
+      expect(await silhouettes()).toEqual(fallback);
+      expect(await pictures(page).locator("img").count()).toBe(0);
+      await page.locator("[data-set-close]").click();
       expect(await layout()).toEqual(originalLayout);
     } finally {
       await browser?.close();
