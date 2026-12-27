@@ -10,7 +10,7 @@
 
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
-import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveLibraryPlacement, preparedLibraryUse } from "./z53-card-drag-model.js";
+import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveLibraryPlacement, preparedLibraryUse, captureReplacement } from "./z53-card-drag-model.js";
 import { captureSavedPlacement, savedNotice, savedPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
@@ -251,7 +251,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   });
   // A read about one saved sound counts only while that exact script is still the saved one.
   const audioCommand = async (cue, kind, signal, current, timeout, take) => {
-    await settled();
+    await settleAudioHead();
     const basis = latest(), revision = basis?.rowEditRevision ?? 0;
     const matches = (basis?.rowAudioSpans ?? []).filter(item => item.id === cue.id);
     if (signal?.aborted || !current() || !read().writable || !read().settled || matches.length !== 1 || !same(matches[0], cue)) return null;
@@ -462,6 +462,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (tail === queue && !saving) return;
     }
   }
+  // A drained writer queue can still have a live revision awaiting a saved head.
+  async function settleAudioHead() {
+    await settled();
+    if (live && !read().settled) await live.shownHead();
+  }
   const headNow = () => ({ document, revision, digest });
   const refuse = (message, conflict = false) => {
     refusal = message;
@@ -617,7 +622,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (live) {
         await live.arrived(receipt.revision);
         document = latest();
-        return { ok: true, document };
+        return { ok: true, document, savedPresentation: state };
       }
       historyChanged();
       document = next;
@@ -628,7 +633,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         entry.batch?.forEach(rebase);
       };
       [...undo, ...redo].forEach(rebase);
-      return { ok: true, document };
+      return { ok: true, document, savedPresentation: state };
     } catch {
       return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
     } finally {
@@ -832,6 +837,55 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return result;
   }
 
+  // This write and its Undo are saved by the host. Retry an unconfirmed answer
+  // with the original head and mutation ID, even if the live page already moved on.
+  async function replacementWrite(intent, history) {
+    const undoing = !!history;
+    if (!await takeSettledHead()) return refuse("Finish saving before changing this footage.");
+    if (undoing && digest !== history.digest) return { ok: false, incompatible: true };
+    const identity = undoing ? null : resolveLibraryCard(document, libraryCatalog(), intent.source);
+    const { rowId, placementId, payloadId } = intent.target;
+    if (!undoing && (!identity || !same(captureReplacement(document, rowId, placementId, payloadId), intent.target))) {
+      return { ...refuse("The footage or drop target changed. Choose it again."), incompatible: true };
+    }
+    const originalRevision = revision, documentId = document.id;
+    const clientMutationId = newId();
+    const body = { timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest, clientMutationId,
+      ...(undoing ? { originalRevision: history.originalRevision, undoProof: history.undoProof }
+        : { expectedRowEditRevision: document.rowEditRevision ?? 0, ...identity, target: intent.target }) };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let response, receipt;
+      try {
+        response = await send("/authoring/research-replace" + (undoing ? "/undo" : ""), "POST", body, undefined, 250_000);
+        receipt = await response.json();
+      } catch { continue; }
+      if (!response.ok) {
+        if (response.status >= 500) continue;
+        const message = receipt?.diagnostics?.[0]?.message ??
+          (response.status === 403 ? "You can’t change this Library footage." : "The Footage change was refused.");
+        return { ...refuse(message), incompatible: response.status === 409 };
+      }
+      if (receipt?.clientMutationId !== clientMutationId || receipt.revision !== originalRevision + 1 ||
+          !savedDigest.test(receipt.digest) || receipt.document?.id !== documentId ||
+          receipt.document.projectId !== projectId || (!undoing && !/^[0-9a-f]{64}$/u.test(receipt.undoProof))) continue;
+      await live.arrived(receipt.revision);
+      document = latest();
+      return { ok: true, originalRevision, digest: receipt.digest, undoProof: receipt.undoProof };
+    }
+    return refuse("The Footage save could not be confirmed. Check the saved script before trying again.");
+  }
+  async function replaceFootage(intent, focus) {
+    let saved = await replacementWrite(intent);
+    if (!saved.ok) return saved;
+    live.recordSaved("Replace footage", { focus, async replay(direction) {
+      const result = await replacementWrite(intent, direction === "undo" ? saved : null);
+      if (result.ok && direction === "redo") saved = result;
+      return result;
+    } });
+    historyChanged();
+    changed();
+    return { ok: true, focus };
+  }
   // Page changes are host transactions, never ordinary document PUTs.
   const pagePath = "/authoring/projects/" + projectId + "/document/page-authoring/";
   const pageHead = () => live ? takeSettledHead() : acknowledged();
@@ -953,7 +1007,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const edit = kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
       : { kind: "set_enabled", enabled: desired.enabled };
     const result = await savePresentation(card, projection, edit);
-    if (result.ok) entry.presentation = { ...entry.presentation, expected: desired, desired: expected };
+    // Turning the page back on can bring in measurements during replay.
+    if (result.ok) entry.presentation = { ...entry.presentation,
+      expected: structuredClone(result.savedPresentation), desired: expected };
     return result;
   }
 
@@ -1688,7 +1744,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * result only against the exact still-current saved basis, once. */
     async setAudioSettings(cue, edit, current = () => true) {
       const snapshot = structuredClone(cue);
-      await settled();
+      await settleAudioHead();
       const basis = latest();
       if (!current() || !read().writable || !read().settled) return refuse("Finish saving the script before editing audio.");
       const command = audioSettingsIntent(basis, snapshot, edit);
@@ -1937,6 +1993,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const library = ["library-selected", "library-unattached", "library-gap"].includes(intent?.kind);
         if (library && !await acknowledged()) return refuse("Finish saving before placing footage.");
         if (!read().writable || !current()) return refuse("The card placement is no longer current.");
+        if (live && intent?.kind === "library-replace") return replaceFootage(intent, focus);
         const before = document;
         let next, label, use;
         try {

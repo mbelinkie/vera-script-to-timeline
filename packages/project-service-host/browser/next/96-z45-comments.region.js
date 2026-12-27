@@ -21,7 +21,7 @@ export default {
     let refresh, reading = () => ({});
     const kept = ctx.carry?.(() => ({ ...reading(), due: refresh?.due() }));
     // A redraw can come just before the comments of its revision do: that must not end the refresh.
-    if (ctx.savedProject.commentAccount?.active && (ctx.savedProject.commentPanelView || kept?.due !== undefined)) {
+    if (ctx.savedProject.commentAccount?.active && (ctx.savedProject.commentPanelView || kept?.due !== undefined || ctx.savedProject.observeBuild)) {
       refresh = refreshComments(ctx, undefined, kept?.due);
       ctx.defer(refresh);
     }

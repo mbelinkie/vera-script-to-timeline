@@ -920,7 +920,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, measuredComment, primary = false, onChange, onPresentation, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -994,7 +994,7 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
     const previous = state(saved, r.id) ?? { capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
     payload(r).youtubePresentation = command.edit.kind === "set_authored"
       ? { ...previous, frames: command.edit.frames, groups: command.edit.groups }
-      : { ...previous, enabled: command.edit.enabled };
+      : { ...previous, enabled: command.edit.enabled, ...(command.edit.enabled && measuredComment && { topComment: measuredComment }) };
     if (r.primaryVisualSequence) { r.primaryVisualSequence.version++; r.primaryVisualSequence.slots[0].version++; }
     else r.version++;
     saved.rowEditRevision++; revision++;
@@ -1230,6 +1230,28 @@ test("saved authored data survives disable, deletion Undo and re-enable", async 
   assert.deepEqual(state("v1"), { ...initialState, enabled: false });
   assert.equal((await w.undo()).ok, true);
   assert.deepEqual(state("v1"), initialState);
+});
+
+test("Redo can turn off an older page that picked up a comment measurement during Undo", async () => {
+  const initialState = { enabled: true, capture: { revisionId: "capture-revision" }, template: { id: "template" },
+    frames: [{ id: "camera" }], groups: [{ id: "highlight" }] };
+  const topComment = { revisionId: "capture-revision", x: 32, y: 1750, width: 1200, height: 324, textRight: 968 };
+  const { w, card, state, calls } = presentationFixture({ initialState, measuredComment: topComment });
+  const target = card("v1");
+  const projection = await w.presentation(target);
+  assert.deepEqual(projection.saved, initialState);
+  assert.equal(calls.length, 1);
+  assert.equal((await w.togglePresentation(target, projection, false)).ok, true);
+  assert.deepEqual(state(), { ...initialState, enabled: false });
+  for (let cycle = 0; cycle < 2; cycle++) {
+    assert.equal((await w.undo()).ok, true);
+    assert.deepEqual(state(), { ...initialState, topComment });
+    const redo = await w.redo();
+    assert.equal(redo.ok, true, redo.message);
+    assert.deepEqual(state(), { ...initialState, topComment, enabled: false });
+  }
+  assert.equal(calls.filter(c => c.path === "/authoring/youtube-presentation").length, 5);
+  assert.equal(calls.filter(c => c.method === "PUT").length, 0);
 });
 
 test("real occurrence trim route uses exact basis and ordinary one-save history", async () => {

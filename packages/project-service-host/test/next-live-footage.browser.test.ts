@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createResearchClipOccurrenceV2, indexResearchClipUsageV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadError, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
+import type { FootageReplacementRequest } from "@vera/project-documents";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
@@ -12,7 +13,8 @@ import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
 import { caret, narration, opened, prose, savedTexts, status, texts, type Fixture, type Studio } from "./next-live-studio.js";
 import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
-import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+import { writeReplacementWorker } from "./research-binding-proof-media.js";
+import { createPresentationSeed, presentationSeedCatalog, presentationSeedDocument } from "./youtube-presentation-seed-fixture.js";
 
 // #1979: footage edits checked by the host, with two signed-in people on /next/ and
 // real verified media. Each person has their own Research catalog here; a host that
@@ -840,4 +842,87 @@ it("refuses a Researcher's and a Viewer's footage, quote and Sorting writes on t
     }
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
   });
+}, 60_000);
+
+it("replaces footage from a normal signed-in project link and keeps Undo after a lost response", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-live-replacement-"));
+  try {
+    const original = researchCandidate();
+    const incoming = { ...original, id: randomUUID(), video: { ...original.video, title: "Incoming footage" } };
+    const document = presentationSeedDocument({
+      clipId: original.id, clipVersion: original.version, mediaReferenceId: randomUUID(),
+      loggedStartFrame: 0, loggedEndFrame: 96,
+    });
+    const placed = clipOf(document);
+    const target = createResearchClipOccurrenceV2({ rowId: placed.id, payloadId: placed.payload.payloadId,
+      orderKey: placed.orderKey, candidate: original });
+    target.visualOnlyTiming.durationOverrideMs = 250;
+    document.activeDraft.blocks[1] = target;
+    const python = join(root, "worker");
+    await writeReplacementWorker(python);
+    const catalog = presentationSeedCatalog([original, incoming]);
+    const host = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+      undefined, undefined, { accountResearchCatalog: () => catalog,
+        researchMedia: { projectId: document.projectId, mediaRoot: root, cwd: root, python } }, document);
+    await opened(host, async ({ open }) => {
+      const attempts: FootageReplacementRequest[] = [];
+      const replies: unknown[] = [];
+      let firstProof: string | undefined, replayProof: string | undefined;
+      const editor = await open("editor", "", async page => {
+        await page.route("**/authoring/research-replace", async route => {
+          attempts.push(route.request().postDataJSON() as FootageReplacementRequest);
+          const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" }, maxRetries: 0 });
+          const receipt = await response.json() as { undoProof?: string; duplicateDelivery?: boolean };
+          replies.push({ status: response.status(), receipt });
+          if (attempts.length === 1) {
+            firstProof = receipt.undoProof;
+            await route.abort();
+          } else {
+            if (receipt.duplicateDelivery) replayProof = receipt.undoProof;
+            await route.fulfill({ response });
+          }
+        });
+      });
+      await editor.goto(host.origin + "/?project=" + host.projectId + "&panel=library");
+      const source = editor.locator(`[data-z41-card="${incoming.id}"] [data-ftitle]`);
+      const card = editor.locator(`[data-next-card-payload="${target.payload.payloadId}"]`);
+      await source.scrollIntoViewIfNeeded();
+      await card.scrollIntoViewIfNeeded();
+      await expect.poll(() => editor.locator("[data-undo]").count()).toBe(1);
+      const before = await host.documents.getDocument(host.projectId, host.actors.owner!);
+      const from = (await source.boundingBox())!, to = (await card.boundingBox())!;
+      await editor.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await editor.mouse.down();
+      await editor.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 8 });
+      await editor.locator("[data-z53-replace]").waitFor();
+      await editor.mouse.up();
+      await expect.poll(async () => ({ replies, status: await status(editor) })).toMatchObject({
+        replies: [{ status: 200 }, { status: 200, receipt: { duplicateDelivery: true } }],
+      });
+      expect(firstProof).toMatch(/^[a-f0-9]{64}$/u);
+      expect(replayProof).toBe(firstProof);
+      const request = attempts[0]!;
+      expect(attempts).toEqual([request, request]);
+      const replayAs = async (who: string, body: FootageReplacementRequest) => {
+        const lease = await host.request(`/authoring/projects/${host.projectId}/write-session`, who, { method: "POST", body: "{}",
+          headers: { "content-type": "application/json" } });
+        expect(lease.status).toBe(200);
+        const { writeSessionId } = await lease.json() as { writeSessionId: string };
+        return host.request("/authoring/research-replace", who, { method: "POST", body: JSON.stringify(body),
+          headers: { "content-type": "application/json", "x-vera-write-session": writeSessionId } });
+      };
+      expect((await replayAs("owner", request)).status).toBe(409);
+      expect((await replayAs("editor", { ...request, clipVersion: request.clipVersion + 1 })).status).toBe(409);
+      const replaced = await host.documents.getDocument(host.projectId, host.actors.owner!);
+      expect(replaced.revision).toBe(before.revision + 1);
+      expect(clipOf(replaced.document).researchClip?.clipId).toBe(incoming.id);
+      const undo = editor.locator("[data-undo]");
+      await expect.poll(() => undo.getAttribute("aria-disabled")).toBe("false");
+      await undo.click();
+      await expect.poll(async () => {
+        const head = await host.documents.getDocument(host.projectId, host.actors.owner!);
+        return { revision: head.revision, clip: clipOf(head.document).researchClip?.clipId };
+      }).toEqual({ revision: before.revision + 2, clip: original.id });
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
 }, 60_000);

@@ -73,7 +73,7 @@ const textOf = (node) => descendants(node).map((item) => item.text ?? "").join("
 test("Members describes Editors using the shared Research wording", async () => {
   const body = fakeDocument.createElement("div");
   const release = mountSection("members", {
-    h: builder(fakeDocument), add: node => body.append(node),
+    h: builder(fakeDocument), add: node => { body.append(node); return node; },
     settings: { members: async () => [{ role: "editor", actorId: "editor", displayName: "Edda" }] },
     readOnly: false, actorId: "owner",
   });

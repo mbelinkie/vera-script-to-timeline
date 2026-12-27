@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -127,6 +128,37 @@ def _assert_current_compiler(
         raise ValueError(
             "compiled report dependencies hash differs from prepared inputs"
         )
+
+
+def _validate_reconciled_script(replacement: bytes) -> None:
+    """Validate the exact new bytes before either persistent write.
+
+    Row/token ownership is checked by the writer, but restoring a deleted row
+    can also reclaim a visual sequence now owned by another row. Use the
+    canonical authoring validator, which knows the allowed identity sharing.
+    """
+    validator = (
+        Path(__file__).resolve().parents[2]
+        / "packages/contracts/src/script-validator-cli.ts"
+    )
+    with tempfile.TemporaryDirectory(prefix="vera-reconcile-") as scratch:
+        candidate = Path(scratch) / "script-document.json"
+        candidate.write_bytes(replacement)
+        try:
+            result = subprocess.run(
+                ["node", str(validator), str(candidate)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ValueError("Cannot validate the reconciled script") from error
+        if result.returncode != 0:
+            raise ValueError(
+                "Cannot save the reconciled script: "
+                + (result.stdout + result.stderr).strip()
+            )
 
 
 def compare_offline(
@@ -282,6 +314,8 @@ def compare_offline(
             replacement = reconcile_script(
                 current_bytes, review, answers or {}, history
             )
+            if replacement != current_bytes:
+                _validate_reconciled_script(replacement)
             with reconciled_script.open("xb") as target:
                 target.write(replacement)
             remember_review(memory, inbound_result, review, history)

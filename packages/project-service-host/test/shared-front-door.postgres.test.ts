@@ -16,7 +16,7 @@ const secret = randomBytes(32).toString("base64url");
 describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
   let host: SharedNextHost, origin: string;
   const sessions = new Map<string, { sessionId: string; csrfToken: string }>();
-  beforeAll(async () => { host = await sharedNextHost(secret); origin = `http://127.0.0.1:${host.port}`; });
+  beforeAll(async () => { host = await sharedNextHost(secret, true); origin = `http://127.0.0.1:${host.port}`; });
   afterAll(async () => { await host?.stop(); });
 
   const sessionOf = (who: string) => {
@@ -31,6 +31,30 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     fetch(origin + path, { method, headers: { ...browser(who), [FRONT_DOOR_HEADER]: statement(who, method, path), ...headers },
       ...(body !== undefined && { body: JSON.stringify(body) }) });
   const project = () => `/authoring/projects/${host.projectId}`;
+
+  // #793: the key comes from the front door's own secret, and the tables are used through the restricted login.
+  it("lets each catalog person catch up and acknowledge only for themselves", async () => {
+    const path = project() + "/contributions";
+    const read = async (who: CatalogPerson, query = "") => {
+      const response = await call(who, path + query);
+      return { status: response.status, view: await response.json() as { selfActorId: string; pendingCount: number; boundaryToken: string; viewToken: string } };
+    };
+    const review = async (who: CatalogPerson, boundaryToken: string) =>
+      (await call(who, path + "/review", "POST", { boundaryToken, clientMutationId: randomUUID() })).status;
+    expect(await (await call("editor", "/authoring/account")).json()).toMatchObject({ contributions: true });
+    for (const who of ["editor", "viewer"] as const) expect((await read(who)).view).toMatchObject({ selfActorId: host.ids[who], pendingCount: 0 });
+    const { document, revision } = await host.documents.getDocument(host.projectId, host.as("owner"));
+    await host.documents.putDocument(host.projectId, host.as("owner"), { expectedRevision: revision, clientMutationId: randomUUID(),
+      document: { ...document, title: "Retitled" } });
+    const mine = (await read("editor")).view, theirs = (await read("viewer")).view;
+    expect(mine.pendingCount).toBeGreaterThan(0);
+    expect([await review("owner", mine.boundaryToken), await review("editor", theirs.boundaryToken), await review("viewer", theirs.boundaryToken)])
+      .toEqual([400, 400, 403]);
+    expect(await review("editor", mine.boundaryToken)).toBe(200);
+    const again = await read("editor", "?" + new URLSearchParams({ viewToken: mine.viewToken, refresh: "true", range: "rev" }).toString());
+    expect([again.status, again.view.pendingCount, (await read("viewer")).view.pendingCount]).toEqual([200, 0, theirs.pendingCount]);
+  });
+
   const ticketFor = async (who: CatalogPerson) => {
     const access = await (await call(who, project() + "/access")).json() as Record<string, unknown>;
     const issued = await call(who, project() + "/collaboration-ticket", "POST", { actorId: access.actorId,

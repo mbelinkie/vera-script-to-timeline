@@ -35,8 +35,16 @@ STARTED_NAME = "timeline-update-started.json"
 def publish(path: Path, value: Any) -> None:
     """Replace a record atomically so a crash never leaves half a file."""
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+    with temporary.open("w") as stream:
+        stream.write(json.dumps(value, sort_keys=True, indent=2) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def _row_map(
@@ -111,6 +119,7 @@ def write_baseline(
     archive_name: str,
     swapped: bool = False,
     kept_note_markers: Sequence[Mapping[str, Any]] | None = None,
+    retained_media_paths: Sequence[str] = (),
 ) -> None:
     """Write the folder's row map and record, then load it back.
 
@@ -161,6 +170,11 @@ def write_baseline(
             "timelineId": saved["timelineId"],
             "archiveTimeline": archive_name,
             **(
+                {"retainedMediaPaths": list(retained_media_paths)}
+                if retained_media_paths
+                else {}
+            ),
+            **(
                 {"keptNoteMarkers": list(kept_note_markers)}
                 if kept_note_markers is not None
                 else {}
@@ -178,14 +192,17 @@ def write_baseline(
     load_baseline(output)
 
 
-def mark_started(baseline: Baseline, output: Path, fingerprint: str) -> None:
-    """Note, before the first edit, that an update from this folder has begun."""
+def mark_started(
+    baseline: Baseline, output: Path, fingerprint: str, setup: Mapping[str, Any]
+) -> None:
+    """Record the setup intent before any Resolve write, then its returned IDs."""
     publish(
         baseline.root / STARTED_NAME,
         {
             "timelineId": baseline.saved["timelineId"],
             "output": str(output),
             "before": fingerprint,
+            "setup": dict(setup),
         },
     )
 
@@ -197,20 +214,31 @@ def clear_started(baseline: Baseline) -> None:
         (baseline.root / STARTED_NAME).unlink(missing_ok=True)
 
 
+def read_started(baseline: Baseline) -> dict[str, Any] | None:
+    path = baseline.root / STARTED_NAME
+    if not path.exists() and not path.is_symlink():
+        return None
+    return _strict_object(
+        _read_regular(path, "unfinished update note", max_bytes=_MAX_JSON),
+        "unfinished update note",
+    )
+
+
 def unfinished_update(baseline: Baseline, fingerprint: str) -> str | None:
     """Where an update that never finished kept its report, or None.
 
     Clips it had already moved would look moved by hand, and be moved again. A
     timeline that is exactly as it was before that update is safe to use.
     """
-    path = baseline.root / STARTED_NAME
-    if not path.exists() and not path.is_symlink():
+    note = read_started(baseline)
+    if note is None:
         return None
-    note = _strict_object(
-        _read_regular(path, "unfinished update note", max_bytes=_MAX_JSON),
-        "unfinished update note",
+    return (
+        None
+        if note.get("before") == fingerprint
+        and note.get("timelineId") == baseline.saved["timelineId"]
+        else str(note.get("output"))
     )
-    return None if note.get("before") == fingerprint else str(note.get("output"))
 
 
 def discard_baseline(output: Path) -> None:

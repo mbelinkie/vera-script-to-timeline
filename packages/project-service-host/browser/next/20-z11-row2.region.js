@@ -32,6 +32,7 @@ export default {
     // The tab state is presentation only; the panels read the same address.
     // DF-50: a writable session's Undo is wired (title, enabled state, click).
     const sorting = canSort(saved) && sortingRequested(ctx.params);
+    const opensBuild = saved.openBuild && !sorting && canEditAuthoring(saved.headerContext?.role);
     const edits = !sorting && canEditAuthoring(saved.headerContext?.role) && (ctx.edits?.writable || saved.scriptLocked) ? ctx.edits : null;
     const menu = edits ? mountUndoMenu(host, edits, ctx.compact) : null;
     // DF-56: Sort rows opens the Sorting list for an Editor or Producer.
@@ -72,6 +73,12 @@ export default {
         if (sorting) requestSortExit(view, saved, go); else go();
       },
       root => {
+        if (opensBuild) {
+          const build = root.querySelector("[data-r32build-btn]");
+          build.removeAttribute("data-z11-unwired");
+          build.removeAttribute("aria-expanded");
+          build.setAttribute("aria-haspopup", "dialog");
+        }
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
         if (isAuthoringRole(saved.headerContext?.role) && isAuthoringReadOnly(saved.headerContext.role) && saved.commentAccount?.active && ["role-viewer", "viewer-recording", "viewer-closed"].includes(selected(ctx))) {
           const button = root.querySelector("[data-cmt-view-btn]");
@@ -98,6 +105,10 @@ export default {
         first = false;
       }, () => { if (!ctx.edits?.state()?.restoreLocked) openAddress(saved, view, prompterAddress(view.location.href)); });
     const controller = new AbortController();
+    if (opensBuild) host.addEventListener("click", event => {
+      const button = event.target.closest?.("[data-r32build-btn]");
+      if (button) saved.openBuild(button);
+    }, { signal: controller.signal });
     const redrawn = !!ctx.scriptRemountToken;
     ctx.defer(() => { controller.abort(); menu?.stop(); row.stop(); });
     const sort = createSortNavigation(view, saved, sorting);
@@ -110,6 +121,7 @@ export default {
       ctx.defer(() => host.removeEventListener("click", undo));
     }
     const recording = recordingRead(saved);
+    ctx.defer(saved.catchUp?.subscribe(({ pendingCount }) => row.updateContributions(pendingCount)) ?? (() => {}));
     ctx.defer(recording?.subscribe(() => row.updateRecording(recording.count)) ?? (() => {}));
     // Hidden Stash/Comments subscribe to the page-owned count, without returning
     // its promise to the runtime (which also awaits mounts on script redraw).

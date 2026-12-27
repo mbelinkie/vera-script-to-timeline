@@ -3766,7 +3766,7 @@ describe("browser authoring over the local project service", () => {
         await page.locator(`[data-z31-row="${rowId}"]`).click();
         await page.getByRole("button", { name: "Edit presentation" }).click();
         await lane.locator(`[data-item-id="${b.id}"]`).click();
-        expect(await details.getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        expect(await editor.locator(".yt-editor__inspector").getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
         expect(await saved()).toEqual(linear);
         if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({ path: `${process.env.VERA_2004_SCREENSHOTS}/app-${viewport.width}.png` });
         for (const id of [a.id, b.id]) {
@@ -4869,12 +4869,13 @@ describe("browser authoring over the local project service", () => {
           const place = page.getByRole("button", { name: "Place " + title + " on selected words", exact: true });
           await place.waitFor();
           if (count === 0) { await place.scrollIntoViewIfNeeded(); await shot("library"); }
-          await selectText(editor, 0, role === "effects" ? 5 : role === "music" ? 22 : 10);
+          await selectText(editor, role === "effects" ? 5 : 0, role === "effects" ? 5 : role === "music" ? 22 : 10);
           await place.click();
           await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
           const saved = await read();
           const cue = saved.document.rowAudioSpans?.at(-1);
           expect(cue?.role ?? "music").toBe(role);
+          if (role === "effects") expect(cue?.timing?.timelineIn).toMatchObject({ anchor: { quotedWord: "alpha" } });
           if (role === "dialogue") {
             expect(cue?.settings.overlapPolicy).toBe("allow_overlap");
             expect(cue?.settings.narrationOverlapAcknowledged).toBeUndefined();
@@ -5355,33 +5356,74 @@ describe("browser authoring over the local project service", () => {
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
         await restartHostAndDatabase();
         await page.reload();
-        const openClipAudio = async () => {
-          await selectText(editor, 11, 22);
-          await page.keyboard.press("Control+Shift+F");
-          return page.getByRole("button", { name: /^Place audio only:/u });
-        };
         const beforeClip = await read();
-        const cancelClip = await openClipAudio();
+        const library = page.locator("#footage-panel");
+        const saveStatus = page.locator("#save-status");
+        const placeClip = page.getByRole("button", { name: /^Place audio only:/u });
+        const row = beforeClip.document.activeDraft.blocks.find(block => block.id === seeded.rowId);
+        if (row?.type !== "narration") throw new Error("Expected a narration row");
+        const preparePath = "**/authoring/research-clip-audio-prepare";
+        const prepareResponse = () => page.waitForResponse(response =>
+          response.url().endsWith("/research-clip-audio-prepare") && response.request().method() === "POST");
+        await selectText(editor, 0, 10);
+        await page.keyboard.press("Control+Shift+F");
         page.once("dialog", dialog => void dialog.dismiss());
-        await cancelClip.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        await placeClip.press("Enter");
+        await expect.poll(() => saveStatus.textContent()).toContain("Logged clip audio placement cancelled.");
+        expect(await library.isVisible()).toBe(true);
         expect(await read()).toEqual(beforeClip);
         await writeLoggedClipAudioWorker(worker, 4);
-        const unavailable = await openClipAudio();
+        await selectText(editor, 11, 22);
+        const unavailable = prepareResponse();
         page.once("dialog", dialog => void dialog.accept());
-        await unavailable.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        await placeClip.click();
+        const refused = await unavailable;
+        expect(refused.status()).toBe(422);
+        expect(refused.request().postDataJSON()).toMatchObject({
+          placement: { startTokenId: row.tokens[2]!.id, endTokenId: row.tokens[3]!.id },
+        });
+        const { error } = await refused.json() as { error?: string };
+        expect(error).toContain("the saved source window could not be verified");
+        await expect.poll(() => saveStatus.textContent()).toContain("the saved source window could not be verified");
+        expect(await library.isVisible()).toBe(true);
+        expect(await read()).toEqual(beforeClip);
+        await page.route(preparePath, route => route.fulfill({
+          status: 409, json: { code: "stale-selection", error: "The selected words changed." },
+        }), { times: 1 });
+        await selectText(editor, 6, 16);
+        const staleSelection = prepareResponse();
+        page.once("dialog", dialog => void dialog.accept());
+        await placeClip.press("Enter");
+        expect((await staleSelection).request().postDataJSON()).toMatchObject({
+          placement: { startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[2]!.id },
+        });
+        await expect.poll(() => saveStatus.textContent()).toContain("The selected words changed. Choose the words again.");
+        expect(await library.isVisible()).toBe(true);
         expect(await read()).toEqual(beforeClip);
         await writeLoggedClipAudioWorker(worker);
-        const addClip = await openClipAudio();
+        await selectText(editor, 11, 22);
+        // The subsequent save can replace the success text before the document read returns.
+        const successStatus = await saveStatus.evaluateHandle(element => {
+          const status = { reported: false };
+          const observer = new MutationObserver(records => {
+            status.reported = records.some(record => [...record.addedNodes]
+              .some(node => node.textContent === "Logged clip audio added without picture."));
+            if (status.reported) observer.disconnect();
+          });
+          observer.observe(element, { childList: true });
+          return status;
+        });
         let message = "";
         page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
-        await addClip.press("Enter");
+        await placeClip.press("Enter");
+        await expect.poll(() => successStatus.evaluate(status => status.reported)).toBe(true);
         expect(message).toContain("over the selected narration");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(6);
+        await expect.poll(() => library.isVisible()).toBe(false);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
           role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
+          timing: { timelineIn: { anchor: { tokenId: row.tokens[2]!.id } },
+            timelineOut: { anchor: { tokenId: row.tokens[3]!.id } } },
         });
         expect((await read()).document.activeDraft).toEqual(before.document.activeDraft);
       } finally {
@@ -6291,7 +6333,7 @@ describe("browser authoring over the local project service", () => {
       await drop(clip, card(slot.id), 422);
       expect(await read()).toEqual(before);
       await writeFile(audio, audioBytes);
-      const staleRequest = await drop(clip, card(slot.id), 200);
+      const replacementRequest = await drop(clip, card(slot.id), 200) as { clientMutationId: string };
       await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
       const replaced = await read();
       expect(await page.locator("html").getAttribute("data-replacement-cue")).toBe("solid");
@@ -6310,7 +6352,11 @@ describe("browser authoring over the local project service", () => {
         .toEqual(before.document.activeDraft.blocks.filter((item) => item.id !== row.id));
       expect((await appRequest(page, path, "PUT", { expectedRevision: replaced.revision,
         clientMutationId: randomUUID(), document: before.document })).status).toBe(409);
-      expect((await appRequest(page, replacePath, "POST", staleRequest)).status).toBe(409);
+      const replay = await appRequest(page, replacePath, "POST", replacementRequest);
+      expect(replay.status).toBe(200);
+      expect(replay.body).toMatchObject({ duplicateDelivery: true, digest: replaced.digest, undoProof: expect.any(String) as string });
+      expect((replay.body as { undoProof: string }).undoProof).toMatch(/^[a-f0-9]{64}$/u);
+      expect((await appRequest(page, replacePath, "POST", { ...replacementRequest, clientMutationId: randomUUID() })).status).toBe(409);
       await drop(clip, card(longHold.id), 422);
       const missing = page.getByRole("button", { name: "Choose footage: Unavailable footage" });
       await drop(missing, card(hold.id), 422);

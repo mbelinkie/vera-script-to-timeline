@@ -7,6 +7,7 @@ import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
 import { warnForUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
+import { startCatchUp } from "./catch-up.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime } from "./region-runtime.js";
@@ -14,6 +15,7 @@ import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
+import { mountBuildHandoff } from "./build-handoff.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { veraLogo } from "./vera-logo.js";
@@ -42,6 +44,8 @@ let actorId;
 let membershipVersion;
 let admissionGeneration;
 let commentAccount;
+// What other people changed since this person last reviewed it (#793). Undefined where the host has it off.
+let catchUp;
 let sessionGet;
 let badgeGet;
 let activeLoad;
@@ -50,6 +54,7 @@ let projectSettings;
 let sortTrial;
 let scriptWriter;
 let liveScript;
+let buildHandoff;
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
 let startSorting = () => null;
@@ -77,6 +82,7 @@ function syncSpelling(project = savedProject) {
 edits.subscribe(() => syncSpelling());
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
+export function currentCatchUp() { return catchUp; }
 
 // Page-load ownership is separate from the region runtime's temporary receipt
 // and script redraws. Only this load may publish its full-settled signal.
@@ -176,7 +182,8 @@ let mountedReceipt;
 let redrawing;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
+    projectSettings, sortTrial, commentAccount, catchUp, openComment, openView: views.open, openBuild: buildHandoff?.open,
+    observeBuild: buildHandoff?.observe,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     // Nothing is redrawn, so that a comment not posted yet can still be copied.
     accessEnded: () => { commentAccount?.dispose(); void explainEnd(); },
@@ -209,6 +216,7 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      if (changed || left) void buildHandoff?.refresh();
       syncSpelling();
       // An open discussion shows its writing controls at once. When the page is closing it stays as it
       // is, so that words not posted yet can still be copied.
@@ -253,7 +261,7 @@ async function remount(scriptDocument, restore) {
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('[role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
+  if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
 }
 
@@ -327,7 +335,7 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
     sessionGet = badgeGet = get;
     async function refreshLibraryCatalog(scriptDocument) {
       const owner = scriptWriter, actor = actorId, admission = admissionGeneration;
@@ -371,6 +379,8 @@ async function start() {
     // Back can bring this page back from the browser's cache. The header's presence then reads the
     // access again (accessEnded above), and each comment is checked again before it is sent.
     addEventListener("pagehide", event => { if (!event.persisted) commentAccount?.dispose(); });
+    catchUp = startCatchUp({ enabled: contributions, projectId, access: accountAccess, headers: () => requestHeaders });
+    addEventListener("pagehide", event => { if (!event.persisted) catchUp?.dispose(); });
     // An enrolled local Editor or Producer saves here; a signed-in session writes
     // through its live script (#1979), opened above.
     const context = project.headerContext;
@@ -399,6 +409,12 @@ async function start() {
     });
     await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
+    if (liveScript && context) {
+      const live = liveScript;
+      buildHandoff = mountBuildHandoff(frame, { projectId, headers: () => requestHeaders,
+        role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
+      addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
+    }
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncSpelling(project);
@@ -449,6 +465,8 @@ function signInButton() {
 }
 
 function failProject(reason) {
+  buildHandoff?.stop();
+  buildHandoff = undefined;
   spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
@@ -468,6 +486,8 @@ function failProject(reason) {
   admissionGeneration = undefined;
   commentAccount?.dispose();
   commentAccount = undefined;
+  catchUp?.dispose();
+  catchUp = undefined;
   sessionGet = undefined;
   savedProject = undefined;
   delete frame.dataset.projectId;

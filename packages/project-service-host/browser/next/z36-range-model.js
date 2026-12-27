@@ -84,6 +84,7 @@ export function shortfallText(card, changed) {
 export const messages = {
   kept: "Kept the saved range. You can update later.",
   updated: "Clip range updated to match Research.",
+  compareDenied: "You no longer have access to this Research project. Nothing changed.",
   denied: "Couldn't update this use. You no longer have access to this Research project. You can still edit the script.",
   unconfirmed: "Couldn't confirm your access. Nothing changed.",
   // r3 has no words for these three.
@@ -93,7 +94,7 @@ export const messages = {
 };
 export const mediaFailed = range => "Media for " + range + " couldn’t be prepared. The clip range is saved.";
 export const mediaUnbuildable = range =>
-  "Media for " + range + " can’t be built yet because its sound starts just before its picture. The clip range is saved.";
+  "Media for " + range + " can’t be built because its sound starts more than one video frame before its picture. The clip range is saved.";
 
 /** Refusals are known not to have written anything. */
 export function rangeFailure(status, body) {

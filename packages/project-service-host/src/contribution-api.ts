@@ -4,7 +4,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { ProjectAuthorizationService } from "@vera/project-authorization";
 import { ContributionCursorError, ContributionEvidenceReader, projectContributions,
   type ContributionCutoff, type ContributionPage, type ContributionTargetRequest } from "@vera/project-collaboration";
-import { ContributionReviewService, ProjectDocumentInputError, requireUuid, type ProjectApiDependencies } from "@vera/project-documents";
+import { ContributionReviewService, type ContributionVisit, ProjectDocumentInputError, requireUuid, type ProjectApiDependencies } from "@vera/project-documents";
 
 interface View {
   type: "contribution-visit/v1";
@@ -14,11 +14,14 @@ interface View {
   // The reviewed position this response was built on. The next page must use it
   // too: marking all reviewed in another tab would drop the row it continues from.
   reviewed: ContributionCutoff;
+  // Up to here nothing by anyone else was waiting, so later looks need not read it again.
+  quiet?: ContributionCutoff;
 }
 
 const maxViewToken = 8192;
 const maxPages = 64;
 const maxBytes = 8 * 1024 * 1024;
+const maxVisits = 1000;
 const invalid = () => new ProjectDocumentInputError("Invalid contribution view or filter.");
 const day = 24 * 60 * 60 * 1000;
 
@@ -29,7 +32,8 @@ function minimum(a: ContributionCutoff, b: ContributionCutoff): ContributionCuto
 }
 
 function parseFilter(query: Readonly<Record<string, string>>) {
-  if (!query.viewToken && Object.keys(query).length !== 0) throw invalid();
+  // `visit` names one opening of the page; everything else needs the view that opening returned.
+  if (!query.viewToken && Object.keys(query).some(name => name !== "visit") || query.viewToken && query.visit !== undefined) throw invalid();
   const range = query.range ?? "rev";
   if (!["rev", "visit", "d1", "d7", "all", "custom"].includes(range)) throw invalid();
   if (query.showRemoved !== undefined && query.showRemoved !== "true" && query.showRemoved !== "false") throw invalid();
@@ -43,6 +47,8 @@ function parseFilter(query: Readonly<Record<string, string>>) {
       new Date(from).toISOString() !== from || new Date(to).toISOString() !== to || Date.parse(from) > Date.parse(to)) throw invalid();
   } else if (from !== undefined || to !== undefined) throw invalid();
   if (query.afterReferenceId !== undefined && query.afterReferenceId.length > 1024) throw invalid();
+  // A refresh is a new capture, so it can't continue an older one's pages.
+  if (query.refresh !== undefined && (query.refresh !== "true" || query.afterReferenceId !== undefined)) throw invalid();
   return { range, showRemoved, actorId, limit, from, to };
 }
 
@@ -54,6 +60,10 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
   const reader = new ContributionEvidenceReader(auth, signingKey);
   const review = new ContributionReviewService(auth, reader);
   const key = Buffer.from(signingKey);
+  // A page that opens again (a lost answer, a changed role) is still the same visit: it keeps the
+  // prior visit it first had, and is not recorded again. Recording it would move this person's last
+  // visit past what arrived while the page was open. Forgetting one only makes "since last visit" shorter.
+  const visits = new Map<string, Promise<ContributionVisit>>();
   function signature(body: string) {
     return createHmac("sha256", key).update("contribution-visit/v1\0").update(body).digest();
   }
@@ -82,22 +92,45 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
       // Read and authorize the reviewed state afresh; do not record a visit.
       reviewed = await review.readReviewed(projectId, principal, view.boundaryToken);
       // The reader, not the browser, verifies and recovers the frozen cutoff.
-      if (query.afterReferenceId === undefined) {
-        view = { ...view, reviewed };
+      if (query.refresh) {
+        // The same open page looking again (#793): capture what has arrived, but keep
+        // the prior visit, which a new visit would move up to this page's own opening.
+        const captured = await reader.capture(projectId, principal);
+        cutoff = captured.cutoff;
+        if (filter.range === "rev" && captured.boundaryToken === view.boundaryToken && JSON.stringify(reviewed) === JSON.stringify(view.reviewed)) {
+          return { selfActorId: requireUuid(principal.principalId), boundaryToken: view.boundaryToken, viewToken, unchanged: true };
+        }
+        view = { ...view, boundaryToken: captured.boundaryToken, capturedAt: Date.now(), reviewed };
         viewToken = sign(view);
-      } else reviewed = view.reviewed;
-      cutoff = await auth.withAuthorizedMutation(projectId, principal, "view_document", async db =>
-        await reader.verifyBoundaryInTransaction(db, projectId, principal, view.boundaryToken));
+      } else {
+        if (query.afterReferenceId === undefined) {
+          view = { ...view, reviewed };
+          viewToken = sign(view);
+        } else reviewed = view.reviewed;
+        cutoff = await auth.withAuthorizedMutation(projectId, principal, "view_document", async db =>
+          await reader.verifyBoundaryInTransaction(db, projectId, principal, view.boundaryToken));
+      }
     } else {
       const captured = await reader.capture(projectId, principal);
-      const visit = await review.recordVisit(projectId, principal, captured.boundaryToken);
+      const opening = query.visit === undefined ? undefined : JSON.stringify([projectId, principal.principalId, requireUuid(query.visit)]);
+      const known = opening ? visits.get(opening) : undefined;
+      const recording = known ?? review.recordVisit(projectId, principal, captured.boundaryToken);
+      if (opening && !known) {
+        visits.set(opening, recording);
+        if (visits.size > maxVisits) visits.delete(visits.keys().next().value!);
+        // Not recorded, so asking again must record it.
+        recording.catch(() => { if (visits.get(opening) === recording) visits.delete(opening); });
+      }
+      const { priorVisit, reviewed: atFirst } = await recording;
       cutoff = captured.cutoff;
-      reviewed = visit.reviewed;
-      view = { type: "contribution-visit/v1", boundaryToken: captured.boundaryToken, priorVisit: visit.priorVisit, capturedAt: Date.now(), reviewed };
+      reviewed = known ? await review.readReviewed(projectId, principal, captured.boundaryToken) : atFirst;
+      view = { type: "contribution-visit/v1", boundaryToken: captured.boundaryToken, priorVisit, capturedAt: Date.now(), reviewed };
       viewToken = sign(view);
     }
     const windowAfter = filter.range === "rev" ? reviewed : filter.range === "visit" ? view.priorVisit : undefined;
-    const after = minimum(cutoff, windowAfter ? minimum(windowAfter, reviewed) : { liveSequence: null, documentRevision: 0, commentRevision: null });
+    // Someone who only writes never has anything to review, so without `quiet` each look would
+    // read everything they ever wrote. Other timeframes list their own changes too.
+    const after = filter.range === "rev" && view.quiet ? minimum(cutoff, view.quiet) : minimum(cutoff, windowAfter ? minimum(windowAfter, reviewed) : { liveSequence: null, documentRevision: 0, commentRevision: null });
     const from = filter.range === "d1" || filter.range === "d7" ?
       new Date(view.capturedAt - day * (filter.range === "d1" ? 1 : 7)).toISOString() : filter.from;
     const to = filter.range === "d1" || filter.range === "d7" ? new Date(view.capturedAt).toISOString() : filter.to;
@@ -164,10 +197,14 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
       return await auth.historyAuthorNamesInTransaction(db, projectId, [...actors]);
     });
     try {
-      return { ...projectContributions({ pages, current: current.targets, selfActorId, reviewed,
+      const projection = projectContributions({ pages, current: current.targets, selfActorId, reviewed,
         window: { includeSelf: filter.range !== "rev", ...(windowAfter && { after: windowAfter }), ...(from && { from }), ...(to && { to }) },
         actorId: filter.actorId, showRemoved: filter.showRemoved, displayNames: Object.fromEntries(names), limit: filter.limit,
-        ...(query.afterReferenceId !== undefined && { afterReferenceId: query.afterReferenceId }) }), viewToken };
+        ...(query.afterReferenceId !== undefined && { afterReferenceId: query.afterReferenceId }) });
+      if (filter.range === "rev" && filter.actorId === null && projection.pendingCount === 0 && projection.coverage === "complete") {
+        viewToken = sign({ ...view, quiet: cutoff });
+      }
+      return { ...projection, viewToken };
     } catch (error) {
       if (error instanceof Error && error.message === "Unknown contribution continuation.") throw invalid();
       throw error;

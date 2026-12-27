@@ -162,6 +162,7 @@ def read_record(root: Path) -> dict[str, Any] | None:
     rows = record.get("updatedRows")
     previous = record.get("previousBaseline")
     full = record.get("mode") == "full"
+    retained = record.get("retainedMediaPaths", [])
     if (
         record.get("schemaVersion") != RECORD_SCHEMA
         or record.get("mode") not in (None, "full", MIXED_MODE)
@@ -174,6 +175,12 @@ def read_record(root: Path) -> dict[str, Any] | None:
                 or len(set(rows)) != len(rows)
             )
         )
+        or not isinstance(retained, list)
+        or any(
+            not isinstance(path, str) or not Path(path).is_absolute()
+            for path in retained
+        )
+        or len(set(retained)) != len(retained)
         or not isinstance(previous, str)
         or not Path(previous).is_absolute()
     ):
