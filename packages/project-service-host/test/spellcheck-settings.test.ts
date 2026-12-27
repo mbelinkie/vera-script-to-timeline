@@ -25,7 +25,7 @@ describe("dictionary receipts", () => {
     expect(confirmedRemoval(removed("José", false), projectId, "JOSE\u0301")).toBe(true);
   });
   it("rejects wrong project, schema, invalid words and oversized lists", () => {
-    for (const invalid of [receipt(["Alba"], "other"), receipt(["bad word"]), receipt(Array(5001).fill("Alba")),
+    for (const invalid of [receipt(["Alba"], "other"), receipt(["bad word"]), receipt(Array<string>(5001).fill("Alba")),
       { ...receipt([]), schemaVersion: "other" }, { ...receipt([]), words: null }]) {
       expect(() => dictionaryWords(invalid, projectId)).toThrow();
     }
@@ -75,7 +75,9 @@ describe("settings dictionary", () => {
       Response.json({ projectId, word: "José" }), Response.json(removed("Alba"))]) {
       request.mockResolvedValueOnce(response);
       expect(await model.remove("José")).toBe(false);
-      expect(model.state()).toMatchObject({ phase: "ready", words: ["José"], removing: null, message: expect.stringMatching(/confirm/) });
+      const state = model.state();
+      expect(state).toMatchObject({ phase: "ready", words: ["José"], removing: null });
+      expect(state.message).toMatch(/confirm/);
     }
     expect(changed).not.toHaveBeenCalled();
     model.dispose();
@@ -84,7 +86,9 @@ describe("settings dictionary", () => {
     const { model, request } = setup();
     request.mockResolvedValueOnce(Response.json(receipt(["José"], "other")));
     await model.open();
-    expect(model.state()).toMatchObject({ phase: "unavailable", message: expect.any(String) });
+    const state = model.state();
+    expect(state.phase).toBe("unavailable");
+    expect(state.message).toBe("Could not load the project dictionary.");
     model.dispose();
   });
   it("discards an old read across close/reopen and renewed access", async () => {
