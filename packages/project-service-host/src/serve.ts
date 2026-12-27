@@ -298,7 +298,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const capturesClosed = pageCapture?.close().catch(() => undefined);
       drain?.stopAccepting();
       closePreview?.();
+      // The listener closes only once every open page's live connection has ended, so they end first.
       if (shared) hub?.beginDrain();
+      else hub?.disconnectAll();
       let listenerClosed = true;
       if (server?.listening) {
         await new Promise<void>((resolve) => {

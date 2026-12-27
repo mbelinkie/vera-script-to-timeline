@@ -660,10 +660,12 @@ describe("saved prompter export HTTP boundary", () => {
     const response = await authorized(path, asked);
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    const script = await response.json() as { text: string; canCreate: boolean; passages: { id: string; entries: { kind: string }[] }[] };
+    const script = await response.json() as { text: string; canCreate: boolean; needed: unknown[]; passages: { id: string; entries: { kind: string }[] }[] };
     expect(script).toMatchObject({ projectId, revision: 7, digest: view.digest, canCreate: true });
     expect(script.passages).toHaveLength(status.entries.length);
     expect(script.passages[0]!.entries[0]!.kind).toBe("never_recorded");
+    // The page compares these with its own read, so they are that read's, unchanged.
+    expect(JSON.stringify(script.needed)).toBe(JSON.stringify(status.entries));
     expect(script.text).toContain("hello");
     expect(projects.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
       `/v1/projects/${projectId}/document`, `/v1/projects/${projectId}/presenter-recordings/status`]);
