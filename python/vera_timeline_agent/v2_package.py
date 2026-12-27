@@ -2480,8 +2480,8 @@ def _validate_row_audio_ducking(
         if event["kind"] not in {"music", "row_audio"}:
             continue
         music = event["music"]
-        base = music["gainDb"]
-        target = {"music": -18, "ambience": -24}.get(event["trackRole"], base)
+        base = round(music["gainDb"] * 1_000)
+        target = {"music": -18_000, "ambience": -24_000}.get(event["trackRole"], base)
         expected: list[JsonObject] = []
         if base > target:
             cue_start, cue_end = _range(event["recordRange"], "cue record range")
@@ -2496,14 +2496,9 @@ def _validate_row_audio_ducking(
                         expected and expected[-1]["frameOffset"] == offset
                     ):
                         continue
-                    if start <= frame <= end:
-                        gain = target
-                    elif frame in (start - ramp, end + ramp):
-                        gain = base
-                    else:
-                        distance = max(start - frame, frame - end)
-                        gain = target + (base - target) * (distance / ramp)
-                    expected.append({"frameOffset": offset, "gainDb": gain})
+                    distance = max(start - frame, frame - end, 0)
+                    gain = target + ((base - target) * distance + ramp // 2) // ramp
+                    expected.append({"frameOffset": offset, "gainMilliDb": gain})
         if music.get("levelPoints") != (expected or None):
             raise _error(
                 f"event {event['eventId']} level points differ from frozen ducking"
@@ -6109,9 +6104,11 @@ def _spotlight_artifacts(
 
 
 def _package_status(manifest: JsonObject) -> str:
-    """The interchange file leaves these compositions out, so it is not ready."""
+    """Wait when the interchange file lacks a composition or ducking curve."""
     waits = any(
-        is_page_event(event) or is_spotlight_event(event)
+        is_page_event(event)
+        or is_spotlight_event(event)
+        or "levelPoints" in (event.get("music") or {})
         for event in manifest["events"]
     )
     return AWAITING_RESOLVE_CHECK if waits else "ready_to_import"

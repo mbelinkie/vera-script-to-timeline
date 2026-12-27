@@ -23,6 +23,7 @@ from issue177_package_fixture import (
     set_editor_note,
 )
 from vera_timeline_agent import native_image_motion, v2_package, workflow_v2
+from vera_timeline_agent.build_compiler_bridge import invoke_bridge
 from vera_timeline_agent.build_timeline_once import (
     CompileResult,
     PreparedInputs,
@@ -72,9 +73,12 @@ def _music_package_case(
     pin_mode: str | None = None,
     fade_out: tuple[int, int] | None = None,
     scenario: str = "default",
+    recompile_ready: bool = False,
 ) -> tuple[Any, str, str]:
     """A real 48 kHz mono PCM bed under a synthetic program row."""
-    case = make_package_case(tmp_path, scenario=scenario)
+    case = make_package_case(
+        tmp_path, scenario=scenario, recompile_ready=recompile_ready
+    )
     document = json.loads(case.document_path.read_text())
     dependencies = json.loads(case.dependencies_path.read_text())
     manifest = json.loads(case.manifest_path.read_text())
@@ -534,11 +538,14 @@ def test_signed_ducking_curve_and_resolve_refusal(tmp_path: Path, variant: str) 
     if variant != "without_opt_in":
         dependencies["rowAudioDucking"] = "speech-v1"
     event = next(event for event in manifest["events"] if event["eventId"] == event_id)
-    points = [{"frameOffset": 0, "gainDb": -18}, {"frameOffset": 24, "gainDb": -18}]
+    points = [
+        {"frameOffset": 0, "gainMilliDb": -18_000},
+        {"frameOffset": 24, "gainMilliDb": -18_000},
+    ]
     if variant != "missing":
         event["music"]["levelPoints"] = points
     if variant == "altered":
-        points[1]["gainDb"] = -17
+        points[1]["gainMilliDb"] += 1
     _refresh_document_closure(document, dependencies, manifest, report)
     for path, value in zip(
         paths, (document, dependencies, manifest, report), strict=True
@@ -554,6 +561,10 @@ def test_signed_ducking_curve_and_resolve_refusal(tmp_path: Path, variant: str) 
 
     built = case.build()
     verify_v2_package(built.project_root)
+    receipt = (
+        built.project_root / BUILD_DIRECTORY / built.build_id / VERIFICATION_FILENAME
+    )
+    assert json.loads(receipt.read_bytes())["status"] == "awaiting_resolve_check"
     attestation = tmp_path / "ducking-delivery.json"
     with pytest.raises(
         workflow_v2.WorkflowV2Error,
@@ -561,6 +572,73 @@ def test_signed_ducking_curve_and_resolve_refusal(tmp_path: Path, variant: str) 
     ):
         attest_package_v2(built.project_root, attestation)
     assert not attestation.exists()
+
+
+def test_compiled_ducking_curve_packages_when_cue_ends_during_return(
+    tmp_path: Path,
+) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", recompile_ready=True
+    )
+    document = json.loads(case.document_path.read_bytes())
+    dependencies = json.loads(case.dependencies_path.read_bytes())
+    # Extend the program past the 96-frame narration so the cue can end mid-ramp.
+    document["activeDraft"]["blocks"].append(
+        {
+            "type": "visual_only",
+            "id": _stable_id("ducking-tail-row"),
+            "orderKey": "z0",
+            "version": 1,
+            "payload": {
+                "kind": "visual",
+                "payloadId": _stable_id("ducking-tail-payload"),
+                "pictureKind": "intentional_placeholder",
+                "source": {
+                    "kind": "intentional_placeholder",
+                    "text": "Visual-only tail",
+                },
+                "audioPolicy": "mute",
+                "framingPolicy": "contain",
+            },
+            "visualOnlyTiming": {"kind": "visual_only", "durationOverrideMs": 1000},
+        }
+    )
+    document["rowAudioSpans"][0]["timing"] = {
+        "sourceInFrame": 0,
+        "timelineIn": {"kind": "frame", "frame": 48},
+        "timelineOut": {"kind": "frame", "frame": 105},
+    }
+    timeline = dependencies["timeline"]
+    timeline["durationFrames"] = 120
+    dependencies["rowAudioDucking"] = "speech-v1"
+    manifest = json.loads(case.manifest_path.read_bytes())
+    report = json.loads(case.report_path.read_bytes())
+    _refresh_document_closure(document, dependencies, manifest, report)
+    case.document_path.write_bytes(canonical_json_bytes(document))
+    case.dependencies_path.write_bytes(canonical_json_bytes(dependencies))
+
+    compiled = invoke_bridge(
+        "compile", case.document_path, case.dependencies_path
+    ).result
+    assert compiled["report"]["status"] == "ready", compiled["report"]["diagnostics"]
+    case.manifest_path.write_text(compiled["manifestJson"])
+    case.report_path.write_text(compiled["reportJson"])
+    events = compiled["manifest"]["events"]
+    music = next(event["music"] for event in events if event["eventId"] == event_id)
+    assert music["levelPoints"] == [
+        {"frameOffset": 0, "gainMilliDb": -18_000},
+        {"frameOffset": 48, "gainMilliDb": -18_000},
+        {"frameOffset": 57, "gainMilliDb": -13_500},
+    ]
+    slate = next(event for event in events if event["kind"] == "placeholder")
+    slate_path = tmp_path / "tail.png"
+    slate_path.write_bytes(
+        _render_slate("Visual-only tail", timeline["width"], timeline["height"])
+    )
+    case.media_paths[f"event:{slate['eventId']}"] = slate_path
+
+    built = case.build()
+    verify_v2_package(built.project_root)
 
 
 @pytest.mark.parametrize("gain", [-12, -24])

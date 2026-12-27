@@ -30,7 +30,7 @@ type RationalTime = compiler_dependencies_v2_schema.RationalTime
 
 class RowAudioLevelPointV2(TypedDict):
     frameOffset: compiler_dependencies_v2_schema.NonNegativeSafeInteger
-    gainDb: float
+    gainMilliDb: int
 
 
 class Page(TypedDict):

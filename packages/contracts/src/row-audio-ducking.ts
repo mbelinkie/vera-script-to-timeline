@@ -1,6 +1,6 @@
 import type { FrameRangeV2, RationalRate, RowAudioLevelPointV2, TimelineEventV2 } from "./generated/contracts-v2.js";
 
-const DUCKED_GAIN_DB = { music: -18, ambience: -24 } as const;
+const DUCKED_GAIN_MILLI_DB = { music: -18_000, ambience: -24_000 } as const;
 type DuckingEvent = Pick<TimelineEventV2, "kind" | "trackRole" | "recordRange" | "music">;
 
 export function applyRowAudioDucking(events: readonly DuckingEvent[], rate: RationalRate): void {
@@ -26,8 +26,8 @@ export function applyRowAudioDucking(events: readonly DuckingEvent[], rate: Rati
 
   for (const { trackRole, music, recordRange } of events) {
     if (!music || (trackRole !== "music" && trackRole !== "ambience")) continue;
-    const target = DUCKED_GAIN_DB[trackRole];
-    const base = music.gainDb;
+    const target = DUCKED_GAIN_MILLI_DB[trackRole];
+    const base = Math.round(music.gainDb * 1_000);
     if (base <= target) continue;
     const [first, second, ...rest] = levelPoints(recordRange, base, target, holds, ramp);
     if (first && second) music.levelPoints = [first, second, ...rest];
@@ -46,8 +46,8 @@ function levelPoints(
       const frameOffset = frame - cue.startFrame;
       if (frame < first || frame > last || points.at(-1)?.frameOffset === frameOffset) continue;
       const distance = Math.max(startFrame - frame, frame - endFrame, 0);
-      const gainDb = distance === 0 ? target : distance === ramp ? base : target + (base - target) * (distance / ramp);
-      points.push({ frameOffset, gainDb });
+      const gainMilliDb = target + Math.round((base - target) * distance / ramp);
+      points.push({ frameOffset, gainMilliDb });
     }
   }
   return points;

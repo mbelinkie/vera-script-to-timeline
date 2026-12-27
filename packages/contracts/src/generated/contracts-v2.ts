@@ -3172,7 +3172,10 @@ export interface MusicEventV2 {
 }
 export interface RowAudioLevelPointV2 {
   frameOffset: number;
-  gainDb: number;
+  /**
+   * Gain in thousandths of a decibel, rounded to the nearest integer with ties toward the higher gain.
+   */
+  gainMilliDb: number;
 }
 export interface StillPictureTreatmentV2 {
   kind: "still";

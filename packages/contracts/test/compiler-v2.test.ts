@@ -5765,10 +5765,10 @@ describe("#1035 saved audio compatibility", () => {
     expect(after.report.status).toBe("ready");
     expect(before.manifest.events.every((event) => event.music?.levelPoints === undefined)).toBe(true);
     expect(after.manifest.events.find((event) => event.trackRole === "music")?.music?.levelPoints).toEqual([
-      { frameOffset: 0, gainDb: -18 }, { frameOffset: 192, gainDb: -18 },
+      { frameOffset: 0, gainMilliDb: -18_000 }, { frameOffset: 192, gainMilliDb: -18_000 },
     ]);
     expect(after.manifest.events.find((event) => event.trackRole === "ambience")?.music?.levelPoints).toEqual([
-      { frameOffset: 0, gainDb: -24 }, { frameOffset: 138, gainDb: -24 },
+      { frameOffset: 0, gainMilliDb: -24_000 }, { frameOffset: 138, gainMilliDb: -24_000 },
     ]);
     expect(after.manifest.events.filter((event) => event.trackRole !== "music" && event.trackRole !== "ambience"))
       .toEqual(before.manifest.events.filter((event) => event.trackRole !== "music" && event.trackRole !== "ambience"));

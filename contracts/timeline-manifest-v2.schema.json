@@ -646,10 +646,15 @@
     "RowAudioLevelPointV2": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["frameOffset", "gainDb"],
+      "required": ["frameOffset", "gainMilliDb"],
       "properties": {
         "frameOffset": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger" },
-        "gainDb": { "type": "number", "minimum": -60, "maximum": 0 }
+        "gainMilliDb": {
+          "description": "Gain in thousandths of a decibel, rounded to the nearest integer with ties toward the higher gain.",
+          "type": "integer",
+          "minimum": -60000,
+          "maximum": 0
+        }
       }
     },
     "WallOfTextTitleV2": {
