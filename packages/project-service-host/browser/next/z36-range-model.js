@@ -93,7 +93,7 @@ export const messages = {
 };
 export const mediaFailed = range => "Media for " + range + " couldn’t be prepared. The clip range is saved.";
 export const mediaUnbuildable = range =>
-  "Media for " + range + " can’t be built yet because its sound starts just before its picture. The clip range is saved.";
+  "Media for " + range + " can’t be built because its sound starts more than one video frame before its picture. The clip range is saved.";
 
 /** Refusals are known not to have written anything. */
 export function rangeFailure(status, body) {
