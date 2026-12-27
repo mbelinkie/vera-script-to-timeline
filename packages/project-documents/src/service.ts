@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type StashWordPlacementV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
 } from "@vera/contracts/authoring-v2-local-relink";
@@ -55,9 +55,12 @@ import {
   sha256,
 } from "./model.js";
 import {
+  completeStashReturns,
   reconcileCommentsForDocumentRevision,
+  rememberStashWordPlacements,
   type CommentAnchorResolver,
   type CommentDocumentRevisionContext,
+  type CommentLiveHead,
 } from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
@@ -811,6 +814,19 @@ export interface ProjectCountdownVerifier {
 }
 
 export class ProjectDocumentService {
+  private foldStashReturn?: (db: SqlClient, projectId: string) => Promise<void>;
+
+  setStashReturnSynchronizer(fold: (db: SqlClient, projectId: string) => Promise<void>): void {
+    this.foldStashReturn = fold;
+  }
+
+  async prepareStashWordPlacements(projectId: string, principal: PrincipalRef, writeSessionId: string | undefined,
+    placements: StashWordPlacementV2[]): Promise<void> {
+    if (!placements.length) return;
+    await this.authorized(requireUuid(projectId), principal, "edit_document",
+      db => rememberStashWordPlacements(db, projectId, placements), writeSessionId);
+  }
+
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
@@ -1190,6 +1206,7 @@ export class ProjectDocumentService {
     trustedPresentationEdit = false,
     commentContext?: CommentDocumentRevisionContext,
     fromLive = false,
+    returnedLive?: Omit<CommentLiveHead, "matches" | "documentRevision">,
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
@@ -1223,8 +1240,13 @@ export class ProjectDocumentService {
     if (!fromLive && current.content_digest !== next.digest) await this.onScriptEdit?.(db, projectId, actor);
     // Keep anchored comments in lockstep with the restored document as well
     // as ordinary PUTs; a comment failure rolls back revision, origin and head.
-    await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
+    const pendingReturn = await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
       next.document, revision, actor, commentContext);
+    if (pendingReturn) {
+      if (returnedLive) await completeStashReturns(db, projectId, actor,
+        { ...returnedLive, documentRevision: revision }, next.document);
+      else await this.foldStashReturn?.(db, projectId);
+    }
     return { projectId, clientMutationId: mutationId, revision,
       digest: next.digest, duplicateDelivery: false };
   }
@@ -2278,7 +2300,7 @@ export class ProjectDocumentService {
       // Acquire the live head before the saved document lock. Reconciliation
       // can park a live word comment only if this pre-edit selection still matches.
       let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
-      try { live = await this.resolveCommentAnchors?.(db, projectId) ?? null; }
+      try { live = await this.resolveCommentAnchors?.(db, projectId, "update") ?? null; }
       catch { /* Fail closed for live provenance; do not block an ordinary document save. */ }
       await guard?.(db);
       const head = await db.query<HeadRow>(
@@ -2635,6 +2657,7 @@ export class ProjectDocumentService {
   /** Save a merged script as the next ordinary revision. Throws invalid_request if it cannot be stored. */
   async commitLiveDocument(
     db: SqlClient, projectIdInput: string, actor: string, expectedRevision: number, input: unknown,
+    returnedLive?: Omit<CommentLiveHead, "matches" | "documentRevision">,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const expected = requireRevision(expectedRevision);
@@ -2662,7 +2685,7 @@ export class ProjectDocumentService {
     }
     return await this.appendDocumentHead(db, projectId, current, previousDocument, expected, actor,
       randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next,
-      undefined, false, false, { live }, true);
+      undefined, false, false, { live }, true, returnedLive);
   }
 
   /**
@@ -2779,7 +2802,7 @@ export class ProjectDocumentService {
       // word Stash may park a comment only when its original CRDT selection
       // still identifies the exact characters being removed.
       let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
-      try { live = await this.resolveCommentAnchors?.(db, projectId) ?? null; }
+      try { live = await this.resolveCommentAnchors?.(db, projectId, "update") ?? null; }
       catch { /* Fail closed for live provenance; do not block an ordinary Extras save. */ }
       // Comments acquire this same head lock: the edit and comment rebase
       // either commit together or roll back together.
@@ -2803,6 +2826,7 @@ export class ProjectDocumentService {
         throw conflict({ currentRevision: int(current.revision), currentDigest: current.content_digest });
       }
       let next: ReturnType<typeof checkedDocument>;
+      let reversibleStashCopyId: string | undefined;
       let warnings: ReturnType<typeof savedWarnings> = {};
       if (history) {
         const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
@@ -2840,6 +2864,7 @@ export class ProjectDocumentService {
             { operationCode });
         }
         next = checkedDocument(result.document, projectId, current.document_id);
+        reversibleStashCopyId = result.reversibleStashCopyId;
         warnings = savedWarnings(command.kind === "duplicate_stash_rows" ? result.diagnostics : []);
       }
       if (next.documentJson === current.document_json) {
@@ -2861,7 +2886,8 @@ export class ProjectDocumentService {
         : [];
       return { ...await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest, next, undefined, false, false,
-        { live, ...(stashNoteReturnsV1.length ? { stashNoteReturnsV1 } : {}) }), ...warnings };
+        { live, ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
+          ...(stashNoteReturnsV1.length ? { stashNoteReturnsV1 } : {}) }), ...warnings };
     }, sessionId);
   }
 

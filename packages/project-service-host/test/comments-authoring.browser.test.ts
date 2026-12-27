@@ -660,7 +660,7 @@ it("#1279 restores the original word discussion through Stash, not Undo or a new
   }
 }, 120_000);
 
-it("#1279 reattaches a live word comment only to its exact compact Stash note placement", async () => {
+it.each(["direct", "inline", "sorting"] as const)("#1279 reattaches a live word comment from compact Stash (%s)", async (path) => {
   const h = await accountFixture();
   const browsers: Browser[] = [];
   try {
@@ -738,6 +738,40 @@ it("#1279 reattaches a live word comment only to its exact compact Stash note pl
     });
 
     if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    if (path !== "direct") {
+      if (path === "sorting") {
+        await page.locator("#open-sorting").click();
+        if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+      }
+      const entry = page.locator(`#stash-panel [data-stash-row-id="${noteEntry.rowId}"]`);
+      if (path === "inline") {
+        await entry.getByRole("button", { name: /Place note blue in script/u }).click();
+        await page.locator("#stash-destination").selectOption("0");
+        await page.getByRole("button", { name: "Insert note", exact: true }).click();
+      } else {
+        await entry.getByRole("button", { name: /^Place in script/u }).click();
+        await page.locator("#stash-saved-destination").selectOption("0");
+        await page.getByRole("button", { name: "Place in script", exact: true }).click();
+        await expect.poll(() => page.locator("#sorting-accept").isEnabled(), wait).toBe(true);
+        expect(await status()).toBe("stale");
+        await page.locator("#sorting-accept").click();
+      }
+      await saved(page);
+      const placedRow = async () => (await read()).document.activeDraft.blocks.find(item =>
+        item.type === "narration" && (path === "inline" ? item.id === original.id : item.stashOrigin?.sourceNoteRowId === noteEntry.rowId));
+      await expect.poll(placedRow, wait).toMatchObject({ text: path === "inline" ? "hello blue world" : "blue" });
+      const placed = await placedRow();
+      if (placed?.type !== "narration") throw new Error("Expected returned narration");
+      const blue = placed.tokens.find(({ value }) => value === "blue")!;
+      expect(blue.id).not.toBe(original.tokens[1]!.id);
+      await viewer.page.reload();
+      await saved(viewer.page);
+      expect((await view(h, projectId)).threads[0]).toMatchObject({ id: thread.id,
+        attachment: { status: "attached", quotedText: "blue", anchor: {
+          kind: "text", blockId: placed.id, startTokenId: blue.id, endTokenId: blue.id,
+        } } });
+      return;
+    }
     // A different Stash item with identical text must not steal the thread.
     await page.locator("#stash-note").fill("blue");
     await page.locator("[data-stash-form]").getByRole("button", { name: "Add note", exact: true }).click();

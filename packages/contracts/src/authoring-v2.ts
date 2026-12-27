@@ -588,6 +588,7 @@ export {
   type StashFootageCommandV2,
   type StashGroupCommandV2,
   type RowEditResultV2,
+  type StashWordPlacementV2,
   type RowGapV2,
 } from "./authoring-v2-rows.js";
 export type { JoinRowsCommandV2, RowWordSelectionV2, SplitRowCommandV2 } from "./authoring-v2-row-split-join.js";

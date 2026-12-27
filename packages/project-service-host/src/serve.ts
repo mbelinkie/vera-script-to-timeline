@@ -577,6 +577,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       };
       const catalog = await accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
+        prepareStashWordPlacements: (projectId, writeSessionId, placements) =>
+          documents.prepareStashWordPlacements(projectId, principal, writeSessionId, placements),
         readReplacementReceipt: request => documents.readFootageReplacementReceipt(principal, request),
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
@@ -593,7 +595,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
           researchProjects: () => research.catalog.projects() }), speech, undefined,
         async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request),
-        async () => (await enrolledPrincipal()).principalId);
+        async () => (await enrolledPrincipal()).principalId,
+        async (projectId, writeSessionId, placements) =>
+          documents.prepareStashWordPlacements(projectId, await enrolledPrincipal(), writeSessionId, placements));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },

@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 
 import type { PrincipalRef } from "@vera/contracts";
-import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { validateScriptDocumentV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import {
   canPerformProjectAction,
@@ -24,7 +24,7 @@ import {
 } from "@vera/project-documents";
 import * as Y from "yjs";
 
-import { captureLiveCommentAnchor, commentDocument, matchesLiveCommentSelection } from "./comment-selection.js";
+import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
 
 import {
   applyRootChange, characterKey, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
@@ -207,6 +207,7 @@ export class ProjectCollaborationService {
   ) {
     this.delay = options.materializeDelayMs ?? 0;
     this.maxUpdateBytes = options.maxUpdateBytes ?? 1024 * 1024;
+    this.documents.setStashReturnSynchronizer((db, projectId) => this.foldStashReturn(db, projectId));
   }
 
   get sharedCatalog(): boolean { return this.auth.sharedCatalog; }
@@ -427,7 +428,7 @@ export class ProjectCollaborationService {
   }
 
   /** The room as stored, creating it from the saved script the first time. */
-  private async load(db: SqlClient, projectId: string, create: boolean): Promise<{ room: Room; created: boolean } | null> {
+  private async load(db: SqlClient, projectId: string, create: boolean, useCache = true): Promise<{ room: Room; created: boolean } | null> {
     const stored = await db.query<HeadRow>(
       "SELECT live_sequence::text,state_base64,document_revision::text,ideas_revision::text," +
         "materialized_sequence::text,materialization,diagnostics_json,last_actor_id," +
@@ -440,7 +441,7 @@ export class ProjectCollaborationService {
     const row = stored.rows[0];
     if (row) {
       const cached = this.rooms.get(projectId);
-      if (cached && cached.liveSequence === Number(row.live_sequence) &&
+      if (useCache && cached && cached.liveSequence === Number(row.live_sequence) &&
           cached.documentRevision === Number(row.document_revision) &&
           cached.ideasRevision === Number(row.ideas_revision) &&
           cached.materialization === row.materialization) {
@@ -488,6 +489,32 @@ export class ProjectCollaborationService {
     );
     await this.readScriptLock(db, projectId, room);
     return { room, created: true };
+  }
+
+  /** The document service has already locked the live row, then the saved
+   * head. Fold a verified return inside that save. Use a private room so a
+   * rollback cannot publish tentative characters through the process cache. */
+  private async foldStashReturn(db: SqlClient, projectId: string): Promise<void> {
+    const loaded = await this.load(db, projectId, false, false);
+    if (!loaded) return;
+    const { room } = loaded;
+    try {
+      await this.reconcile(db, projectId, room, []);
+      await this.save(db, projectId, room);
+    } finally {
+      room.doc.destroy();
+    }
+  }
+
+  private stashCapture(room: Room, projectId: string, documentRevision: number) {
+    return {
+      liveSequence: room.liveSequence,
+      materialized: room.materialization === "current",
+      capture: async (anchor: CommentAnchorV2, documentId: string) =>
+        commentDocument(room.doc).id === documentId
+          ? await captureLiveCommentAnchor(room.doc, { projectId, documentRevision, liveSequence: room.liveSequence }, anchor)
+          : null,
+    };
   }
 
   /**
@@ -539,13 +566,7 @@ export class ProjectCollaborationService {
     }
     // Capture in the exact server-applied Yjs update, before any next edit.
     await completeStashReturns(db, projectId, basis.documentUpdatedBy, {
-      documentRevision: room.documentRevision, liveSequence: room.liveSequence, materialized: room.materialization === "current",
-      matches: async (capture, documentId) => capture.anchor.kind === "text" && !!capture.liveText &&
-        commentDocument(room.doc).id === documentId &&
-        await matchesLiveCommentSelection(room.doc, commentDocument(room.doc), capture.anchor, capture.liveText),
-      capture: async (anchor, documentId) => commentDocument(room.doc).id === documentId
-        ? await captureLiveCommentAnchor(room.doc, { projectId, documentRevision: room.documentRevision,
-          liveSequence: room.liveSequence }, anchor) : null,
+      ...this.stashCapture(room, projectId, room.documentRevision), documentRevision: room.documentRevision,
     }, commentDocument(room.doc));
   }
 
@@ -633,7 +654,8 @@ export class ProjectCollaborationService {
           // The document service checks both the locked head and verified
           // history before writing anything. Use that same authoritative
           // decision here rather than a head-only duplicate of the guard.
-          const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped);
+          const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped,
+            this.stashCapture(room, projectId, room.documentRevision + 1));
           room.documentRevision = documentRevision = receipt.revision;
           room.documentDigest = receipt.digest;
         } catch (error) {
@@ -694,9 +716,12 @@ export class ProjectCollaborationService {
     projectId: string, room: Room, updates: Uint8Array[], changed: boolean,
     source?: unknown, sourceUpdate?: Uint8Array, acceptedEdit?: AcceptedEdit,
   ): LiveStatus {
+    const cached = this.rooms.get(projectId);
+    const durableAdvance = cached && cached !== room && cached.liveSequence < room.liveSequence;
+    if (durableAdvance) updates = [Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(cached.doc))];
     this.rooms.set(projectId, room);
     const status = this.statusOf(projectId, room);
-    if (changed) {
+    if (changed || durableAdvance) {
       this.emit(projectId, { status, updates,
         ...(source === undefined ? {} : { source }), ...(sourceUpdate ? { sourceUpdate } : {}),
         ...(acceptedEdit ? { acceptedEdit } : {}) });

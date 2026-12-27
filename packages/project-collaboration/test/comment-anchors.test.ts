@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, deserializeCommentStateV2, type CommentAnchorCaptureV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, commentOperationCountV2, compactCommentStateV2, deserializeCommentStateV2, serializeCommentStateV2, type CommentOperationV2, type CommentAnchorCaptureV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import { ProjectCommentService } from "@vera/project-documents";
+import { ProjectCommentService, sha256 } from "@vera/project-documents";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { CollaborationClient } from "../src/client.js";
@@ -255,7 +255,9 @@ it("captures a restored row while an unrelated edit still needs saving", async (
     .toMatchObject({ status: "attached", anchor });
 });
 
-it.each(["immediate", "delayed", "typing", "50k", "citation"])("returns a real cut-word live comment through compact note placement (%s)", async (mode) => {
+it.each([
+  "immediate", "delayed", "typing", "50k", "citation", "restash", "later-no-op", "later-title", "full-history",
+])("returns a real cut-word live comment through compact note placement (%s)", async (mode) => {
   const delay = mode === "immediate" ? 0 : 60_000;
   const h = await harness(["hello blue world"], { materializeDelayMs: delay });
   const initial = await h.documents.getDocument(h.projectId, h.owner);
@@ -284,7 +286,28 @@ it.each(["immediate", "delayed", "typing", "50k", "citation"])("returns a real c
   const anchor = words(client, rowId, "blue", "blue");
   const type = mode === "citation" ? "citation" : "ordinary";
   const original = { ...create(await capture(client, anchor)), type };
-  await comments.applyOperation(h.projectId, h.viewer, request(0, original));
+  const created = await comments.applyOperation(h.projectId, h.viewer, request(0, original));
+  const readState = async () => deserializeCommentStateV2((await h.db.query<{ state_json: string }>(
+    "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!.state_json);
+  if (mode === "full-history") {
+    // Seed a valid compacted 5,000-operation history without 5,000 API calls.
+    const state = await readState();
+    const createOperation = state.history[0];
+    if (createOperation?.kind !== "create") throw new Error("Expected the original comment operation");
+    const operations: NonNullable<typeof state.compacted>["operations"] = [
+      { revision: 1, digest: created.digest, operation: createOperation },
+    ];
+    for (let revision = 2; revision <= 5_000; revision++) {
+      const operation: CommentOperationV2 = { id: randomUUID(), actorId: h.viewer.principalId,
+        kind: revision % 2 === 0 ? "resolve" : "reopen", threadId: original.threadId };
+      operations.push({ revision, digest: sha256(String(revision)), operation });
+    }
+    state.threads[0]!.resolved = true;
+    const json = serializeCommentStateV2({ ...state, revision: 5_000, history: [],
+      compacted: { revision: 5_000, threads: state.threads, operations } });
+    await h.db.query("UPDATE stt_comment_heads SET comment_revision=5000,state_json=$2,state_digest=$3 WHERE project_id=$1",
+      [h.projectId, json, sha256(json)]);
+  }
   const basis = commentDocument(client.doc);
   const row = basis.activeDraft.blocks.find((item) => item.id === rowId) as NarrationBlockV2;
   const noteRowId = randomUUID();
@@ -309,16 +332,24 @@ it.each(["immediate", "delayed", "typing", "50k", "citation"])("returns a real c
   expect(replay).toBe(false);
   const parked = await comments.getComments(h.projectId, h.viewer);
   expect(parked.threads[0]).toMatchObject({ type, attachment: { status: "stale", anchor } });
-  const readState = async () => deserializeCommentStateV2((await h.db.query<{ state_json: string }>(
-    "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!.state_json);
   expect((await readState()).threads[0]?.attachment.parkedStashRangeV1)
     .toMatchObject({ rowId: noteRowId, raw: "blue" });
   const sectionId = basis.activeDraft.blocks[0]!.id;
-  await h.documents.applyExtrasOperation(h.projectId, h.owner, {
-    expectedRevision: parked.documentRevision, clientMutationId: randomUUID(),
+  const place = (expectedRevision: number) => h.documents.applyExtrasOperation(h.projectId, h.owner, {
+    expectedRevision, clientMutationId: randomUUID(),
     operation: { kind: "place_stash_rows", rowIds: [noteRowId], includeDescendants: false,
       destination: { sectionId, afterRowId: row.id, beforeRowId: null } },
   });
+  const placed = await place(parked.documentRevision);
+  if (mode === "later-no-op" || mode === "later-title") {
+    const saved = await h.documents.getDocument(h.projectId, h.editor);
+    expect(saved.revision).toBe(placed.revision);
+    const heading = saved.document.activeDraft.blocks[0];
+    if (mode === "later-title" && heading?.type === "section") heading.title = "A collaborator renamed the section";
+    await h.documents.putDocument(h.projectId, h.editor, {
+      expectedRevision: saved.revision, document: saved.document, clientMutationId: randomUUID(),
+    });
+  }
   await h.collaboration.flush(h.projectId);
   await settle(connection);
   const returned = commentDocument(client.doc).activeDraft.blocks.find((item) =>
@@ -329,8 +360,34 @@ it.each(["immediate", "delayed", "typing", "50k", "citation"])("returns a real c
   const view = await comments.getComments(h.projectId, h.viewer);
   expect(view.threads[0]).toMatchObject({ id: original.threadId, type, attachment: { status: "attached", anchor: fresh } });
   const state = await readState();
-  expect(state.history.at(-1)).toMatchObject({ kind: "complete_stash_return", threadId: original.threadId });
-  expect(state.threads[0]?.attachment.anchorCapture).toEqual(await capture(client, fresh));
+  expect(state.history).toContainEqual(expect.objectContaining({ kind: "complete_stash_return", threadId: original.threadId }));
+  const currentCapture = await capture(client, fresh);
+  expect(state.threads[0]?.attachment.anchorCapture).toMatchObject({ documentRevision: placed.revision,
+    anchor: fresh, liveText: currentCapture.liveText });
+  if (mode === "restash") {
+    const restashed = await h.documents.applyExtrasOperation(h.projectId, h.owner, {
+      expectedRevision: placed.revision, clientMutationId: randomUUID(),
+      operation: { kind: "stash_rows", rowIds: [returned.id], bundleId: randomUUID() },
+    });
+    await h.collaboration.flush(h.projectId);
+    expect((await comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment.status).toBe("stale");
+    await place(restashed.revision);
+    await h.collaboration.flush(h.projectId);
+    await settle(connection);
+    const second = commentDocument(client.doc).activeDraft.blocks.find((item) =>
+      item.type === "narration" && item.stashOrigin?.sourceNoteRowId === noteRowId);
+    expect(second?.id).not.toBe(returned.id);
+    expect((await comments.getComments(h.projectId, h.viewer)).threads[0]).toMatchObject({
+      id: original.threadId, attachment: { status: "attached", anchor: words(client, second!.id, "blue", "blue") },
+    });
+    return;
+  }
+  if (mode === "full-history") {
+    expect(commentOperationCountV2(state)).toBe(5_000);
+    const folded = compactCommentStateV2(state, false, new Map());
+    expect(folded.compacted?.operations).toHaveLength(5_000);
+    expect(deserializeCommentStateV2(serializeCommentStateV2(folded)).threads).toEqual(state.threads);
+  }
   if (mode === "citation") {
     const reader = new ContributionEvidenceReader(h.auth, new Uint8Array(32).fill(9));
     const { boundaryToken, cutoff } = await reader.capture(h.projectId, h.viewer);

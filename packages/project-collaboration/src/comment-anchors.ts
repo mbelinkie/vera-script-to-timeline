@@ -15,10 +15,10 @@ interface LiveRow {
   state_base64: string;
 }
 /** Read the same durable head consumed by collaboration writes, before locking the saved document. */
-export const liveCommentAnchorResolver: CommentAnchorResolver = async (db, projectId) => {
+export const liveCommentAnchorResolver: CommentAnchorResolver = async (db, projectId, lock) => {
   const { rows: [row] } = await db.query<LiveRow>(
     "SELECT live_sequence::text,document_revision::text,materialized_sequence::text,materialization,state_base64 " +
-      "FROM stt_live_heads WHERE project_id=$1 FOR SHARE",
+      `FROM stt_live_heads WHERE project_id=$1 FOR ${lock === "update" ? "UPDATE" : "SHARE"}`,
     [projectId],
   );
   if (!row) return null;

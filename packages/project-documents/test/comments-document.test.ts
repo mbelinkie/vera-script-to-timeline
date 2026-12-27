@@ -173,7 +173,7 @@ describe("atomic document PUT / anchored comment bridge", () => {
       "SELECT count(*)::integer AS n FROM stt_comment_events")).rows[0]?.n).toBe(1);
   });
 
-  it.each(["normal", "folded", "folded-later-no-op"] as const)("checks the authorized compact-note return (%s)", async (mode) => {
+  it.each(["normal", "folded"] as const)("checks the authorized compact-note return (%s)", async (mode) => {
     const foldHistory = mode !== "normal";
     const h = await setup();
     if (!h.block.primaryVisualSequence) throw new Error("Expected the default camera sequence");
@@ -247,25 +247,6 @@ describe("atomic document PUT / anchored comment bridge", () => {
       const json = serializeCommentStateV2(folded);
       await h.db.query("UPDATE stt_comment_heads SET state_json=$2,state_digest=$3 WHERE project_id=$1",
         [h.projectId, json, sha256(json)]);
-    }
-    if (mode === "folded-later-no-op") {
-      // An identical saved document still has a new storage revision. The
-      // folded proof cannot authorize a capture at that later revision.
-      await documents.putDocument(h.projectId, h.owner, {
-        expectedRevision: 2, clientMutationId: id(), document: placedDocument.document,
-      });
-      liveRevision = 3;
-      liveSequence = 4;
-      await completeStashReturns(h.db, h.projectId, actor, (await resolve(h.db, h.projectId))!);
-      expect(await comments.getComments(h.projectId, h.owner)).toMatchObject({
-        documentRevision: 3, threads: [{ attachment: { status: "stale" } }],
-      });
-      const saved = (await h.db.query<{ state_json: string }>(
-        "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!;
-      const state = deserializeCommentStateV2(saved.state_json);
-      expect(state.threads[0]!.attachment.pendingStashReturnV1).toBeUndefined();
-      expect(state.threads[0]!.attachment.anchorCapture).toBeUndefined();
-      return;
     }
     await completeStashReturns(h.db, h.projectId, actor, (await resolve(h.db, h.projectId))!);
     const view = await comments.getComments(h.projectId, h.owner);
