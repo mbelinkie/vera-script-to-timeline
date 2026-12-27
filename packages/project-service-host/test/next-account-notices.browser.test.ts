@@ -263,7 +263,7 @@ it("says the outcome of an older kept edit without words could not be confirmed"
     const page = await open("editor");
     await keepRowEdit(page, rows[1]!, clearLastRow, () => page.evaluate(() => new Promise<void>((resolve, reject) => {
       const db = indexedDB.open("vera-authoring-waiting-edits");
-      db.onerror = () => reject(db.error);
+      db.onerror = () => reject(new Error(db.error?.message ?? "Could not open the kept edits"));
       db.onsuccess = () => {
         const transaction = db.result.transaction("edits", "readwrite"), store = transaction.objectStore("edits");
         const cursor = store.openCursor();
@@ -275,7 +275,10 @@ it("says the outcome of an older kept edit without words could not be confirmed"
           entry.update(record);
         };
         transaction.oncomplete = () => { db.result.close(); resolve(); };
-        transaction.onabort = () => { db.result.close(); reject(transaction.error); };
+        transaction.onabort = () => {
+          db.result.close();
+          reject(new Error(transaction.error?.message ?? "Could not update the kept edit"));
+        };
       };
     })));
     await setLock(h, true);

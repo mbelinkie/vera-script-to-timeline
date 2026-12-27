@@ -202,12 +202,13 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     }));
     let roleChangedBy: unknown = "Mira Chen", researchStatus = 200;
     const attribution = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
-      const target = new URL(String(url)), headers = new Headers(options?.headers);
+      const target = new URL(url instanceof Request ? url.url : url), headers = new Headers(options?.headers);
       expect(target.origin).toBe("http://127.0.0.1:38429");
       if (target.pathname === RESEARCH_CREDENTIAL_PATH) {
         expect(options?.method).toBe("POST");
         expect(headers.has("authorization")).toBe(false);
-        const { personId, admissionGeneration } = JSON.parse(String(options?.body)) as {
+        if (typeof options?.body !== "string") throw new Error("Missing Research credential request");
+        const { personId, admissionGeneration } = JSON.parse(options.body) as {
           personId: string; admissionGeneration: string;
         };
         expect(admissionGeneration).toBe("0");
@@ -228,7 +229,7 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
       expect(attribution).toHaveBeenCalledTimes(2);
       roleChangedBy = "Rina Shah";
       expect(await (await request("/access", "researcher")).json()).toMatchObject({ roleChangedBy: "Rina Shah" });
-      const viewerAccess = await (await request("/access", "viewer")).json();
+      const viewerAccess: unknown = await (await request("/access", "viewer")).json();
       expect(viewerAccess).toMatchObject({ actorId: ids.viewer, displayName: "Synthetic Viewer" });
       expect(viewerAccess).not.toHaveProperty("roleChangedBy");
       expect(attribution).toHaveBeenCalledTimes(6);
