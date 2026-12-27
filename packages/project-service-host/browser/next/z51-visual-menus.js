@@ -11,7 +11,7 @@ import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // Picks go through the page's one writer as the model's own commands, the same the
 // classic editor sends (view.js mountVisualCardMenus). Items the app cannot do yet
 // look as designed and say "Not available yet" on hover or focus (z51-visual-menus.css).
-import { footageCardForNode, footageSelector, footageCardIndex } from "./youtube-footage-entry.js";
+import { footageCardForNode, footageTrimSelector, footageCardIndex } from "./youtube-footage-entry.js";
 import { cardOwner, z32Kind } from "./z20-card-order.js";
 import { resolveSelection, selectionHeading, selectionTypeAvailable } from "./z51-selection-model.js";
 import * as shell from "./z51-menu.generated.js";
@@ -218,7 +218,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const rowId = button.closest("[data-rowid]")?.getAttribute("data-rowid");
     const row = savedDocument.activeDraft.blocks.find(block => block.id === rowId);
     const footage = edits.openFootage && footageCardForNode(savedDocument, button.closest("[data-z31-footage]"), footageIndex ??= footageCardIndex(savedDocument));
-    const trim = !!footageSelector(footage);
+    const trim = !!footageTrimSelector(footage);
     let visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
     if (visual && onReselect && canReselect(savedDocument, rowId, visual.slotId)) visual = { ...visual, reselect: true };
     if (visual && trim) visual = { ...visual, trim: true };
