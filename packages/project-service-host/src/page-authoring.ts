@@ -198,7 +198,7 @@ export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root
           ...block.overlayEvents.filter(item => !item.quoteBox && !item.lowerThird && !item.table).map(item => item.payload),
         ] : [];
       for (const payload of payloads) {
-        if (payload.source.kind === "research_page_revision" && payload.pageCues?.length) only.add(payload.payloadId);
+        if (payload.pictureKind === "capture" && payload.source.kind === "research_page_revision" && payload.pageCues?.length) only.add(payload.payloadId);
       }
     }
     if (!only.size) return undefined;
@@ -211,7 +211,12 @@ export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root
         projectId, principal, expectedRevision: revision, expectedDigest: digest, projectRoot, inputDirectory,
         highlightAppearance: appearance, only,
       });
-      return { projectRoot, handoff: JSON.parse(await readFile(join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE), "utf8")) as unknown };
+      const handoff = JSON.parse(await readFile(join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE), "utf8")) as {
+        captures: { status: string }[];
+      };
+      // Cache reuse does not change the frozen inputs.
+      for (const capture of handoff.captures) if (capture.status === "reused") capture.status = "ready";
+      return { projectRoot, handoff };
     } finally {
       await rm(inputDirectory, { recursive: true, force: true });
     }

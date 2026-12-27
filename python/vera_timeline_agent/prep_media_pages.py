@@ -337,7 +337,8 @@ def cued_page_occurrences(document: Json) -> list[tuple[Json, Json]]:
     return [
         (payload, owner)
         for payload, owner in page_occurrences(document)
-        if payload["source"]["kind"] == "research_page_revision" and payload.get("pageCues")
+        if payload["source"]["kind"] == "research_page_revision"
+        and payload.get("pageCues")
     ]
 
 
@@ -353,7 +354,9 @@ def bind_page_captures(
     spotlight_only: bool = False,
 ) -> list[Json]:
     occurrences = (
-        cued_page_occurrences(document) if spotlight_only else page_occurrences(document)
+        cued_page_occurrences(document)
+        if spotlight_only
+        else page_occurrences(document)
     )
     # Keep the verified delivery and descriptor for the PDF/picture-strip route.
     delivered = {
@@ -407,7 +410,14 @@ def bind_page_captures(
             if entry["status"] not in {"ready", "reused"}:
                 raise ValueError(f"{HANDOFF_FILE} has an unknown capture status")
             size = _bind(
-                payload, owner, entry, dependencies, media_paths, media_root, tools, raster_root
+                payload,
+                owner,
+                entry,
+                dependencies,
+                media_paths,
+                media_root,
+                tools,
+                raster_root,
             )
             if page is None:
                 payload["source"] = {

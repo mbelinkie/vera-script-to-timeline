@@ -71,7 +71,7 @@ _AGENT = re.compile(r"sttag_[A-Za-z0-9_-]{43}\Z")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _MAX_RESPONSE = 2 * 1024 * 1024
 _MAX_INPUT = 512 * 1024
-# Dependencies with verified PDF frames or Spotlight geometry can exceed the usual limit.
+# Verified PDF frames and Spotlight geometry can exceed the usual limit.
 _MAX_MEDIA_DEPENDENCIES = 32 * 1024 * 1024
 
 
@@ -498,9 +498,9 @@ def _freeze_page_inputs(
     manifest: dict[str, Any], dependencies: bytes, inputs: Path
 ) -> tuple[bytes, dict[str, Path]]:
     document = json.loads(manifest["documentJson"])
+    prepared = json.loads(dependencies)
     delivered = {
-        item["payloadId"]
-        for item in json.loads(dependencies).get("ordinaryPdfDeliveries", [])
+        item["payloadId"] for item in prepared.get("ordinaryPdfDeliveries", [])
     }
     if not any(
         payload["payloadId"] not in delivered
@@ -517,7 +517,6 @@ def _freeze_page_inputs(
     raster_root = Path(page_inputs["projectRoot"])
     if not raster_root.is_absolute() or ".." in raster_root.parts:
         raise AgentTransportRefusal("invalid page capture root")
-    prepared = json.loads(dependencies)
     media_paths: dict[str, str] = {}
     try:
         bind_page_captures(
@@ -855,7 +854,9 @@ class LocalBuildAgentService:
             live = _checked_frozen(
                 self.transport.frozen(job_id, epoch), self.project_id, job_id, expected
             )
-            if not _same_frozen_authority(manifest, live) or manifest.get("pageInputs") != live.get("pageInputs"):
+            if not _same_frozen_authority(manifest, live) or manifest.get(
+                "pageInputs"
+            ) != live.get("pageInputs"):
                 raise AgentTransportRefusal("frozen authority changed")
             try:
                 if (

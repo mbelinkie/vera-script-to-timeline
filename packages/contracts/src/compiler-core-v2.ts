@@ -741,17 +741,10 @@ function attachPageSpotlights(document: ScriptDocumentV2, dependencies: Compiler
     if (matches.length === 0) continue;
     const event = matches[0]!;
     const row = rows.find(candidate => candidate.block.id === event.provenance.blockId);
-    if (matches.length !== 1 || row?.kind !== "narration") {
-      refuse(payloadId, "A page with highlight cues must be one uninterrupted shot over its own narration.");
-      continue;
-    }
-    if (event.pictureTreatment && "background" in event.pictureTreatment) {
-      refuse(payloadId, "Highlights can't be built on a page with a colored background. Use black for this project's images.");
-      continue;
-    }
-    const spotlight = pageSpotlight({ payload, projectId: document.projectId, row: row.block,
-      wordFrames: new Map([...row.tokenFrames].map(([id, frame]) => [id, row.startFrame + frame])),
-      recordRange: event.recordRange, frameRate: dependencies.timeline.frameRate }, inputs.get(payloadId));
+    const narration = row?.kind === "narration" ? row : undefined;
+    const spotlight = pageSpotlight({ payload, projectId: document.projectId, row: narration?.block,
+      wordFrames: new Map(narration && [...narration.tokenFrames].map(([id, frame]) => [id, narration.startFrame + frame])),
+      pictures: matches, frameRate: dependencies.timeline.frameRate }, inputs.get(payloadId));
     if (typeof spotlight === "string") refuse(payloadId, spotlight);
     else event.pageSpotlight = spotlight;
   }

@@ -491,7 +491,7 @@ export class ProjectBuildStatusService {
   /** Private manifest read for the ACTIVE, versioned, scoped transport lease. */
   async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
     if (!validId(input.projectId) || !validId(jobId) || !validEpoch(epoch)) return invalid();
-    const outcome = await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
+    const read = () => this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
@@ -518,31 +518,38 @@ export class ProjectBuildStatusService {
         const effect = transitionMenuDescriptorV2(item_id)?.effect;
         return effect ? [effect] : [];
       });
-      const pageInputs = await this.preparePageInputs?.({
-        projectId, principal: { principalKind: "user", principalId: frozen.row.submitted_by },
-        revision: safeNumber(frozen.row.expected_revision), digest: frozen.row.document_digest,
-        document: JSON.parse(frozen.row.document_json) as ScriptDocumentV2,
-        settings: JSON.parse(frozen.row.settings_json) as ProjectSettings,
-      });
-      return {
-        ...(pageInputs && { pageInputs }),
-        ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
-        jobId, targetId: frozen.row.target_id, projectId,
-        documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
-        documentRevision: safeNumber(frozen.row.expected_revision),
-        source: frozenSource(frozen.row),
-        settingsJson: frozen.row.settings_json, settingsDigest: frozen.row.settings_digest,
-        settingsRevision: safeNumber(frozen.row.settings_revision),
-        selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
-        buildClass: frozen.row.build_class, mode: frozen.row.mode,
-        ...(frozen.row.production_notes_json !== null && {
-          productionNotesJson: frozen.row.production_notes_json,
-          productionNotesDigest: sha256(frozen.row.production_notes_json),
-        }),
-      };
+      return { submitter: frozen.row.submitted_by, manifest: {
+          ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
+          jobId, targetId: frozen.row.target_id, projectId,
+          documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,
+          documentRevision: safeNumber(frozen.row.expected_revision),
+          source: frozenSource(frozen.row),
+          settingsJson: frozen.row.settings_json, settingsDigest: frozen.row.settings_digest,
+          settingsRevision: safeNumber(frozen.row.settings_revision),
+          selectedSources: frozen.pins, snapshotDigest: frozen.row.snapshot_digest,
+          buildClass: frozen.row.build_class, mode: frozen.row.mode,
+          ...(frozen.row.production_notes_json !== null && {
+            productionNotesJson: frozen.row.production_notes_json,
+            productionNotesDigest: sha256(frozen.row.production_notes_json),
+          }),
+      } };
     }, { jobId });
+    const outcome = await read();
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
-    return outcome;
+    const { manifest, submitter } = outcome;
+    // The Research reader may need its own database connection.
+    const pageInputs = await this.preparePageInputs?.({
+      projectId: manifest.projectId, principal: { principalKind: "user", principalId: submitter },
+      revision: manifest.documentRevision, digest: manifest.documentDigest,
+      document: JSON.parse(manifest.documentJson) as ScriptDocumentV2,
+      settings: JSON.parse(manifest.settingsJson) as ProjectSettings,
+    });
+    if (!pageInputs) return manifest;
+    // Preparation can outlast the lease or overlap a change to the saved head.
+    const latest = await read();
+    if ("refused" in latest || latest.manifest.snapshotDigest !== manifest.snapshotDigest)
+      throw new BuildServiceError("stale_snapshot", 409);
+    return { ...latest.manifest, pageInputs };
   }
 
   /** Untrusted agent report remains labeled as untrusted, never verified-native. */

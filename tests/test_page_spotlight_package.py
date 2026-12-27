@@ -16,6 +16,11 @@ import pytest
 from PIL import Image
 from test_youtube_page_package import _files, _reseal
 from vera_timeline_agent import prep_media, prep_media_inputs
+from vera_timeline_agent.build_agent_service import (
+    AgentTransportRefusal,
+    _freeze_page_inputs,
+)
+from vera_timeline_agent.build_compiler_bridge import invoke_bridge
 from vera_timeline_agent.build_jobs import NeedsAction
 from vera_timeline_agent.build_timeline_once import (
     BuildOptions,
@@ -266,6 +271,44 @@ class _Case:
         target = self.root / "package"
         build(target)
         return target, build
+
+
+def test_frozen_page_inputs_reach_the_compiler(tmp_path: Path) -> None:
+    case = _Case(tmp_path)
+    authored = canonical_json_bytes(case.document)
+    dependencies = canonical_json_bytes(case.dependencies)
+    manifest: Json = {"documentJson": authored.decode()}
+    with pytest.raises(AgentTransportRefusal, match="prepared page inputs unavailable"):
+        _freeze_page_inputs(manifest, dependencies, case.inputs)
+    manifest["pageInputs"] = {
+        "projectRoot": str(case.project),
+        "handoff": {
+            "schemaVersion": "page-capture-handoff/v1",
+            "projectId": case.document["projectId"],
+            "documentId": case.document["id"],
+            "contentHash": case.document["liveContentHash"],
+            "captures": [case.entry],
+        },
+    }
+
+    bound, files = _freeze_page_inputs(manifest, dependencies, case.inputs)
+    assert _freeze_page_inputs(manifest, dependencies, case.inputs) == (bound, files)
+    prepared = json.loads(bound)
+    (descriptor,) = prepared["occurrenceResolutions"]
+    assert (
+        files[f"source:{descriptor['mediaReferenceId']}"].read_bytes()
+        == Path(case.entry["rasterPath"]).read_bytes()
+    )
+    assert prepared["pageSpotlights"] == [
+        {"payloadId": case.payload["payloadId"], **case.entry["spotlight"]}
+    ]
+    assert canonical_json_bytes(case.document) == authored
+    input_path = case.inputs / "bound-dependencies.json"
+    input_path.write_bytes(bound)
+    needs = invoke_bridge("needs", files["build-document"], input_path).needs
+    assert [item["payloadId"] for item in needs["requirements"]] == [
+        case.payload["payloadId"]
+    ]
 
 
 @pytest.fixture(autouse=True)

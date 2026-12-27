@@ -27,7 +27,7 @@ function placement(cues: [word: number, ...Change[]][], change: Partial<PageSpot
     pagePin: pinNewPlacement(history, { placementId: id(902), cuedGroupIds: cuedPageGroups(pageCues as never) }),
   } as unknown as StandaloneVisualPayloadV2;
   return { payload, projectId: PROJECT, row, wordFrames: new Map([100, 112, 116, 180].map((frame, i) => [id(910 + i), frame])),
-    recordRange: { startFrame: 100, endFrame: 200 }, frameRate: { numerator: 24000, denominator: 1001 }, ...change };
+    pictures: [{ recordRange: { startFrame: 100, endFrame: 200 } }], frameRate: { numerator: 24000, denominator: 1001 }, ...change };
 }
 const input: PageSpotlightInputV1 = { payloadId: id(902), revision: { ...revision }, appearance: { dimPercent: 55, featherPageUnits: 5 } };
 const { revenue, qualification } = ids;
@@ -62,10 +62,25 @@ describe("page highlights", () => {
     expect(() => pageSpotlight(saved, { ...input, revision: moved })).toThrow("hash does not match");
   });
 
+  it("refuses a colored background, multiple shots, or a page without its own narration", () => {
+    const saved = placement([[0, [revenue, "on"]]]);
+    expect(typeof pageSpotlight(saved, input)).toBe("object");
+    expect(pageSpotlight({ ...saved, pictures: [{
+      recordRange: { startFrame: 100, endFrame: 200 },
+      pictureTreatment: { kind: "still_frame", pictureKind: "capture", framingPolicy: "contain",
+        background: { mode: "solid", color: "#224466" } },
+    }] }, input)).toMatch(/colored background/u);
+    expect(pageSpotlight({ ...saved, pictures: [
+      { recordRange: { startFrame: 100, endFrame: 140 } },
+      { recordRange: { startFrame: 160, endFrame: 200 } },
+    ] }, input)).toMatch(/one uninterrupted shot/u);
+    expect(pageSpotlight({ ...saved, row: undefined }, input)).toMatch(/over its own narration/u);
+  });
+
   it("refuses a cue whose word changed or is spoken while the page is away", () => {
     const cues: Parameters<typeof placement>[0] = [[3, [revenue, "on"]]];
-    expect(pageSpotlight(placement(cues, { recordRange: { startFrame: 100, endFrame: 180 } }), input)).toMatch(/not on screen/);
-    expect(pageSpotlight(placement(cues, { recordRange: { startFrame: 181, endFrame: 200 } }), input)).toMatch(/not on screen/);
+    expect(pageSpotlight(placement(cues, { pictures: [{ recordRange: { startFrame: 100, endFrame: 180 } }] }), input)).toMatch(/not on screen/);
+    expect(pageSpotlight(placement(cues, { pictures: [{ recordRange: { startFrame: 181, endFrame: 200 } }] }), input)).toMatch(/not on screen/);
     const reworded = { ...row, tokens: row.tokens.slice(0, 3) };
     expect(pageSpotlight(placement(cues, { row: reworded }), input)).toMatch(/no longer matches/);
   });
