@@ -150,6 +150,7 @@ export function createProjectApiWiring(
     const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
     // Comments use the accepted live head inside their own transaction. A
     // discussion request does not materialize or revalidate the script.
+    if (request.method === "POST" && /^\/v1\/projects\/[^/]+\/presenter-recordings\/edit-preview$/u.test(pathname)) return await route(request);
     if (!projectId || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
         isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method)) return await route(request);
     // Guarded writes must observe pending state inside their transaction.

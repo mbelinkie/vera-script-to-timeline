@@ -1807,6 +1807,7 @@ export interface PresenterRemovedSentenceV2 {
     beforeTokenId: string | null;
   };
   readings: PresenterReadingChoiceV2[];
+  recordedEvidence?: PresenterRemovedRecordingV2;
   /**
    * @minItems 1
    */
@@ -1815,6 +1816,24 @@ export interface PresenterRemovedSentenceV2 {
    * @minItems 1
    */
   cuts?: [PresenterCutV2, ...PresenterCutV2[]];
+}
+/**
+ * Immutable catalogue provenance of a recorded sentence that was removed, not a take choice.
+ */
+export interface PresenterRemovedRecordingV2 {
+  /**
+   * @minItems 1
+   */
+  tokenIds: [string, ...string[]];
+  /**
+   * @minItems 1
+   */
+  readings: [PresenterRemovedReadingV2, ...PresenterRemovedReadingV2[]];
+}
+export interface PresenterRemovedReadingV2 {
+  readingId: string;
+  from: number;
+  to: number;
 }
 export interface DirectionBlock {
   type: "direction";

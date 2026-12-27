@@ -5,6 +5,7 @@ import type { PresenterStatusView } from "@vera/project-documents";
 import { expect, it, vi } from "vitest";
 
 import { accountFixture } from "./account-fixture.js";
+import { createProjectApiWiring } from "../src/serve.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -58,6 +59,24 @@ it("gives every member the same recording status, refuses everyone else, and nob
     expect(await (await fetch(`${h.origin}/v1/projects/${h.projectId}/presenter-recordings/status`,
       { headers: { authorization: h.bearers.viewer! } })).text()).toBe(answers[0]);
 
+    // The prospective edit is authorized and has no save or materialization side effect.
+    const previewPage = page.replace(/status$/u, "edit-preview");
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const endOffset = words.at(-1)!.endOffset;
+    const body = JSON.stringify({ script: status.script, commands: [{ kind: "edit_narration_text", rowId: row.id,
+      startOffset: words[0]!.startOffset, endOffset, insertedText: "", editId: randomUUID() }] });
+    const request = { method: "POST", body, headers: { "content-type": "application/json", "x-vera-write-session": lease } };
+    const preview = await h.request(previewPage, "editor", request);
+    expect(preview.status, await preview.clone().text()).toBe(200);
+    expect(await preview.json()).toMatchObject({ script: status.script, touched: [{ effect: "removed" }],
+      retainedRemovals: [{ entry: { readings: [], recordedEvidence: { readings: [{ readingId: expect.any(String) }] } } }] });
+    for (const who of ["viewer", "researcher", "outsider"]) expect((await h.request(previewPage, who, request)).status, who).toBe(403);
+    expect((await h.request(previewPage, "editor", { ...request, headers: { "content-type": "application/json" } })).status).toBe(403);
+    expect((await h.request(previewPage, "editor")).status).toBe(404);
+    expect((await h.request(previewPage, "editor", { ...request, body: JSON.stringify({ ...JSON.parse(body),
+      script: { ...status.script, revision: revision + 1 } }) })).status).toBe(409);
+    expect(await (await h.request(page, "viewer")).text()).toBe(answers[0]);
+
     // Someone in no project, and a member asking for a project they are not in.
     expect((await h.request(page, "outsider")).status).toBe(403);
     const otherId = randomUUID();
@@ -81,4 +100,18 @@ it("gives every member the same recording status, refuses everyone else, and nob
     const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
     expect([saved.revision, saved.digest]).toEqual([revision, digest]);
   } finally { await h.stop(); }
+});
+
+it("does not flush or revalidate live script changes for a prospective recording edit", async () => {
+  const route = vi.fn<(request: Request) => Promise<Response>>(() => Promise.resolve(Response.json({ accepted: true })));
+  const hasPending = vi.fn(() => true), isActive = vi.fn(() => true);
+  const flush = vi.fn(() => Promise.resolve(null)), revalidate = vi.fn(() => Promise.resolve());
+  const { handleApi } = createProjectApiWiring(route, { hasPending, isActive, flush }, { revalidate });
+  const request = new Request(`http://127.0.0.1/v1/projects/${randomUUID()}/presenter-recordings/edit-preview`, { method: "POST" });
+  expect((await handleApi(request)).status).toBe(200);
+  expect(route).toHaveBeenCalledExactlyOnceWith(request);
+  expect(hasPending).not.toHaveBeenCalled();
+  expect(isActive).not.toHaveBeenCalled();
+  expect(flush).not.toHaveBeenCalled();
+  expect(revalidate).not.toHaveBeenCalled();
 });

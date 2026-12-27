@@ -1,4 +1,4 @@
-import { PRESENTER_CHOICE_FIELDS } from "./presenter-choices.js";
+import { PRESENTER_CHOICE_FIELDS, presenterWordMarkV2 } from "./presenter-choices.js";
 import type { ErrorObject } from "ajv/dist/2020.js";
 import { validateStructure } from "./authoring-v2-structure.js";
 import type {
@@ -794,6 +794,14 @@ function validatePresenterChoices(row: NarrationBlockV2, path: string, diagnosti
     if (words.to - words.from + 1 !== words.wordMarks.length / 4) diagnostics.push({
       code: "PRESENTER_CHOICES_INVALID", message: "A take choice must mark every word of the reading it uses.",
       jsonPath: `${path}/presenterReadings`, blockId: row.id, entityId: id,
+    });
+  }
+  for (const entry of row.presenterRemoved ?? []) {
+    const evidence = entry.recordedEvidence;
+    if (evidence && (evidence.tokenIds.map(presenterWordMarkV2).join("") !== entry.wordMarks ||
+        evidence.readings.some(({ from, to }) => from > to))) diagnostics.push({
+      code: "PRESENTER_CHOICES_INVALID", message: "Removed recording evidence must match the original word marks and reading ranges.",
+      jsonPath: `${path}/presenterRemoved`, blockId: row.id, entityId: entry.id,
     });
   }
   for (const field of PRESENTER_CHOICE_FIELDS) {

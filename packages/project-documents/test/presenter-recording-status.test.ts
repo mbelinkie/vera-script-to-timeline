@@ -61,6 +61,43 @@ describe("recording status of the saved script", () => {
     expect(await h.states()).toEqual(["recorded", "recorded", "recorded", "recorded"]);
   });
 
+  it("previews the exact saved row edit, retaining unchosen removal evidence without writing", async () => {
+    const h = await setup();
+    await h.recordings.publish(PROJECT, h.owner, h.submission);
+    const before = await h.head();
+    const status = await h.recordings.status(PROJECT, h.owner);
+    const row = before.document.activeDraft.blocks.find((block) => block.type === "narration")!;
+    if (row.type !== "narration") throw new Error("missing narration");
+    const at = row.text.indexOf("dollars");
+    const command = { kind: "edit_narration_text", rowId: row.id, startOffset: at,
+      endOffset: at + "dollars".length, insertedText: "euros", editId: randomUUID() };
+    const request = { script: status.script, commands: [command] };
+    const preview = await h.recordings.previewEdit(PROJECT, h.owner, request);
+    expect(preview).toMatchObject({ script: status.script, touched: [{ effect: "changed" }], retainedRemovals: [] });
+    expect(preview.proposalDigest).toBe(preview.retainedDigest);
+    const punct = await h.recordings.previewEdit(PROJECT, h.owner, { ...request, commands: [{ ...command,
+      startOffset: row.text.length - 1, endOffset: row.text.length, insertedText: "!" }] });
+    expect(punct.touched).toEqual([]);
+    const removal = await h.recordings.previewEdit(PROJECT, h.owner, { ...request, commands: [{ ...command,
+      startOffset: 0, endOffset: row.text.indexOf("It cost"), insertedText: "" }] });
+    expect(removal.touched).toMatchObject([{ effect: "removed", sentence: { choice: "none" } }]);
+    expect(removal.retainedRemovals).toMatchObject([{ rowId: row.id, entry: { readings: [],
+      recordedEvidence: { readings: [{ readingId: expect.any(String) }] } } }]);
+    expect(removal.retainedDigest).not.toBe(removal.proposalDigest);
+    await expect(h.recordings.previewEdit(PROJECT, h.viewer, request)).rejects.toMatchObject({ status: 403 });
+    for (const script of [{ ...status.script, revision: status.script.revision + 1 },
+      { ...status.script, documentId: randomUUID() }, { ...status.script, digest: `sha256:${"0".repeat(64)}` }]) {
+      await expect(h.recordings.previewEdit(PROJECT, h.owner, { ...request, script })).rejects.toMatchObject({ status: 409 });
+    }
+    for (const invalid of [{ ...request, document: before.document }, { ...request, commands: [] },
+      { ...request, commands: [{ ...command, availability: "available" }] },
+      { ...request, commands: [{ ...command, insertedText: "a".repeat(65537) }] }]) {
+      await expect(h.recordings.previewEdit(PROJECT, h.owner, invalid)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(await h.head()).toEqual(before);
+    expect(await h.recordings.status(PROJECT, h.owner)).toEqual(status);
+  });
+
   it("asks for the files by recording ID, and an offline recording does not come back when its words are typed back", async () => {
     let state: "available" | "offline" = "offline";
     const asked = vi.fn<PresenterAvailabilityPort>((_project, ids) => Promise.resolve(new Map(ids.map((id) => [id, state]))));

@@ -4,6 +4,7 @@
  * and suggestions are worked out later; neither belongs here. */
 import { randomUUID } from "node:crypto";
 
+import { applyRowEditV2, validateScriptDocumentV2, type RetainedRecordedSentenceV2, type RowEditCommandV2 } from "@vera/contracts/authoring-v2";
 import type { PrincipalRef } from "@vera/contracts";
 import type {
   AnalysisSummary, CatalogueRecording, NarrationBlockV2, PresenterAnalysisSubmissionV1, PresenterAnalysisV1,
@@ -15,7 +16,8 @@ import {
   type SqlClient,
 } from "@vera/project-authorization";
 import {
-  presenterRecordingStatusV2, type PresenterAvailabilityV2, type PresenterRecordingStatusV2, type SavedScriptV2,
+  presenterRecordingStatusV2, prospectiveRecordedEditV2, type TouchedRecordedSentenceV2,
+  type PresenterRecordingStatusInputV2, type PresenterAvailabilityV2, type PresenterRecordingStatusV2, type SavedScriptV2,
 } from "@vera/contracts/presenter-recording-status";
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
@@ -24,7 +26,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
 
-import { fingerprint, ProjectDocumentError, requireUuid, sha256 } from "./model.js";
+import { fingerprint, ProjectDocumentError, requireUuid, requireRevision, requireObject, sha256 } from "./model.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 
 /** A whole shoot day of word times; far larger than an ordinary request. */
@@ -47,6 +49,76 @@ export interface PresenterStatusView extends PresenterRecordingStatusV2 {
   entries: PresenterRecordingListEntryV2[];
   /** The day of the latest recording, where its date is known. */
   lastShotOn: string | null;
+}
+
+export interface PresenterEditPreviewView {
+  projectId: string;
+  script: PresenterStatusView["script"];
+  /** Canonical SHA-256 of the exact model-produced proposed document. */
+  proposalDigest: string;
+  touched: TouchedRecordedSentenceV2[];
+  /** Evidence to add to the exact proposed document in the same edit. */
+  retainedRemovals: RetainedRecordedSentenceV2[];
+  retainedDigest: string;
+}
+
+const MAX_PREVIEW_COMMANDS = 32;
+const MAX_PREVIEW_INSERTED_TEXT = 64 * 1024;
+
+function parsePresenterEditPreview(value: unknown): { script: PresenterStatusView["script"]; commands: RowEditCommandV2[] } {
+  const exact = (value: unknown, keys: readonly string[]) => {
+    const object = requireObject(value);
+    if (Object.keys(object).length !== keys.length || keys.some((key) => !Object.hasOwn(object, key))) {
+      refuse("invalid_preview_fields");
+    }
+    return object;
+  };
+  const body = exact(value, ["script", "commands"]);
+  const base = exact(body.script, ["documentId", "revision", "digest"]);
+  if (typeof base.digest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(base.digest)) refuse("invalid_preview_digest");
+  const script = { documentId: requireUuid(base.documentId), revision: requireRevision(base.revision), digest: base.digest as string };
+  if (!Array.isArray(body.commands) || body.commands.length === 0 || body.commands.length > MAX_PREVIEW_COMMANDS) {
+    return refuse("invalid_preview_commands");
+  }
+  const selection = (value: unknown) => {
+    const item = exact(value, ["startTokenId", "endTokenId"]);
+    return { startTokenId: requireUuid(item.startTokenId), endTokenId: requireUuid(item.endTokenId) };
+  };
+  let inserted = 0;
+  const commands = body.commands.map((value): RowEditCommandV2 => {
+    const command = requireObject(value);
+    switch (command.kind) {
+      case "edit_narration_text": {
+        const row = exact(command, ["kind", "rowId", "startOffset", "endOffset", "insertedText", "editId"]);
+        if (typeof row.insertedText !== "string") return refuse("invalid_preview_text");
+        inserted += row.insertedText.length;
+        if (inserted > MAX_PREVIEW_INSERTED_TEXT) return refuse("preview_text_limit");
+        return { kind: command.kind, rowId: requireUuid(row.rowId), startOffset: requireRevision(row.startOffset),
+          endOffset: requireRevision(row.endOffset), insertedText: row.insertedText, editId: requireUuid(row.editId) };
+      }
+      case "split_row": {
+        const row = exact(command, ["kind", "rowId", "newRowId", "at"]);
+        const at = requireObject(row.at);
+        return { kind: command.kind, rowId: requireUuid(row.rowId), newRowId: requireUuid(row.newRowId),
+          at: Object.hasOwn(at, "beforeTokenId")
+            ? { beforeTokenId: exact(at, ["beforeTokenId"]).beforeTokenId === null ? null : requireUuid(at.beforeTokenId) }
+            : selection(at) };
+      }
+      case "join_rows": {
+        const row = exact(command, ["kind", "rowId", "direction", "words"]);
+        if (row.direction !== "previous" && row.direction !== "next") return refuse("invalid_preview_direction");
+        return { kind: command.kind, rowId: requireUuid(row.rowId), direction: row.direction,
+          words: row.words === null ? null : selection(row.words) };
+      }
+      case "delete_rows": {
+        const row = exact(command, ["kind", "rowIds"]);
+        if (!Array.isArray(row.rowIds) || row.rowIds.length === 0 || row.rowIds.length > MAX_PREVIEW_COMMANDS) return refuse("invalid_preview_rows");
+        return { kind: command.kind, rowIds: row.rowIds.map(requireUuid) };
+      }
+      default: return refuse("invalid_preview_command");
+    }
+  });
+  return { script, commands };
 }
 
 export interface PresenterAnalysisReceipt {
@@ -335,7 +407,7 @@ export class PresenterRecordingsService {
   ) {}
 
   private async authorized<T>(
-    projectId: string, principal: PrincipalRef, action: "view_document" | "work_beside_script",
+    projectId: string, principal: PrincipalRef, action: "view_document" | "work_beside_script" | "edit_document",
     work: (db: SqlClient, actor: string) => Promise<T>, sessionId?: string,
   ): Promise<T> {
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -398,10 +470,8 @@ export class PresenterRecordingsService {
     }));
   }
 
-  /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */
-  async status(projectIdInput: string, principal: PrincipalRef): Promise<PresenterStatusView> {
-    const projectId = requireUuid(projectIdInput);
-    const saved = await this.authorized(projectId, principal, "view_document", async (db) => {
+  private async statusInput(projectId: string, principal: PrincipalRef, action: "view_document" | "edit_document" = "view_document", sessionId?: string) {
+    const saved = await this.authorized(projectId, principal, action, async (db) => {
       const head = (await db.query<{ document_id: string; revision: string; document_json: string; content_digest: string }>(
         "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
       )).rows[0];
@@ -417,7 +487,7 @@ export class PresenterRecordingsService {
         "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 ORDER BY reading_id", [projectId],
       );
       return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId) };
-    });
+    }, sessionId);
     const { head, recordings } = saved;
     const readings = saved.readings.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
     const recordedScripts = new Map(saved.scripts.map((row): [string, SavedScriptV2] => [row.analysis_id,
@@ -430,13 +500,56 @@ export class PresenterRecordingsService {
     const earlier = offline.length === 0 ? [] :
       await this.earlierScripts(projectId, principal, Math.min(...offline), Number(head.revision));
     const document = verified<ScriptDocumentV2>(head.document_json, head.content_digest);
-    const status = presenterRecordingStatusV2({
+    const input: PresenterRecordingStatusInputV2 = {
       document, readings, recordings, recordedScripts, earlier, ...(availability && { availability }),
-    });
+    };
+    const script = { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest };
+    return { input, script, recordedScripts, recordings };
+  }
+
+  /** A bounded, read-only simulation against the exact saved head, not caller-supplied script or status. */
+  async previewEdit(projectIdInput: string, principal: PrincipalRef, value: unknown, sessionId?: string): Promise<PresenterEditPreviewView> {
+    const projectId = requireUuid(projectIdInput);
+    const { script: expected, commands } = parsePresenterEditPreview(value);
+    const { input, script } = await this.statusInput(projectId, principal, "edit_document", sessionId);
+    if (expected.documentId !== script.documentId || expected.revision !== script.revision || expected.digest !== script.digest) {
+      throw new ProjectDocumentError("version_conflict", 409);
+    }
+    let proposed = input.document;
+    for (const command of commands) {
+      const activeIds = new Set(proposed.activeDraft.blocks.map(({ id }) => id));
+      if (command.kind === "delete_rows" && command.rowIds.some((id) => !activeIds.has(id))) refuse("invalid_preview_target");
+      const result = applyRowEditV2(proposed, proposed.rowEditRevision ?? 0, command);
+      if (!result.ok) refuse("invalid_proposed_row_edit");
+      proposed = result.document;
+    }
+    const { touched, retention } = prospectiveRecordedEditV2(input, proposed);
+    if (!retention.ok) return refuse(retention.diagnostic.code);
+    if (!validateScriptDocumentV2(retention.document).valid) return refuse("invalid_recorded_removal");
+    // File availability is asked outside the transaction. Recheck permission,
+    // lease and the exact saved head after that asynchronous work.
+    await this.authorized(projectId, principal, "edit_document", async (db) => {
+      const head = (await db.query<{ document_id: string; revision: string; content_digest: string }>(
+        "SELECT document_id,revision::text,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
+      )).rows[0];
+      if (!head || head.document_id !== script.documentId || Number(head.revision) !== script.revision || head.content_digest !== script.digest) {
+        throw new ProjectDocumentError("version_conflict", 409);
+      }
+    }, sessionId);
+    return { projectId, script, proposalDigest: fingerprint(proposed), touched,
+      retainedRemovals: retention.retained, retainedDigest: fingerprint(retention.document) };
+  }
+
+  /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */
+  async status(projectIdInput: string, principal: PrincipalRef): Promise<PresenterStatusView> {
+    const projectId = requireUuid(projectIdInput);
+    const { input, script, recordedScripts, recordings } = await this.statusInput(projectId, principal);
+    const document = input.document;
+    const status = presenterRecordingStatusV2(input);
     const words = presenterEntryWordsV2(document, status);
-    const dates = await this.entryDates(projectId, principal, presenterEntryQuestionsV2(document, status, recordedScripts), Number(head.revision));
+    const dates = await this.entryDates(projectId, principal, presenterEntryQuestionsV2(document, status, recordedScripts), script.revision);
     return {
-      projectId, script: { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest },
+      projectId, script,
       ...status,
       entries: status.entries.map((entry, index) => ({
         ...entry, ...words[index]!,

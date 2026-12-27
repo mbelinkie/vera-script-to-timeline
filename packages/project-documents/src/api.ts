@@ -354,11 +354,12 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|edit-preview|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
       if (presenter) {
         const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
         const publishes = request.method === "POST" && resource === "analyses" && !id;
-        if (!publishes && (request.method !== "GET" ||
+        const previews = request.method === "POST" && resource === "edit-preview" && !id;
+        if (!publishes && !previews && (request.method !== "GET" || resource === "edit-preview" ||
             (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
           return response(404, { error: "not_found" });
         }
@@ -370,6 +371,8 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             await jsonBody(request, MAX_PRESENTER_ANALYSIS_BODY_BYTES), lease ?? undefined);
           return response(published.duplicateDelivery ? 200 : 201, published);
         }
+        if (previews) return response(200, await deps.presenterRecordings.previewEdit(projectId, principal, await jsonBody(request),
+          request.headers.get("x-vera-write-session") ?? undefined));
         if (resource === "status") return response(200, await deps.presenterRecordings.status(projectId, principal));
         if (resource === "analyses") {
           return response(200, await deps.presenterRecordings.getAnalysis(projectId, principal, id!));
