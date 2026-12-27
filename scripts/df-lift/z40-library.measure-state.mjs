@@ -197,6 +197,40 @@ const emptyHeader = {
   },
 };
 
+// The filter lock is of a Library with nobody and nothing to filter by: its approved
+// difference E1 (#1568) is that Logged by and Label offer only "Any", and the gate
+// calls a filled dropdown a new state. #2227 fills both from Research, so the same
+// catalog answers here without its people and labels. Nothing else in it changes.
+// The filled dropdowns are checked by the Z40 seed check and the #2227 browser test.
+const personal = { clips: ["createdByName", "tags"], quotes: ["loggerName", "topics"] };
+const options = page => page.locator('#next-side-panel [data-fp-logger] > option, #next-side-panel [data-fp-label] > option').count();
+const anyOnlyRoutes = Object.keys(personal).map(list => [
+  url => research(url, u => u.pathname.endsWith("/" + list)),
+  async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const body = await response.json();
+    for (const item of body[list]) for (const name of personal[list]) delete item[name];
+    return route.fulfill({ response, json: body });
+  },
+]);
+const anyOnly = {
+  async setup({ page }) {
+    await availableQuotes(page);
+    assert.ok(await options(page) > 2, "the seeded Library fills Logged by or Label");
+    for (const pair of anyOnlyRoutes) await page.route(...pair);
+    await page.reload();
+    await ready(page);
+    await availableQuotes(page);
+  },
+  verify: async ({ page }) => assert.equal(await options(page), 2, "Logged by and Label offer only Any"),
+  async restore({ page }) {
+    for (const pair of anyOnlyRoutes) await page.unroute(...pair);
+    await page.reload();
+    await ready(page);
+  },
+};
+
 export const stateHook = {
   matches: region => region.id.startsWith("s03.dfz-z40-library.") ||
     region.id.startsWith("s03.dfz-z40-filters.") || region.id.startsWith("s03.dfz-z40-header."),
@@ -231,20 +265,22 @@ export const stateHook = {
     const template = "z40-library-controls-" + (kind === "all" ? "default" : kind);
     const verify = async args => {
       await availableQuotes(args.page);
+      await anyOnly.verify(args);
       await verifyTemplate({ ...args, selector: region.app.selector, template });
     };
-    if (kind === "all") return { query: {}, label: "seeded Library filters, Show all", verify };
+    if (kind === "all") return { ...anyOnly, query: {}, label: "seeded Library filters, Show all, no people or labels", verify };
     // Reached by clicking the kind, as the state book does; restore All after.
     return {
       query: {},
-      label: "seeded Library filters, Show " + kind,
+      label: "seeded Library filters, Show " + kind + ", no people or labels",
       async setup({ page }) {
-        await availableQuotes(page);
+        await anyOnly.setup({ page });
         await page.locator('#next-side-panel [data-q30kind="' + kind + '"]').click();
       },
       verify,
       async restore({ page }) {
         await page.locator('#next-side-panel [data-q30kind="all"]').click();
+        await anyOnly.restore({ page });
       },
     };
   },

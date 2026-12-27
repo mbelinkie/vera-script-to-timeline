@@ -551,6 +551,7 @@ test("Z40 filter and header regions: every state the design shows them in, reach
     const clicks = [], steps = [], routes = new Map();
     const page = {
       locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => steps.push("wait " + selector),
+        count: async () => routes.size ? 2 : 12,
         getAttribute: async () => "available" }),
       route: async (match, handler) => { routes.set(match, handler); steps.push("route"); },
       unroute: async match => { assert.ok(routes.delete(match)); steps.push("unroute"); },
@@ -577,6 +578,26 @@ test("Z40 filter and header regions: every state the design shows them in, reach
       }
       assert.deepEqual(steps, ["route", "route", "reload", 'wait #next-frame[data-state="ready"]',
         'wait #next-side-panel [data-fpanel] > [data-z43-status="empty"]']);
+    } else if (region.id.includes("-filters.")) {
+      // E1's Any-only dropdowns: the real catalog, less its people and labels.
+      assert.deepEqual(steps.filter(step => !step.startsWith("wait ")), ["route", "route", "reload"], region.id);
+      const at = path => new URL("https://vera.test/authoring/research/p1/projects/r1" + path);
+      const item = { id: "i1", version: 3, notes: "kept", createdBy: "u1", logger: "u1" };
+      for (const [path, list, personal] of [["/clips", "clips", { createdByName: "Dana Pell", tags: ["Fog"] }],
+        ["/quotes", "quotes", { loggerName: "Dana Pell", topics: ["Fog"] }],
+        ["/quotes?offset=50", "quotes", { loggerName: "Dana Pell", topics: ["Fog"] }]]) {
+        const hits = [...routes].filter(([match]) => match(at(path)));
+        assert.equal(hits.length, 1, path);
+        const answered = [];
+        const reply = (ok, body) => ({ fetch: async () => ({ ok: () => ok, json: async () => body }),
+          fulfill: async ({ json }) => answered.push(json) });
+        await hits[0][1](reply(true, { [list]: [{ ...item, ...personal }], nextOffset: null }));
+        await hits[0][1](reply(false, { error: "research_unavailable" }));
+        assert.deepEqual(answered, [{ [list]: [item], nextOffset: null }, undefined], "a refusal passes through unchanged");
+      }
+      for (const path of ["/clips/c1", "/quotes/q1/thumbnail", ""]) {
+        assert.equal([...routes].some(([match]) => match(at(path))), false, path);
+      }
     } else assert.deepEqual(steps.filter(step => !step.startsWith("wait ")), [], region.id);
     await plan.restore?.({ page });
     assert.equal(routes.size, 0, "every route is removed again");
@@ -642,18 +663,20 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
   }
 });
 
-test("Z40 filter capture waits for product settlement without reloading or resetting Show", async () => {
+test("Z40 filter capture waits for product settlement and never reloads once Show is chosen", async () => {
   const selector = "#next-side-panel [data-fp-count]";
   const settled = '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])';
   const plan = stateHook.plan({ id: "s03.dfz-z40-filters.library-quotes", state: "s03.library-quotes",
     app: { selector } });
   for (const state of ["available", "unavailable"]) {
-    let kind = "all", variant = "1280x800";
+    let kind = "all", variant = "1280x800", routes = 0;
     const steps = [];
     const page = {
       locator: target => ({
         async waitFor(options) {
-          assert.equal(target, settled);
+          if (target.includes("next-frame")) return;
+          // ready() waits for the quotes too, by the same marker.
+          if (target !== settled) { assert.match(target, /data-z42-state/u); return; }
           assert.deepEqual(options, { state: "attached", timeout: 30_000 });
           steps.push("settled " + state);
         },
@@ -661,14 +684,23 @@ test("Z40 filter capture waits for product settlement without reloading or reset
           kind = target.includes('="quotes"') ? "quotes" : "all";
           steps.push("select " + kind);
         },
-        async count() { assert.equal(target, selector); return 1; },
+        async count() {
+          if (target.includes("[data-fp-logger] > option")) return routes ? 2 : 12;
+          assert.equal(target, selector);
+          return 1;
+        },
         async getAttribute(key) {
           if (key === "data-z42-state") return state;
           assert.equal(target, selector);
           return key === "data-df-lift" ? "z40-library-controls-" + kind : variant;
         },
       }),
-      async reload() { assert.fail("capture must not reload after product settlement"); },
+      async route() { routes += 1; },
+      async unroute() { routes -= 1; },
+      async reload() {
+        assert.equal(kind, "all", "capture must not reload while a kind is chosen");
+        steps.push("reload");
+      },
     };
     if (state === "unavailable") {
       await assert.rejects(plan.setup({ page }), /quote catalog unavailable/iu);
@@ -683,8 +715,8 @@ test("Z40 filter capture waits for product settlement without reloading or reset
     variant = "1024x768";
     await assert.rejects(plan.verify({ page, viewport: "1280x800" }), /wrong seeded state\/template or viewport/u);
     await plan.restore({ page });
-    assert.deepEqual(steps, ["settled " + state, "select quotes", "settled " + state,
-      "settled " + state, "select all"]);
+    assert.deepEqual(steps, ["settled " + state, "reload", "settled " + state, "select quotes",
+      "settled " + state, "settled " + state, "select all", "reload"]);
   }
 });
 
