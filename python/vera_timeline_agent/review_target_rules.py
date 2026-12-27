@@ -376,14 +376,18 @@ def _unsafe_restorations(
         for token in row.get("tokens", [])
         if token.get("id")
     }
-    # T5 also covers old/synthetic documents without word identities. Keep its
-    # conservative join signal; token IDs additionally catch edited/moved words.
-    unsafe = set(changes["merged"])
+    # Use T5 only when the removed row has no word identities. Repeated
+    # independently authored text is not evidence of shared ownership.
+    unsafe: set[str] = set()
     removed = set(changes["removed"])
     for row in _blocks(fixture["baselineDocument"]):
-        if row["id"] in removed and (
+        if row["id"] not in removed:
+            continue
+        token_ids = {token["id"] for token in row.get("tokens", []) if token.get("id")}
+        if (
             row["id"] in saved_ids
-            or any(token.get("id") in live_tokens for token in row.get("tokens", []))
+            or token_ids.intersection(live_tokens)
+            or (not token_ids and row["id"] in changes["merged"])
         ):
             unsafe.add(row["id"])
     return unsafe

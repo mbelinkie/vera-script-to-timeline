@@ -1116,12 +1116,52 @@ console.log(JSON.stringify(compileTimelineV2(document, dependencies)));
     return compiled
 
 
-@pytest.mark.parametrize("join", [True, False])
+def _repeat_row_text(case: Json) -> None:
+    # Independently authored repeated words, not a join: expand assigns
+    # distinct identities to tokens in each row.
+    for side in ("baselineDocument", "currentDocument"):
+        blocks = case[side]["activeDraft"]["blocks"]
+        first = next(b for b in blocks if b["id"] == "r7")
+        second = next(b for b in blocks if b["id"] == "r8")
+        first["text"] += " " + second["text"]
+
+
+def test_accept_resolve_restores_deleted_row_with_repeated_text() -> None:
+    case, history = example("C02")
+    _repeat_row_text(case)
+    expand(case, history)
+    quiet_edges(case)
+    _join_or_delete(case, join=False)
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == [uid("r8")]
+    assert "Accept Resolve" in card["choices"]
+    saved = reconcile_script(original, case, {uid("r8"): "Accept Resolve"}, history)
+    rows = json.loads(saved)["activeDraft"]["blocks"]
+    first = next(b for b in rows if b["id"] == uid("r7"))
+    second = next(b for b in rows if b["id"] == uid("r8"))
+    assert second["text"] in first["text"]
+    assert rows.index(second) == rows.index(first) + 1
+    old = next(
+        b
+        for b in case["baselineDocument"]["activeDraft"]["blocks"]
+        if b["id"] == uid("r8")
+    )
+    assert second["tokens"] == old["tokens"]
+    ids = [t["id"] for b in rows for t in b.get("tokens", [])]
+    assert len(ids) == len(set(ids))
+
+
+@pytest.mark.parametrize(
+    ("join", "repeat"), [(True, False), (False, False), (False, True)]
+)
 @pytest.mark.slow
 def test_saved_v2_join_or_deletion_is_valid_and_compiles(
-    tmp_path: Path, join: bool
+    tmp_path: Path, join: bool, repeat: bool
 ) -> None:
     case, history = example("C02")
+    if repeat:
+        _repeat_row_text(case)
     sources = expand(case, history)
     quiet_edges(case)
     _join_or_delete(case, join=join)
