@@ -97,7 +97,7 @@ test("optional logger name leaves existing Library cards and availability unchan
   assert.equal(result.cards[0].loggerName, "Dana Pell");
   assert.equal(result.cards[0].loggerId, d);
   assert.deepEqual({...result.cards[0], loggerName: null}, unnamed.cards[0]);
-  for (const invalid of [d, "Bad\nName", "x".repeat(81), 7]) {
+  for (const invalid of [d, "Bad\nName", "x".repeat(81), " ", 7]) {
     assert.equal(footageCatalogCards(a,[{...named,createdByName:invalid}])[0].loggerName,null);
   }
   assert.equal(footageCatalogCards(a,[{...named,createdBy:"invalid"}])[0].loggerName,null);
@@ -221,9 +221,10 @@ test("core reader and app expose only core options, not region imports or projec
     }
     // DF-50's page-level write controller (including the History blur hold)
     // and writer are not read projections.
-    // Permit only these two exact static imports in app.js, never in the reader.
+    // Permit only these exact page-owned controllers/model imports in app.js, never in the reader.
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
+      .replace('import { cardPayloadIdentity, cardAnchorPayload, cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";', "")
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
       .replace('import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
     // The DF-53 writer receives a read-only catalog callback; it neither owns

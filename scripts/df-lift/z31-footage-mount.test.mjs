@@ -72,7 +72,7 @@ function assertChrome(node, placement, kind, count, role) {
   const more = node.querySelector("[data-vmore]");
   if (hasMarker) {
     assert.equal(marker.tag, "button");
-    assert.equal(marker.getAttribute("data-cmt-marker"), placement);
+    assert.equal(marker.getAttribute("data-cmt-marker"), standalone ? node.getAttribute("data-z31-payload") : placement);
     assert.equal(marker.textContent, "❝ " + count);
     assert.equal(marker.getAttribute("aria-label"), "Visual · <saved> & literal. " + count +
       (count === 1 ? " comment." : " comments.") + " Opens in the Comments sidebar.");

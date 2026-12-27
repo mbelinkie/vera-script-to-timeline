@@ -228,7 +228,10 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       ui.setBusy(true);
       try {
         const label = (copy ? "Copy " : "Place ") + "“" + chooser.source + "”";
-        const result = await edits.placement(intent, label, placementFocus(chooser));
+        const result = intent.kind === "stash_insert_intent"
+          ? await edits.visual(intent.destination.rowId, intent, label,
+            { selector: '[data-rowid=' + JSON.stringify(intent.destination.rowId) + '] [data-addvisual]' })
+          : await edits.placement(intent, label, placementFocus(chooser));
         if (!result?.ok && !disposed) closeModal();
       } finally {
         pending = false;
