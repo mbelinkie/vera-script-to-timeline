@@ -65,6 +65,7 @@ import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDisso
 import { qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, assignSoundLanes, spareSoundTrack, ROW_AUDIO_LANES } from "./row-audio-music.js";
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2 } from "./row-audio-cue.js";
+import { applyRowAudioDucking } from "./row-audio-ducking.js";
 import { EV24_SETTING_HASH, EV24_MINIMUM_FRAMES } from "./ev24-identity.ts";
 import { editMusicCueV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 
@@ -3422,6 +3423,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     }
     for (const source of music.sources) sourcesById.set(source.id, source);
     resolved.events.push(...music.events);
+    if (dependencies.rowAudioDucking === "speech-v1") applyRowAudioDucking(resolved.events, dependencies.timeline.frameRate);
     resolved.diagnostics.push(...music.diagnostics);
     const supporting = compileSupportingItems(document, dependencies, resolved.timedRows, resolved.events);
     resolved.events.push(...supporting.events);

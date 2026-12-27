@@ -17,7 +17,7 @@ import shutil
 import stat
 import tempfile
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from decimal import Decimal
@@ -1665,6 +1665,10 @@ def _validate_manifest_semantics(
 
         events_by_track[track_id].append(event)
 
+    _validate_row_audio_ducking(
+        events.values(), rate, dependencies.get("rowAudioDucking") == "speech-v1"
+    )
+
     # Reconstruct all topmost credited picture intervals independently from the
     # frozen authored occurrence and the verified picture inventory.
     credit_events = [
@@ -2449,6 +2453,61 @@ def _validate_music_event(
         raise _error(
             f"music event {event_id} duration, gain or fades differ from signed span"
         )
+
+
+def _validate_row_audio_ducking(
+    events: Collection[JsonObject], rate: Fraction, enabled: bool
+) -> None:
+    ramp = max(1, (rate.numerator + rate.denominator - 1) // (2 * rate.denominator))
+    holds: list[tuple[int, int]] = []
+    if enabled:
+        voices = sorted(
+            _range(event["recordRange"], "voice record range")
+            for event in events
+            if event["kind"] == "narration"
+            or (event["kind"] == "row_audio" and event["trackRole"] == "dialogue")
+        )
+        for start, end in voices:
+            if holds:
+                previous_start, previous_end = holds[-1]
+                gap = start - previous_end
+                if gap < rate or gap < 2 * ramp:
+                    holds[-1] = (previous_start, max(previous_end, end))
+                    continue
+            holds.append((start, end))
+
+    for event in events:
+        if event["kind"] not in {"music", "row_audio"}:
+            continue
+        music = event["music"]
+        base = music["gainDb"]
+        target = {"music": -18, "ambience": -24}.get(event["trackRole"], base)
+        expected: list[JsonObject] = []
+        if base > target:
+            cue_start, cue_end = _range(event["recordRange"], "cue record range")
+            for start, end in holds:
+                first = max(cue_start, start - ramp)
+                last = min(cue_end, end + ramp)
+                if first >= last:
+                    continue
+                for frame in (first, start, end, last):
+                    offset = frame - cue_start
+                    if not first <= frame <= last or (
+                        expected and expected[-1]["frameOffset"] == offset
+                    ):
+                        continue
+                    if start <= frame <= end:
+                        gain = target
+                    elif frame in (start - ramp, end + ramp):
+                        gain = base
+                    else:
+                        distance = max(start - frame, frame - end)
+                        gain = target + (base - target) * (distance / ramp)
+                    expected.append({"frameOffset": offset, "gainDb": gain})
+        if music.get("levelPoints") != (expected or None):
+            raise _error(
+                f"event {event['eventId']} level points differ from frozen ducking"
+            )
 
 
 def _validate_report_semantics(

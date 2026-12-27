@@ -517,6 +517,52 @@ def test_signed_treatment_checks_default_fades_and_speech_warning(
             case.build()
 
 
+@pytest.mark.parametrize("variant", ["valid", "altered", "missing", "without_opt_in"])
+def test_signed_ducking_curve_and_resolve_refusal(tmp_path: Path, variant: str) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    document, dependencies, manifest, report = [
+        json.loads(path.read_text()) for path in paths
+    ]
+    if variant != "without_opt_in":
+        dependencies["rowAudioDucking"] = "speech-v1"
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    points = [{"frameOffset": 0, "gainDb": -18}, {"frameOffset": 24, "gainDb": -18}]
+    if variant != "missing":
+        event["music"]["levelPoints"] = points
+    if variant == "altered":
+        points[1]["gainDb"] = -17
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(
+        paths, (document, dependencies, manifest, report), strict=True
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+
+    if variant != "valid":
+        with pytest.raises(
+            V2PackageError, match="level points differ from frozen ducking"
+        ):
+            case.build()
+        return
+
+    built = case.build()
+    verify_v2_package(built.project_root)
+    attestation = tmp_path / "ducking-delivery.json"
+    with pytest.raises(
+        workflow_v2.WorkflowV2Error,
+        match="Resolve delivery does not yet support audio ducking",
+    ):
+        attest_package_v2(built.project_root, attestation)
+    assert not attestation.exists()
+
+
 @pytest.mark.parametrize("gain", [-12, -24])
 @pytest.mark.parametrize(
     "mutation", [None, "track", "geometry", "source", "fade", "gain"]
