@@ -728,7 +728,7 @@ it.each(sizes)("shows the current member code when the account changes during pr
       const previous = await h.request("/authoring/account", "viewer");
       await context.addCookies([{ name: "qa_account", value: h.cookies.outsider!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      await route.fulfill({ status: previous.status, json: await previous.json() });
+      await route.fulfill({ status: previous.status, body: await previous.text(), contentType: "application/json" });
     }, { times: 1 });
     let staleError: unknown;
     await page.route(`**/authoring/projects/${h.projectId}/document`, async route => {
