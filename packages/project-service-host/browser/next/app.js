@@ -281,8 +281,7 @@ async function finishInitialLibrary(load, read, accessAtOpen) {
   const current = accessAtOpen.membershipVersion === membershipVersion &&
     accessAtOpen.admissionGeneration === admissionGeneration &&
     accessAtOpen.csrfToken === requestHeaders?.["X-VERA-CSRF"];
-  load.library = { libraryPending: false, libraryFootage: current ? catalog.libraryFootage : undefined,
-    libraryStatus: current ? catalog.libraryStatus : undefined };
+  load.library = { ...(current && catalog), libraryPending: false };
   while (activeLoad === load && load.library) {
     if (!await redrawView()) await new Promise(resolve => setTimeout(resolve, 40));
   }
@@ -389,9 +388,10 @@ async function start() {
     }
     const load = beginLoad(project);
     const libraryRead = shouldMountLibrary({ savedProject: project, params }) && (async () => {
-      const catalog = { ...project };
+      // Keep only the fields added by the reads when merging into a later script.
+      const catalog = Object.create(project);
       await runtime.readRegions(catalog, sessionGet, { background: true });
-      return catalog;
+      return { ...catalog };
     })();
     if (libraryRead) {
       project.libraryPending = true;
