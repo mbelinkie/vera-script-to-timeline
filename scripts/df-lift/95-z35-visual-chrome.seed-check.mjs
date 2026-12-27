@@ -167,7 +167,7 @@ async function assertChrome(next, saved, expected, viewport) {
         popup: button.getAttribute("aria-haspopup"), frame: button.getAttribute("data-frame"),
         pressed: button.getAttribute("aria-pressed"), text: button.textContent.trim(),
         label: button.getAttribute("aria-label"), unwired: button.getAttribute("data-z35-unwired"),
-        note: getComputedStyle(button, "::after").display,
+        note: getComputedStyle(button, "::after").content,
       }));
       return {
         id: cell.getAttribute("data-rowid"),
@@ -224,7 +224,7 @@ async function assertChrome(next, saved, expected, viewport) {
       assert.equal(button.type, "button");
       assert.equal(button.disabled, null);
       assert.equal(button.unwired, null);
-      assert.equal(button.note, "none");
+      assert.ok(["none", "normal"].includes(button.note), "no unavailable note: " + button.note);
     }
   };
   for (const row of actual) {
@@ -397,7 +397,7 @@ async function assertLiveFraming(next, requests) {
     assert.equal(await button.getAttribute("tabindex"), "0");
     await button.focus();
     assert.equal(await button.evaluate(node => node === document.activeElement && !node.hasAttribute("data-z35-unwired") &&
-      getComputedStyle(node, "::after").display === "none"), true);
+      ["none", "normal"].includes(getComputedStyle(node, "::after").content)), true);
   }
   assert.equal(next.url(), url);
   assert.equal(requests.length, before, "focusing the saved framing performs no request");
