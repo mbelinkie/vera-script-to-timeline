@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -462,8 +463,6 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     const original = seed.document.activeDraft.blocks[1];
     if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !original.researchClip || !original.frameBinding ||
         !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
-    if (!("video" in original.researchClip)) throw Error("Missing verified clip video");
-    const sourceTitle = original.researchClip.video.title;
     const row = { ...narration("Here is the verified footage"), id: original.id };
     const slot = row.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw Error("Missing base slot");
@@ -509,7 +508,7 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await page.locator("[data-r20rensave]").click();
       await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Harbor placement");
       await expect.poll(() => card.locator('[data-df-node="0.1.1.0"]').innerText(), poll).toBe("Harbor placement");
-      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + sourceTitle);
+      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + researchClipTitleV2(original.researchClip!));
       await capture(page, "03-verified-renamed");
       await action(page, rowId, "stash");
       const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
