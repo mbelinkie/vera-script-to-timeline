@@ -10,6 +10,7 @@ import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
 import { discussionWork, warnForUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
+import { startCatchUp } from "./catch-up.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime } from "./region-runtime.js";
@@ -45,6 +46,8 @@ let actorId;
 let membershipVersion;
 let admissionGeneration;
 let commentAccount;
+// What other people changed since this person last reviewed it (#793). Undefined where the host has it off.
+let catchUp;
 let sessionGet;
 let badgeGet;
 let activeLoad;
@@ -80,6 +83,7 @@ function syncSpelling(project = savedProject) {
 edits.subscribe(() => syncSpelling());
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
+export function currentCatchUp() { return catchUp; }
 
 // Page-load ownership is separate from the region runtime's temporary receipt
 // and script redraws. Only this load may publish its full-settled signal.
@@ -177,7 +181,7 @@ async function explainEnd() {
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination,
+    projectSettings, sortTrial, commentAccount, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     // Nothing is redrawn, so that a comment not posted yet can still be copied.
     accessEnded: () => { commentAccount?.dispose(); void explainEnd(); },
@@ -384,7 +388,7 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
     sessionGet = badgeGet = get;
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
       libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
@@ -418,6 +422,8 @@ async function start() {
     // Back can bring this page back from the browser's cache. The header's presence then reads the
     // access again (accessEnded above), and each comment is checked again before it is sent.
     addEventListener("pagehide", event => { if (!event.persisted) commentAccount?.dispose(); });
+    catchUp = startCatchUp({ enabled: contributions, projectId, access: accountAccess, headers: () => requestHeaders });
+    addEventListener("pagehide", event => { if (!event.persisted) catchUp?.dispose(); });
     // An enrolled local Editor or Producer saves here; a signed-in session writes
     // through its live script (#1979), opened above.
     const context = project.headerContext;
@@ -515,6 +521,8 @@ function failProject(reason) {
   admissionGeneration = undefined;
   commentAccount?.dispose();
   commentAccount = undefined;
+  catchUp?.dispose();
+  catchUp = undefined;
   sessionGet = undefined;
   savedProject = undefined;
   delete frame.dataset.projectId;
