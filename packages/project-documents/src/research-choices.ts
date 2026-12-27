@@ -1,6 +1,7 @@
 /** Independently authorized Research revision choices; no shared Research/Timeline grants. */
 import type { PrincipalRef } from "@vera/contracts";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import { transcriptResearchClipV2, type ResearchClipRecordV2 } from "@vera/contracts/research-plain-clip";
 import type {
   NarrationBlockV2, ResearchClipSnapshotV2, ScriptDocumentV2, VisualOnlyAdditionalV2, VisualOnlyBlockV2,
 } from "@vera/contracts/v2";
@@ -43,7 +44,7 @@ export interface ResearchOccurrence {
 interface SavedVisualOwner {
   occurrenceId: string;
   location: ResearchOccurrenceLocation;
-  pinned?: ResearchClipSnapshotV2;
+  pinned?: ResearchClipRecordV2;
 }
 
 export interface ResearchChoiceSummary {
@@ -196,7 +197,7 @@ export function updateResearchOccurrence(
 function savedVisualOwners(document: ScriptDocumentV2): SavedVisualOwner[] {
   const owners: SavedVisualOwner[] = [];
   const identities = new Set<string>();
-  const add = (occurrenceId: string, pinned: ResearchClipSnapshotV2 | undefined,
+  const add = (occurrenceId: string, pinned: ResearchClipRecordV2 | undefined,
     location: ResearchOccurrenceLocation): void => {
     const id = requireUuid(occurrenceId);
     // Never accidentally merge unrelated uses of the same Research source.
@@ -260,8 +261,10 @@ function savedVisualOwners(document: ScriptDocumentV2): SavedVisualOwner[] {
 }
 
 export function enumerateResearchOccurrences(document: ScriptDocumentV2): ResearchOccurrence[] {
+  // Comparing, updating and subtitles need transcript evidence. One clip without
+  // it must not hide the updates of every other clip in the script.
   const occurrences = savedVisualOwners(document).filter(
-    (owner): owner is ResearchOccurrence => owner.pinned !== undefined);
+    (owner): owner is ResearchOccurrence => transcriptResearchClipV2(owner.pinned) !== undefined);
   if (occurrences.length > MAX_RESEARCH_OCCURRENCES) {
     throw new ProjectDocumentInputError("Too many Research occurrences to compare at once.");
   }
@@ -274,8 +277,7 @@ export function enumerateResearchOccurrences(document: ScriptDocumentV2): Resear
  * not a deletion. Only the separately authorized choice operation may update it.
  */
 export function assertFrozenResearchPinsOnPut(previous: ScriptDocumentV2, next: ScriptDocumentV2): void {
-  const prior = savedVisualOwners(previous).filter(
-    (owner): owner is ResearchOccurrence => owner.pinned !== undefined);
+  const prior = savedVisualOwners(previous).filter((owner) => owner.pinned !== undefined);
   const after = savedVisualOwners(next);
   const byId = new Map(after.map((owner) => [owner.occurrenceId, owner] as const));
   const locationKey = (owner: SavedVisualOwner): string => {

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
-import type { FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
+import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
@@ -170,8 +170,10 @@ export interface AccountAuthoring {
   /** This person's own Research reads. Absent, every Research route refuses as before. */
   research?: AuthoringResearchAccess;
   researchMedia?: ResearchMediaConfig;
+  researchMediaFor?: (projectId: string) => ResearchMediaConfig;
   youtubePresentation?: YouTubePresentationHostPort;
   /** #84: put back the script from before this person's own changed-range choice. */
+  readReplacementReceipt?: (request: FootageReplacementRequest) => ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>;
   saveRangeUndo?: (projectId: string, input: FootageReplacementSave) => ReturnType<ProjectDocumentService["saveFootageReplacement"]>;
 }
 
@@ -180,13 +182,15 @@ export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
   projects: (request: Request) => Promise<Response>,
   transitionEvidence?: TransitionEvidenceConfig,
-  authoringFor?: (principal: PrincipalRef) => AccountAuthoring,
+  authoringFor?: (principal: PrincipalRef) => AccountAuthoring | Promise<AccountAuthoring>,
   /** Only for the page's own headers: verified footage plays from the browser's memory. */
-  playsMedia?: ResearchMediaConfig,
+  playsMedia?: boolean,
   speech?: ScriptSpeech,
+  readSavedHead?: (request: Request) => Promise<Response>,
 ) {
   const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
-  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined, playsMedia);
+  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, playsMedia);
   const collaboration = mode.sessions && (!auth.sharedCatalog || mode.scriptPresence !== false) ?
     createBrowserCollaboration(origin, mode, auth) : undefined;
   let collaborationBundle: Promise<string> | undefined;
@@ -278,7 +282,8 @@ export function createAccountAuthoringHandler(
       // Any member may report a problem, so like discussion it needs no write lease.
       const buildRoute = auth.sharedCatalog &&
         /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath) ||
-        /^\/v1\/projects\/[^/]+\/build-requests(?:\/|$)/u.test(apiPath);
+        /^\/v1\/projects\/[^/]+\/build-requests(?:\/|$)/u.test(apiPath) ||
+        request.method === "POST" && /^\/v1\/projects\/[^/]+\/builds(?:\/[^/]+\/resume)?$/u.test(apiPath);
       // The lock is a Producer's setting, not an edit: its own transaction checks the role.
       const scriptLock = PROJECT_SCRIPT_LOCK_PATH.test(apiPath) && request.method === "PUT";
       if (comments || contributions || history || reportsProblem || buildRoute || scriptLock) {
@@ -292,14 +297,24 @@ export function createAccountAuthoringHandler(
           const value = request.headers.get(key);
           if (value) headers.set(key, value);
         }
-        return await projects(new Request(origin + apiPath + url.search, {
+        const response = await projects(new Request(origin + apiPath + url.search, {
           method: request.method, headers, body: request.body ? await request.arrayBuffer() : null,
         }));
+        const commentRead = /^\/v1\/projects\/[^/]+\/comments$/u.test(apiPath);
+        if (commentRead && request.method === "GET" && response.ok && request.headers.get("x-vera-include-build-request") === "1") {
+          // Authorize the build read independently, even though it travels with the comments.
+          const build = await projects(new Request(origin + apiPath.replace(/\/comments$/u, "/build-requests"), { headers }))
+            .catch(() => new Response(null, { status: 503 }));
+          return reply(200, { ...await response.json() as Record<string, unknown>,
+            buildHandoff: build.ok ? await build.json() as unknown : { status: build.status } });
+        }
+        return response;
       }
       if (ticket) return collaboration ? await collaboration.issue(request, session.sessionId, principal, ticket[1]!) :
         reply(503, { error: "collaboration_unavailable" });
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
       let authorizedRequest = request;
+      let projectId = /^\/authoring\/(?:projects|research)\/([^/]+)/u.exec(url.pathname)?.[1]?.toLowerCase();
       // A per-setting PATCH, or a new project name, is not a script edit. The downstream transaction
       // checks manage_settings (including replays); never grant a document lease here.
       const settingsPatch = request.method === "PATCH" &&
@@ -317,7 +332,7 @@ export function createAccountAuthoringHandler(
         const body = await request.clone().json().catch(() => null) as {
           document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown; action?: unknown;
         } | null;
-        const projectId = /\/projects\/([^/]+)/u.exec(url.pathname)?.[1] ?? body?.document?.projectId ?? body?.timelineProjectId;
+        projectId ??= body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
         if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
         // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
@@ -337,17 +352,19 @@ export function createAccountAuthoringHandler(
       }
       let cached = handlers.get(session.sessionId);
       // Asked on every request, so Research given or taken away counts at once.
-      const own = authoringFor?.(principal);
+      const own = await authoringFor?.(principal);
       if (!cached || cached.authorization !== session.authorization || cached.catalog !== own?.research?.catalog) {
         // Bound transient per-session editor state; an eviction only loses Undo/split proof.
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
-            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation,
-            undefined, undefined, speech) };
+            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, readSavedHead, own?.youtubePresentation,
+            undefined, undefined, speech, undefined, own?.readReplacementReceipt) };
         handlers.set(session.sessionId, cached);
       }
-      return await cached.handler.handle(authorizedRequest);
+      const media = projectId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(projectId)
+        ? own?.researchMediaFor?.(projectId) : undefined;
+      return await cached.handler.handle(authorizedRequest, media);
     } catch (error) {
       if (error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
       return reply(503, { error: "account_provider_unavailable" });

@@ -10,7 +10,9 @@ const paths = {
   narration: ["0.1", "0.1.1", "0.1.1.0"],
 };
 
-export function narrationTemplate(query) {
+// Query endpoints are locked capture fixtures, not live scale selectors.
+export function narrationTemplate(query, fixture = true) {
+  if (!fixture) return defaultTemplate;
   if (query.get("text") === "small") return smallTemplate;
   if (query.get("thumbs") === "0") return thumbsOffTemplate;
   return defaultTemplate;

@@ -303,6 +303,34 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
   }, 60_000);
 });
 
+it.each(sizes)("#2228: keeps the sentence beside its mark at every text size, at %i x %i", async (width, height) => {
+  const { page, close } = await open("editor", width, height, "&panel=stash");
+  const slide = async (selector: string, key: string) => {
+    await page.locator("[data-vs-btn]").click();
+    await page.locator(selector).press(key);
+    await page.keyboard.press("Escape");
+    await page.locator("[data-r33view-pop]").waitFor({ state: "detached" });
+  };
+  const beside = async (mark: Locator) => {
+    await mark.scrollIntoViewIfNeeded();
+    await mark.focus();
+    const tip = mark.locator("[data-approximate-times-tip]");
+    await tip.waitFor();
+    const [m, t] = [(await mark.boundingBox())!, (await tip.boundingBox())!];
+    // Its left edge is the mark's, moved in only as far as the window needs.
+    expect(Math.abs(t.x - Math.max(8, Math.min(m.x, width - t.width - 8)))).toBeLessThanOrEqual(1);
+    expect(Math.min(Math.abs(t.y - (m.y + m.height + 3)), Math.abs(t.y + t.height + 3 - m.y))).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await tip.waitFor({ state: "detached" });
+  };
+  for (const key of ["Home", "End"]) {
+    await slide("[data-topaa]", key);
+    await beside(page.locator("#z20-script " + MARK).first());
+    await beside(page.locator("[data-sitem] " + MARK).first());
+  }
+  await close();
+}, 60_000);
+
 describe("the clip still works, and only the writer's own choice of a newer version clears the mark", () => {
   it("plays, trims and places an approximate Library clip", async () => {
     const { h, stop } = await start("enrolled");

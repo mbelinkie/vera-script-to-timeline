@@ -235,6 +235,12 @@ absolute paths to local assets. Optional matching `media-needs.json` and
 `media-needs.dependencies.json` may be included. The command **does not**
 interpret prose, download footage or call a paid narration provider.
 
+For a Wall of Text countdown, give Prep Media the frozen project
+`settings.json` alongside `compiler-dependencies.json`. Map the selected
+sequence manifest in `media-paths.json` as `countdown:manifest.json`. Prep Media
+looks for frames alongside it or at explicit `countdown:<frame filename>`
+paths and checks them against the frozen setting before publishing build inputs.
+
 To hide black bars already encoded in video, set `hideEncodedBars` to
 `true` in the saved project settings. For standalone CLI inputs, set it in
 `authoringDefaults` in `compiler-dependencies.json` instead. The default is
@@ -562,8 +568,14 @@ What it can do depends on the Resolve version:
   version can only do it by recreating clips and losing their finishing.
 
 Exit **0** means updated or nothing to do, **2** refused before any change, and
-**3** that a change could not be confirmed: do not run it again; the archive
-is the way back. Use the update directory as `--baseline-output` for the next
+**3** that a change could not be confirmed. VERA saved the project just before
+that update changed anything. If it has not been saved since, close it in
+Resolve without saving, open it again and run the update again before changing
+anything else. This may not undo that update: Live Save may already have kept
+part of it. If VERA then says that an earlier update stopped partway, build the
+timeline afresh. The archive timeline still has your work, but VERA cannot
+update that copy. These recovery steps haven't been tried in real Resolve yet.
+Use the update directory as `--baseline-output` for the next
 `observe`, compare or update, and keep the earlier directories: an update
 that left rows out builds on them.
 

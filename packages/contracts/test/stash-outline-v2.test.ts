@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "../src/research-plain-clip.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -330,7 +331,7 @@ describe("exclusive Stash footage transactions (issue 367 phase 2)", () => {
     expect(slot?.kind).toBe("content");
     if (slot?.kind === "content" && slot.payload.kind === "visual") {
       expect(slot.payload.pictureKind).toBe("unresolved_visual");
-      expect(slot.payload.researchClip?.createdBy).toBe(id(1900003));
+      expect(transcriptResearchClipV2(slot.payload.researchClip)?.createdBy).toBe(id(1900003));
       expect(slot.payload.frameBinding).toBeUndefined();
       expect(slot.payload.selectedSourceRange).toBeUndefined();
     }

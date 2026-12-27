@@ -14,12 +14,18 @@ import pytest
 from test_inbound_decisions import example
 from test_inbound_review import drag_c13
 from test_inbound_write import ROOT, bind, digest, expand, prepare, quiet_edges, uid
-from vera_timeline_agent.inbound_write import reconcile_script
+from vera_timeline_agent.inbound_write import (
+    _persist_wordless_boundary,
+    _shortened_wordless_frames,
+    _wordless_duration_ms,
+    reconcile_script,
+)
 from vera_timeline_agent.presenter_warning_validation import (
     OutputConsistencyError,
     narration_trim_warnings,
     validate_temporary_presenter_report,
 )
+from vera_timeline_agent.review_gap_row import _clip
 from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.v2_package import _compiler_hash
 
@@ -151,6 +157,348 @@ def unchanged(items: list[Json]) -> list[Json]:
         }
         for i in items
     ]
+
+
+def repeat_build_case(script: bytes, manifest: Json) -> Json:
+    """A new observation of a build produced by the real compiler."""
+    rows: dict[str, list[Json]] = {}
+    owner = {e["eventId"]: e["provenance"].get("blockId") for e in manifest["events"]}
+    for item in native_items(manifest):
+        rows.setdefault(owner[item["eventId"]], []).append(item)
+    document = json.loads(script)
+    return {
+        "baselineDocument": document,
+        "currentDocument": document,
+        "baselineManifest": manifest,
+        "currentManifest": manifest,
+        "baselineMap": {
+            "rows": [
+                {
+                    "rowId": key,
+                    "startFrame": min(i["startFrame"] for i in items),
+                    "items": items,
+                }
+                for key, items in rows.items()
+            ]
+        },
+        "observation": {
+            "rows": [
+                {"rowId": key, "items": unchanged(items)} for key, items in rows.items()
+            ]
+        },
+    }
+
+
+def row_event(manifest: Json, row: str, kind: str) -> Json:
+    matches: list[Json] = [
+        e
+        for e in manifest["events"]
+        if e["kind"] == kind and e["provenance"].get("blockId") == row
+    ]
+    (found,) = matches
+    return found
+
+
+@pytest.mark.parametrize(
+    "ripple",
+    [pytest.param(True, id="ripple"), pytest.param(False, id="deliberate-gap")],
+)
+@pytest.mark.slow
+def test_repeat_wordless_tail_trim(tmp_path: Path, ripple: bool) -> None:
+    case, history = example("C04")
+    sources = expand(case, history)
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["kinds"] == ["new-row"] and "Accept Resolve" in card["choices"]
+    first = save_and_reload(
+        reconcile_script(original, case, {card["rows"][0]: "Accept Resolve"}, history),
+        tmp_path,
+    )
+    (wordless,) = [
+        b
+        for b in json.loads(first)["activeDraft"]["blocks"]
+        if b["type"] == "visual_only"
+    ]
+    row = wordless["id"]
+    built = compile_inputs(bind(first, sources))
+    assert built["timeline"]["frameRate"] == {"numerator": 24, "denominator": 1}
+    before_clip = row_event(built, row, "resolve_clip")
+    before_voice = row_event(built, uid("r5"), "narration")
+    boundary = before_voice["recordRange"]["startFrame"]
+    assert before_clip["recordRange"]["endFrame"] == boundary
+    assert wordless["visualOnlyTiming"]["durationOverrideMs"] == 11500
+
+    again = repeat_build_case(first, built)
+    assert inbound_review(again)["cards"] == []
+    trim = 24
+    clip = saved_item(again, before_clip["eventId"])
+    assert clip["durationFrames"] == 276
+    seen_item(again, clip["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            field: {"before": clip[field], "after": clip[field] - trim}
+            for field in ("durationFrames", "sourceEndFrame")
+        },
+    )
+    if ripple:
+        for saved_row in again["baselineMap"]["rows"]:
+            if saved_row["startFrame"] < boundary:
+                continue
+            for item in saved_row["items"]:
+                seen_item(again, item["eventId"]).update(
+                    status=["moved"],
+                    changes={
+                        "startFrame": {
+                            "before": item["startFrame"],
+                            "after": item["startFrame"] - trim,
+                        }
+                    },
+                )
+    review = inbound_review(again)
+    assert review["cannotTell"] == []
+    (card,) = review["cards"]
+    assert card["rows"] == [row] and not card["blocked"], card
+    assert "Accept Resolve" in card["choices"]
+    for choice in ("Keep current script", "Defer"):
+        assert reconcile_script(first, again, {row: choice}) == first
+
+    second = save_and_reload(
+        reconcile_script(first, again, {row: "Accept Resolve"}), tmp_path
+    )
+    manifest = compile_inputs(bind(second, sources))
+    after_clip = row_event(manifest, row, "resolve_clip")
+    after_voice = row_event(manifest, uid("r5"), "narration")
+    assert (
+        after_clip["recordRange"]["startFrame"]
+        == before_clip["recordRange"]["startFrame"]
+    )
+    assert after_clip["recordRange"]["endFrame"] == boundary - trim
+    assert after_clip["sourceRange"] == {
+        "startFrame": before_clip["sourceRange"]["startFrame"],
+        "endFrame": before_clip["sourceRange"]["endFrame"] - trim,
+    }
+    assert inbound_review(repeat_build_case(second, manifest))["cards"] == []
+    # All other native items retain their source, length and placement relative
+    # to the unchanged prefix or the first following narration, respectively.
+    after_boundary = after_voice["recordRange"]["startFrame"]
+    after_items = {i["eventId"]: i for i in native_items(manifest)}
+    for saved_row in again["baselineMap"]["rows"]:
+        if saved_row["rowId"] == row:
+            continue
+        for before in saved_row["items"]:
+            delta = (
+                after_boundary - boundary if saved_row["startFrame"] >= boundary else 0
+            )
+            assert after_items[before["eventId"]] == dict(
+                before, startFrame=before["startFrame"] + delta
+            )
+    after_block = next(
+        b for b in json.loads(second)["activeDraft"]["blocks"] if b["id"] == row
+    )
+    gap = after_boundary - after_clip["recordRange"]["endFrame"]
+    hold = after_block["visualOnlyTiming"]["durationOverrideMs"]
+    assert after_boundary == boundary - (trim if ripple else 0)
+    assert gap == (0 if ripple else trim)
+    assert hold == (10500 if ripple else 11500)
+
+
+@pytest.mark.parametrize(
+    ("shift", "advance", "linked", "problem", "want"),
+    [
+        (0, 24, False, "", 4000),
+        (-30, 24, False, "", 4000),
+        (-30, 0, False, "", 5000),
+        (10, 12, False, "", 4500),
+        (0, 24, True, "", 4000),
+        (0, 24, True, "untrimmed-audio", 5000),
+        (0, 24, False, "different-successor", 5000),
+        (0, 24, False, "unreadable-anchor", 5000),
+        (0, 24, False, "missing-anchor", 5000),
+        (0, 24, False, "stale-anchor", 5000),
+        (0, 24, False, "inserted-row", 5000),
+        (0, 24, False, "changed-hold", 6000),
+        (0, 24, False, "changed-hold-same-frame", 4999),
+        (0, 24, False, "different-final-cut", 5000),
+        (0, 24, False, "head-slip", 5000),
+        (0, 24, False, "stale-baseline-hold", 6000),
+    ],
+)
+def test_wordless_boundary_evidence(
+    shift: int, advance: int, linked: bool, problem: str, want: int
+) -> None:
+    origin = 100
+    video: Json = {
+        "eventId": "v",
+        "resolveItemId": "v",
+        "mediaId": "clip",
+        "trackKind": "video",
+        "trackIndex": 1,
+        "startFrame": origin,
+        "durationFrames": 120,
+        "sourceStartFrame": 0,
+        "sourceEndFrame": 120,
+    }
+    items = [video]
+    if linked:
+        items.append(dict(video, eventId="a", resolveItemId="a", trackKind="audio"))
+    voice = dict(
+        video,
+        eventId="n",
+        resolveItemId="n",
+        mediaId="voice",
+        trackKind="audio",
+        startFrame=origin + 120,
+    )
+    base: Json = {
+        "id": "w",
+        "type": "visual_only",
+        "payload": {"pictureKind": "intentional_placeholder"},
+        "visualOnlyTiming": {"kind": "visual_only", "durationOverrideMs": 5000},
+        "resolveCut": {"clips": [_clip(item, origin) for item in items]},
+    }
+    if problem == "stale-baseline-hold":
+        base["visualOnlyTiming"]["durationOverrideMs"] = 6000
+    narration = {"id": "n", "type": "narration"}
+    baseline = {"w": base, "n": narration}
+    prior = deepcopy(base)
+    if problem == "changed-hold":
+        prior["visualOnlyTiming"]["durationOverrideMs"] = 6000
+    if problem == "changed-hold-same-frame":
+        prior["visualOnlyTiming"]["durationOverrideMs"] = 4999
+    block = deepcopy(prior)
+    saved = {
+        "w": {"startFrame": origin, "items": items},
+        "n": {"startFrame": origin + 120, "items": [voice]},
+    }
+    seen: Json = {}
+    final: list[Json] = []
+    for item in items:
+        length = 120 if item["eventId"] == "a" and problem == "untrimmed-audio" else 96
+        after = dict(
+            item,
+            startFrame=origin + shift,
+            durationFrames=length,
+            sourceEndFrame=length,
+        )
+        if problem == "head-slip":
+            after.update(sourceStartFrame=24, sourceEndFrame=120)
+        seen[item["eventId"]] = {
+            "eventId": item["eventId"],
+            "status": ["trimmed"],
+            "changes": {
+                field: {"before": item[field], "after": value}
+                for field, value in after.items()
+                if item[field] != value
+            },
+        }
+        final.append(_clip(after, origin + shift))
+    block["resolveCut"]["clips"] = final
+    if problem == "different-final-cut":
+        final[0]["durationFrames"] -= 1
+    next_start = origin + 120 + shift - advance
+    seen["n"] = {
+        "eventId": "n",
+        "status": ["moved"],
+        "changes": {"startFrame": {"before": voice["startFrame"], "after": next_start}},
+    }
+    if problem == "unreadable-anchor":
+        seen["n"]["cannotRead"] = ["startFrame"]
+    if problem == "missing-anchor":
+        del seen["n"]
+    if problem == "stale-anchor":
+        seen["n"]["changes"]["startFrame"]["before"] -= 1
+    changes: Json = {
+        "order": ["w", "n"],
+        "nowOrder": ["w", "n"],
+        "edited": {"w": {"v"}},
+        "moved": [],
+        "starts": {"w": origin + shift, "n": next_start},
+        "added": [],
+    }
+    if problem == "different-successor":
+        changes["nowOrder"] = ["w", "other", "n"]
+    if problem == "inserted-row":
+        changes["added"] = [{"kind": "new-row", "after": "w"}]
+    blocks = [block, deepcopy(narration)]
+    case = {
+        "baselineManifest": {
+            "timeline": {"frameRate": {"numerator": 24, "denominator": 1}}
+        },
+        "currentDocument": {"activeDraft": {"blocks": [deepcopy(prior), narration]}},
+    }
+    kinds = {item["eventId"]: "resolve_clip" for item in items} | {"n": "narration"}
+    untouched = deepcopy(block)
+    _persist_wordless_boundary(
+        case, block, prior, blocks, baseline, saved, seen, kinds, changes
+    )
+    untouched["visualOnlyTiming"]["durationOverrideMs"] = want
+    assert block == untouched
+
+
+@pytest.mark.parametrize(
+    ("old_boundary", "new_boundary", "old_tail", "new_tail", "want"),
+    [
+        (120, 96, 120, 96, 96),
+        (120, 120, 120, 96, None),
+        (120, 108, 120, 96, 108),
+        (120, 90, 120, 96, None),
+        (120, 90, 110, 96, None),
+        (120, 96, 120, 120, None),
+        (120, 0, 120, 0, None),
+        (144, 120, 120, 96, 120),
+        (144, 110, 120, 96, None),  # More than the trim, without overlap.
+        (120, 96, 130, 96, None),
+        (120, 130, 120, 96, None),
+    ],
+)
+def test_shortened_wordless_frames(
+    old_boundary: int, new_boundary: int, old_tail: int, new_tail: int, want: int | None
+) -> None:
+    assert (
+        _shortened_wordless_frames(
+            old_boundary=old_boundary,
+            new_boundary=new_boundary,
+            old_tail=old_tail,
+            new_tail=new_tail,
+        )
+        == want
+    )
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [
+        {"numerator": 24, "denominator": 1},
+        {"numerator": 25, "denominator": 1},
+        {"numerator": 30000, "denominator": 1001},
+        {"numerator": 60, "denominator": 1},
+    ],
+)
+@pytest.mark.parametrize("frames", [1, 23, 24, 95, 96, 119])
+def test_wordless_duration_ms_exact(frames: int, rate: Json) -> None:
+    ms = _wordless_duration_ms(frames, rate)
+    den = 1000 * rate["denominator"]
+    assert ms > 0
+    assert (ms * rate["numerator"] + den - 1) // den == frames
+
+
+@pytest.mark.parametrize(
+    ("frames", "rate"),
+    [
+        (0, {"numerator": 24, "denominator": 1}),
+        (-1, {"numerator": 24, "denominator": 1}),
+        (1, {"numerator": 0, "denominator": 1}),
+        (1, {"numerator": 24, "denominator": 0}),
+        (1, {"numerator": 24}),
+        (1, {"numerator": 2000, "denominator": 1}),
+        (2**53 - 1, {"numerator": 24, "denominator": 1}),
+    ],
+)
+def test_wordless_duration_ms_refuses_inexact_or_invalid(
+    frames: int, rate: Json
+) -> None:
+    with pytest.raises(ValueError):
+        _wordless_duration_ms(frames, rate)
 
 
 def script_shortens_graphic_2(case: Json) -> None:
