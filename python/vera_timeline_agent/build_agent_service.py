@@ -2,7 +2,7 @@
 
 Transport leases never authorize native effects. This runner executes at most one
 local stage, with explicitly injected #157 ports, and reports untrusted progress.
-There is deliberately no background daemon, native auto-consent, or retry of build effects.
+There is no background daemon, native auto-consent, or retry of build effects.
 """
 
 from __future__ import annotations
