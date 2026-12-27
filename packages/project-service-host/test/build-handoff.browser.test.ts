@@ -10,6 +10,7 @@ import { caret, savedTexts, studio, type Fixture } from "./next-live-studio.js";
 
 const note = "Please check the ending.";
 const videoUrl = "https://example.invalid/synthetic-video";
+const accounts = { owner: "account-415@example.invalid", editor: "account-237@example.invalid" };
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const dialog = (page: Page) => page.getByRole("dialog");
 const lock = (page: Page) => page.getByRole("checkbox", { name: "Lock script for Editors", exact: true });
@@ -95,14 +96,15 @@ async function deliver(alex: Page) {
 it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-only changes", async () => {
   const emails: BuildRequestEmail[] = [];
   let failVideoEmail = false;
+  let failedVideoEmail: BuildRequestEmail | undefined;
   const h: Fixture = await buildFixture({ buildRequestEmail: {
-    accountEmailFor: async (actorId): Promise<string> => {
-      await Promise.resolve();
-      return actorId === h.actors.owner!.principalId ? "dana@example.invalid" : "alex@example.invalid";
-    },
+    accounts,
     sender: { async send(message) {
       await Promise.resolve();
-      if (failVideoEmail && message.eventId.endsWith("/video_ready")) throw new Error("Synthetic email failure");
+      if (failVideoEmail && message.eventId.endsWith("/video_ready")) {
+        failedVideoEmail = message;
+        throw new Error("Synthetic email failure");
+      }
       emails.push(message);
     } },
   } });
@@ -123,7 +125,7 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await press(button(alex, "Open request"));
     await noOverflow(alex);
     await says(dialog(alex), note);
-    expect(emails).toMatchObject([{ to: "alex@example.invalid", subject: "Dana asked you for a rough cut" }]);
+    await expect.poll(() => emails).toMatchObject([{ to: accounts.editor, subject: "Dana asked you for a rough cut" }]);
     const scriptLink = emails[0]!.text.split("Open script: ")[1]!;
     await alex.goto(scriptLink);
     await says(dialog(alex), note);
@@ -137,14 +139,23 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     expect(await button(alex, "Copy message").isVisible()).toBe(true);
     expect(await dialog(alex).innerText()).not.toContain("Use Copy message");
     await says(phase(dana), "Ready to watch");
-    const ready = { eventId: `${h.projectId}/${first.id}/video_ready`, to: "dana@example.invalid",
+    const ready = { eventId: `${h.projectId}/${first.id}/video_ready`, to: accounts.owner,
       subject: "Your video is ready to watch",
       text: "Your video is ready to watch\n\nWatch in VERA: " + scriptLink };
-    expect(emails[1]).toEqual(ready);
+    await expect.poll(() => emails[1]).toEqual(ready);
     const replayVideo = () => h.request(`/authoring/projects/${h.projectId}/build-requests/${first.id}/deliver`, "editor",
       { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ videoUrl }) });
     expect((await replayVideo()).status).toBe(200);
     expect(emails).toHaveLength(2);
+    await expect.poll(async () => {
+      const db = await h.pool.connect();
+      try { return (await db.query<{ video_email: string }>("SELECT video_email FROM stt_build_requests WHERE id=$1",
+        [first.id])).rows[0]?.video_email; } finally { db.release?.(); }
+    }).toBe("sent");
+    await h.restart();
+    expect(await readRequest(h)).toMatchObject({ id: first.id, status: "ready_to_watch" });
+    expect((await replayVideo()).status).toBe(200);
+    expect(emails.filter(email => email.eventId === ready.eventId)).toEqual([ready]);
 
     const signedOut = await dana.context().browser()!.newPage();
     try {
@@ -153,7 +164,7 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
       expect(await signedOut.locator("a[href='" + videoUrl + "']").count()).toBe(0);
     } finally { await signedOut.close(); }
 
-    await dana.keyboard.press("Escape");
+    await dana.goto(h.origin + "/?project=" + h.projectId);
     await says(dana.locator(".handoff-banner"), "Your rough cut is ready to watch");
     await press(button(dana, "Watch"));
     expect(await dana.getByRole("link", { name: "Watch video" }).getAttribute("href")).toBe(videoUrl);
@@ -164,7 +175,7 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await send(dana, "Rough cut", false, "Keep the cut. Turn the music down.");
     expect(await readRequest(h)).toMatchObject({ reusesTimeline: true, jobId: first.jobId, sourceRevision: first.sourceRevision });
 
-    await alex.keyboard.press("Escape");
+    await alex.goto(h.origin + "/?project=" + h.projectId);
     await press(button(alex, "Open request"));
     await says(dialog(alex), "Keep the cut. Turn the music down.");
     await press(button(alex, "Continue in Resolve"));
@@ -181,9 +192,13 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await press(button(dana, "Looks good"));
     await says(dialog(dana), "The request is closed and the script is unlocked.");
     expect(await readRequest(h)).toBeNull();
-    await h.restart();
-    expect((await replayVideo()).status).toBe(200);
-    expect(emails.filter(email => email.eventId === ready.eventId)).toEqual([ready]);
+    const approvedLink = failedVideoEmail!.text.split("Watch in VERA: ")[1]!;
+    expect(copy).toContain(approvedLink);
+    await dana.goto(approvedLink);
+    await says(dialog(dana), "This request is closed.");
+    expect(await dana.getByRole("link", { name: "Watch video" }).getAttribute("href")).toBe(videoUrl);
+    expect(await button(dana, "Looks good").count()).toBe(0);
+    expect(await button(dana, "Needs changes").count()).toBe(0);
   }, h);
 }, 120_000);
 
@@ -193,7 +208,7 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     verifySelected: (_db, _project, pins) => Promise.resolve(fileAvailable ? pins : null),
   };
   const h = await buildFixture({ acceptedSources, buildRequestEmail: {
-    accountEmailFor: () => Promise.resolve("alex@example.invalid"),
+    accounts,
     sender: { send: () => Promise.reject(new Error("Synthetic email failure")) },
   } });
   await studio(["First line."], async ({ open, rows }) => {
@@ -263,5 +278,52 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     await press(button(dana, "Looks good"));
     await says(alex.locator("#next-script-lock"), "You can edit this script.");
     expect(await readRequest(h)).toBeNull();
+  }, h);
+}, 120_000);
+
+it("publishes a locked handoff to both browsers while its sender is still waiting", async () => {
+  let start!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const release = new Promise<void>(resolve => { finish = resolve; });
+  const h = await buildFixture({ buildRequestEmail: { accounts, sender: { async send() {
+    start();
+    await release;
+    throw new Error("Synthetic email failure");
+  } } } });
+  await studio(["First line."], async ({ open }) => {
+    const dana = await open("owner"), alex = await open("editor");
+    await says(alex.locator("#next-script-lock"), "You can edit this script.");
+    await press(button(dana, "Build"));
+    await press(button(dana, "Ask someone to build"));
+    try {
+      await send(dana, "Finished video", true);
+      await started;
+      await says(alex.locator("#next-script-lock"), "Locked by Dana");
+      expect(await dialog(dana).innerText()).not.toContain("Use Copy message");
+    } finally { finish(); }
+    await says(dialog(dana), "Use Copy message");
+  }, h);
+}, 120_000);
+
+it("opens the saved status with Copy message when the create response is lost", async () => {
+  const h = await buildFixture({ buildRequestEmail: {
+    accounts, sender: { send: () => Promise.reject(new Error("Synthetic email failure")) },
+  } });
+  await studio(["First line."], async ({ open }) => {
+    const dana = await open("owner");
+    let serverStatus: number | undefined;
+    await dana.route(/\/build-requests$/u, async route => {
+      if (route.request().method() !== "POST") return await route.continue();
+      const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+      serverStatus = response.status();
+      await route.abort("connectionclosed");
+    });
+    await press(button(dana, "Build"));
+    await press(button(dana, "Ask someone to build"));
+    await send(dana, "Rough cut", false);
+    expect(serverStatus).toBe(201);
+    await says(dialog(dana), "Use Copy message");
+    expect(await button(dana, "Copy message").isVisible()).toBe(true);
+    expect(await dialog(dana).innerText()).not.toContain("VERA couldn’t complete that action");
   }, h);
 }, 120_000);

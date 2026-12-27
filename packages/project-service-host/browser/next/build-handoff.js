@@ -53,7 +53,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   frame.prepend(bar);
   frame.after(dialog);
   let current, lastResult, confirmed, unavailable = false, busy = false, reading = false;
-  let screen, shownBanner, source, submitKey, focusReturn;
+  let screen, shownBanner, source, submitKey, submittedId, focusReturn, historical;
   let linkedRequest = new URL(location.href).searchParams.get("buildRequest");
   let mutation = 0;
   const producer = () => role() === "producer";
@@ -90,6 +90,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
 
   dialog.addEventListener("close", () => {
     screen = null;
+    historical = null;
     (focusReturn?.isConnected ? focusReturn : frame.querySelector("[data-r32build-btn]"))?.focus();
   });
 
@@ -137,9 +138,11 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       const changed = ["id", "status", "jobStatus", "reasonCode", "videoUrl", "producerName", "editorName", "emailStatus"]
         .some(field => request?.[field] !== before?.[field]);
       alert.textContent = "";
-      if (linkedRequest && request?.id === linkedRequest && !dialog.open) show("status");
-      else if (changed && screen === "status") renderStatus();
-      linkedRequest = null;
+      if (screen === "compose" && submittedId && request?.id === submittedId) {
+        submittedId = null;
+        lastResult = null;
+        show("status");
+      } else if (changed && screen === "status") renderStatus();
     }
     drawBarVisibility();
   }
@@ -161,11 +164,24 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       return;
     }
     if (busy || reading || document.hidden) return;
-    mutation++;
+    const since = ++mutation, observedRole = role();
     const accept = observe();
     reading = true;
     try {
       accept(await api(requests));
+      if (linkedRequest && !unavailable) {
+        const result = await api(requests + "/" + encodeURIComponent(linkedRequest)).catch(() => null);
+        if (!signal.aborted && !busy && since === mutation && observedRole === role()) {
+          linkedRequest = null;
+          if (result?.request && Object.hasOwn(phases, result.request.status)) {
+            setRequest(result.request);
+            show("status");
+          } else {
+            historical = result?.request;
+            show("historical");
+          }
+        }
+      }
     } catch (error) {
       accept({ status: error.status ?? 503 });
     } finally {
@@ -223,6 +239,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   function compose(previous) {
     source = previous;
     submitKey = crypto.randomUUID();
+    submittedId = null;
     show("compose");
     void loadEditors();
   }
@@ -288,7 +305,9 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       void act(async () => {
         const head = await shownHead();
         if (!head) throw new Error("saved_head_pending");
+        submittedId = input.requestId;
         const created = await api(requests, "POST", { ...input, sourceRevision: head.revision, sourceDigest: head.digest });
+        submittedId = null;
         setRequest({ ...created, editorName });
         lastResult = null;
         screen = "status";
@@ -320,6 +339,23 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     return message;
   }
 
+  function watchVideo(request) {
+    const url = URL.parse(request.videoUrl ?? "");
+    if (url && ["https:", "http:"].includes(url.protocol)) body.append(node("a", "Watch video",
+      { href: url.href, target: "_blank", rel: "noopener noreferrer" }));
+  }
+
+  function renderHistorical(request) {
+    if (!request) {
+      describe("You can’t open this build request.");
+      return;
+    }
+    headingText(kinds[request.kind] + " with " + editorOf(request));
+    note(request);
+    describe(request.status === "taken_back" ? "This request was taken back." : "This request is closed.");
+    if (request.status !== "taken_back") watchVideo(request);
+  }
+
   function renderProducer(request) {
     if (!request) {
       if (lastResult === "approved") describe("You approved the video. The request is closed and the script is unlocked.");
@@ -347,9 +383,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       actions(message, ...(request.status === "sent" ? [button("Take back the request", () => show("take-back"))] : []));
     }
     if (request.videoUrl) {
-      const url = URL.parse(request.videoUrl);
-      if (url && ["https:", "http:"].includes(url.protocol)) body.append(node("a", "Watch video",
-        { href: url.href, target: "_blank", rel: "noopener noreferrer" }));
+      watchVideo(request);
       actions(button("Looks good", () => void review(request, "approved"), { primary: true }),
         button("Needs changes", () => void review(request, "needs_changes")));
     }
@@ -430,7 +464,8 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     headingText("Build");
     if (current === undefined || unavailable) {
       describe(unavailable ? "You can’t open this build request." : "Checking for a build request…");
-    } else if (screen === "compose") renderCompose();
+    } else if (screen === "historical") renderHistorical(historical);
+    else if (screen === "compose") renderCompose();
     else if (request && ["edit", "take-back"].includes(screen)) requestQuestion(request, screen === "edit");
     else if (request && screen === "new-timeline") {
       headingText("A new timeline won’t have your work");
