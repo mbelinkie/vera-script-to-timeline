@@ -413,7 +413,9 @@ function followWordPlacement(before: ScriptDocumentV2, after: ScriptDocumentV2, 
   if (!target || target.quotedText !== saved.quotedText || exactWordEvidence(owner, target)?.raw !== parked.raw) return null;
   if (saved.anchorCapture) {
     target.status = "stale";
-    target.pendingStashReturnV1 = { kind: "placement", returnOperationId, placement: proof, raw: parked.raw };
+    target.pendingStashReturnV1 = {
+      kind: "placement", returnOperationId, placement: structuredClone(proof), raw: parked.raw,
+    };
   }
   return target;
 }
