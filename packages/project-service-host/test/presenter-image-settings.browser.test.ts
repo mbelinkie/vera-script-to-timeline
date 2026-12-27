@@ -425,15 +425,46 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(secondCrops.map(crop => crop.correctImage)).toEqual([true, true]);
       expect(await crops(thumbnails(page).locator("img"), 200)).toEqual(secondCrops);
 
+      // Hold the save response after the host commits so settings can unmount mid-upload.
+      const uploadPath = "/authoring/projects/" + h.projectId + "/presenter-image";
+      let markCommitted!: (status: number) => void;
+      const committed = new Promise<number>(resolve => { markCommitted = resolve; });
+      let releaseResponse!: () => void;
+      const heldResponse = new Promise<void>(resolve => { releaseResponse = resolve; });
+      await page.route(h.origin + uploadPath, async route => {
+        const request = route.request();
+        const headers = request.headers();
+        const response = await h.request(uploadPath, "owner", {
+          method: "POST", body: new Uint8Array(request.postDataBuffer()!), headers: {
+            "Content-Type": headers["content-type"]!,
+            "X-VERA-Image-Name": headers["x-vera-image-name"]!,
+            "X-VERA-Settings-Revision": headers["x-vera-settings-revision"]!,
+          },
+        });
+        markCommitted(response.status);
+        await heldResponse;
+        await route.fulfill({ status: response.status, json: await response.json() });
+      });
+      try {
+        await pick(page, photo(150));
+        expect(await committed).toBe(200);
+        await settings.getByText("Uploading…", { exact: true }).waitFor();
+        await page.locator(size.width === 1280 ? "[data-set-close]" : '[data-set-nav="general"]').click();
+        await settings.waitFor({ state: "detached" });
+      } finally {
+        releaseResponse();
+      }
+      await expect.poll(() => crops(thumbnails(page).locator("img"), 150)).toEqual(secondCrops);
+
       await page.reload();
       await expect.poll(() => layout()).toEqual(originalLayout);
-      expect(await crops(thumbnails(page).locator("img"), 200)).toEqual(secondCrops);
+      expect(await crops(thumbnails(page).locator("img"), 150)).toEqual(secondCrops);
 
       const viewer = await signInPage(browser, h, "viewer");
       await viewer.setViewportSize(size);
       const viewerSettings = await open(h, viewer);
-      expect(await crops(thumbnails(viewer).locator("img"), 200)).toEqual(secondCrops);
-      expect(await crops(returns(viewer).locator("img"), 200)).toEqual(secondCrops);
+      expect(await crops(thumbnails(viewer).locator("img"), 150)).toEqual(secondCrops);
+      expect(await crops(returns(viewer).locator("img"), 150)).toEqual(secondCrops);
       expect(await viewerSettings.locator("button, input").count()).toBe(0);
 
       // A successful HTTP response can still contain a picture the browser cannot decode.

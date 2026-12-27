@@ -37,8 +37,8 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     status.textContent = message;
     status.hidden = !message;
   }
-  async function read() {
-    const view = await presenter.read(signal);
+  async function read(readSignal) {
+    const view = await presenter.read(readSignal);
     if (signal.aborted) return;
     revision = view.settingsRevision;
     const still = view.settings?.presenterStill;
@@ -67,12 +67,7 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     showStatus("Uploading…");
     const previousId = savedId;
     try {
-      const response = await presenter.request("/presenter-image", signal, { method: "POST", body: file, headers: {
-        "Content-Type": file.type || "application/octet-stream",
-        "X-VERA-Image-Name": encodeURIComponent(file.name),
-        "X-VERA-Settings-Revision": String(revision),
-      } }).catch(() => null);
-      if (signal.aborted) return;
+      const response = await presenter.upload(file, revision).catch(() => null);
       if (!response || response.status >= 500) {
         const saved = await read();
         if (signal.aborted) return;
@@ -94,7 +89,7 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
         if (signal.aborted) return;
         if (response.ok) showStatus("Saved.");
         else report("The presenter image changed while you had settings open. Choose your image again to replace it.");
-      } else {
+      } else if (!signal.aborted) {
         report(refusals[response.status] ?? "The presenter image couldn’t be saved. Choose the image again.");
       }
     } catch {
@@ -114,7 +109,7 @@ export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNo
     picker.value = "";
     if (file) void choose(file);
   });
-  void read().then(() => {
+  void read(signal).then(() => {
     if (!signal.aborted && upload) upload.disabled = !settings.writable;
   }).catch(() => {
     if (!signal.aborted) report("The presenter image setting couldn’t be read. Reopen Project settings to try again.");

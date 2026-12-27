@@ -8,6 +8,14 @@ export function createPresenterImage(access) {
     signal: AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(12_000)]), ...init,
     headers: { ...access.headers, ...init.headers },
   });
+  // An upload belongs to the project even after its settings panel closes.
+  const upload = (file, revision) => request("/presenter-image", lifetime.signal, {
+    method: "POST", body: file, headers: {
+      "Content-Type": file.type || "application/octet-stream",
+      "X-VERA-Image-Name": encodeURIComponent(file.name),
+      "X-VERA-Settings-Revision": String(revision),
+    },
+  });
   let started = false, revision = -1, key, loading, url, picture = null;
   function publish(next) {
     if (picture === next) return;
@@ -54,7 +62,7 @@ export function createPresenterImage(access) {
     return view;
   }
   return {
-    request, read,
+    upload, read,
     current: () => picture,
     start() { if (!started) void read().catch(() => {}); },
     subscribe(listener) { listeners.add(listener); listener(picture); return () => listeners.delete(listener); },
