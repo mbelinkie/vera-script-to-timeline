@@ -170,6 +170,10 @@ export function mountCardDrag(frame, saved, edits) {
     event.preventDefault();
     if (!drag.ghost) {
       const ghost = drag.card.cloneNode(true);
+      // At 0% the card shows only words, and so does its picture under the pointer (#2228).
+      if (drag.card.closest('[data-view-thumbnails="zero"]')) {
+        for (const node of ghost.querySelectorAll("[data-view-thumbnail]")) node.remove();
+      }
       for (const node of [ghost, ...ghost.querySelectorAll("*")]) {
         for (const attr of [...node.attributes]) {
           if (attr.name === "id" || /^(data-(?!df-)|aria-|role$|contenteditable|tabindex)/u.test(attr.name)) node.removeAttribute(attr.name);

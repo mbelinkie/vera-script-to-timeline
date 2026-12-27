@@ -1,3 +1,4 @@
+import { applyThumbnailLaneLayout } from "./view-thumbnails.js";
 import { scriptPageRole } from "./authoring-role.js";
 import { capTemplates, mountConnectors } from "./z34-connectors.js";
 
@@ -15,10 +16,15 @@ export default {
   styleStates: ctx => capTemplates(scriptPageRole(ctx.savedProject)),
   mount(ctx) {
     const root = ctx.requireSlot("z20Root");
+    const geometry = () => {
+      if (ctx.viewPreferences) applyThumbnailLaneLayout(root, ctx.viewport() === "1024x768");
+    };
+    geometry();
     const mounted = mountConnectors(root, ctx.savedProject.head.document,
       ctx.viewport(), scriptPageRole(ctx.savedProject));
     ctx.defer(mounted.dispose);
-    ctx.onResize(() => mounted.resize(ctx.viewport()));
+    const refresh = () => { geometry(); mounted.resize(ctx.viewport()); };
+    ctx.onResize(refresh);
     // All sibling mounts and loaded fonts must settle before measuring.
     const view = ctx.document.defaultView;
     let disposed = false;
@@ -26,16 +32,17 @@ export default {
     const schedule = () => {
       if (disposed) return;
       view.cancelAnimationFrame(frame);
-      frame = view.requestAnimationFrame(() => { if (!disposed) mounted.resize(ctx.viewport()); });
+      frame = view.requestAnimationFrame(() => { if (!disposed) refresh(); });
     };
     schedule();
+    if (ctx.viewPreferences) ctx.defer(ctx.viewPreferences.subscribe(schedule));
     ctx.document.fonts.ready.then(schedule);
     // A script redraw gives the reader's scroll position back next, so the cards must
     // already have their final heights: a frame later the page would move under them.
     // Fonts still loading schedule their own measurement.
     ctx.onRedrawSettled?.(() => {
       view.cancelAnimationFrame(frame);
-      mounted.resize(ctx.viewport());
+      refresh();
     });
     view.addEventListener("resize", schedule);
     ctx.defer(() => {

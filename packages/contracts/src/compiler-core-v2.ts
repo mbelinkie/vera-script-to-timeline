@@ -60,6 +60,7 @@ import { isWordAnchorCurrentV2, validateScriptDocumentV2 } from "./authoring-v2-
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { selectedPageIdentity } from "./authoring-v2-page.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { isPlainResearchClipV2, plainResearchClipBuildRefusalV2 } from "./research-plain-clip.js";
 import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, assignSoundLanes, spareSoundTrack, ROW_AUDIO_LANES } from "./row-audio-music.js";
@@ -586,9 +587,24 @@ function hasWallOfText(document: ScriptDocumentV2): boolean {
   return document.activeDraft.blocks.some(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
 }
 
+/** The first clip without transcript evidence that a build would show; waiting visuals are not built. */
+function plainClipToBuild(block: ScriptDocumentV2["activeDraft"]["blocks"][number]) {
+  const clips = block.type === "visual_only" ? [block, ...block.additionalVisuals ?? []].map((visual) => visual.researchClip)
+    : block.type === "narration" && block.state === "active" ? [
+      block.attachedFootage?.clip.researchClip,
+      ...(block.primaryVisualSequence?.slots ?? []).map((slot) =>
+        slot.kind === "content" && slot.payload.kind === "visual" ? slot.payload.researchClip : undefined),
+      ...block.overlayEvents.map((event) => event.payload.researchClip),
+    ] : [];
+  return clips.find(isPlainResearchClipV2);
+}
+
 /** Never time an unresolved logged clip as a default still or a preview slate. */
 function unresolvedResearchMedia(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
   for (const [index, block] of document.activeDraft.blocks.entries()) {
+    const plain = plainClipToBuild(block);
+    if (plain) return { code: "RESEARCH_MEDIA_UNRESOLVED", message: plainResearchClipBuildRefusalV2(plain),
+      jsonPath: `/activeDraft/blocks/${index}`, entityId: block.id };
     if (block.type === "narration" && block.state === "active" && block.attachedFootage) {
       const clip = block.attachedFootage.clip;
       const slots = block.primaryVisualSequence?.slots;

@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
 import { presentationTimeBase } from "@vera/contracts/research-presentation-timing";
 import { researchCandidate, researchId } from "../../contracts/test/issue-367-fixture.js";
@@ -19,10 +20,10 @@ it("synthetic presentation seed is deterministic, eligible and restricted to its
   expect(await catalog.projects()).toEqual([{ id: candidate.projectId, name: "Synthetic Research" }]);
   expect(await catalog.clip(candidate.projectId, candidate.id)).toEqual(candidate);
   const clock = { ...presentationSeedClock, mediaSha256: "a".repeat(64) };
-  const transcript = await catalog.matchedCutTranscript!(row.researchClip!, clock);
+  const transcript = await catalog.matchedCutTranscript!(transcriptResearchClipV2(row.researchClip)!, clock);
   expect(transcript?.precision).toBe("word");
   if (transcript?.precision !== "word") throw new Error("expected matched acoustic word");
-  expect(await catalog.matchedCutTranscript!(row.researchClip!, { ...clock, trackVersion: 5 })).toBeNull();
+  expect(await catalog.matchedCutTranscript!(transcriptResearchClipV2(row.researchClip)!, { ...clock, trackVersion: 5 })).toBeNull();
   const offset = { numerator: -1, denominator: 2 };
   const full = presentationTimeBase(transcript.wordEvidence, offset, { startFrame: 0, durationFrames: 8 });
   const use = presentationTimeBase(transcript.wordEvidence, offset, row.visualOnlyTiming.selectedSourceRange!);
