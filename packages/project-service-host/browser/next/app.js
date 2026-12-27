@@ -59,10 +59,11 @@ let buildHandoff;
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
 let startSorting = () => null;
+const redrawView = () => edits.state() ? edits.show() : remount(savedProject.head.document, async () => {}).then(() => true);
 const views = createViewSwitch({ view: window, frame, params, runtime, edits, page: {
   project: () => savedProject, receipt: () => mountedReceipt, trial: () => sortTrial, get: () => sessionGet, ready: showReady,
   // Without a writer nothing else redraws the page, so there is nothing to wait for.
-  redraw: () => edits.state() ? edits.show() : remount(savedProject.head.document, async () => {}).then(() => true),
+  redraw: redrawView,
   sorting(open) {
     if (open && sortTrial && !sortTrial.read().accepted) return true;
     sortTrial?.dispose();
@@ -236,18 +237,25 @@ async function remount(scriptDocument, restore) {
   const scroller = document.getElementById("next-page-scroller");
   const view = views.take();
   const scrollTop = view?.scrollTop ?? scroller?.scrollTop ?? 0;
+  const library = !view && activeLoad?.library;
   const { revision, digest } = edits.state() ?? savedProject.head;
-  const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
+  const project = { ...(view?.project ?? savedProject), ...(library || {}),
+    head: { ...savedProject.head, document: scriptDocument, revision, digest } };
   const load = view ? beginView(project) : activeLoad;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
     const restorePanel = view?.changed.has("panel") ? () => {} : holdPanelPlace(document);
-    const redraw = runtime.remount(regionReceipt(project), view?.changed);
+    // Keep the Library controls in place while the catalog's card owners redraw.
+    const redraw = runtime.remount(regionReceipt(project), view?.changed ?? (library ? new Set() : undefined));
     if (load) load.redraw = redraw;
     const { settled } = await redraw;
     if (activeLoad !== load) return;
     savedProject = project;
+    if (library) {
+      load.library = undefined;
+      load.libraryMounted = settled;
+    }
     restorePanel();
     if (view) void finishLoad(load, settled).catch(() => { if (activeLoad === load) failProject(); });
   } catch {
@@ -264,6 +272,21 @@ async function remount(scriptDocument, restore) {
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
   if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
+}
+
+async function finishInitialLibrary(load, read, accessAtOpen) {
+  const catalog = await read;
+  if (activeLoad !== load) return;
+  // A read started under a different admission must not publish here.
+  const current = accessAtOpen.membershipVersion === membershipVersion &&
+    accessAtOpen.admissionGeneration === admissionGeneration &&
+    accessAtOpen.csrfToken === requestHeaders?.["X-VERA-CSRF"];
+  load.library = { libraryPending: false, libraryFootage: current ? catalog.libraryFootage : undefined,
+    libraryStatus: current ? catalog.libraryStatus : undefined };
+  while (activeLoad === load && load.library) {
+    if (!await redrawView()) await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  await load.libraryMounted;
 }
 
 const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.role, sidebarPanel(params))) === "comments";
@@ -365,6 +388,15 @@ async function start() {
       }
     }
     const load = beginLoad(project);
+    const libraryRead = shouldMountLibrary({ savedProject: project, params }) && (async () => {
+      const catalog = { ...project };
+      await runtime.readRegions(catalog, sessionGet, { background: true });
+      return catalog;
+    })();
+    if (libraryRead) {
+      project.libraryPending = true;
+      void libraryRead.catch(() => {});
+    }
     await runtime.readRegions(project, sessionGet);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
@@ -420,10 +452,16 @@ async function start() {
     if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
-    // The writer is already attached and mounted. Only the full-data signal
-    // waits for the optional hidden count; never reset a newer writer message.
-    if (load.badge && status.textContent === "Loading project…") status.textContent = "";
-    void finishLoad(load, settled).catch(() => {
+    // The live writer may redraw as soon as the script is mounted. Optional
+    // Library reads still contribute to the full-data readiness signal.
+    opened = true;
+    if (status.textContent === "Loading project…") status.textContent = "";
+    const catalogMounted = libraryRead && finishInitialLibrary(load, libraryRead, {
+      membershipVersion: verifiedMembershipVersion,
+      admissionGeneration: accountAccess?.admissionGeneration,
+      csrfToken: pictureHeaders["X-VERA-CSRF"],
+    });
+    void finishLoad(load, Promise.all([settled, catalogMounted])).catch(() => {
       if (activeLoad === load) failProject();
     });
     // Keep unsaved typing from being lost to a reload or a closed tab.

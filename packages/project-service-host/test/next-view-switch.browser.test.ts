@@ -88,6 +88,29 @@ it("keeps the place in the script, and scrolling and typing, while a panel opene
   });
 }, 60_000);
 
+it("opens and saves the script while Research startup requests never answer", async () => {
+  await studio(["Opening words"], async ({ h, rows, open }) => {
+    const requested = Promise.withResolvers<Page>();
+    const opening = open("owner", "", async page => {
+      page.setDefaultTimeout(60_000);
+      await page.route("**/authoring/research/**", () => { requested.resolve(page); });
+    });
+    void opening.catch(() => {});
+    const page = await requested.promise;
+    const row = prose(page, rows[0]!);
+    await row.waitFor({ timeout: 5_000 });
+    expect(await row.innerText()).toBe("Opening words");
+    expect(await status(page)).toBe("");
+    await caret(page, rows[0]!, 13);
+    await page.keyboard.type(" here");
+    await expect.poll(() => savedTexts(h), { timeout: 5_000 }).toEqual(["Opening words here"]);
+    await expect.poll(() => page.locator("[data-fp-count]").innerText(), { timeout: 50_000 })
+      .toContain("unavailable");
+    await opening;
+    expect(await row.innerText()).toBe("Opening words here");
+  });
+}, 70_000);
+
 it("closes the side panel and opens it again in place, giving the script its room (#2061)", async () => {
   await studio(many, async ({ open }) => {
     const page = await open("owner", "&panel=stash&stash-view=script"), seen = navigations(page);

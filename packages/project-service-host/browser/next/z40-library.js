@@ -87,8 +87,8 @@ export function mountLibrary(ctx) {
     // A pending quote read can temporarily show clips alone, but a settled
     // failure cannot claim to be the complete All count.
     const quotesUnavailable = quoteList.getAttribute("data-z42-state") === "unavailable";
-    const line = catalog?.status !== "available" || (quotesUnavailable && filters.kind === "all")
-      ? COUNT_UNAVAILABLE : plan.count;
+    const line = ctx.savedProject?.libraryPending ? "Loading Library…" :
+      catalog?.status !== "available" || (quotesUnavailable && filters.kind === "all") ? COUNT_UNAVAILABLE : plan.count;
     // The line goes in the lifted text span, which the design's structure has.
     const target = count.firstElementChild ?? count;
     if (target.textContent !== line) target.textContent = line;
@@ -102,6 +102,8 @@ export function mountLibrary(ctx) {
       if (message.textContent !== text) message.textContent = text;
     }
   }
+
+  ctx.onScriptRedraw?.(apply);
 
   function focusIn(selector) {
     filterBlock.querySelector(selector)?.focus();
