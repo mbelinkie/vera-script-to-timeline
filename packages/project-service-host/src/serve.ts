@@ -1,3 +1,4 @@
+import { presentHistoryAuthors } from "./history-author-labels.js";
 import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
@@ -492,7 +493,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       if (/^\/v1\/projects\/[^/]+\/(?:builds(?:\/|$)|build-requests(?:\/|$)|music-warnings$|resolve-inventory$)/u.test(path) ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs\/|queue$|resolve-inventory$)/u.test(path)) return builds(request);
-      return projects(request);
+      return await presentHistoryAuthors(request, await projects(request), auth, identity);
     };
     const { handleApi, readSavedHead } = createProjectApiWiring(route, collaboration, live, async (request, projectId) => {
       try {

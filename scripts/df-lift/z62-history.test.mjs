@@ -1,6 +1,8 @@
-/* global URLSearchParams, AbortController, AbortSignal, performance */
+/* global URL, URLSearchParams, AbortController, AbortSignal, performance */
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { checkpointAttribution } from "../../packages/project-service-host/browser/next/z62-history.js";
 import { requestedFloat, mountZ70 } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";
 
 test("History is the third exact floating selector, with first-value semantics", () => {
@@ -228,7 +230,7 @@ test("local and account reuse verified headers for exactly the two saved lists",
     assert.deepEqual(f.calls.map(({ path }) => path), ["/authoring/projects/" + projectId + "/history?limit=20",
       "/authoring/projects/" + projectId + "/checkpoints?limit=20"]);
     for (const call of f.calls) {
-      assert.deepEqual(call.headers, headers(mode));
+      assert.deepEqual(call.headers, { ...headers(mode), "x-vera-history-first-names": "1" });
       assert.equal(call.method, "GET");
       assert.equal(call.credentials, "same-origin");
       assert.equal(call.cache, "no-store");
@@ -561,4 +563,17 @@ test("disjoint refresh bridges only with validated fresh cursors and a bounded r
   const stale = fake({ ok: true, json: async () => { active = false; return pages[0]; } });
   assertUnavailable(await refreshVerifiedHistory(saved("local", 245), fresh, prior, stale.request, headers("local"), signal(), () => active));
   assert.equal(stale.calls.length, 1);
+});
+
+test("the approved checkpoint pill uses the design's green border", () => {
+  const css = readFileSync(new URL("../../packages/project-service-host/browser/next/z62-history.css", import.meta.url), "utf8");
+  const rule = css.match(/\[data-z62-approved="true"\] \[data-df-node="0\.4\.2"\] \{([^}]+)\}/u);
+  assert.match(rule?.[1] ?? "", /border-color:\s*#1f5a33;/u);
+});
+
+test("checkpoint attribution distinguishes today from earlier days in local time", () => {
+  const row = { sourceRevision: 42, createdBy: "actor", createdByDisplayName: "Jonah",
+    createdAt: new Date(2026, 11, 27, 11, 5).toISOString() };
+  assert.equal(checkpointAttribution(row, new Date(2026, 11, 27, 12)), "Revision 42 · named by Jonah · Today, 11:05");
+  assert.equal(checkpointAttribution(row, new Date(2026, 11, 28, 12)), "Revision 42 · named by Jonah · 11:05");
 });

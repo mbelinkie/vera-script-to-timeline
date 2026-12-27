@@ -76,3 +76,38 @@ it.each([false, true])("names real host history authors without an override (loc
     expect(checkpointAfter.checkpoints[0]).toMatchObject({ approvedByDisplayName: "Owner Example" });
   } finally { await h.stop(); }
 }, 120_000);
+
+it.each([false, true])("shortens only unambiguous History names across the project (local identity: %s)", async (localIdentity) => {
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    { owner: "Mira Chen", editor: "Jonah Lee", viewer: "mira Park", outsider: "Jonah Hart" }, localIdentity);
+  try {
+    const owner = h.actors.owner!, editor = h.actors.editor!;
+    await h.documents.putDocument(h.projectId, editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: { ...h.document, title: "Editor revision" },
+    });
+    const checkpointId = randomUUID();
+    await h.documents.createCheckpoint(h.projectId, editor, {
+      checkpointId, clientMutationId: randomUUID(), sourceRevision: 1, name: "Named checkpoint",
+    });
+    await h.documents.approveCheckpoint(h.projectId, owner, checkpointId, { clientMutationId: randomUUID() });
+    const get = (suffix: string, who: string) => {
+      const headers = { "x-vera-history-first-names": "1" };
+      return localIdentity
+        ? fetch(h.origin + "/v1/projects/" + h.projectId + suffix, { headers: { ...headers, authorization: h.bearers[who]! } })
+        : h.request("/authoring/projects/" + h.projectId + suffix, who, { headers });
+    };
+    for (const who of ["owner", "editor", "viewer"]) {
+      const history = await get("/history", who);
+      expect(history.status).toBe(200);
+      expect(await history.json()).toMatchObject({ revisions: [
+        { actorDisplayName: "Jonah" }, { actorDisplayName: "Mira Chen" },
+      ] });
+      const checkpoints = await get("/checkpoints", who);
+      expect(checkpoints.status).toBe(200);
+      expect(await checkpoints.json()).toMatchObject({ checkpoints: [
+        { createdByDisplayName: "Jonah", approvedByDisplayName: "Mira Chen" },
+      ] });
+    }
+    expect((await get("/history", "outsider")).status).toBe(403);
+  } finally { await h.stop(); }
+}, 120_000);

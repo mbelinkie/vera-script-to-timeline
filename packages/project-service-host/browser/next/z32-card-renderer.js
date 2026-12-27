@@ -39,10 +39,14 @@ const optionLabels = [
   ["placeholder", "Onscreen Placeholder"], ["needfind", "Need to Find"],
 ];
 const actionLabel = "Visual actions: Trim, Change type, Stash, Comment, Delete";
-// A Still Image's ⋯ names exactly the items in its menu (z51-visual-menus.js cardMenu).
+// Name the items in cardMenu in their displayed order.
 // A standalone card opens no menu yet, so it keeps r36's label.
-const cardActionLabel = card => card.kind !== "still" || card.placement === "standalone" ? actionLabel :
-  "Visual actions: Rename, " + (card.canReselect ? "Reselect range, " : "") + "Change type, Stash, Comment, Delete";
+function cardActionLabel(card) {
+  if (card.kind === "still" && card.placement === "standalone") return actionLabel;
+  const rename = card.kind === "still" ? "Rename, " + (card.canReselect ? "Reselect range, " : "") : "";
+  const stash = card.kind === "undefined" ? "" : "Stash, ";
+  return "Visual actions: " + rename + "Change type, " + stash + "Comment, Delete";
+}
 
 const notes = new Map([
   ["need-to-find", "Full-frame visual request. Narration is VO over this range; found footage replaces the request without changing its row-local ordinal or exact anchors."],

@@ -1106,3 +1106,19 @@ test("visual picker preserves exact selection and focus across redraw, serialize
     f.dispose();
   }
 });
+
+test("checkpoint metadata names its creator and prefixes today's local time", () => {
+  const today = new Date();
+  today.setHours(11, 5, 0, 0);
+  const older = new Date(today);
+  older.setDate(older.getDate() - 1);
+  const checkpoint = { ...available.checkpoints[0], sourceRevision: 42, createdByDisplayName: "Jonah" };
+  const root = renderHistory(fixture().ctx.document, "1280x800", saved, {
+    ...available, checkpoints: [
+      { ...checkpoint, createdAt: today.toISOString() },
+      { ...checkpoint, checkpointId: "older", createdAt: older.toISOString() },
+    ],
+  });
+  const lines = root.querySelectorAll('[data-df-node="0.4.1.0"]').map(node => node.textContent);
+  assert.deepEqual(lines, ["Revision 42 · named by Jonah · Today, 11:05", "Revision 42 · named by Jonah · 11:05"]);
+});

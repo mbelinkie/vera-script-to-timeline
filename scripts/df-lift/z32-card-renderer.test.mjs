@@ -251,3 +251,19 @@ test("#1591: a Still Image's ⋯ names exactly its menu's items in every state t
   }
   assert.deepEqual(seen.sort(), Object.keys(expected).sort());
 });
+
+test("the other image and visual cards name exactly their card menu items", () => {
+  for (const payload of [capture, pendingCapture, placeholder, need, undefinedPayload]) {
+    const row = { id: "saved-row", type: "narration", tokens: [{ value: "Fog" }], primaryVisualSequence: {
+      slots: [{ id: "saved-slot", kind: "content", payload, relation: { kind: "base" } }],
+    } };
+    const saved = { activeDraft: { blocks: [row] } };
+    const menu = cardMenu(visualOf(saved, row.id, "saved-slot"));
+    const expected = "Visual actions: " + menu.items.map(item => item.label.replace("…", "")).join(", ");
+    for (const size of ["1280x800", "1024x768"]) {
+      const button = elements(createZ32Card(mockDocument, card(payload), size, "editor"))
+        .find(node => node.attrs["aria-haspopup"] === "menu");
+      assert.equal(button.attrs["aria-label"], expected, card(payload).kind);
+    }
+  }
+});

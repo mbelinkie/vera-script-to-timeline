@@ -167,9 +167,11 @@ export function historyTransport(saved, request, headers, signal, current = () =
     const active = () => current() && !signal.aborted;
     if (!active()) throw Error("Session changed");
     const writing = body !== undefined;
+    const list = /^\/(?:history|checkpoints)\?/u.test(suffix);
     const response = await request("/authoring/projects/" + projectId + suffix, {
       method: writing ? "POST" : "GET",
-      headers: { ...headers, ...(writing ? { "Content-Type": "application/json" } : {}) },
+      headers: { ...headers, ...(writing ? { "Content-Type": "application/json" } : {}),
+        ...(!writing && list ? { "x-vera-history-first-names": "1" } : {}) },
       ...(writing ? { body: JSON.stringify(body) } : {}),
       credentials: "same-origin", cache: "no-store", redirect: "error",
       signal: writing ? AbortSignal.timeout(12_000) : AbortSignal.any([signal, AbortSignal.timeout(12_000)]),

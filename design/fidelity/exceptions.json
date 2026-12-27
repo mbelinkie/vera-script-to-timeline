@@ -4323,6 +4323,38 @@
       }
     },
     {
+      "id": "z33-action-name-graphic-1280x800",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1280x800",
+      "difference": "Graphic actions button only: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Stash, Comment, Delete\".",
+      "reason": "#1591: the Graphic card menu has Change type, Stash, Comment and Delete. The trigger names only those actions.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-8113606749"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:3 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z33-action-name-graphic-1024x768",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "Graphic actions button only: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Stash, Comment, Delete\".",
+      "reason": "#1591: the Graphic card menu has Change type, Stash, Comment and Delete. The trigger names only those actions.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-8113606749"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:3 aria.aria-label"
+        ]
+      }
+    },
+    {
       "id": "z45-count-only-1280",
       "region": "s03.dfz-z45-comments.comments",
       "viewport": "1280x800",
