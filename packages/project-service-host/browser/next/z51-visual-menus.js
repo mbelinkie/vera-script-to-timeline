@@ -1,5 +1,5 @@
 import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-camera-data.js";
-import { captureMoveRow, resolveMoveRow, captureNarratedCard } from "./z53-card-drag-model.js";
+import { captureMoveRow } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";
 import { capturePlacement, captureStashCard } from "./z51-card-action-model.js";
 import { canReselect } from "./z51-reselect-model.js";
@@ -222,7 +222,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const card = visual?.kind === "oc" && fullCameraCards(row).find(item =>
       item.slotId + ":" + item.startTokenIndex === button.closest("[data-z30-card]")?.getAttribute("data-z30-card"));
     const camera = card && captureCameraFraming(savedDocument, rowId, card);
-    if (camera) visual.camera = camera;
+    // A blank row's camera has no words to put another visual on.
+    if (camera && card.endTokenIndexExclusive > card.startTokenIndex) visual.camera = camera;
     if (visual) visual.commentAnchor = commentable() ? cardAnchorFor(savedDocument, rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
     // Excluded rows cannot pass liveTrigger; standalone cards only offer a
     // menu when their actual occurrence supports at least one action.
@@ -258,16 +259,16 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       if (option.value !== "undefined" && !allowed.includes(option.value)) option.remove();
     }
     for (const {name} of [...control.attributes]) if (unwiredMark.test(name)) control.removeAttribute(name);
-    const changeType = () => {
+    const changeType = async () => {
       const type = control.value;
       control.value = "undefined";
-      if (!allowed.includes(type) || !edits.writable || !resolveMoveRow(edits.state()?.document, basis)) return;
+      if (!allowed.includes(type) || !edits.writable) return;
+      await edits.settled();
       const current = visualOf(edits.state().document, rowId, visual.slotId);
       if (!current || current.payloadId !== visual.payloadId || current.kind !== "undefined") return;
       const action = menuAction("change:" + type, { visual: current, rowId }, () => window.crypto.randomUUID());
-      const captured = captureNarratedCard(savedDocument, rowId, visual.slotId, visual.payloadId);
-      if (action && captured) void edits.visual(rowId, { kind: "card_type_intent",
-        basis: { ...captured, draftId: savedDocument.activeDraft.id ?? null },
+      const captured = edits.cardTypeBasis(savedDocument, basis, visual.slotId, visual.payloadId);
+      if (action && captured) void edits.visual(rowId, { kind: "card_type_intent", basis: captured,
         slotId: visual.slotId, payloadId: visual.payloadId, to: action.command.to }, action.label);
     };
     control.addEventListener("change", changeType);
@@ -346,22 +347,19 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (state.document.projectId !== savedDocument.projectId || state.document.id !== savedDocument.id ||
         state.document.activeDraft.id !== savedDocument.activeDraft.id) return null;
     const row = state.document.activeDraft.blocks.find(block => block.id === trigger.rowId);
-    if (!row || row.state === "excluded" || !trigger.visual && !resolveMoveRow(state.document, trigger.basis)) return null;
+    // Typing since this was drawn gives the row a new version. The target is still this row and this
+    // visual, so take what they are now; the writer refuses anything that changes after this.
+    const basis = row && captureMoveRow(state.document, trigger.rowId);
+    if (!row || row.state === "excluded" || !trigger.visual && basis?.type !== trigger.basis.type) return null;
     let visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
     if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway", "payloadId"].some(key => visual[key] !== trigger.visual[key]))) return null;
-    // The mounted occurrence owns its original version; a changed name, row or
-    // slot is not a new rename target even if the same menu is still visible.
-    if (visual?.renameBasis && (!trigger.visual.renameBasis ||
-        Object.keys(visual.renameBasis).some(key => visual.renameBasis[key] !== trigger.visual.renameBasis[key]))) {
-      delete visual.renameBasis;
-    }
+    for (const key of ["renameBasis", "stashBasis"]) if (visual && !trigger.visual[key]) delete visual[key];
     if (visual && trigger.visual.camera) visual.camera = captureCameraFraming(state.document, trigger.rowId,
       liveCameraCard(savedDocument, state.document, trigger.rowId, trigger.visual.camera));
     if (visual) visual.commentAnchor = commentable() && trigger.visual.commentAnchor ? cardAnchorFor(state.document, trigger.rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
-    if (visual?.stashBasis && JSON.stringify(visual.stashBasis) !== JSON.stringify(trigger.visual.stashBasis)) delete visual.stashBasis;
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
-    return { ...trigger, graphics: !!(onLowerThird || onTable), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
+    return { ...trigger, basis, graphics: !!(onLowerThird || onTable), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
   };
   const close = (restore, keepHold = false, leave = true) => {
     releaseOverlay(document, close);
@@ -560,8 +558,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       const picked = menuAction(action, live, () => window.crypto.randomUUID());
       if (!picked) return;
       // Queue before releasing the hold. Do not steal focus after dismissal.
-      const command = action.startsWith("change:") && live.basis && live.visual?.payloadId
-        ? { kind: "card_type_intent", basis: edits.cardTypeBasis(savedDocument, live.basis, live.visual.slotId, live.visual.payloadId),
+      const command = action.startsWith("change:") && trigger.basis && live.visual?.payloadId
+        ? { kind: "card_type_intent", basis: edits.cardTypeBasis(savedDocument, trigger.basis, live.visual.slotId, live.visual.payloadId),
           slotId: live.visual.slotId, payloadId: live.visual.payloadId, to: picked.command.to } : picked.command;
       const result = edits.visual(trigger.rowId, command, picked.label,
         stillOpen ? (action === "stash" ? { selector: "#next-z11-row2 [data-stash-btn]" }

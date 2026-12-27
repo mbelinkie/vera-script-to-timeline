@@ -178,7 +178,10 @@ export function mountVisualPicker(ctx, interior, footageList) {
         });
         return response.ok ? response.blob() : null;
       });
-      if (stillCatalog.nextOffset !== null) list.append(button("Load more stills", () => void stills(stillCatalog.nextOffset)));
+      if (stillCatalog.nextOffset !== null) {
+        const more = button("Load more stills", () => { more.disabled = true; void stills(stillCatalog.nextOffset); });
+        list.append(more);
+      }
       message(matching.length ? "" : "No matching saved Research stills.");
     }
   }
@@ -199,7 +202,10 @@ export function mountVisualPicker(ctx, interior, footageList) {
       stillCatalog = { status: "available", projectId, stills: items, nextOffset: page.nextOffset !== null && page.nextOffset > offset ? page.nextOffset : null };
       renderRows();
     } catch {
-      if (generation === turn) message("Saved Research stills are unavailable. Cancel and try again.");
+      if (generation === turn) {
+        if (stillCatalog) renderRows();
+        message("Saved Research stills are unavailable. Cancel and try again.");
+      }
     }
   }
   function refresh() {

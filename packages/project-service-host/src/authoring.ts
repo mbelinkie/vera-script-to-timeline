@@ -2653,12 +2653,11 @@ export function createAuthoringHandler(
               !validateScriptDocumentV2(document).valid) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
-          if (["set_on_camera_framing", "set_on_camera_framing_range", "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual"].includes(visual.kind)) {
-            try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
-            catch (error) {
-              if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
-              throw error;
-            }
+          // A Viewer is refused the change itself, not only its saving.
+          try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+          catch (error) {
+            if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+            throw error;
           }
           const projectHoldMs = visual.kind === "move_visual_to_row" &&
             usesProjectVisualHold(document.activeDraft.blocks.find((block) => block.id === visual.destinationBlockId))
@@ -2956,7 +2955,7 @@ export function createAuthoringHandler(
             !Number.isSafeInteger(expectedSequenceVersion) || expectedSequenceVersion! < 0) {
           return Response.json({ error: "invalid_visual_command" }, { status: 400 });
         }
-        if (isVisualCommand && (command.kind === "set_on_camera_framing" || command.kind === "set_on_camera_framing_range")) {
+        if (isVisualCommand) {
           try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
           catch (error) {
             if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });

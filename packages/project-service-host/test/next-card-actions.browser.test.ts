@@ -210,6 +210,65 @@ it("#2226 Tight works straight after typing in the row, before the script is dra
   });
 }, 120_000);
 
+it("#2226 + Visual, Rename and Stash work straight after typing in the same row", async () => {
+  await withClip(async ({ h, rows, open }) => {
+    const page = await openCard(open, "editor"), rowId = rows[0]!;
+    const row = async () => {
+      const found = (await saved(h)).document.activeDraft.blocks.find(block => block.id === rowId);
+      if (found?.type !== "narration") throw new Error("Missing row");
+      return found;
+    };
+    const type = async (words: string) => { await caret(page, rowId, 0); await page.keyboard.type(words); };
+    await type("One ");
+    await page.locator(`[data-addvisual="${rowId}"]`).click();
+    await page.locator('[data-menu-pop] [data-z51-action="add:placeholder"]').click();
+    await expect.poll(async () => (await row()).unattachedVisuals?.length, poll).toBe(1);
+    await type("Two ");
+    const first = footage(page, rowId).first();
+    await first.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="rename"]').click();
+    await page.locator("[data-r20renin]").fill("Named after typing");
+    await page.locator("[data-r20rensave]").click();
+    await expect.poll(async () => JSON.stringify((await row()).primaryVisualSequence), poll).toContain("Named after typing");
+    await type("Three ");
+    await first.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="stash"]').click();
+    await expect.poll(async () => (await saved(h)).document.stash?.length ?? 0, poll).toBe(1);
+    expect((await row()).text).toMatch(/^Three Two One /u);
+  });
+}, 120_000);
+
+it("#2226 Wide and Tight on OC resumes change the returning camera only, survive reload and undo in one step", async () => {
+  await studio(["One two three four five six"], async ({ h, rows, open }) => {
+    const page = await openCard(open, "editor"), id = rows[0]!;
+    /** Where each camera framing starts, by word; the picture sits on "three". */
+    const cameras = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === id);
+      if (row?.type !== "narration") throw new Error("Missing row");
+      return row.primaryVisualSequence!.slots.map(slot => slot.kind === "content" && slot.payload.kind === "on_camera" ? slot.payload.framing ?? "wide" : slot.kind);
+    };
+    await caret(page, id, "One two ".length, "One two three".length);
+    await prose(page, id).dispatchEvent("mouseup");
+    await page.locator('[data-cmt-selbtn="visual"]').click();
+    await page.locator('[data-menu-pop] [data-z51-action="select:placeholder"]').click();
+    const chip = page.locator("[data-z35-return]");
+    await chip.waitFor();
+    const before = ["wide", "content", "return"];
+    await expect.poll(cameras, poll).toEqual(before);
+    await chip.getByRole("button", { name: "Tight", exact: true }).click();
+    await expect.poll(async () => (await cameras()).includes("tight"), poll).toBe(true);
+    const shown = () => page.locator("[data-z30-card], [data-z35-return]").evaluateAll(nodes =>
+      nodes.map(node => node.getAttribute("data-z30-framing") ?? node.getAttribute("data-z35-framing")));
+    await expect.poll(shown, poll).toEqual(["wide", "tight"]);
+    await undo(page);
+    await expect.poll(cameras, poll).toEqual(before);
+    await chip.getByRole("button", { name: "Tight", exact: true }).click();
+    await expect.poll(shown, poll).toEqual(["wide", "tight"]);
+    await reload(page);
+    expect(await shown()).toEqual(["wide", "tight"]);
+  });
+}, 120_000);
+
 it("#2226 On Camera's Change type puts the new visual on its words, survives reload and undoes in one step", async () => {
   await studio(["Camera passage"], async ({ h, rows, open }) => {
     const page = await openCard(open, "editor"), id = rows[0]!;
@@ -362,13 +421,20 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       };
       const original = await covered();
       for (const [type, chosen] of [["clip", researchCandidate().id], ["still", still.itemId]] as const) {
-        await caret(page, rowId, 0, "Choose a new".length);
-        await prose(page, rowId).dispatchEvent("mouseup");
-        await page.locator('[data-cmt-selbtn="visual"]').click();
-        await page.locator(`[data-z51-selection-menu] [data-z51-action="select:${type}"]`).click();
-        await picker.waitFor();
-        if (type === "clip") await picker.getByRole("checkbox", { name: "Show used" }).check();
-        await picker.locator(`[data-z51-choose-${type}]`).first().click();
+        const choose = async () => {
+          await caret(page, rowId, 0, "Choose a new".length);
+          await prose(page, rowId).dispatchEvent("mouseup");
+          await page.locator('[data-cmt-selbtn="visual"]').click();
+          await page.locator(`[data-z51-selection-menu] [data-z51-action="select:${type}"]`).click();
+          await picker.waitFor();
+          if (type === "clip") await picker.getByRole("checkbox", { name: "Show used" }).check();
+          await picker.locator(`[data-z51-choose-${type}]`).first().click();
+        };
+        await choose();
+        await expect.poll(covered, poll).toEqual([[chosen, "row_start"], "on_camera"]);
+        await undo(page);
+        await expect.poll(covered, poll).toEqual(original);
+        await choose();
         await expect.poll(covered, poll).toEqual([[chosen, "row_start"], "on_camera"]);
         await reload(page);
         expect(await covered()).toEqual([[chosen, "row_start"], "on_camera"]);
@@ -524,6 +590,14 @@ it("#2226 Add a visual saves each source-free type on the selected words and fro
       await expect.poll(waiting, poll).toEqual([]);
     }
     // A type that must cover words asks for them, then saves on them.
+    const covers = await cover();
+    await add.click();
+    await menu.locator('[data-z51-action="range:oc"]').click();
+    await page.locator("[data-z51-range-pick]").waitFor();
+    await select(last, "One two three four".length);
+    await expect.poll(async () => (await cover()).map(([kind]) => kind).includes("intentional_placeholder"), poll).toBe(false);
+    await undo(page);
+    await expect.poll(cover, poll).toEqual(covers);
     await add.click();
     await menu.locator('[data-z51-action="range:undefined"]').click();
     await page.locator("[data-z51-range-pick]").waitFor();

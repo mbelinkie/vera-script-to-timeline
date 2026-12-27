@@ -55,6 +55,43 @@ export function renderCamera(document, viewport, card, viewer, rowId, rowName) {
   return root;
 }
 
+/** Make a card's, or an "OC resumes" chip's, Wide and Tight change the framing of the words it shows on. */
+export function wireFraming({ element, edits, savedDocument, rowId, card, stopped, within }) {
+  let pending = false;
+  const buttons = [...element.querySelectorAll("[data-frame]")];
+  const choose = async (button) => {
+    if (stopped() || pending || !edits.writable || !button) return;
+    const framing = button.getAttribute("data-frame").endsWith(":wide") ? "wide" : "tight";
+    pending = true;
+    const release = edits.holdBlurRefresh();
+    try {
+      // Typing in the row since it was drawn moves the card's words, not the card.
+      await edits.settled();
+      const now = edits.state()?.document;
+      const basis = captureCameraFraming(now, rowId, liveCameraCard(savedDocument, now, rowId, card));
+      if (!basis) return;
+      await edits.visual(rowId, { kind: "camera_framing_intent", basis, framing },
+        "Set On Camera " + (framing === "wide" ? "Wide" : "Tight"),
+        { selector: '[data-rowid=' + JSON.stringify(rowId) + '] ' + within + ' [data-frame=' +
+          JSON.stringify(button.getAttribute("data-frame")) + ']' });
+    } finally { pending = false; void release(); }
+  };
+  for (const button of buttons) {
+    for (const name of ["data-z30-unwired", "data-z35-unwired"]) button.removeAttribute(name);
+    button.addEventListener("click", () => choose(button));
+    // The locked framing group has one tab stop: the saved selection.
+    // Arrow keys reach the other option through the same guarded edit.
+    button.addEventListener("keydown", event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      const target = buttons.find(item => item.getAttribute("data-frame")
+        .endsWith(event.key === "ArrowLeft" ? ":wide" : ":tight"));
+      if (target && target !== button) return choose(target);
+    });
+  }
+}
+
 export function mountCamera(root, savedDocument, viewport, viewer, edits) {
   if (root.id !== "z20-script" || root.querySelector("[data-z30-card]")) throw Error("Invalid or populated Z30 root");
   const expected = new Map();
@@ -93,43 +130,12 @@ export function mountCamera(root, savedDocument, viewport, viewer, edits) {
       element.setAttribute("data-z30-comment-payload", "on_camera");
     }
   }
-  let disposed = false, pending = false;
+  let disposed = false;
   const dispose = () => { disposed = true; for (const { element } of mounts) element.remove(); };
   if (!viewer && edits?.writable) for (const { element, card, rowId } of mounts) {
     if (!captureCameraFraming(savedDocument, rowId, card)) continue;
-    const buttons = [...element.querySelectorAll("[data-frame]")];
-    const choose = async (button) => {
-      if (disposed || pending || !edits.writable || !button) return;
-      const framing = button.getAttribute("data-frame").endsWith(":wide") ? "wide" : "tight";
-      pending = true;
-      const release = edits.holdBlurRefresh();
-      try {
-        // Typing in the row since it was drawn moves the card's words, not the card.
-        await edits.settled();
-        const now = edits.state()?.document;
-        const basis = captureCameraFraming(now, rowId, liveCameraCard(savedDocument, now, rowId, card));
-        if (!basis) return;
-        await edits.visual(rowId, { kind: "camera_framing_intent", basis, framing },
-          "Set On Camera " + (framing === "wide" ? "Wide" : "Tight"),
-          { selector: '[data-rowid=' + JSON.stringify(rowId) + '] [data-z30-card=' +
-            JSON.stringify(card.slotId + ":" + card.startTokenIndex) + '] [data-frame=' +
-            JSON.stringify(button.getAttribute("data-frame")) + ']' });
-      } finally { pending = false; void release(); }
-    };
-    for (const button of buttons) {
-      button.removeAttribute("data-z30-unwired");
-      button.addEventListener("click", () => choose(button));
-      // The locked framing group has one tab stop: the saved selection.
-      // Arrow keys reach the other option through the same guarded edit.
-      button.addEventListener("keydown", event => {
-        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-            !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
-        event.preventDefault();
-        const target = buttons.find(item => item.getAttribute("data-frame")
-          .endsWith(event.key === "ArrowLeft" ? ":wide" : ":tight"));
-        if (target && target !== button) return choose(target);
-      });
-    }
+    wireFraming({ element, edits, savedDocument, rowId, card, stopped: () => disposed,
+      within: '[data-z30-card=' + JSON.stringify(card.slotId + ":" + card.startTokenIndex) + ']' });
   }
   try {
     for (const { right, card, element } of mounts) {

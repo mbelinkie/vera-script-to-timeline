@@ -26,7 +26,8 @@ export function cameraPassage(slots, start) {
   return { end, framing: explicit ?? "wide" };
 }
 
-export function fullCameraCards(row) {
+/** Every place the camera shows: full cards, and the compact "OC resumes" returns (`compact: true`). */
+export function cameraAppearances(row) {
   if (row.type !== "narration" || row.state !== "active" || row.plainDirection) return [];
   const slots = row.primaryVisualSequence?.slots ?? [];
   const spoken = row.tokens.filter(token => token.spoken !== false);
@@ -87,9 +88,12 @@ export function fullCameraCards(row) {
     appearances.push({ ...card(slot, framing, start, end), compact });
     start = end;
   }
-  return appearances.filter(item => item.framing !== null && !item.compact)
-    .map(({ compact: _compact, ...item }) => item);
+  return appearances.filter(item => item.framing !== null)
+    .map(({ compact, ...item }) => compact ? { ...item, compact } : item);
 }
+
+export const fullCameraCards = row => cameraAppearances(row).filter(item => !item.compact);
+const alike = (row, card) => cameraAppearances(row).filter(item => !!item.compact === !!card?.compact);
 
 /** Snapshot a displayed camera passage, including its actual spoken boundaries.
  * The full row sequence snapshot also prevents a stale or reused slot from
@@ -100,7 +104,7 @@ export function captureCameraFraming(doc, rowId, card) {
   const row = rows[0], sequence = row.primaryVisualSequence;
   if (row.type !== "narration" || !Number.isSafeInteger(row.version) ||
       !sequence?.id || !Number.isSafeInteger(sequence.version)) return null;
-  const cards = fullCameraCards(row);
+  const cards = alike(row, card);
   const current = cards.find(item => item.slotId === card?.slotId &&
     item.startTokenIndex === card.startTokenIndex && item.endTokenIndexExclusive === card.endTokenIndexExclusive &&
     item.framing === card.framing);
@@ -118,7 +122,7 @@ export function cameraFramingFor(doc, basis, framing) {
   // Slot command includes compact returns. A shared slot with multiple full
   // appearances must instead use the exact spoken range of the picked card.
   const cards = fullCameraCards(row);
-  if (cards.filter(card => card.slotId === basis.slotId).length === 1) {
+  if (!basis.compact && cards.filter(card => card.slotId === basis.slotId).length === 1) {
     return { kind: "set_on_camera_framing", blockId: row.id, slotId: basis.slotId, framing };
   }
   const spoken = row.tokens.filter(token => token.spoken !== false);
@@ -132,7 +136,7 @@ export function cameraFramingFor(doc, basis, framing) {
 export function liveCameraCard(mounted, doc, rowId, card) {
   const cards = source => {
     const row = source?.activeDraft?.blocks?.find(item => item.id === rowId);
-    return row?.type === "narration" ? fullCameraCards(row).filter(item => item.slotId === card?.slotId) : [];
+    return row?.type === "narration" ? alike(row, card).filter(item => item.slotId === card?.slotId) : [];
   };
   const before = cards(mounted), now = cards(doc);
   const at = before.findIndex(item => item.startTokenIndex === card?.startTokenIndex);

@@ -218,13 +218,13 @@ async function assertChrome(next, saved, expected, viewport) {
   assert.equal(await next.locator('[data-z20-mount="left"] :is([data-z35-return], [data-z35-addzone])').count(), 0);
   const keys = new Set();
   const editable = true;
-  // Not wired yet: r36's semantics and look, a note only on hover or focus.
-  const assertUnwired = buttons => {
+  // #2226: "OC resumes" Wide and Tight work in a writable session, so they say nothing about being unavailable.
+  const assertWired = buttons => {
     for (const button of buttons) {
       assert.equal(button.type, "button");
       assert.equal(button.disabled, null);
-      assert.equal(button.unwired, "");
-      assert.equal(button.note, "none", "the note is hidden at rest");
+      assert.equal(button.unwired, null);
+      assert.equal(button.note, "none");
     }
   };
   for (const row of actual) {
@@ -284,7 +284,7 @@ async function assertChrome(next, saved, expected, viewport) {
         if (anchor.start > chip.start) assert.ok(anchor.index > chip.order);
       }
       assert.equal(chip.controls.length, editable && card.kind === "on_camera" ? 2 : 0);
-      assertUnwired(chip.controls);
+      assertWired(chip.controls);
       if (chip.controls.length) {
         assert.equal(chip.group, "Camera framing for " + row.name +
           " On Camera resumes — picture only, the presenter recording and dialogue continue");
@@ -387,24 +387,20 @@ async function assertAddVisualStates(next) {
   await assertRest(add);
 }
 
-async function assertInertClicks(next, requests) {
+async function assertLiveFraming(next, requests) {
   const before = requests.length;
   const url = next.url();
-  // + Visual opens DF-51's menu in a writable session; only the return chip stays inert.
-  const controls = next.locator("[data-z35-return] button");
-  await controls.evaluateAll(nodes => nodes.forEach(node => node.click()));
-  // Exercise actual keyboard events on one of each rendered control type.
-  for (const selector of ["[data-z35-return] button"]) {
-    const button = next.locator(selector).first();
-    if (await button.count()) {
-      await button.press("Enter");
-      await button.press("Space");
-      assert.equal(await button.evaluate(node => node === document.activeElement && node.matches(":focus-visible")), true);
-      assert.equal(await button.getAttribute("data-z35-unwired"), "");
-    }
+  // This shared seed keeps its exact saved receipt: changing the framing, saving, reload and Undo are tested by
+  // next-card-actions.browser.test.ts. Here: the saved choice is the one tab stop, and pressing it again changes nothing.
+  for (const button of await next.locator('[data-z35-return] button[aria-pressed="true"]').all()) {
+    assert.equal(await button.isEnabled(), true);
+    assert.equal(await button.getAttribute("tabindex"), "0");
+    await button.focus();
+    assert.equal(await button.evaluate(node => node === document.activeElement && !node.hasAttribute("data-z35-unwired") &&
+      getComputedStyle(node, "::after").display === "none"), true);
   }
   assert.equal(next.url(), url);
-  assert.equal(requests.length, before, "inert controls perform no request");
+  assert.equal(requests.length, before, "focusing the saved framing performs no request");
   assert.equal(await next.locator("[data-menu-pop], [data-addmenu]").count(), 0);
   // Pressing focused a control; leave nothing focused or hovered for what follows.
   await next.evaluate(() => document.activeElement?.blur());
@@ -441,7 +437,7 @@ export default {
     assert.ok(["producer", "editor"].includes(receipt.headerContext.role));
     await assertChrome(next, saved, expected, viewport);
     await assertRightOrder(next, cardOrder, viewport);
-    await assertInertClicks(next, requests);
+    await assertLiveFraming(next, requests);
     await assertNotes(next);
     await assertAddVisualStates(next);
     await assertChrome(next, saved, expected, viewport);
@@ -487,7 +483,7 @@ export default {
           else await next.goto(target.href);
           await ready(next, frame);
           await assertChrome(next, saved, expected, viewport);
-          await assertInertClicks(next, requests);
+          await assertLiveFraming(next, requests);
           const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
           assert.deepEqual(receipt.head, saved);
         }

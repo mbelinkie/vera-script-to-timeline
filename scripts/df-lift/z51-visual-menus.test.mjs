@@ -1095,10 +1095,26 @@ test("a changed occurrence after opening the menu cannot open Rename", async t =
   const choice = f.frame.children[0].querySelector("[data-z51-action=rename]");
   assert.ok(choice);
   f.edits.savedDocument = structuredClone(saved);
-  f.edits.savedDocument.activeDraft.blocks[0].version++;
+  f.edits.savedDocument.activeDraft.blocks[0].payload.payloadId = "replaced";
   f.listeners.get("click")({ target: choice, detail: 1 });
   await Promise.resolve();
   assert.equal(f.frame.children.length, 0);
   assert.equal(f.calls.length, 0);
   assert.equal(f.holds, 0);
+});
+
+test("typing in the row since it was drawn leaves its card and + Visual working, on the row as it is now", async t => {
+  const saved = { id: "doc", projectId: "p", activeDraft: { id: "draft", blocks: [
+    { id: "row", type: "visual_only", version: 1, payload: { kind: "visual", pictureKind: "clip", payloadId: "p" } },
+  ] } };
+  const f = mountMenuFixture(saved, [{ rowId: "row", id: "row" }]);
+  t.after(f.owner);
+  f.edits.savedDocument = structuredClone(saved);
+  f.edits.savedDocument.activeDraft.blocks[0].version = 2;
+  f.listeners.get("click")({ target: f.buttons[0], detail: 1 });
+  const choice = f.frame.children[0].querySelector("[data-z51-action=rename]");
+  assert.ok(choice, "Rename is still offered");
+  f.listeners.get("click")({ target: choice, detail: 1 });
+  await Promise.resolve();
+  assert.equal(f.frame.children.length, 1, "its box opens");
 });
