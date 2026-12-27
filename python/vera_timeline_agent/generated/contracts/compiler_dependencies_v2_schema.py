@@ -163,6 +163,11 @@ Clock = TypedDict(
 )
 
 
+class HighlightAppearanceV1(TypedDict):
+    dimPercent: int
+    featherPageUnits: int
+
+
 class PixelSizeV1(TypedDict):
     width: PositiveSafeInteger
     height: PositiveSafeInteger
@@ -314,6 +319,37 @@ type EntityId = script_document_v2_schema.EntityId
 
 
 type ContentHash = script_document_v2_schema.ContentHash
+
+
+class Anchor(TypedDict):
+    kind: Literal["text"]
+    blockId: EntityId
+    startTokenId: EntityId
+    endTokenId: EntityId
+
+
+class Anchor1(TypedDict):
+    kind: Literal["card"]
+    blockId: EntityId
+    cardId: EntityId
+
+
+class Anchor2(TypedDict):
+    kind: Literal["block"]
+    blockId: EntityId
+
+
+class Anchor3(TypedDict):
+    kind: Literal["between_blocks"]
+    afterBlockId: EntityId
+    beforeBlockId: EntityId
+
+
+class FrozenProductionNoteV2(TypedDict):
+    threadId: EntityId
+    note: str
+    status: Literal["attached", "stale"]
+    anchor: Anchor | Anchor1 | Anchor2 | Anchor3
 
 
 class QuoteBoxTemplateBindingV2(TypedDict):
@@ -492,6 +528,12 @@ class OrdinaryPdfDeliveryV1(TypedDict):
     output: PixelSizeV1
     boundaryFill: Literal["black", "transparent"]
     segments: list[OrdinaryPdfSegmentV1]
+
+
+class PageSpotlightInputV1(TypedDict):
+    payloadId: EntityId
+    revision: dict[str, Any]
+    appearance: HighlightAppearanceV1
 
 
 class YouTubePageInputV1(TypedDict):
@@ -756,6 +798,12 @@ class MeasuredBoundaryAlgorithmV1(TypedDict):
     parameters: dict[str, Any]
 
 
+class WallOfTextCountdown(TypedDict):
+    assetId: EntityId
+    contentHash: ContentHash
+    frameCount: int
+
+
 class TokenPair(TypedDict):
     beforeTokenId: EntityId
     afterTokenId: EntityId
@@ -910,6 +958,7 @@ class CompilerDependenciesV2(TypedDict):
     tracks: list[TrackV2]
     roles: TrackRolesV2
     narrationTimingMaps: list[NarrationTokenTimingMapV2]
+    missingResolveTransitions: NotRequired[list[Literal["Cross Dissolve", "Edge Wipe"]]]
     rowAudioLowAttenuationDb: NotRequired[float]
     rowAudioTreatment: NotRequired[RowAudioTreatmentV2]
     musicBindings: NotRequired[list[MusicBindingV2]]
@@ -917,10 +966,13 @@ class CompilerDependenciesV2(TypedDict):
     preparedMedia: list[PreparedMediaBindingV1]
     ordinaryPdfDeliveries: NotRequired[list[OrdinaryPdfDeliveryV1]]
     youtubePages: NotRequired[list[YouTubePageInputV1]]
+    pageSpotlights: NotRequired[list[PageSpotlightInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
+    wallOfTextCountdown: NotRequired[WallOfTextCountdown]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
+    productionNotes: NotRequired[list[FrozenProductionNoteV2]]
     narrationBoundaryEvidence: NotRequired[list[NarrationBoundaryEvidenceV1]]
     narrationQuietGapEvidence: NotRequired[list[NarrationQuietGapEvidenceV1]]
     graphicProvenanceSnapshots: NotRequired[list[GraphicProvenanceSnapshot]]

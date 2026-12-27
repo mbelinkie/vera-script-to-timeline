@@ -79,6 +79,20 @@ sent to `VERA_RESEARCH_URL`. Research checks it on every read. Without the file,
 for a person not listed in it, Compare, Keep and Update are refused;
 `VERA_RESEARCH_BEARER` is never used in its place.
 
+To capture web pages from a script, make a separate PostgreSQL database named
+`vera_page_capture` (or `vera_page_capture_<name>`) with its own login, and have the
+database administrator run `CREATE ROLE ... NOLOGIN` once for `vera_capture_reader`,
+`vera_capture_api` and `vera_capture_worker`. Make a private folder (mode `0700`) and a
+private mode-`0600` file, both outside the checkout:
+`{"version": 1, "databaseUrl", "objectRoot", "secret"}`. The address must be on
+`127.0.0.1`, and `secret` is 32 random bytes as hex. Then run `npm run page-capture:setup
+--workspace @vera/project-service-host` once with `VERA_PAGE_CAPTURE_FILE` set to that
+file, and start the host with it set. The shared host takes the same file as
+`VERA_STT_SHARED_PAGE_CAPTURE_FILE`. The host then opens public pages in a clean
+Chromium and refuses private and local addresses. Keep the database, folder and secret
+together, and back them up: the script database backup does not include them. Without the
+file, writing works as before and the card says page capture isn't set up.
+
 Project countdown PNG sequences are copied into a private, persistent directory
 named `countdowns-<database name>` beside the QA identity file. The host creates
 it with mode `0700` if needed. Keep this directory with the database when backing
@@ -221,6 +235,12 @@ absolute paths to local assets. Optional matching `media-needs.json` and
 `media-needs.dependencies.json` may be included. The command **does not**
 interpret prose, download footage or call a paid narration provider.
 
+For a Wall of Text countdown, give Prep Media the frozen project
+`settings.json` alongside `compiler-dependencies.json`. Map the selected
+sequence manifest in `media-paths.json` as `countdown:manifest.json`. Prep Media
+looks for frames alongside it or at explicit `countdown:<frame filename>`
+paths and checks them against the frozen setting before publishing build inputs.
+
 To hide black bars already encoded in video, set `hideEncodedBars` to
 `true` in the saved project settings. For standalone CLI inputs, set it in
 `authoringDefaults` in `compiler-dependencies.json` instead. The default is
@@ -328,6 +348,15 @@ intact. **Save or back up any unrelated in-progress edits first**: existing mode
 saves and briefly closes/reopens the named project as part of verification.
 **Whole-timeline native OTIO imports** are refused in existing-project
 mode because they cannot safely target a nonempty project using this SDK route.
+
+If importing media fails before the timeline exists, the build may write
+`failed-assembly-recovery.json` in its output directory. Inspect the project
+and retry explicitly with the same project and timeline name, a fresh
+`--output` directory, and `--recover-assembly /path/to/failed-assembly-recovery.json`.
+The retry checks the recorded project, timeline inventory, bin IDs and media
+inventory before moving the failed assembly into a new recovery bin. It does
+not delete media or overwrite an existing timeline. A changed or ambiguous
+inventory refuses recovery; inspect the retained target instead.
 
 The command prints `preparation`, `media needs`, `compile`, `package`,
 `attest`, `connect`, `preflight`, `build`, `save/reopen`, and `verify` with
@@ -517,6 +546,11 @@ closes and reopens the project and checks that every clip it did not mean to
 change, every transition, every clip you added and the archive read back as
 expected.
 
+Production notes are green markers. Changed, new and removed ones are listed as
+`Production notes`; to choose that line alone, type `notes`. Markers you made
+yourself stay as they are. Notes are updated only when `compiler-dependencies.json`
+has a `productionNotes` list; an empty list removes every note marker.
+
 What it can do depends on the Resolve version:
 
 - **Studio 21.2.0 build 6.** Rows can get longer or shorter. Later rows move
@@ -534,8 +568,14 @@ What it can do depends on the Resolve version:
   version can only do it by recreating clips and losing their finishing.
 
 Exit **0** means updated or nothing to do, **2** refused before any change, and
-**3** that a change could not be confirmed: do not run it again; the archive
-is the way back. Use the update directory as `--baseline-output` for the next
+**3** that a change could not be confirmed. VERA saved the project just before
+that update changed anything. If it has not been saved since, close it in
+Resolve without saving, open it again and run the update again before changing
+anything else. This may not undo that update: Live Save may already have kept
+part of it. If VERA then says that an earlier update stopped partway, build the
+timeline afresh. The archive timeline still has your work, but VERA cannot
+update that copy. These recovery steps haven't been tried in real Resolve yet.
+Use the update directory as `--baseline-output` for the next
 `observe`, compare or update, and keep the earlier directories: an update
 that left rows out builds on them.
 

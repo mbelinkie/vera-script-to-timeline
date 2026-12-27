@@ -57,7 +57,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-z72-panel]"
       },
-      "note": "Whole S17 1b dialog: the shared neutral shell with the real seeded lower-third body. Pending, cause proven (#1175): the body is S17's own Eurovision sample (Switzerland 2024, The Code, Nemo, six countries) against the saved Harbor Lights lower third (Otis, the full pinned country list), and its copy and controls are read-only until #1176, which owns it. Around it, the inert Close carries aria-disabled and the rounded corners blend with whatever page is behind the panel. The shell's title is locked separately."
+      "note": "Whole S17 1b dialog in the read-only preview: the shared neutral shell with the real seeded lower-third body (Otis, the full pinned country list), against S17's Eurovision sample. Pending, cause proven (#1175): #1176 compares the panel an author opens, with the design's own values, as s17.dfz-z72-fields. The shell's title is locked separately."
     },
     {
       "id": "s17.dfz-z70-floating-base.audio-trim",

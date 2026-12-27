@@ -1,4 +1,6 @@
+import { markThumbnail } from "./view-thumbnails.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
+import { createTableCard } from "./z73-table-card.js";
 import { insertCard } from "./z20-card-order.js";
 import { cardLabel, savedGraphics } from "./z33-graphics-data.js";
 export { cardLabel };
@@ -13,6 +15,7 @@ export function graphicTemplate(receipt) {
 // The card (r36 opens its details) and its ⋯ look exactly as designed but are not wired yet.
 // Each says "Not available yet" on hover or keyboard focus (z33-graphics.css) and does nothing.
 export function createGraphicCard(document, graphic, viewport, template = defaultTemplate) {
+  if (graphic.table) return createTableCard(document, graphic, viewport, template === defaultTemplate);
   const values = {
     "0:data-slot": graphic.id,
     "0:aria-label": cardLabel(graphic),
@@ -29,6 +32,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
     "0.0.3.0:text": "⋯",
   });
   const card = template.instantiate(document, viewport, values);
+  markThumbnail(card, card.children[1], card.children[1].children[0], "design");
   card.setAttribute("data-z33-card", graphic.id);
   card.setAttribute("data-z33-payload", graphic.payloadId);
   card.setAttribute("data-z33-kind", graphic.kind);

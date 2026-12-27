@@ -17,6 +17,7 @@ import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
+from .production_notes import NOTES_ROW, NoteChanges, split_markers
 from .timeline_mixed import marker_facts
 from .timeline_rows import (
     ROUTE_PLACE,
@@ -34,6 +35,7 @@ from .timeline_rows import (
 ROUTE_REPLACE = "replace_in_place"
 ROUTE_RETIME = "retime"
 ROUTE_TRANSITION = "transition"
+ROUTE_NOTES = "production_notes"
 LENGTH_CHANGE = "timeline-length-change"
 PICTURE_KINDS = frozenset({"primary_visual", "overlay_visual"})
 
@@ -54,7 +56,8 @@ NOTHING_TO_UPDATE = (
 AFTER_A_STOP = (
     "VERA saved the project just before that update changed anything. If it has "
     "not been saved since, close it in Resolve without saving, open it again and "
-    "run the update again before changing anything else. If VERA then says that "
+    "run the update again before changing anything else. This may not undo that "
+    "update: Live Save may already have kept part of it. If VERA then says that "
     "an earlier update stopped partway, build the timeline afresh. The archive "
     "timeline still has your work, but VERA cannot update that copy."
 )
@@ -237,6 +240,20 @@ def _retime_row(
         for old, new in zip(before[key], after[key], strict=True):
             if old["v2Event"] == new["v2Event"]:
                 continue
+            kind = new["v2Event"]["kind"]
+            # The in-place sound path has been measured on A5 only.
+            if kind == "row_audio" and not any(
+                track["id"] == new["trackId"]
+                and track["kind"] == "audio"
+                and track["index"] == 5
+                for track in current_view.get("tracks", ())
+            ):
+                return (
+                    "This row changes a sound that VERA cannot yet move or "
+                    "resize in place. Build the timeline afresh.",
+                    [],
+                    [],
+                )
             saved = saved_items[old["id"]]
             uid = saved["resolveItemId"]
             seen = observed.get(uid)
@@ -249,7 +266,6 @@ def _retime_row(
                     edits.append(edit)
                 continue
             source, old_source = sources[new["sourceId"]], old_sources[old["sourceId"]]
-            kind = new["v2Event"]["kind"]
             same_media = source["contentHash"] == old_source["contentHash"] and (
                 new.get("sourceRange") or {}
             ).get("startFrame") == (old.get("sourceRange") or {}).get("startFrame")
@@ -927,9 +943,48 @@ def global_gaps(
 ) -> list[str]:
     """Script-side changes that belong to no row and are therefore not applied."""
     gaps = unowned_gaps(comparison)
-    if baseline_view.get("markers") != current_view.get("markers"):
+    if split_markers(baseline_view)[1] != split_markers(current_view)[1]:
         gaps.append("Script markers changed; timeline markers are not updated.")
     return gaps
+
+
+def plan_notes_row(changes: NoteChanges) -> dict[str, Any]:
+    """Production-note markers as one more line of a same-length update plan.
+
+    Replacing or removing wording the editor changed is a conflict, so it is
+    done only when the line is named.
+    """
+    reason = (
+        "You changed "
+        + ", ".join(changes.reworded)
+        + " in Resolve. This replaces or removes your wording; the archive copy "
+        "keeps it. To do it, name it as: notes"
+    )
+    return {
+        "rowId": NOTES_ROW,
+        "label": "Production notes",
+        "state": "both_conflict" if changes.reworded else "script_changed",
+        "conflict": bool(changes.reworded),
+        "conflictReason": reason if changes.reworded else None,
+        "hazards": list(changes.lines) if changes.reworded else [],
+        "refusal": None,
+        "edits": [
+            {
+                "route": ROUTE_NOTES,
+                "removeFrames": changes.remove,
+                "addMarkers": [
+                    {"frame": frame, **changes.want[frame]} for frame in changes.add
+                ],
+            }
+        ],
+        "warnings": list(changes.lines),
+        "group": None,
+        "summary": "markers updated",
+        "own": True,
+        "lengthDelta": 0,
+        "structure": None,
+        "transitionChanged": False,
+    }
 
 
 def markers_reworded(
@@ -1275,6 +1330,8 @@ def _fewest(
 
 def _name(plan: Mapping[str, Any]) -> str:
     """What to type to choose a row: its number, or ``was3`` for a removed one."""
+    if plan["rowId"] == NOTES_ROW:
+        return "notes"
     number = str(plan["label"]).split("“")[0].strip()
     if number.startswith("Removed row"):
         # Its old number, because the current script no longer counts it.
@@ -1348,6 +1405,8 @@ def choose_rows(
     for plan in plans:
         by_name[plan["rowId"]] = plan
         by_name[_name(plan)] = plan
+        if plan["rowId"] == NOTES_ROW:
+            by_name[plan["label"]] = plan
     chosen: list[str] = []
     for name in choice:
         found = by_name.get(name.strip().removeprefix("Row ").strip())
@@ -1795,6 +1854,11 @@ def render_report(report: Mapping[str, Any]) -> str:
         )
     if report["archiveTimeline"]:
         lines.append(f"Archive copy kept as: {report['archiveTimeline']}")
+    if report.get("retainedMediaPaths"):
+        lines.append(
+            "Keep these media files from earlier updates; Resolve still uses them:"
+        )
+        lines.extend(f"  {path}" for path in report["retainedMediaPaths"])
     for title, key in (
         ("Updated", "rowsUpdated"),
         (
@@ -1812,6 +1876,7 @@ def render_report(report: Mapping[str, Any]) -> str:
                 reason = f": {row['reason']}" if "reason" in row else ""
                 lines.append(f"  {row['label']}{reason}")
     lines.extend(f"Not updated: {gap}" for gap in report["notUpdated"])
+    lines.extend(f"Production note. {line}" for line in report.get("noteChanges", []))
     if report["handWorkKept"]:
         lines.append("Checked unchanged on every clip VERA did not touch:")
         lines.extend(f"  {item}" for item in report["handWorkKept"])

@@ -48,6 +48,24 @@ export function resolveMoveRow(doc, snapshot) {
   return snapshot && same(captureMoveRow(doc, snapshot.rowId), snapshot) ? rowOf(doc, snapshot.rowId) : null;
 }
 
+/** The card under the pointer must be a placed Research clip the host can replace. */
+export function captureReplacement(doc, rowId, placementId, payloadId) {
+  const row = rowOf(doc, rowId);
+  if (!row || !version(row.version) || row.version === Number.MAX_SAFE_INTEGER ||
+      doc.stashGroups?.some(group => group.rowIds.includes(row.id))) return null;
+  let payload;
+  if (row.type === "visual_only") {
+    const item = row.id === placementId ? row : row.additionalVisuals?.find(item => item.payload.payloadId === placementId);
+    if (item?.researchClip && !item.visualOnlyTiming.matchAudioDuration) payload = item.payload;
+  } else if (row.type === "narration" && row.state === "active" && !row.attachedFootage) {
+    const slot = row.primaryVisualSequence?.slots.find(slot => slot.id === placementId);
+    if (slot?.kind === "content" && slot.playoutPolicy === "match_structural_interval" &&
+        slot.payload.kind === "visual" && slot.payload.researchClip) payload = slot.payload;
+  }
+  return payload && payload.payloadId === payloadId && !payload.youtubePresentation
+    ? { rowId, rowVersion: row.version, placementId, payloadId } : null;
+}
+
 /** Capture only a real primary content or waiting occurrence; never a return or overlay. */
 export function captureNarratedCard(doc, rowId, slotId, payloadId) {
   const basis = captureMoveRow(doc, rowId);
@@ -152,4 +170,33 @@ export function captureLibraryCard(doc, catalog, identity) {
 export function resolveLibraryCard(doc, catalog, snapshot) {
   return same(captureLibraryCard(doc, catalog, snapshot), snapshot)
     ? { researchProjectId: snapshot.projectId, clipId: snapshot.clipId, clipVersion: snapshot.clipVersion } : null;
+}
+
+/** Selected menu uses the same frozen target shape as a physical Library drop. */
+export function capturePickerTarget(doc, rowId, selection = null) {
+  const row = captureMoveRow(doc, rowId);
+  if (row?.type !== "narration") return null;
+  if (!selection) return resolveUnattachedDrop(doc, row) ? { mode: "unattached", target: row } : null;
+  const target = { row, range: selection };
+  return resolveWordDrop(doc, target) ? { mode: "selected", target } : null;
+}
+
+export function resolvePickerTarget(doc, target) {
+  return target?.mode === "selected" ? resolveWordDrop(doc, target.target)
+    : target?.mode === "unattached" ? resolveUnattachedDrop(doc, target.target) : null;
+}
+
+export function captureStillCard(doc, catalog, identity) {
+  if (!id(doc?.projectId) || !id(doc?.id) || catalog?.status !== "available" ||
+      !uuid(catalog.projectId) || catalog.projectId !== identity?.researchProjectId ||
+      !uuid(identity.itemId) || !version(identity.itemVersion) || !Array.isArray(catalog.stills)) return null;
+  const found = catalog.stills.filter(item => item.itemId === identity.itemId);
+  if (found.length !== 1 || found[0].itemVersion !== identity.itemVersion) return null;
+  return Object.freeze({ timelineProjectId: doc.projectId, documentId: doc.id,
+    researchProjectId: identity.researchProjectId, itemId: identity.itemId, itemVersion: identity.itemVersion });
+}
+
+export function resolveStillCard(doc, catalog, snapshot) {
+  return same(captureStillCard(doc, catalog, snapshot), snapshot)
+    ? { researchProjectId: snapshot.researchProjectId, itemId: snapshot.itemId, itemVersion: snapshot.itemVersion } : null;
 }

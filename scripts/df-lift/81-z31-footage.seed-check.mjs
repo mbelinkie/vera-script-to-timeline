@@ -28,8 +28,10 @@ function expectedCards(saved) {
         : kind === "primary" ? block.primaryVisualSequence.slots.find(s => s.id === placementId).payload
         : kind === "overlay" ? block.overlayEvents.find(e => e.id === placementId).payload
         : block.unattachedVisuals.find(v => v.slotId === placementId).payload;
-      const title = payload.displayName?.trim() || o.snapshot.video.title?.trim() || payload.source.description?.trim() || "Footage";
-      const transcript = o.snapshot.englishText?.trim() || o.snapshot.loggedSelection.text?.trim() || title;
+      const displayName = payload.displayName?.trim() || null;
+      const sourceTitle = o.snapshot.video.title?.trim() || payload.source.description?.trim() || "Footage";
+      const title = displayName || sourceTitle;
+      const transcript = o.snapshot.englishText?.trim() || o.snapshot.loggedSelection.text?.trim() || sourceTitle;
       if (kind === "primary" && row?.renderable && !slot) throw Error("Missing canonical primary card");
       return { rowId, placementId, kind, payloadId: o.payloadId, clipId: o.snapshot.clipId,
         clipVersion: String(o.snapshot.clipVersion), startFrame: String(o.selectedSourceRange.startFrame),
@@ -40,7 +42,7 @@ function expectedCards(saved) {
           c.snapshot.researchProjectId === o.snapshot.researchProjectId).length),
         cue: kind === "primary" ? String(slot.startTokenIndex) : null,
         ordinal: kind === "primary" ? String(slot.humanOrdinal) : null,
-        title, transcript,
+        title, transcript, displayName,
         // r36 durationLine: a narrated card's words at 2.6 a second, else the selected seconds
         // at the receipt's own logged frames per logged milliseconds.
         duration: (b => kind !== "visual_only" && slot ? "~" + ((slot.endTokenIndexExclusive - slot.startTokenIndex) / 2.6).toFixed(1) + "s needed"
@@ -99,7 +101,7 @@ async function assertCards(next, saved, viewport, expected) {
   assert.deepEqual(actual.map(card => without(card, ["slot", "right", "mount", "variant", "media", "inert",
     "chromeIntact", "remote", "strip", "more", "body", "rangeLabel", "sound", "thumbnail", "template", "label",
     "buttons", "box", "paint"])),
-  expected.map(card => without(card, ["title", "transcript", "duration", "audio"])));
+  expected.map(card => without(card, ["title", "transcript", "displayName", "duration", "audio"])));
   for (const [index, card] of actual.entries()) {
     const oracle = expected[index];
     const standalone = oracle.kind === "visual_only";
@@ -108,8 +110,21 @@ async function assertCards(next, saved, viewport, expected) {
     assert.equal(card.rangeLabel, oracle.duration);
     assert.equal(card.sound, standalone ? null : oracle.audio);
     assert.equal(card.thumbnail, hasFrame(oracle) ? "“" + oracle.transcript + "”" : headline, "r36 thumbAria");
-    assert.ok(card.label.includes("Footage, " + headline + ". ") && card.label.endsWith(" — activate for details"), card.label);
-    assert.equal(card.more, "Visual actions: Trim, Change type, Stash, Comment, Delete");
+    // A saved alias is the accessible card name, while the wordless body and
+    // frame description retain the source transcript.
+    const accessibleHeadline = standalone && oracle.displayName ? oracle.displayName : headline;
+    assert.ok(card.label.includes("Footage, " + accessibleHeadline + ". ") && card.label.endsWith(" — activate for details"), card.label);
+    // The seed is a local enrollment with pinned Research footage. The menu
+    // names exactly its admitted actions, not all actions in the r36 mockup.
+    // A primary clip can be reselected/deleted; a standalone row may only
+    // be stashed whole when it contains that one picture and no cleared text.
+    assert.ok(oracle.kind === "primary" || standalone, "seed has primary or standalone footage");
+    const row = saved.document.activeDraft.blocks.find(block => block.id === oracle.rowId);
+    assert.ok(row);
+    const actions = ["Rename", ...(standalone ? [] : ["Reselect range"]), "Trim"];
+    if (!standalone || (!row.additionalVisuals?.length && !row.clearedNarration)) actions.push("Stash");
+    if (!standalone) actions.push("Delete");
+    assert.equal(card.more, "Visual actions: " + actions.join(", "));
     assert.equal(card.template, "z31-footage-" + (standalone ? "wordless" : "narrated"));
     assert.equal(card.buttons, 1, "producer overflow, no fabricated comment count");
     assert.ok(card.box.width > 0 && card.box.height > 0, "whole card occupies real layout");

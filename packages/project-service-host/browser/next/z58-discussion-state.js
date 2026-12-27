@@ -5,6 +5,7 @@ import { createCommentsClient } from "../comments-client.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
 import { typeOf } from "./comment-types.js";
+export { discussionWork } from "./comment-work.js";
 import { deleteRequest, editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
@@ -25,20 +26,6 @@ export function viewForHead(fresh, {head, showsRevision}, known) {
   const places = new Map(known.threads.map(thread => [thread.id, thread.attachment]));
   return {...fresh, documentRevision: head.revision, waiting: true, threads: fresh.threads.filter(thread => places.has(thread.id))
     .map(thread => ({...thread, attachment: places.get(thread.id)}))};
-}
-
-const kept = new WeakMap();
-/**
- * What one signed-in reader has written on this page: drafts, replies that failed, an edit in
- * progress, a deletion being confirmed. A redraw replaces the discussion, and must not take any of it.
- */
-export function discussionWork(account) {
-  let work = account ? kept.get(account) : undefined;
-  if (!work) {
-    work = {drafts: new Map(), failedReplies: new Map(), versions: new Set(), unsaved: new Map(), editing: null, deleting: null, sending: false};
-    if (account) kept.set(account, work);
-  }
-  return work;
 }
 
 /** Every newer read is also what the next script redraw is drawn with. */
@@ -173,7 +160,8 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
 // rejected stale anchor on a new document or invent a successful thread.
 export async function postCreate(saved, capture, draft, {makeId, retry, type = "ordinary"} = {}) {
   const current = saved.commentDiscussions, cap = saved.commentAccount;
-  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
+  if (cap && !cap.active) return {posted:false, denied:true};
+  if (!cap || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
   const active = view => commentTargets(view,saved.head)?.find(({thread,attached}) =>
     attached && !thread.resolved && typeOf(thread) === (retry ? retry.operation.type ?? "ordinary" : type) &&
     sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
@@ -213,7 +201,7 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
   const thread = view.threads.find(t => t.id === body.operation.threadId);
   if (committed && (!thread || !next.openable.has(thread.id) ||
       !commentTargets(view,saved.head)?.find(t => t.thread.id === thread.id)?.attached ||
-      thread.attachment.quotedText !== capture.liveText.quote ||
+      thread.attachment.quotedText !== (capture.liveText?.quote ?? null) ||
       messageIn(view,body.operation)?.body !== body.operation.body ||
       typeOf(thread) !== (body.operation.type ?? "ordinary") ||
       !sameCommentAnchor(thread.attachment.anchor,body.operation.anchor)))
@@ -231,7 +219,8 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
  */
 export async function postOwn(saved, build, {retry} = {}) {
   const cap = saved.commentAccount, current = saved.commentDiscussions;
-  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {saved: false};
+  if (cap && !cap.active) return {saved: false, denied: true};
+  if (!cap || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {saved: false};
   async function submit(body, again) {
     if (!body) return {saved: false};
     let receipt, conflict;

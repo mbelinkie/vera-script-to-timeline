@@ -8,3 +8,4 @@ export * from "./status.js";
 export * from "./http-builds.js";
 export * from "./agent-delivery.js";
 export * from "./resolve-inventory.js";
+export * from "./requests.js";

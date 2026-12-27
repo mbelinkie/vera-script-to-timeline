@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { isDeepStrictEqual } from "node:util";
 
 import {
   findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { presentationTimeBase, type PresentationTime, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type {
@@ -42,13 +44,16 @@ const response = (status: number, body: unknown) =>
 
 export function runResearchMediaWorker(
   config: ResearchMediaConfig, command: object, bytes?: Uint8Array, signal?: AbortSignal,
+  currentBearer?: () => Promise<string>,
 ) {
   return new Promise<Buffer>((resolve, reject) => {
     signal?.throwIfAborted();
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: join(config.cwd, "python") };
+    if (currentBearer) delete env.VERA_RESEARCH_BEARER;
     const child = execFile(config.python,
       ["-m", "vera_timeline_agent.research_authoring_media", config.mediaRoot,
         ...(config.exportRoot ? [config.exportRoot] : [])],
-      { cwd: config.cwd, env: { ...process.env, PYTHONPATH: join(config.cwd, "python") }, timeout: "action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer", signal },
+      { cwd: config.cwd, env, timeout: "action" in command && command.action === "prepare_clip_audio" ? 2_250_000 : 120_000, maxBuffer: maximumPreviewBytes, encoding: "buffer", signal },
       (error, stdout) => {
         if (error instanceof Error) reject(error);
         else if (error) reject(new Error("Verified Research media worker failed"));
@@ -56,7 +61,22 @@ export function runResearchMediaWorker(
       });
     child.stdin?.on("error", reject);
     child.stdin?.write(JSON.stringify(command) + "\n");
-    child.stdin?.end(bytes);
+    if (!currentBearer) {
+      child.stdin?.end(bytes);
+      return;
+    }
+    // The worker requests one credential immediately before each HTTP call.
+    // Only this child's pipes carry credentials; the browser and worker argv never do.
+    createInterface({ input: child.stderr! }).on("line", (line: string) => {
+      if (line !== "request-research-credential") return;
+      void currentBearer().then(
+        bearer => { child.stdin?.write(JSON.stringify({ bearer }) + "\n"); },
+        (error: unknown) => {
+          const denied = error instanceof ResearchReadError && [401, 403].includes(error.status);
+          child.stdin?.write(JSON.stringify({ denied }) + "\n");
+        },
+      );
+    });
   });
 }
 
@@ -85,11 +105,12 @@ export async function resolveResearchClipAudioSource(
   }
   const readCurrent = () => readAuthorizedClipAudioPin(research, projectId, researchProjectId, clipId, clipVersion);
   const pin = await readCurrent();
+  const credentials = research.catalog.clipAudioCredentials;
   let prepared: { source: RowAudioSourceV2; durationSamples: number };
   try {
     prepared = JSON.parse((await runResearchMediaWorker(config, {
-      action: "prepare_clip_audio", projectId, pin,
-    })).toString()) as typeof prepared;
+      action: "prepare_clip_audio", projectId, pin, ...(credentials && { privateResearchOrigin: credentials.origin }),
+    }, undefined, undefined, credentials?.currentBearer)).toString()) as typeof prepared;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === 5) {
       throw new ResearchReadError(403, "Research cut authorization was refused.");
@@ -351,7 +372,7 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
     const owner = findPrimaryResearchOwnerV2(document, id);
     if (!owner?.payload.researchClip || !document.activeDraft.blocks.includes(owner.row)) return undefined;
     const { row, item, payload } = owner;
-    const pin = payload.researchClip;
+    const pin = transcriptResearchClipV2(payload.researchClip);
     if (!pin) return undefined;
     const sequence = row.primaryVisualSequence;
     return {
@@ -379,13 +400,14 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
   if (direct && note) return undefined;
   const attachment = note?.type === "narration" ? note : undefined;
   const row = direct ?? attachment?.attachedFootage?.clip;
-  if (row?.type !== "visual_only" || !row.researchClip) return undefined;
+  const pin = row?.type === "visual_only" ? transcriptResearchClipV2(row.researchClip) : undefined;
+  if (row?.type !== "visual_only" || !pin) return undefined;
   const sequence = attachment?.primaryVisualSequence;
   const slot = sequence?.slots[0];
   const bindable = !grouped(attachment?.id ?? row.id) &&
     (!attachment || parkAttachedFootageForSortingV2(structuredClone(attachment)));
   return {
-    rowId: row.id, payloadId: row.payload.payloadId, pin: row.researchClip,
+    rowId: row.id, payloadId: row.payload.payloadId, pin,
     bindable,
     binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange,
     narrated: !!attachment, audioPolicy: row.payload.audioPolicy,

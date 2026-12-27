@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import stat
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -17,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypedDict, TypeVar, cast
 
 from . import studio_spike
 from .build_compiler_bridge import BlockedBuildReport, BridgeOutput, invoke_bridge
@@ -37,6 +38,7 @@ from .music_input import (
 )
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
+from .production_notes import omitted_note_warnings
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
@@ -55,6 +57,10 @@ T = TypeVar("T")
 Bridge = Callable[[Literal["needs", "compile"], Path, Path], BridgeOutput]
 
 
+class _AssemblyRecoveryKwargs(TypedDict, total=False):
+    assembly_recovery: Mapping[str, Any]
+
+
 @dataclass(frozen=True)
 class BuildOptions:
     script: Path
@@ -67,6 +73,7 @@ class BuildOptions:
     # A Build uses the sound defaults frozen by Prep Media. An Update passes those
     # of the finished build instead, or None if it had none.
     row_audio_treatment: Mapping[str, Any] | Literal["prepared"] | None = "prepared"
+    recover_assembly: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,7 @@ class DeliveryResult:
     named_transition_cuts: tuple[str, ...] = ()
     music_warnings: tuple[str, ...] = ()
     narration_trim_warnings: tuple[str, ...] = ()
+    omitted_notes: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
 
 
@@ -784,8 +792,14 @@ def deliver_compiled(
     package_cache: Path | None = None,
     resolve_app: Path | None = None,
     quote_template_registry: QuoteTemplateRegistry | None = None,
+    recover_assembly: Path | None = None,
 ) -> DeliveryResult:
     """Package immutable bytes and create one new Studio timeline target."""
+    recovery_kwargs: _AssemblyRecoveryKwargs = {}
+    if recover_assembly is not None:
+        if existing_project is None:
+            raise NeedsAction("assembly recovery requires an existing project")
+        recovery_kwargs["assembly_recovery"] = _read_json(recover_assembly)
     checked, attestation, digest = package_compiled(
         compiled, timings=timings, package_cache=package_cache
     )
@@ -807,6 +821,7 @@ def deliver_compiled(
                 qualified_route=QUALIFIED_CLI_ROUTE,
                 existing_project=existing_project,
                 allow_fractional_native=existing_project is None,
+                **recovery_kwargs,
             ),
         )
         _require_workflow_status(
@@ -826,7 +841,34 @@ def deliver_compiled(
             stage_observer=lambda label, elapsed, passed: timings.record(
                 label, elapsed, passed=passed
             ),
+            **recovery_kwargs,
         )
+        receipt = native.get("failedAssemblyRecovery")
+        if (
+            existing_project is not None
+            and native.get("status") == "mutation_failed"
+            and native.get("partialTargetRetained") is True
+            and isinstance(receipt, dict)
+        ):
+            receipt_path = compiled.output / "failed-assembly-recovery.json"
+            try:
+                publish_immutable_output(
+                    receipt_path,
+                    (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode(
+                        "utf-8"
+                    ),
+                )
+            except (OSError, BuildJobError, ValueError) as error:
+                raise UncertainResult(
+                    "Resolve failed build retained; recovery receipt could not "
+                    "be saved; "
+                    "inspect the target before another attempt"
+                ) from error
+            raise UncertainResult(
+                "Resolve failed before creating the timeline; partial media retained. "
+                "Inspect the named project, then explicitly retry with a fresh output "
+                "directory and --recover-assembly " + shlex.quote(str(receipt_path))
+            )
         _require_workflow_status(
             native, "verified", existing_project=existing_project is not None
         )
@@ -893,6 +935,7 @@ def deliver_compiled(
             }
         ),
         narration_trim_warnings=narration_trim_warnings(_read_json(compiled.report)),
+        omitted_notes=omitted_note_warnings(_read_json(compiled.report)),
         bar_removal_outcomes=tuple(
             (outcome["eventId"], outcome.get("reason", "applied"))
             for outcome in native.get("barRemovalOutcomes", ())
@@ -908,4 +951,5 @@ def build_once(options: BuildOptions, *, timings: StageTimings) -> DeliveryResul
         package_cache=options.package_cache or default_cache_root(),
         resolve_app=options.resolve_app,
         quote_template_registry=options.quote_template_registry,
+        recover_assembly=options.recover_assembly,
     )

@@ -161,6 +161,7 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
           denied = true;
           stop();
           openPresence?.denied?.();
+          receipt.accessEnded?.();
           return;
         }
         await refreshHeaderAccess(fresh, current, signal);
@@ -174,7 +175,7 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
       if (!current()) return;
       const binding = await open(access, 0, { signal, onAccessEnded: terminal => {
         if (!current()) return;
-        if (terminal) denied = true;
+        if (terminal) { denied = true; receipt.accessEnded?.(); }
         else { invalidatedVersion = access.membershipVersion; invalidatedAdmission = access.admissionGeneration; }
         stop();
         if (!terminal) void start(true);

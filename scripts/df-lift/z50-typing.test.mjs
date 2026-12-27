@@ -15,6 +15,26 @@ const menuDom = {
 };
 const menuText = node => node.text ?? node.children.map(menuText).join("");
 
+test("a repeated failed save notifies status even when its wording is unchanged (#1193)", () => {
+  const updates = [];
+  const status = { get textContent() { return updates.at(-1); }, set textContent(text) { updates.push(text); } };
+  const state = { save: "failed", message: "Unsaved changes are still here." };
+  const edits = createEdits({ document: {}, status, remount: async () => {} });
+  edits.attach({ read: () => state });
+  edits.changed();
+  assert.deepEqual(updates, [state.message, state.message]);
+});
+
+test("a local draft read warning accompanies live status but not a project closure (#1193)", () => {
+  const status = {};
+  const state = { save: "saved", message: "Saved.", draftReadWarning: "Draft read failed." };
+  const edits = createEdits({ document: {}, status, remount: async () => {} });
+  edits.attach({ read: () => state });
+  assert.equal(status.textContent, "Saved. Draft read failed.");
+  edits.setNotice(() => "Project closed.");
+  assert.equal(status.textContent, "Project closed.");
+});
+
 for (const viewport of ["1280x800", "1024x768"]) {
   test(`Undo menu shows only this session's six steps, newest first (${viewport})`, () => {
     const labels = Object.freeze(["Select Footage", "Convert cutaway to sequential", "Add visual",
@@ -340,6 +360,27 @@ test("refused ordinary input remains copyable and does not restore focus to a st
   assert.equal(edits.hasRetainedInput(), true);
   assert.match(status.textContent, /attempted/u);
 });
+
+for (const kept of [false, true]) {
+  test(`a draft read warning gives way to words held to copy (${kept ? "lock refusal" : "ordinary refusal"})`, async () => {
+    globalThis.CSS ??= { escape: value => value };
+    const field = {}, prose = { textContent: "hello", focus() { assert.fail("must not steal focus"); } };
+    const document = { activeElement: field, querySelector: () => prose };
+    const status = {};
+    const edits = createEdits({ document, status, remount: async (_model, restore) => { await restore(); } });
+    const message = "Refused.", draftReadWarning = "Saved Restore drafts could not be loaded.";
+    edits.attach({
+      read: () => ({ writable: true, message, document: {}, draftReadWarning,
+        ...(kept && { kept: { instead: message, label: "Copy your words: " } }) }),
+      edit: async () => ({ ok: false, message }),
+      settled: async () => {},
+    });
+    assert.equal((await edits.type("source", "old", "hello")).ok, false);
+    assert.equal(status.textContent, kept
+      ? "Copy your words: hello"
+      : `${message} Input not applied; copy your pending text here: hello`);
+  });
+}
 
 // Simulate a route being intercepted before Playwright publishes the request,
 // and unroute taking ownership of a handler that has not yet completed.

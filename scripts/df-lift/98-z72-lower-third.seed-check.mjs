@@ -119,7 +119,7 @@ export default {
   id: "z72-lower-third",
   setup({ saved, report, inputs }) {
     const expected = expectedOverlay(saved, report);
-    const regions = inputs.regions.regions.filter(region => region.id.startsWith("s17.dfz-z72-"));
+    const regions = inputs.regions.regions.filter(region => /^s17\.dfz-z72-[^.]+$/u.test(region.id));
     assert.equal(regions.length, 3);
     return { expected };
   },

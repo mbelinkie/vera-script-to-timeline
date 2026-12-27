@@ -37,7 +37,7 @@ export default {
     const host = ctx.requireSlot("header");
     ctx.defer(() => host.replaceChildren());
     ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact, ctx.savedProject.projectSettings, reportOpen =>
-      createViewSettings({ document: ctx.document, params: ctx.params, reportOpen }), ctx.edits));
+      createViewSettings({ document: ctx.document, params: ctx.params, preferences: ctx.viewPreferences, reportOpen }), ctx.edits));
     const receipt = ctx.savedProject;
     const document = ctx.document;
     ctx.defer(mountScriptPresence(host, receipt, ctx.compact, async (fresh, current, signal) => {
@@ -52,8 +52,9 @@ export default {
         }
       }
       if (!current()) return;
-      receipt.refreshPresenceAccess(fresh);
+      const leaving = receipt.refreshPresenceAccess(fresh);
       if (changed) refreshHeader(host);
+      await leaving;
     }, ctx.edits?.openPresence));
   },
   // Report a problem outlives remounts; a real teardown ends it.

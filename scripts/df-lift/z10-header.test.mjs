@@ -73,7 +73,7 @@ const textOf = (node) => descendants(node).map((item) => item.text ?? "").join("
 test("Members describes Editors using the shared Research wording", async () => {
   const body = fakeDocument.createElement("div");
   const release = mountSection("members", {
-    h: builder(fakeDocument), add: node => body.append(node),
+    h: builder(fakeDocument), add: node => { body.append(node); return node; },
     settings: { members: async () => [{ role: "editor", actorId: "editor", displayName: "Edda" }] },
     readOnly: false, actorId: "owner",
   });
@@ -421,7 +421,8 @@ test("the open Project settings panel and focused control survive resize and scr
     current: { value: "Saved name", stored: "Saved name" }, message: "" };
   const title = { state: () => name, subscribe(listener) { listener(name); return () => {}; }, open() {}, close() {} };
   const view = { open: true, section: "general", sub: null };
-  const settings = { writable: true, title, view: () => view, subscribe(listener) { listener(view); return () => {}; } };
+  const settings = { writable: true, title, hasUnsavedName: () => false, view: () => view,
+    subscribe(listener) { listener(view); return () => {}; } };
   const panel = () => host.querySelector("section");
   let cleanup = mountHeader(host, saved, media, settings);
   const original = panel();

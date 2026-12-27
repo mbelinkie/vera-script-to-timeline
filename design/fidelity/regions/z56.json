@@ -167,7 +167,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-sort-toolbar"
       },
-      "note": "Read-only Sorting chrome from the authorized saved project."
+      "note": "Read-only Sorting chrome from the authorized saved project. #1637: differs from r36 because Discard all is off while there is nothing to discard."
     },
     {
       "kind": "region",
@@ -191,7 +191,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-sort-toolbar"
       },
-      "note": "Synthetic pending presentation derived from a real saved note completion delta; no trial write."
+      "note": "Synthetic pending presentation derived from a real saved note completion delta; no trial write. #1637: 0 px at 1280x800; at 1024x768 16 px differ by one colour level at the buttons' rounded corners. Structure matches, and r36 differs from itself by up to 55 such pixels when only its window position changes."
     },
     {
       "kind": "region",
@@ -215,7 +215,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-sort-status"
       },
-      "note": "Read-only Sorting chrome from the authorized saved project."
+      "note": "Read-only Sorting chrome from the authorized saved project. #1637: differs from r36 in wording, not only edges: the app names only the Sorting actions and keys that work."
     },
     {
       "kind": "region",
@@ -239,7 +239,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-sort-status"
       },
-      "note": "Synthetic pending presentation derived from a real saved note completion delta; no trial write."
+      "note": "Synthetic pending presentation derived from a real saved note completion delta; no trial write. #1637: the edge pixels (3 at 1280x800, 35 at 1024x768) are browser drawing, not style. Structure matches, and r36 drawn at the app's window position gives 0 px at both sizes."
     }
   ]
 }

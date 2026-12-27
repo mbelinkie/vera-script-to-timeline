@@ -31,11 +31,24 @@ from .build_timeline_once import (
 from .observe_timeline_cli import observe_current
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
+from .production_notes import (
+    NOTES_ROW,
+    NoteChanges,
+    live_note_markers,
+    omitted_note_warnings,
+    plan_note_changes,
+    same_timing,
+    split_markers,
+    without_notes,
+)
 from .three_way_compare import _document_rows, compare_three_way_rows
 from .timeline_baseline import (
+    Baseline,
+    _with_note_markers,
     compose,
     finished_row_audio_treatment,
     load_baseline,
+    read_record,
     swapped_document,
 )
 from .timeline_mixed import (
@@ -61,6 +74,7 @@ from .timeline_update_baseline import (
     discard_baseline,
     mark_started,
     publish,
+    read_started,
     rehearse_baseline,
     unfinished_update,
     write_baseline,
@@ -145,6 +159,52 @@ def _batch(
     return batch
 
 
+def _knows_notes(package: VerifiedPackageV2) -> bool:
+    """Whether the build was told about production notes, even that there are none.
+
+    Prepared inputs from before #1280 say nothing. Reading that as "no notes"
+    would take every note marker off the timeline.
+    """
+    path = (
+        package.root
+        / "Builds"
+        / package.manifest["buildId"]
+        / "compiler-dependencies.json"
+    )
+    return path.is_file() and "productionNotes" in _read_json(path)
+
+
+def _note_changes(
+    baseline: Baseline,
+    current: VerifiedPackageV2,
+    live: Any,
+    *,
+    script_markers: Sequence[Mapping[str, Any]] | None = None,
+    rulers: Mapping[int, int] | None = None,
+) -> NoteChanges:
+    """Plan notes around the other markers at their final frames."""
+    old, old_script = split_markers(baseline.view)
+    new, _ = split_markers(current.view)
+    taken = {int(float(frame)): marker for frame, marker in without_notes(live).items()}
+    if script_markers is not None:
+        stamps = {marker["frame"]: _marker_stamp(marker) for marker in old_script}
+        taken = {
+            (rulers or {}).get(frame, frame): marker
+            for frame, marker in taken.items()
+            if marker.get("customData") != stamps.get(frame)
+        }
+        taken.update({marker["frame"]: marker for marker in script_markers})
+    return plan_note_changes(
+        live,
+        old,
+        new,
+        stamps={marker["id"]: _marker_stamp(marker) for marker in new},
+        duration=current.view["timeline"]["durationFrames"],
+        taken=taken.keys(),
+        retiming=script_markers is not None,
+    )
+
+
 def update_once(
     options: UpdateOptions,
     choose: Chooser,
@@ -208,7 +268,7 @@ def update_once(
             if first:
                 # Before the clips are matched to the baseline: a half-finished
                 # update can leave markers that cannot be matched at all.
-                refuse_half_updated(seen)
+                refuse_half_updated(seen, manager.GetCurrentProject())
             return (
                 manager,
                 timeline,
@@ -217,8 +277,68 @@ def update_once(
                 seen,
             )
 
-        def refuse_half_updated(seen: Mapping[str, Any]) -> None:
-            stopped = unfinished_update(baseline, native.fingerprint(seen))
+        def setup_recovery(setup: Mapping[str, Any]) -> str:
+            if setup.get("saved") is False:
+                return (
+                    "No archive or update bin was attempted. Preserve your work "
+                    "and retry after Resolve can save the project."
+                )
+            return (
+                f"The unfinished setup is archive {setup.get('archiveName')!r} "
+                f"(ID {setup.get('archiveId')!r}) and bin {setup.get('binName')!r} "
+                f"(ID {setup.get('binId')!r}). VERA will not create another copy. "
+                "Only if there is no later work to keep and the project has not "
+                "been saved since setup, close without saving and reopen. Otherwise, "
+                "preserve your work. If the setup is still present "
+                "(for example with Live Save), use a fresh Build instead."
+            )
+
+        def refuse_half_updated(seen: Mapping[str, Any], project: Any) -> None:
+            fingerprint = native.fingerprint(seen)
+            note = read_started(baseline)
+            if note is not None and note.get("timelineId") == saved["timelineId"]:
+                setup = note.get("setup")
+                # A durable pre-save intent cannot have created any setup objects.
+                # After save, exact inventories are needed to prove rollback:
+                # even a failed native import may have created an unrecorded item.
+                try:
+                    discarded = isinstance(setup, dict) and (
+                        (
+                            setup.get("saved") is False
+                            and setup.get("archiveId") is None
+                            and setup.get("binId") is None
+                            and setup.get("media") == {}
+                            and setup.get("editsStarted") is False
+                        )
+                        or (
+                            (
+                                setup.get("editsStarted") is False
+                                or note.get("before") == fingerprint
+                            )
+                            and native.setup_absent(project, setup)
+                        )
+                    )
+                except native.NativeUpdateError as error:
+                    raise NeedsAction(
+                        f"could not verify the unfinished setup: {error}"
+                    ) from error
+                if discarded:
+                    clear_started(baseline)
+                    if read_started(baseline) is not None:
+                        raise NeedsAction(
+                            "the discarded update note could not be cleared"
+                        )
+                elif (
+                    isinstance(setup, dict)
+                    and setup.get("editsStarted") is False
+                    and note.get("before") != fingerprint
+                ):
+                    raise NeedsAction(
+                        "the earlier setup stopped before editing any clip, "
+                        "but the original timeline has since changed. "
+                        + setup_recovery(setup)
+                    )
+            stopped = unfinished_update(baseline, fingerprint)
             if stopped is not None:
                 raise NeedsAction(
                     "an earlier update from this folder stopped partway and this "
@@ -227,6 +347,30 @@ def update_once(
                 )
 
         manager, timeline, observation, before = read(first=True)
+        if not isinstance(before["markers"], Mapping):
+            raise NeedsAction("Resolve did not return this timeline's markers")
+        old_notes, old_script = split_markers(baseline.view)
+        new_notes, _ = split_markers(current.view)
+        base_manifest, base_view = (
+            _with_note_markers(baseline.manifest, baseline.view, [])
+            if old_notes
+            else (baseline.manifest, baseline.view)
+        )
+        next_manifest, next_view = (
+            _with_note_markers(current.manifest, current.view, [])
+            if new_notes
+            else (current.manifest, current.view)
+        )
+        knows_notes = _knows_notes(current)
+        steady_notes = None
+        note_gap = None
+        if not knows_notes:
+            if live_note_markers(before["markers"]) or old_notes:
+                note_gap = "these inputs do not say which notes the script has"
+        elif same_timing(baseline.manifest, current.manifest):
+            steady_notes = _note_changes(baseline, current, before["markers"])
+        elif old_notes or new_notes or live_note_markers(before["markers"]):
+            note_gap = "the script's timing changed and is not updated here"
         takes = {row["id"]: row["takes"] for row in before["items"]}
 
         def make_plan(
@@ -269,13 +413,15 @@ def update_once(
             return comparison, plans
 
         script_stamps = {
-            marker["frame"]: _marker_stamp(marker)
-            for marker in baseline.view.get("markers", [])
+            marker["frame"]: _marker_stamp(marker) for marker in old_script
         }
         row_edits = row_changes(baseline_document, current_document)
         comparison, plans = make_plan(
             current.manifest, current.view, current_document, row_edits
         )
+        note_plan = planning.plan_notes_row(steady_notes) if steady_notes else None
+        if note_plan:
+            plans.append(note_plan)
         # Rows that only swap a picture. Nothing moves, so what they leave is
         # known exactly and the rules for a changed layout do not apply.
         swaps = {
@@ -360,8 +506,8 @@ def update_once(
         together_reason = (
             "markers or clips that belong to no row sit at fixed frames "
             "and follow the whole timeline's length"
-            if timeline_wide(baseline.manifest, baseline.view)
-            or timeline_wide(current.manifest, current.view)
+            if timeline_wide(base_manifest, base_view)
+            or timeline_wide(next_manifest, next_view)
             else None
         )
 
@@ -387,29 +533,30 @@ def update_once(
                 and plan["rowId"] not in idle
                 and plan.get("selection", {}).get("kind") != "follows"
             }
-            swapped = bool(chosen) and chosen <= swaps
+            rows = chosen - {NOTES_ROW}
+            swapped = bool(chosen) and rows <= swaps
             document = (
-                swapped_document(baseline_document, current_document, sorted(chosen))
+                swapped_document(baseline_document, current_document, sorted(rows))
                 if swapped
-                else mixed_document(baseline_document, current_document, chosen)
+                else mixed_document(baseline_document, current_document, rows)
             )
-            changes = row_edits.only(chosen)
+            changes = row_edits.only(rows)
             try:
                 manifest, view = (
                     compose(
-                        baseline.manifest,
-                        baseline.view,
-                        current.manifest,
-                        current.view,
-                        sorted(chosen),
+                        base_manifest,
+                        base_view,
+                        next_manifest,
+                        next_view,
+                        sorted(rows),
                     )
                     if swapped
                     else project_mixed(
-                        baseline.manifest,
-                        baseline.view,
-                        current.manifest,
-                        current.view,
-                        chosen,
+                        base_manifest,
+                        base_view,
+                        next_manifest,
+                        next_view,
+                        rows,
                         old_order,
                         current_order=new_order,
                         blocks=[
@@ -421,7 +568,7 @@ def update_once(
                 # Only a timeline that is exactly the current build's may be
                 # recorded as the whole script; a row that was not chosen can
                 # never be swept in by the rows that were.
-                full = same_timeline(manifest, view, current.manifest, current.view)
+                full = same_timeline(manifest, view, next_manifest, next_view)
                 if (
                     not full
                     and chosen >= changing
@@ -439,12 +586,14 @@ def update_once(
                     return planning.Evaluation([], [str(error)], chosen)
                 full = True
             if full:
-                manifest, view = current.manifest, current.view
+                manifest, view = next_manifest, next_view
                 document = current_document
             chosen_comparison, chosen_plans = make_plan(
                 manifest, view, document, changes
             )
             structural = any(p["group"] == planning.ROUTE_RETIME for p in chosen_plans)
+            notes = steady_notes if NOTES_ROW in chosen else None
+            kept_notes = new_notes if notes is not None else old_notes
             extra: dict[str, Any] = {
                 "full": full,
                 "swapped": swapped,
@@ -461,8 +610,17 @@ def update_once(
             if structural:
                 editor, problems = planning.editor_moves(observation, chosen_comparison)
                 rulers, lost = planning.ruler_moves(
-                    before["markers"], script_stamps, chosen_comparison
+                    without_notes(before["markers"]), script_stamps, chosen_comparison
                 )
+                if full and knows_notes:
+                    notes = _note_changes(
+                        baseline,
+                        current,
+                        before["markers"],
+                        script_markers=view.get("markers", []),
+                        rulers=rulers,
+                    )
+                    kept_notes = new_notes
                 problems += lost
                 blockers += problems + planning.global_gaps_for_group(chosen_comparison)
                 blockers += misplaced_hand_moves(observation, chosen_comparison, saved)
@@ -492,11 +650,12 @@ def update_once(
                             editor,
                             batch.transitions,
                             view.get("markers", []),
-                            baseline.view.get("markers", []),
+                            old_script,
                             removed=batch.removed,
                             placed=batch.placed,
                             copies=extra["copies"],
                             rulers=rulers,
+                            freed=notes.remove if notes is not None else (),
                         )
                         extra.update(batch=batch, editor=editor, rulers=rulers)
                     except retime.RetimePrecheckError as error:
@@ -515,6 +674,19 @@ def update_once(
                         retime_editor_moves=editor,
                     )
                     extra["comparison"] = chosen_comparison
+            if note_plan is not None and NOTES_ROW in chosen and not structural:
+                chosen_plans.append(note_plan)
+            if old_notes or new_notes:
+                manifest, view = _with_note_markers(manifest, view, kept_notes)
+            extra.update(
+                manifest=manifest,
+                view=view,
+                notes=notes,
+                kept_notes=kept_notes
+                if (old_notes or new_notes)
+                and ((structural and not full) or (full and kept_notes != new_notes))
+                else None,
+            )
             for plan in chosen_plans:
                 row = plan["rowId"]
                 if row in chosen and plan["refusal"] is not None and not structural:
@@ -589,9 +761,19 @@ def update_once(
                     "Section headings or other script markers changed. They are "
                     "updated only when every changed row is."
                 ]
-                if planning.markers_reworded(baseline.view, current.view)
+                if planning.markers_reworded(base_view, next_view)
                 else []
             )
+        preview_notes = (
+            evaluate(frozenset(safe)).extra.get("notes") if lengthy and safe else None
+        )
+        if note_gap and preview_notes is None:
+            gaps.append(f"Production-note markers stay as they are: {note_gap}.")
+        if preview_notes is not None:
+            for line in preview_notes.lines:
+                emit(f"Production note. {line}")
+            for title in preview_notes.reworded:
+                emit(f"Your wording in {title} is replaced. The archive keeps it.")
         emit(planning.render_plan(plans, gaps))
         # The same warnings the build prints, so a short file is not missed.
         report_path = output / "build-report.json"
@@ -599,6 +781,8 @@ def update_once(
             build_report = _read_json(report_path)
             for warning in narration_trim_warnings(build_report):
                 emit(f"Narration trim not used: {warning}")
+            for warning in omitted_note_warnings(build_report):
+                emit(f"Production note omitted: {warning}")
             for diagnostic in build_report.get("diagnostics", []):
                 if diagnostic.get("code") in {
                     "MUSIC_FILE_MISSING",
@@ -612,6 +796,10 @@ def update_once(
         chosen_rows: tuple[str, ...] = ()
         moved_rows: Sequence[Mapping[str, str]] = ()
         baseline_saved = True
+        applied_notes: NoteChanges | None = None
+        retained_media_paths = set(
+            (read_record(baseline.root) or {}).get("retainedMediaPaths", [])
+        )
 
         def finish(
             attempt: Mapping[str, Any] | None, archive: str | None, status: str
@@ -638,6 +826,10 @@ def update_once(
                 moved_along=moved_rows,
                 baseline_saved=baseline_saved,
             )
+            if status == "updated" and applied_notes:
+                report["noteChanges"] = applied_notes.lines
+            if retained_media_paths:
+                report["retainedMediaPaths"] = sorted(retained_media_paths)
             publish(output / "update-report.json", report)
             emit(planning.render_report(report))
             return report
@@ -667,6 +859,7 @@ def update_once(
         moved_rows = evaluation.moved_along
         shape = evaluation.extra
         structural = bool(shape["structural"])
+        applied_notes = shape["notes"]
         if shape["full"]:
             # Rows with no clip to change are at the script now as well.
             plans = [plan for plan in plans if plan["rowId"] not in idle]
@@ -679,6 +872,9 @@ def update_once(
                 plans, selected, shape["manifest"], current.manifest
             )
         )
+
+        if note_gap and applied_notes is None:
+            gaps.append(f"Production-note markers stay as they are: {note_gap}.")
 
         # He may have kept working while the plan was on screen.
         manager, timeline, observation_now, now_snapshot = read()
@@ -698,7 +894,12 @@ def update_once(
         attempt = planning.start_attempt(frozen)
         publish(output / "update-plan.json", frozen)
         publish(output / "update-attempt.json", attempt)
-        edits = [edit for plan in evaluation.plans for edit in plan["edits"]]
+        edits = [
+            edit
+            for plan in evaluation.plans
+            for edit in plan["edits"]
+            if edit["route"] != planning.ROUTE_NOTES
+        ]
         sources = {source["id"]: source for source in current.view["sources"]}
         paths = {
             edit["sourceId"]: _package_path(
@@ -718,14 +919,96 @@ def update_once(
         checked: dict[str, Any] = shape["checked"]
 
         stamp = archive_name.rsplit(" archive ", 1)[1]
-        if archive_name in native.timeline_names(project) or not manager.SaveProject():
-            raise BuildJobError(
-                "Resolve could not save the project or the archive name is "
-                "already in use; wait a second and run the update again"
+        bin_name = f"VERA update {stamp}"
+        note = read_started(baseline)
+        if note is not None and "setup" not in note:
+            raise NeedsAction(
+                "an earlier update has no recorded setup IDs; build the timeline "
+                "afresh rather than guessing which archive and media bin it made"
             )
+        if note is None:
+            try:
+                timeline_inventory = native.timeline_inventory(project)
+                bin_inventory = native.update_bin_inventory(project)
+                prior_pool = native.pool_inventory(project)
+            except native.NativeUpdateError as error:
+                raise NeedsAction(
+                    f"could not read the setup inventory: {error}"
+                ) from error
+            if (
+                archive_name in timeline_inventory.values()
+                or bin_name in bin_inventory.values()
+            ):
+                raise BuildJobError(
+                    "the archive or update bin name is already in use; "
+                    "wait a second and run the update again"
+                )
+            setup = {
+                "plan": frozen["hash"],
+                "archiveName": archive_name,
+                "archiveId": None,
+                "binName": bin_name,
+                "binId": None,
+                "priorTimelineIds": sorted(timeline_inventory),
+                "priorBinIds": sorted(bin_inventory),
+                "priorPool": prior_pool,
+                "saved": False,
+                "editsStarted": False,
+                "media": {},
+            }
+        else:
+            setup = note["setup"]
+            if not isinstance(setup, dict):
+                raise NeedsAction("the unfinished update setup record is invalid")
+            if setup.get("plan") != frozen["hash"]:
+                raise NeedsAction(
+                    "an earlier update has an unfinished setup; retry its "
+                    "same script and selected rows. " + setup_recovery(setup)
+                )
+            archive_name = setup["archiveName"]
+            bin_name = setup["binName"]
+
+        # Until this retry can edit clips, preserve the previous attempt's
+        # report location rather than pointing at an unfinished setup folder.
+        journal_output = output
+        if note is not None and setup.get("editsStarted") is True:
+            previous_output = note.get("output")
+            if isinstance(previous_output, str) and Path(previous_output).is_absolute():
+                journal_output = Path(previous_output)
+
+        def checkpoint() -> None:
+            mark_started(baseline, journal_output, native.fingerprint(before), setup)
+
         try:
-            archive = native.duplicate_archive(project, timeline, archive_name)
-            archive_uid = archive.GetUniqueId()
+            # SaveProject is also a Resolve write. Persist the intended names
+            # and plan first; each returned object ID is checkpointed below.
+            checkpoint()
+            # A retained setup was preceded by a successful save. Do not
+            # persist its partial writes just to attempt a retry.
+            if note is None:
+                if not manager.SaveProject():
+                    raise native.NativeUpdateError("Resolve could not save the project")
+                setup["saved"] = True
+                checkpoint()
+            elif setup.get("saved") is not True:
+                raise native.NativeUpdateError(
+                    "the earlier setup has no confirmed save"
+                )
+            if setup["archiveId"] is None:
+                archive = native.duplicate_archive(
+                    project, timeline, archive_name, setup["priorTimelineIds"]
+                )
+                archive_uid = native.identity(archive.GetUniqueId())
+                setup["archiveId"] = archive_uid
+                checkpoint()
+            else:
+                archive_uid = native.identity(setup["archiveId"])
+            archive = native.timeline_by_uid(project, archive_uid)
+            if archive.GetName() != archive_name or archive_uid == saved["timelineId"]:
+                raise native.NativeUpdateError(
+                    "the recorded archive cannot be identified"
+                )
+            native.select(project, timeline)
             archive_before = native.snapshot(archive)
             if not native.same_content(archive_before, before):
                 raise native.NativeUpdateError("the archive copy differs")
@@ -733,18 +1016,27 @@ def update_once(
                 raise native.NativeUpdateError(
                     "making the archive changed the timeline"
                 )
-            media = native.import_sources(project, f"VERA update {stamp}", paths)
+            media = native.import_sources(project, bin_name, paths, setup, checkpoint)
             # Handles do not survive closing the project; keep the IDs.
             media_ids = {key: item.GetMediaId() for key, item in media.items()}
+            retained_media_paths.update(
+                receipt["path"]
+                for key, receipt in setup["media"].items()
+                if Path(receipt["path"]) != paths[key]
+            )
             native.select(project, timeline)
-            mark_started(baseline, output, native.fingerprint(before))
+            # Distinguish a setup-only failure from any possible clip edit.
+            journal_output = output
+            setup["editsStarted"] = True
+            checkpoint()
         except Exception as error:
             # VERA has not edited a clip, but Resolve is not as it was found.
             raise UncertainResult(
                 "the archive copy or the new pictures could not be set up "
                 f"({error}). VERA did not edit any clip. Check in Resolve that "
                 f"the open timeline is the original, not {archive_name!r}, "
-                "before working on or running the update again"
+                "before working on or running the update again. "
+                + setup_recovery(setup)
             ) from error
 
         uid_by_event = uids_after(edits)
@@ -766,10 +1058,12 @@ def update_once(
                     shape["view"],
                     updated_rows=None if shape["full"] else selected,
                     swapped=shape["swapped"],
+                    kept_note_markers=shape["kept_notes"],
                     uid_by_event=uid_by_event,
                     changed_events=changed_events,
                     items=native.live_items(timeline),
                     archive_name=archive_name,
+                    retained_media_paths=sorted(retained_media_paths),
                 )
                 clear_started(baseline)
             except Exception as error:
@@ -809,8 +1103,8 @@ def update_once(
                     media=media,
                     stamps=stamps,
                     uid_by_event=uid_by_event,
-                    old_markers=baseline.view.get("markers", []),
-                    new_markers=shape["view"].get("markers", []),
+                    old_markers=old_script,
+                    new_markers=split_markers(shape["view"])[1],
                     bonds=checked["bonds"],
                     removed=batch.removed,
                     placed=batch.placed,
@@ -821,6 +1115,7 @@ def update_once(
                     else None,
                     copies=shape["copies"],
                     rulers=shape["rulers"],
+                    notes=applied_notes,
                 )
                 uid_by_event.update(made["placed"])
                 for old_uid, new_uid in made["created"].items():
@@ -847,6 +1142,12 @@ def update_once(
                         },
                         rulers=shape["rulers"],
                     )
+                    if applied_notes is not None:
+                        problems += applied_notes.problems(seen["markers"])
+                    elif live_note_markers(before["markers"]) != live_note_markers(
+                        seen["markers"]
+                    ):
+                        problems.append("production-note markers changed")
                     live = native.live_items(target)
                     for op in (*ops, *batch.placed):
                         if op.get("slide"):
@@ -901,6 +1202,7 @@ def update_once(
             return finish(attempt, archive_name, "updated")
 
         replaced: dict[str, bool] = {}
+        wrote_notes = False
         final: tuple[str, str] | None = None
         try:
             for position, row_id in enumerate(selected):
@@ -913,9 +1215,15 @@ def update_once(
                         {uid: items[uid][2] for uid in copied}, copied, stamps
                     )
                     replaced.update(dict.fromkeys(copied, False))
+                if row_id == NOTES_ROW and applied_notes is not None:
+                    applied_notes.take_off(timeline)
+                    applied_notes.put_on(timeline)
+                    wrote_notes = True
                 for edit in next(p for p in evaluation.plans if p["rowId"] == row_id)[
                     "edits"
                 ]:
+                    if edit["route"] == planning.ROUTE_NOTES:
+                        continue
                     item = items[edit["resolveItemId"]][2]
                     if edit["swapPicture"]:
                         native.swap_picture(
@@ -927,7 +1235,11 @@ def update_once(
                     native.restamp(item, edit["eventId"], stamps[edit["eventId"]])
                     replaced[edit["resolveItemId"]] = edit["swapPicture"]
                 after = native.snapshot(timeline)
-                problems = native.unexpected_changes(before, after, replaced)
+                problems = native.unexpected_changes(
+                    before, after, replaced, notes_changed=wrote_notes
+                )
+                if wrote_notes and applied_notes is not None:
+                    problems += applied_notes.problems(after["markers"])
                 if problems:
                     raise native.NativeUpdateError("; ".join(problems))
                 if position == len(selected) - 1:
@@ -951,7 +1263,11 @@ def update_once(
                 raise native.NativeUpdateError("the archive copy changed")
             native.select(project, timeline)
             reopened = native.snapshot(timeline)
-            problems = native.unexpected_changes(before, reopened, replaced)
+            problems = native.unexpected_changes(
+                before, reopened, replaced, notes_changed=wrote_notes
+            )
+            if wrote_notes and applied_notes is not None:
+                problems += applied_notes.problems(reopened["markers"])
             items = native.live_items(timeline)
             for edit in edits:
                 kind, _, item = items[edit["resolveItemId"]]

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
-import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { CompilerDependenciesV2, ScriptDocumentV2, StandaloneVisualPayloadV2 } from "@vera/contracts/v2";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PNG } from "pngjs";
@@ -13,6 +13,7 @@ import { PNG } from "pngjs";
 
 import { inspectPublicUrl } from "../src/policy.js";
 import { bindVerifiedOrdinaryPdfOccurrence, bindVerifiedPageOccurrence, preparePublicWebpageVisuals, ProjectWebpageStillStore, type WebpagePrepMediaOptions } from "../src/prep-media.js";
+import { PAGE_CAPTURE_HANDOFF_FILE, writePageCaptureHandoff } from "../src/build-handoff.js";
 import { intakeSuppliedPicture, ProjectSuppliedPictureStore } from "../src/supplied-picture.js";
 import { CAPTURE_PROFILE_V2 } from "../src/profile.js";
 import { PdfSequenceBuildBudget } from "../src/pdf-spotlight-sequence.js";
@@ -337,6 +338,35 @@ it("keeps same-byte Research observations in separate verified cache paths and r
   expect(await readFile(second.path)).toEqual(raster);
 });
 
+it("hands Prep Media the verified page version and highlight look behind saved word cues (#169)", async () => {
+  const { applyPageEdit, createPage, pageHead, pinNewPlacement } = await import("@vera/contracts/page-revision");
+  const { pageSource } = await import("@vera/contracts/research-clip-client");
+  const document = await authored();
+  const payload = (document.activeDraft.blocks[0] as { payload: StandaloneVisualPayloadV2 }).payload;
+  const group = ACTOR.principalId;
+  const edited = applyPageEdit(...(() => { const base = createPage({ pageId: ARTIFACT, sourceId: REVISION, capture: {
+    captureId: CAPTURE, rasterDigest: hash(raster), width: 2, height: 2 }, savedAt: "2026-12-01T00:00:00.000Z" });
+    return [base, pageHead(base)] as const; })(), { kind: "add_group", groupId: group, name: "Sales",
+    region: { id: PROJECT, kind: "box", shape: "box", box: { x: 0, y: 0, width: 1, height: 1 } } }, "2026-12-01T00:01:00.000Z");
+  if (!edited.ok) throw new Error("fixture");
+  const { history, revision } = edited;
+  payload.source = pageSource(PROJECT, revision);
+  payload.pageFraming = { startPercent: 0, endPercent: 100, target: { kind: "auto" } };
+  payload.pagePin = pinNewPlacement(history, { placementId: payload.payloadId, cuedGroupIds: [group] });
+  payload.pageCues = [{ id: CAPTURE, anchor: { blockId: PROJECT, tokenId: REVISION, affinity: "before", quotedWord: "sales",
+    anchorVersion: 1 }, changes: [{ groupId: group, direction: "on" }] }];
+  const directory = await root();
+  const opts = { ...options(directory, new FakeCaptureService(), document),
+    researchPages: { exactPageRaster: async () => ({ revision, bytes: raster }) } };
+  // The project's look is never guessed, and a refusal leaves no handoff behind.
+  await expect(writePageCaptureHandoff(document, opts, directory)).rejects.toThrow("highlight settings");
+  await expect(readFile(join(directory, "page-captures.json"))).rejects.toThrow();
+  const highlightAppearance = { dimPercent: 40, featherPageUnits: 3 };
+  await writePageCaptureHandoff(document, { ...opts, highlightAppearance }, directory);
+  const { captures } = JSON.parse(await readFile(join(directory, "page-captures.json"), "utf8")) as { captures: { spotlight?: unknown }[] };
+  expect(captures[0]!.spotlight).toEqual({ revision, appearance: highlightAppearance });
+});
+
 it("prepares a saved Research Page through the actual occurrence path without acquisition or latest fallback", async () => {
   const { createPage, pinNewPlacement } = await import("@vera/contracts/page-revision");
   const { pageSource } = await import("@vera/contracts/research-clip-client");
@@ -375,6 +405,62 @@ it("prepares a saved Research Page through the actual occurrence path without ac
   await expect(preparePublicWebpageVisuals(document, opts)).rejects.toThrow("403");
   block.payload.pagePin = { ...block.payload.pagePin, placementId: ACTOR.principalId };
   await expect(preparePublicWebpageVisuals(document, opts)).rejects.toThrow("this placement");
+});
+
+describe("#319 page capture handoff for Prep Media", () => {
+  const readHandoff = async (inputs: string) =>
+    JSON.parse(await readFile(join(inputs, PAGE_CAPTURE_HANDOFF_FILE), "utf8")) as { captures: Record<string, unknown>[] };
+
+  it("records the verified capture beside the saved source and script identity", async () => {
+    const document = await authored();
+    const inputs = await root();
+    const service = new FakeCaptureService();
+    const [capture] = await writePageCaptureHandoff(document, options(await root(), service, document), inputs);
+    const block = document.activeDraft.blocks[0]!;
+    if (block.type !== "visual_only") throw new Error("fixture");
+    expect(await readHandoff(inputs)).toEqual({
+      schemaVersion: "page-capture-handoff/v1", projectId: PROJECT, documentId: document.id,
+      contentHash: document.liveContentHash,
+      captures: [{ payloadId: block.payload.payloadId, label: capture!.label, status: "ready", reason: null,
+        captureId: CAPTURE, revisionId: REVISION, rasterPath: capture!.rasterPath, rasterDigest: hash(raster),
+        // The same literal is checked against Prep Media's hash in tests/test_issue319_page_delivery.py.
+        authoredSourceDigest: "sha256:4c27542a2b2582289ad58d45823603d5ea10198c5a85b8cf90be58ee6c315b91" }],
+    });
+  });
+
+  it("includes page addresses among a row's additional visuals", async () => {
+    const document = await authored();
+    const block = document.activeDraft.blocks[0]!;
+    if (block.type !== "visual_only") throw new Error("fixture");
+    const extra = "77777777-7777-4777-8777-777777777778";
+    block.additionalVisuals = [{ payload: { ...structuredClone(block.payload), payloadId: extra },
+      visualOnlyTiming: structuredClone(block.visualOnlyTiming) }];
+    expect(validateScriptDocumentV2(document).valid).toBe(true);
+    const inputs = await root();
+    await writePageCaptureHandoff(document, options(await root(), new FakeCaptureService(), document), inputs);
+    expect((await readHandoff(inputs)).captures.map(capture => capture.payloadId)).toEqual([block.payload.payloadId, extra]);
+  });
+
+  it("skips a row that was recut in Resolve, as the compiler does", async () => {
+    const document = await authored();
+    Object.assign(document.activeDraft.blocks[0]!, { resolveCut: { clips: [] } });
+    const inputs = await root();
+    const service = new FakeCaptureService();
+    await writePageCaptureHandoff(document, options(await root(), service, document), inputs);
+    expect((await readHandoff(inputs)).captures).toEqual([]);
+    expect(service.create).not.toHaveBeenCalled();
+  });
+
+  it("withdraws the earlier handoff when access is revoked", async () => {
+    const document = await authored();
+    const inputs = await root();
+    const service = new FakeCaptureService();
+    const prep = options(await root(), service, document);
+    await writePageCaptureHandoff(document, prep, inputs);
+    service.readAllowed = false;
+    await expect(writePageCaptureHandoff(document, prep, inputs)).rejects.toThrow("authorization denied");
+    expect(await readdir(inputs)).toEqual([]);
+  });
 });
 
 /** Synthetic original, not a live provider or a real user's PDF. Each page

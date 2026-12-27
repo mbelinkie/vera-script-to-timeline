@@ -54,12 +54,11 @@ function contextLine(value: unknown, max: number): string | null {
 function parseReport(input: unknown): ProblemReport | null {
   const body = input as { projectId?: unknown; description?: unknown; context?: Record<string, unknown> } | null;
   // Measured as sent, so trailing whitespace cannot stretch the limit.
-  const typed = typeof body?.description === "string" ? body.description : "";
-  const description = typed.trim();
+  const description = typeof body?.description === "string" ? body.description : "";
   const mode = body?.context?.mode;
   const page = contextLine(body?.context?.page, 500);
   const appVersion = contextLine(body?.context?.appVersion, 100);
-  if (typeof body?.projectId !== "string" || !description || characters(typed) > MAX_DESCRIPTION ||
+  if (typeof body?.projectId !== "string" || !description.trim() || characters(description) > MAX_DESCRIPTION ||
       (mode !== "authoring" && mode !== "research") || !page || !appVersion) return null;
   return { projectId: body.projectId, description, mode, page, appVersion };
 }
@@ -71,7 +70,7 @@ function fence(text: string): string {
 }
 
 function title(description: string): string {
-  const characters = Array.from(description.split(/\r?\n/u)[0]!.trim());
+  const characters = Array.from(description.trim().split(/\r?\n/u)[0]!.trim());
   return characters.length <= MAX_TITLE ? characters.join("") : `${characters.slice(0, MAX_TITLE - 1).join("")}…`;
 }
 

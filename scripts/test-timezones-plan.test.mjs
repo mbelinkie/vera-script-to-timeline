@@ -8,6 +8,10 @@ import { buildTimezonePlan, discoverTests } from "./test-timezones-plan.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
+test("the real timezone plan has no possible browser launch warnings", () => {
+  assert.deepEqual(buildTimezonePlan(root).warnings.filter(w => w.startsWith("Possible browser launch")), []);
+});
+
 test("timezone plan covers every root/workspace test file once, or explicitly excludes it", () => {
   const { suites, skipped } = buildTimezonePlan(root);
   const inventory = JSON.parse(readFileSync(join(root, "scripts/test-timezones-inventory.json"), "utf8"));
@@ -33,7 +37,7 @@ test("timezone plan covers every root/workspace test file once, or explicitly ex
 });
 
 test("mixed host and capture suites select the pure cases, never the known real browser cases", () => {
-  const { suites, skipped } = buildTimezonePlan(root);
+  const { suites, skipped, warnings } = buildTimezonePlan(root);
   const mixed = suites.filter(s => s.expectedTests);
   assert.equal(mixed.length, 7);
   assert.equal(mixed.reduce((n, s) => n + s.expectedTests, 0), 26);
@@ -72,7 +76,10 @@ test("mixed host and capture suites select the pure cases, never the known real 
   assert.equal(lift.expectedExcluded.length, omissions.length);
   assert.ok(omissions.some(s => s.file === "scripts/df-lift/z50-history-pointer.test.mjs" &&
     s.test === "first native pointer click after acknowledged typing reaches History and row2"));
-  for (const omitted of omissions) assert.ok(skipPattern.test(omitted.test));
+  for (const omitted of omissions) {
+    assert.ok(skipPattern.test(omitted.test));
+    assert.ok(!warnings.some(w => w.startsWith("Possible browser launch") && w.includes(omitted.file + ":")), omitted.file);
+  }
   assert.ok(!skipPattern.test("Report a problem picks the r3 state from its data; offline wins over a failure"));
 });
 
@@ -134,6 +141,84 @@ test("unlisted tests run with a warning, unlisted browser tests are skipped, and
   for (const [context, file] of [["root", browser[0]], ["@vera/project-service-host", "test/new-screen.browser.test.ts"]]) {
     assert.deepEqual(unsorted(listed.warnings, context), [...unsorted(before, context), file].sort());
   }
+  // A conventional filename and inventory membership must not hide actual launches.
+  const liftFile = "scripts/df-lift/z10-account.test.mjs";
+  const otherLiftFile = "scripts/df-lift/z10-report.test.mjs";
+  const accountCase = "live account menu: keyboard, resize, outside dismissal and fake signout";
+  const mixedFile = host + "history-panel.test.ts";
+  const authoringFile = host + "authoring.browser.test.ts";
+  put(authoringFile, [
+    'import { chromium } from "playwright";',
+    'beforeAll(async () => chromium.launch());',
+    'describe("browser authoring over the local project service", () => {',
+    '  beforeAll(async () => chromium.launch());',
+    '});',
+    'describe("pure plain clipboard grouping", () => {',
+    '  beforeAll(async () => chromium.launch());',
+    '});',
+    'describe.each(["x"])("browser authoring %s", () => {',
+    '  beforeAll(async () => chromium.launch());',
+    '});',
+  ].join("\n"));
+  put(runs[0], `import { chromium as engine } from "playwright";
+    test("listed launch", async () => engine.launch());
+    test("server launch", async () => engine.launchServer());`);
+  inventory.root.push(runs[0]);
+  put(runs[2], `import * as pw from "playwright";
+    it("unlisted launch", async () => pw.firefox.launchPersistentContext("scratch"));`);
+  put(liftFile, readFileSync(join(root, liftFile), "utf8") + `
+    test("new mixed launch", async () => {
+      const { chromium: engine } = await import("playwright");
+      await engine.launch();
+    });
+    test(${JSON.stringify(accountCase + " follow-up")}, async () => {
+      const { chromium } = await import("playwright");
+      await chromium.launch();
+    });`);
+  put(otherLiftFile, `import { chromium } from "playwright";
+    test(${JSON.stringify(accountCase)}, async () => chromium.launch());`);
+  put(mixedFile, `import { chromium } from "playwright";
+    describe("history controls using stored, attributed HTTP fixtures", () => {
+      it("pages stable identities, gates actions and retries an identical committed checkpoint/approval after a lost response", async () => chromium.launch());
+      it("mounts the standalone controls in Chromium and hands exact saved selections to the child callbacks", async () => chromium.launch());
+      it(computedName, async () => chromium.launch());
+    });
+    describe.each(["x"])("computed %s", () => {
+      it("not in positive pattern", async () => chromium.launch());
+    });
+    it("not in positive pattern", chromium.launch());
+    group("history controls using stored, attributed HTTP fixtures", () => {
+      it("pages stable identities, gates actions and retries an identical committed checkpoint/approval after a lost response", async () => chromium.launch());
+    });`);
+  put(runs[1], `import { chromium as real } from "playwright";
+    const chromium = { launch() {} };
+    test("shadowed", () => { const real = chromium; real.launch(); });
+    test("fake", () => chromium.launch());
+    // import { chromium } from "playwright"; chromium.launch();
+    const source = 'import { chromium } from "playwright"; chromium.launch()';`);
+  put(runs[0], readFileSync(join(scratch, runs[0]), "utf8") + `
+    test("live account menu: keyboard, resize, outside dismissal and fake signout", async () => engine.launch());`);
+  put(listFile, JSON.stringify(inventory));
+  const audited = buildTimezonePlan(scratch);
+  const launches = audited.warnings.filter(w => w.startsWith("Possible browser launch"));
+  // The selected suite and the root/ambiguous hooks may still run. Only the
+  // known disjoint suite's hook is outside the positive selection.
+  assert.deepEqual(launches.filter(w => w.includes(authoringFile + ":")).map(w =>
+    Number(w.split(authoringFile + ":")[1].split(" :: ")[0])), [2, 7, 10]);
+  for (const [file, name] of [[runs[0], "listed launch"], [runs[0], "server launch"], [runs[2], "unlisted launch"],
+    [liftFile, "new mixed launch"], [mixedFile, "pages stable identities"]]) {
+    assert.ok(launches.some(w => w.includes(file + ":") && w.includes(name)), `${file}: ${name}`);
+  }
+  assert.equal(launches.filter(w => w.includes(mixedFile + ":") && w.includes("unknown test")).length, 4);
+  assert.ok(launches.some(w => w.includes(runs[0] + ":") && w.includes("live account menu:")));
+  assert.ok(launches.some(w => w.includes(otherLiftFile + ":") && w.includes(" :: " + accountCase + ";")));
+  assert.ok(launches.some(w => w.includes(liftFile + ":") && w.includes(" :: " + accountCase + " follow-up;")));
+  assert.ok(!launches.some(w => w.includes(liftFile + ":") && w.includes(" :: " + accountCase + ";")));
+  for (const name of ["mounts the standalone controls", runs[1]]) {
+    assert.ok(!launches.some(w => w.includes(name)), name);
+  }
+  assert.deepEqual(audited.suites, listed.suites);
+  assert.deepEqual(audited.skipped, listed.skipped);
 });
 
 test("the PDF selection browser test is skipped here as a browser test", () => {

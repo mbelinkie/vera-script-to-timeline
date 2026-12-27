@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { PrincipalRef } from "@vera/contracts";
 import {
   applyCommentOperationV2,
+  commentAnchorInDocumentV2,
   commentOperationCountV2,
   commentStatePartsV2,
   compactCommentStateV2,
@@ -12,13 +13,14 @@ import {
   redactCommentOperationV2,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
+  type CommentAttachmentV2,
   type CommentOperationV2,
   type CommentRecordV2,
   type CommentMessageV2,
   type CommentStateV2,
   type CommentThreadV2,
 } from "@vera/contracts/authoring-v2";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { FrozenProductionNoteV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   ProjectAuthorizationService,
@@ -169,7 +171,7 @@ function replay(projectId: string, row: CommentRow): CommentStateV2 {
 /** The caller must hold the document row lock before accessing a comment head. */
 async function readCommentState(
   db: SqlClient, projectId: string, document: ScriptDocumentV2,
-  documentRevision: number, lock: "FOR UPDATE" | "FOR SHARE",
+  documentRevision: number, lock: "FOR UPDATE" | "FOR SHARE" | "",
 ): Promise<{ state: CommentStateV2; row: CommentRow | undefined }> {
   const result = await db.query<CommentRow>(
     "SELECT document_id,document_revision::text,comment_revision::text,state_json,state_digest " +
@@ -326,7 +328,7 @@ export async function reconcileCommentsForDocumentRevision(
   }
 }
 
-async function checkedDocumentHead(db: SqlClient, projectId: string, lock: "FOR UPDATE" | "FOR SHARE") {
+async function checkedDocumentHead(db: SqlClient, projectId: string, lock: "FOR UPDATE" | "FOR SHARE" | "") {
   const result = await db.query<DocumentRow>(
     "SELECT document_id,revision::text,document_json,content_digest " +
       `FROM stt_document_heads WHERE project_id=$1 ${lock}`,
@@ -363,6 +365,14 @@ async function isLiveAttachmentCurrent(
   return live !== null && live.documentRevision === revision && await live.matches(capture, documentId);
 }
 
+/** The status people see: selection evidence is judged against the live script, the rest is as saved. */
+async function currentStatus(
+  { anchorCapture, status }: CommentAttachmentV2, live: CommentLiveHead | null, documentId: string, revision: number,
+): Promise<CommentAttachmentV2["status"]> {
+  if (!anchorCapture) return status;
+  return await isLiveAttachmentCurrent(anchorCapture, live, documentId, revision) ? "attached" : "stale";
+}
+
 async function verifySelection(
   capture: CommentAnchorCaptureV2, live: CommentLiveHead | null,
   document: ScriptDocumentV2, revision: number,
@@ -380,6 +390,47 @@ async function eventTimes(db: SqlClient, projectId: string): Promise<Map<number,
   const { rows } = await db.query<{ comment_revision: string; created_at: Date | string }>(
     "SELECT comment_revision::text,created_at FROM stt_comment_events WHERE project_id=$1", [projectId]);
   return new Map(rows.map(row => [safeInt(row.comment_revision), new Date(row.created_at).toISOString()]));
+}
+
+/**
+ * The open production notes, oldest first, placed against the exact script a build
+ * freezes. Call inside the submitting SERIALIZABLE transaction: its one snapshot is
+ * what keeps the notes and the script together, so no comment row is locked.
+ * A resolved note is dismissed. Citations and ordinary comments are never returned.
+ * Null when this script never had a production note; empty when it has none left, so
+ * that a later update knows to take their markers off.
+ */
+export async function readProductionNotes(
+  db: SqlClient, projectIdInput: string, frozen: { revision: number; documentJson: string },
+  resolveAnchors?: CommentAnchorResolver,
+): Promise<FrozenProductionNoteV2[] | null> {
+  const projectId = requireUuid(projectIdInput);
+  const stored = (await db.query<Pick<CommentRow, "state_json" | "state_digest">>(
+    "SELECT state_json,state_digest FROM stt_comment_heads WHERE project_id=$1", [projectId])).rows[0];
+  if (!stored) return null;
+  if (sha256(stored.state_json) !== stored.state_digest) throw unavailable();
+  // The saved log is plain JSON.stringify output, so this skips replaying a history without notes.
+  if (!stored.state_json.includes('"type":"productionNote"')) return null;
+  const head = await checkedDocumentHead(db, projectId, "");
+  const { state } = await readCommentState(db, projectId, head.document, head.revision, "");
+  const threads = state.threads.filter(({ type, resolved, messages }) =>
+    type === "productionNote" && !resolved && !messages[0]?.deleted);
+  if (threads.length === 0) return [];
+  const document = checkedDocument(JSON.parse(frozen.documentJson) as unknown, projectId, head.document.id).document;
+  const isHead = frozen.revision === head.revision;
+  if (isHead && fingerprint(document) !== fingerprint(head.document)) throw unavailable();
+  const live = isHead && threads.some(({ attachment }) => attachment.anchorCapture)
+    ? await resolveAnchors?.(db, projectId) ?? null : null;
+  const notes: FrozenProductionNoteV2[] = [];
+  for (const { id, attachment, messages } of threads) {
+    // An older frozen script has no live tree: only the very same target in it counts.
+    const placed = isHead ? attachment.anchor : commentAnchorInDocumentV2(document, attachment);
+    const status = isHead ? await currentStatus(attachment, live, head.document.id, head.revision)
+      : placed ? "attached" : "stale";
+    notes.push({ threadId: id, note: messages[0]!.body.replace(/\p{Surrogate}/gu, "\ufffd"),
+      anchor: placed ?? attachment.anchor, status });
+  }
+  return notes;
 }
 
 function messageView({ versions, ...message }: CommentMessageV2, times: (string | undefined)[]): CommentMessageView {
@@ -428,10 +479,7 @@ export class ProjectCommentService {
             }
           }
           for (const { attachment } of threads) {
-            const capture = attachment.anchorCapture;
-            if (!capture) continue;
-            attachment.status = await isLiveAttachmentCurrent(capture, live, head.document.id, head.revision)
-              ? "attached" : "stale";
+            attachment.status = await currentStatus(attachment, live, head.document.id, head.revision);
             delete attachment.anchorCapture;
           }
           return { projectId, documentRevision: head.revision, commentRevision: state.revision, threads };

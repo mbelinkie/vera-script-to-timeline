@@ -6,6 +6,7 @@
 // fed from the older document and kept in its own shadow root. So saved ids are never
 // rewritten, no element id repeats, and a mark on the new place cannot land on the old one.
 import { createRegionRuntime } from "./region-runtime.js";
+import { drawDividers } from "./review-transitions.js";
 import { savedMusicBrackets } from "./z23-music-model.js";
 
 const NEIGHBORS = 1;
@@ -189,6 +190,8 @@ export function createReviewRows({ document, compact, regions, el, side, change,
       title.append(el("span", "new", mark.change === "removed" ? "Removed" : "Moved from here"));
     }
     for (const { mark, copy: made } of cards) removedCards(root, mark, made, put, start);
+    drawDividers({ el, root, side, wontFit: older ? change.transitions?.wontFit : undefined, undo,
+      oldPlace: oldPlaceNode && { box: oldPlaceNode, rows: oldPlace.shadow } });
   }
 
   function removedCards(root, mark, made, put, start) {

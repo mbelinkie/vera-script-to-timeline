@@ -101,7 +101,7 @@ const defaultState = { name: "default", template: "z33-graphic-default" };
 const viewerState = { name: "role-viewer", template: "z33-graphic-viewer" };
 const note = locator => locator.evaluate(el => {
   const after = getComputedStyle(el, "::after");
-  return after.display === "none" ? null : after.content;
+  return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
 // The manifest's own app setup must reach the design's state on the real page: the whole
@@ -230,7 +230,8 @@ export default {
   },
   async afterLoad({ next, viewport, saved }, { expected }) {
     await assertGraphic(next, expected, viewport, defaultState);
-    // This pinned overlay event is inert even for writers: DF-51 does not resolve overlay events.
+    // Writers open the lower third's fields from its card (#1176), so the card says nothing. Its ⋯ is still
+    // inert: DF-51 does not resolve overlay events.
     const shown = locator => locator.evaluate(el => getComputedStyle(el).opacity);
     const card = next.locator(selector);
     const menu = card.locator("[data-vmore]");
@@ -238,11 +239,11 @@ export default {
     assert.equal(await note(menu), null);
     assert.equal(await shown(menu), "0");
     await card.hover();
-    assert.equal(await note(card), '"Not available yet"');
+    assert.equal(await note(card), null);
     assert.equal(await shown(menu), "1");
     await menu.hover();
     assert.equal(await note(menu), '"Not available yet"');
-    assert.equal(await note(card), null, "one note at a time");
+    assert.equal(await note(card), null);
     await next.mouse.move(0, 0);
     assert.equal(await note(menu), null);
     assert.equal(await shown(menu), "0");
@@ -257,8 +258,14 @@ export default {
       await next.keyboard.press("Tab");
     }
     assert.equal(await card.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(card), '"Not available yet"');
-    for (const key of ["Enter", " "]) await next.keyboard.press(key);
+    assert.equal(await note(card), null);
+    for (const key of ["Enter", " "]) {
+      await next.keyboard.press(key);
+      await next.locator("[data-z72-panel]").waitFor();
+      await next.keyboard.press("Escape");
+      assert.equal(await next.locator("[data-z72-panel]").count(), 0);
+      assert.equal(await card.evaluate(el => el === document.activeElement), true, "closing the fields returns to the card");
+    }
     await next.keyboard.press("Tab");
     assert.equal(await menu.evaluate(el => el === document.activeElement), true);
     assert.equal(await note(menu), '"Not available yet"');

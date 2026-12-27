@@ -84,7 +84,7 @@ export function savedGraphics(document) {
     // visual-only row keeps its stored position.
     const ordinals = row.type === "narration" ? visualOrdinals(row, document) : null;
     for (const [index, occurrence] of rowOccurrences(row).entries()) {
-      const { id, payload, lowerThird, kind, timing, cutaway = false } = occurrence;
+      const { id, payload, lowerThird, table, kind, timing, cutaway = false } = occurrence;
       if (!isGraphic(payload)) continue;
       if (!validId(id) || identities.has(id) || !validId(payload.payloadId)) {
         throw Error("Invalid or duplicate saved graphic occurrence identity");
@@ -96,7 +96,7 @@ export function savedGraphics(document) {
         pictureText: saved(payload.displayName) ? title : pictureText(title),
         id, rowId: row.id, rowType: row.type, rowText: typeof row.text === "string" ? row.text : "",
         rowWords: row.type === "narration" && /\S/u.test(row.text ?? ""),
-        payloadId: payload.payloadId, kind, cutaway, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird,
+        payloadId: payload.payloadId, kind, cutaway, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird, ...(table ? { table } : {}),
       });
     }
   }

@@ -261,6 +261,21 @@ def checked_compiler_dependencies(
             "framingProfile", DEFAULT_PRESENTER_FRAMING
         )
         projected = {**raw, "authoringDefaults": defaults}
+        # The frozen project setting owns Low, not supplied compiler metadata.
+        if "rowAudioLowAttenuationDb" in settings:
+            projected["rowAudioLowAttenuationDb"] = settings["rowAudioLowAttenuationDb"]
+        else:
+            projected.pop("rowAudioLowAttenuationDb", None)
+        # Only the lease-scoped inventory projection can attest absence.
+        projected.pop("missingResolveTransitions", None)
+        if "missingResolveTransitions" in manifest:
+            projected["missingResolveTransitions"] = manifest[
+                "missingResolveTransitions"
+            ]
+        # Only the submission says which production notes this build has.
+        projected.pop("productionNotes", None)
+        if manifest.get("productionNotesJson") is not None:
+            projected["productionNotes"] = json.loads(manifest["productionNotesJson"])
         if next(validator.iter_errors(projected), None) is not None:
             raise FrozenInputRefusal("invalid frozen compiler defaults")
         return json.dumps(

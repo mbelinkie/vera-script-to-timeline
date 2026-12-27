@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { SectionBlock } from "@vera/contracts/v2";
+import { ProjectDocumentError, ProjectDocumentService } from "@vera/project-documents";
 import type { Page } from "playwright";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
+import { failRestoreDraftReadsOnReload, restoreDraftReadAttempts, storedRestoreDrafts } from "./restore-draft-read-fixture.js";
 import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #1979: edits the host saves itself (Stash placement, Restore) and Sorting, with
@@ -61,6 +64,33 @@ it("returns and copies Stash material while the other person types, and undoes o
   });
 }, 90_000);
 
+// Research #890: the front door refuses a save over a person's allowance in its own words.
+it("says why a save over the usage limit was refused, keeps the words, and saves once it may", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const a = await open("owner", "&panel=stash");
+    await stashRow(a, rows[1]!);
+    await refuseOverTheLimit(a, "**/extras-operations");
+    await fromStash(a, rows[1]!, "place", /^After .alpha/u);
+    await expect.poll(() => status(a)).toBe(overTheLimit);
+    // Not done, not lost: it is still in the Stash, and the script is as it was.
+    expect(await a.locator(`[data-more="${rows[1]!}"]`).count()).toBe(1);
+    expect(await texts(a)).toEqual(["alpha one"]);
+    await a.unroute("**/extras-operations");
+    await fromStash(a, rows[1]!, "place", /^After .alpha/u);
+    await shows(a, ["alpha one", "beta two"]);
+
+    // Typing itself is never refused. If joining again is, the words stay and are sent later.
+    await refuseOverTheLimit(a, "**/collaboration-ticket");
+    await a.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+    await caret(a, rows[0]!, 9);
+    await a.keyboard.type(" and more");
+    await expect.poll(() => status(a)).toBe("Couldn’t save the script. Your unsaved changes are still here.");
+    expect(await texts(a)).toEqual(["alpha one and more", "beta two"]);
+    await a.unroute("**/collaboration-ticket");
+    await expect.poll(() => savedTexts(h), { timeout: 45_000 }).toEqual(["alpha one and more", "beta two"]);
+  });
+}, 90_000);
+
 it("refuses to undo a Return once the other person has written in the row", async () => {
   await studio(["alpha one", "beta two"], async ({ rows, open }) => {
     const [a, b] = await Promise.all([open("owner", "&panel=stash"), open("editor")]);
@@ -80,6 +110,31 @@ it("refuses to undo a Return once the other person has written in the row", asyn
     await a.locator("[data-undo]").click();
     await expect.poll(async () => (await texts(b)).includes("alpha one")).toBe(true);
     expect((await texts(b)).includes("beta two kept")).toBe(true);
+  });
+}, 90_000);
+
+it("#2274 recovers from a refused live Undo and saves later typing without reloading", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(a, rows[0]!, 9);
+    await a.keyboard.type("!");
+    await shows(b, ["alpha one!", "beta two"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one!", "beta two"]);
+    // Refuse exactly the next live update at the actual host's Page-write
+    // integrity check, after the first edit is durably saved.
+    const guard = vi.spyOn(ProjectDocumentService.prototype, "assertLivePageWrites")
+      .mockRejectedValueOnce(new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" }));
+    try {
+      await a.locator("[data-undo]").click();
+      await expect.poll(() => guard.mock.calls.length).toBeGreaterThan(0);
+      await expect.poll(() => status(a)).toMatch(/change (?:couldn’t be|wasn’t) saved/i);
+      await expect.poll(() => texts(a), { timeout: 15_000 }).toEqual(["alpha one!", "beta two"]);
+      expect(await texts(b)).toEqual(["alpha one!", "beta two"]);
+      await caret(a, rows[1]!, 8);
+      await a.keyboard.type(" next");
+      await shows(b, ["alpha one!", "beta two next"]);
+      await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one!", "beta two next"]);
+    } finally { guard.mockRestore(); }
   });
 }, 90_000);
 
@@ -267,5 +322,61 @@ it("tells someone who was offline during a Restore that their edits were kept as
       .toBe("A checkpoint was restored while you were offline. Your edits were kept as a draft.");
     await expect.poll(() => texts(b), { timeout: 10_000 }).toEqual(["alpha one", "beta two"]);
     expect(await savedTexts(h)).toEqual(["alpha one", "beta two"]);
+
+    // #1193: fail reads of the real retained record on the next opening.
+    // Saving the live script is independent of reading that local record.
+    const records = await storedRestoreDrafts(b);
+    expect(records).toHaveLength(1);
+    expect(JSON.stringify(records)).toContain("written offline");
+    await failRestoreDraftReadsOnReload(b);
+    let tickets = 0;
+    b.on("request", request => { if (request.url().endsWith("/collaboration-ticket")) tickets++; });
+    await b.reload();
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    const warning = "Saved Restore drafts could not be loaded.";
+    const retry = b.locator("[data-sync-retry]");
+    await expect.poll(() => status(b)).toBe(warning);
+    await expect.poll(() => b.locator("[data-sync]").innerText()).toBe("Saved");
+    const readState = () => b.evaluate<{ settled: boolean; restoreDraftReadState: string }>(
+      'import("/next/app.js").then(app => app.currentEdits())');
+    await expect.poll(readState).toMatchObject({ settled: true, restoreDraftReadState: "failed" });
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    expect(await restoreDraftReadAttempts(b)).toBe(1);
+    const connectedTickets = tickets;
+    await retry.click();
+    await expect.poll(() => restoreDraftReadAttempts(b)).toBe(2);
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    expect(await status(b)).toBe(warning);
+    await retry.click();
+    await expect.poll(() => status(b)).toBe("");
+    expect(await retry.count()).toBe(0);
+    await expect.poll(readState).toMatchObject({ settled: true, restoreDraftReadState: "ready" });
+    expect(await restoreDraftReadAttempts(b)).toBe(3);
+    expect(tickets).toBe(connectedTickets);
+    expect(await storedRestoreDrafts(b)).toEqual(records);
+    expect(await b.locator("[data-sync]").innerText()).toBe("Saved");
+    expect(await savedTexts(h)).toEqual(["alpha one", "beta two"]);
+    await caret(b, rows[0]!, 9);
+    await b.keyboard.type(" after recovery");
+    await shows(a, ["alpha one after recovery", "beta two"]);
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one after recovery", "beta two"]);
+
+    // A member who may now only read has no save state, but can still load the drafts kept here.
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    await b.reload();
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    await expect.poll(() => status(b)).toBe(warning);
+    const label = await b.locator("[data-sync]").innerText();
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    await retry.click();
+    await expect.poll(() => restoreDraftReadAttempts(b)).toBe(2);
+    await expect.poll(() => retry.isVisible()).toBe(true);
+    await retry.click();
+    await expect.poll(() => status(b)).toBe("");
+    expect(await retry.count()).toBe(0);
+    expect(await b.locator("[data-sync]").innerText()).toBe(label);
+    expect(label).not.toContain("Saved");
+    expect(await storedRestoreDrafts(b)).toEqual(records);
+    expect(await savedTexts(h)).toEqual(["alpha one after recovery", "beta two"]);
   });
 }, 120_000);
