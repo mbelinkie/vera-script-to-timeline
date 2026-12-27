@@ -56,27 +56,33 @@ async function unreadRequests(h: Fixture, actor: string) {
   return (await response.json() as { requests: unknown[] }).requests;
 }
 
-/** The host's existing fake evidence port exercises the real agent lease and verification gates. */
-async function verifyTimeline(h: Fixture, sources?: AcceptedSourceAuthority) {
-  const job = await readRequest(h);
+/** The host's fake evidence port exercises the real agent lease and verification gates. */
+async function startFakeAgent(h: Fixture, sources?: AcceptedSourceAuthority) {
+  const job = (await readRequest(h))!;
   const pairing = new ProjectAgentPairingService(h.pool, h.auth);
   const offer = await pairing.createOffer(h.projectId, h.actors.owner!,
     { agentLabel: "Fake local agent", protocolVersion: AGENT_PROTOCOL_VERSION });
-  const paired = await pairing.consumeOffer({ projectId: h.projectId, offerToken: offer.offerToken,
+  const agent = await pairing.consumeOffer({ projectId: h.projectId, offerToken: offer.offerToken,
     protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["studio_readback_v1"] });
-  const agent = paired;
   const status = new ProjectBuildStatusService(h.pool, h.auth, new ProjectAgentAuthenticationService(h.pool, h.auth),
     sources, undefined, { inspect: (_db, _project, _job, stageKey, receiptDigest) => Promise.resolve({
       kind: "native_readback", stageKey, receiptDigest,
       outputDigest: sha256("synthetic output"), verificationDigest: sha256("synthetic inspector"),
     }) });
-  const lease = await status.claim(agent, job!.jobId!);
-  const frozen = await status.frozenForAgent(agent, job!.jobId!, lease.leaseEpoch);
-  const stageKey = "verifying_timeline", receiptDigest = sha256("synthetic timeline readback");
-  await status.appendProgress(agent, job!.jobId!, { leaseEpoch: lease.leaseEpoch, status: "running",
-    stageKey, receiptDigest, reasonCode: null });
-  await status.inspectEvidence(agent, job!.jobId!, lease.leaseEpoch, stageKey, receiptDigest);
-  return { ...job!, frozen };
+  const jobId = job.jobId!;
+  const { leaseEpoch } = await status.claim(agent, jobId);
+  await status.appendProgress(agent, jobId, { leaseEpoch, status: "running",
+    stageKey: "compiling", receiptDigest: null, reasonCode: null });
+  return {
+    job,
+    frozen: () => status.frozenForAgent(agent, jobId, leaseEpoch),
+    async verify() {
+      const stageKey = "verifying_timeline", receiptDigest = sha256("synthetic timeline readback");
+      await status.appendProgress(agent, jobId, { leaseEpoch, status: "running",
+        stageKey, receiptDigest, reasonCode: null });
+      await status.inspectEvidence(agent, jobId, leaseEpoch, stageKey, receiptDigest);
+    },
+  };
 }
 
 async function send(dana: Page, kind: "Rough cut" | "Finished video", locked: boolean, message = note) {
@@ -123,7 +129,8 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await says(dialog(alex), note);
     await press(button(alex, "Build in Resolve"));
     await says(phase(dana), "Building");
-    const first = await verifyTimeline(h);
+    const { job: first, verify } = await startFakeAgent(h);
+    await verify();
     await says(phase(dana), "Exporting");
     await says(dialog(alex), "Export the rough cut.");
     await says(dialog(alex), note);
@@ -227,6 +234,8 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     await expect.poll(async () => await button(alex, "Try build again").count()).toBe(0);
     await says(phase(dana), "Building");
 
+    // The same source check runs when the fake agent claims the retried build.
+    const agent = await startFakeAgent(h, acceptedSources);
     await dana.keyboard.press("Escape");
     await press(button(dana, "Edit script"));
     await says(dialog(dana), "Alex keeps working from the version you sent.");
@@ -236,17 +245,17 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     await dana.keyboard.type(" Changed.");
     await expect.poll(() => savedTexts(h)).toEqual(["First line. Changed."]);
     expect(await readRequest(h)).toMatchObject({
-      jobId: blocked!.jobId, sourceRevision: blocked!.sourceRevision, sourceDigest: blocked!.sourceDigest, status: "building",
+      jobId: blocked!.jobId, sourceRevision: blocked!.sourceRevision, sourceDigest: blocked!.sourceDigest,
+      status: "building", jobStatus: "running",
     });
     await press(lock(dana), "Space");
     await says(alex.locator("#next-script-lock"), "Locked by Dana");
 
-    // The synthetic pins are verified by our test source authority at submission/resume.
-    // Claim checks them again, so use the same authority for the fake agent.
-    const { frozen } = await verifyTimeline(h, acceptedSources);
+    const frozen = await agent.frozen();
     expect(frozen).toMatchObject({ documentRevision: blocked!.sourceRevision, documentDigest: blocked!.sourceDigest,
       selectedSources: [missingFile] });
     expect((JSON.parse(frozen.documentJson) as ScriptDocumentV2).activeDraft.blocks[0]).toMatchObject({ text: "First line." });
+    await agent.verify();
     await says(dialog(alex), "Polish it in Resolve");
     await dana.goto(h.origin);
     await deliver(alex);

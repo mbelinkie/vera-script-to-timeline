@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
+import type { ProjectBuildRequestService } from "@vera/project-builds";
 import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
@@ -187,7 +188,7 @@ export function createAccountAuthoringHandler(
   playsMedia?: boolean,
   speech?: ScriptSpeech,
   readSavedHead?: (request: Request) => Promise<Response>,
-  unreadBuildRequests?: (principal: PrincipalRef) => Promise<unknown>,
+  unreadBuildRequests?: ProjectBuildRequestService["listUnread"],
 ) {
   const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined,

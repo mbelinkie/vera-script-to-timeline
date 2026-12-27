@@ -22,27 +22,24 @@ export function mountBuildMessages(frame, currentProject = () => undefined) {
   bar.setAttribute("aria-label", "Build requests");
   bar.setAttribute("aria-live", "polite");
   frame.prepend(bar);
-  let reading = false, seen, controller;
+  let shown, pending;
 
   async function refresh() {
-    if (reading || document.hidden) return;
-    reading = true;
-    controller = new AbortController();
+    if (pending || document.hidden) return;
+    const controller = pending = new AbortController();
     try {
       const response = await fetch("/authoring/account?build-requests=unread", {
         headers: { "X-VERA-Authoring": "1" }, credentials: "same-origin", cache: "no-store", redirect: "error",
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
       });
-      if (!response.ok) {
-        if ([401, 403, 404].includes(response.status)) { seen = undefined; bar.replaceChildren(); }
-        return;
-      }
-      const { requests, sharedCatalog } = await response.json();
+      if (![200, 401, 403, 404].includes(response.status)) return;
+      const { requests, sharedCatalog } = response.ok ? await response.json() : { requests: [] };
+      if (controller.signal.aborted) return;
       const projectId = currentProject();
       const visible = requests.filter(request => request.projectId !== projectId);
       const key = JSON.stringify(visible);
-      if (key === seen || controller.signal.aborted) return;
-      seen = key;
+      if (key === shown) return;
+      shown = key;
       bar.replaceChildren(...visible.map(request => {
         const banner = document.createElement("div");
         banner.className = "handoff-banner";
@@ -54,15 +51,15 @@ export function mountBuildMessages(frame, currentProject = () => undefined) {
         return banner;
       }));
     } catch { /* Keep the last confirmed notices during a temporary outage. */ }
-    finally { reading = false; }
+    finally { if (pending === controller) pending = undefined; }
   }
 
   const timer = setInterval(refresh, 5_000);
   document.addEventListener("visibilitychange", refresh);
   addEventListener("pageshow", refresh);
   addEventListener("pagehide", event => {
-    controller?.abort();
-    seen = undefined;
+    pending?.abort();
+    pending = shown = undefined;
     bar.replaceChildren();
     if (!event.persisted) clearInterval(timer);
   });

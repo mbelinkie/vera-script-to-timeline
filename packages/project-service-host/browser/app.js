@@ -4973,7 +4973,10 @@ function protectDraft(event) {
 window.addEventListener("beforeunload", protectDraft);
 async function connectBrowser() {
   await accountPanel.connect();
-  if (accountPanel.accountMode()) { mountBuildMessages(document.body); return; }
+  if (accountPanel.accountMode()) {
+    mountBuildMessages(document.body);
+    return;
+  }
   try { sessionProof = localStorage.getItem(sessionKey) ?? ""; } catch { /* The current page can still connect. */ }
   const launchCode = new URLSearchParams(location.hash.slice(1)).get("launch");
   if (!launchCode) return;
