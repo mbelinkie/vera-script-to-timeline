@@ -568,7 +568,8 @@ function draftMenuFixture() {
   host.append(root);
   host.getBoundingClientRect = () => ({ top: 0, left: 0 });
   host.clientWidth = 900; host.scrollTop = 0;
-  const model = { ...doc(row("a", "[pause]"), row("b", "Two"), row("c", "Three"),
+  const spoken = { ...row("b", "Two"), tokens: [{ id: "word-b", value: "Two", startOffset: 0, endOffset: 3 }] };
+  const model = { ...doc(row("a", "[pause]"), spoken, row("c", "Three"),
     { id: "section", type: "section", title: "Other" }, row("d", "Four")), id: "draft" };
   const buttons = {}, bands = {};
   for (const id of ["a", "b", "c", "d"]) {
@@ -606,9 +607,9 @@ function draftMenuFixture() {
 
 test("Draft menu opens the audio chooser for that row, guards blank Delete, and keeps the Stash command", async () => {
   const f = draftMenuFixture();
-  f.open("a"); f.pick("music");
+  f.open("b"); f.pick("music");
   assert.equal(f.menu(), null);
-  assert.equal(f.audioChoices[0].row.id, "a");
+  assert.equal(f.audioChoices[0].row.id, "b");
   assert.equal(f.calls.length, 0);
   f.open("a"); f.pick("delete");
   assert.equal(f.prompts.length, 0);
