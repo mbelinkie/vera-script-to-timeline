@@ -9,8 +9,10 @@ import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
+import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountClosureButton } from "./project-closure.js";
+import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
 export const sections = [
@@ -110,33 +112,46 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
 }
 
 const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];
-function paid({ h, add, readOnly }) {
+function paid(context) {
+  const { h, add, readOnly, settings } = context;
+  const release = [];
+  const readServices = catalogPaidServicesReader(settings.catalogSettings);
   add(heading(h, "Paid services", "What this project may spend money on, and who can."));
   add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
   // No provider, price or spending figure: VERA has none to show yet.
-  const service = (sub, name, about, policy, meaning) => {
+  const service = (sub, name, about, policy, meaning, key) => {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
-    add(card(h, sub, cardHead(h, name), note(h, about),
-      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), unwired(who, readOnly)), note(h, meaning, " ps-light")));
+    const live = key && settings.catalogSettings;
+    const explanation = note(h, meaning, " ps-light");
+    const row = add(card(h, sub, cardHead(h, name), note(h, about),
+      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly)), explanation));
+    if (live) release.push(mountCatalogServicePolicy(context, row, { service: key, field: who, meaning: explanation, readServices }));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
-  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval);
-  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval);
+  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval, "transcription");
+  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval, "translation");
   service("svc-tts", "Narration voices", "Natural paid voices for the temporary narration. A free basic voice on this computer comes later.", 3,
     "Producers and Editors start jobs after seeing the estimate. Anyone else except Viewers can ask a Producer to approve one job.");
-  const limit = (label, checked) => h("label", "ps-limit", null,
-    unwired(h("input", "", { type: "radio", name: "ps-limit", checked }), readOnly), label);
-  add(card(h, "limit", cardTitle(h, "Monthly limit"),
+  const capped = h("input", "", { type: "radio", name: "ps-limit" });
+  const uncapped = h("input", "", { type: "radio", name: "ps-limit", checked: true });
+  const amount = h("input", "ps-number ps-dollars", {
+    type: "text", inputmode: "decimal", disabled: true, "aria-label": "Monthly limit in dollars",
+  });
+  const summary = h("span", "ps-about ps-light", null, "No monthly limit is set.");
+  const limit = (label, input) => h("label", "ps-limit", null,
+    settings.catalogSettings ? input : unwired(input, readOnly), label);
+  const limitCard = add(card(h, "limit", cardTitle(h, "Monthly limit"),
     note(h, "One limit for the whole project, across all three services. Running, queued and approved jobs hold their amount, so two people can’t both use the same dollars. At the limit, paid work pauses and VERA uses the free route wherever one exists; transcripts, translations and narration already made stay available."),
-    h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", true), limit("Limit to", false),
-      h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"),
-        h("input", "ps-number ps-dollars", { type: "text", disabled: true, "aria-label": "Monthly limit in dollars" }), note(h, "a month"))),
-    h("span", "ps-about ps-light", null, "No monthly limit is set.")));
+    h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", uncapped), limit("Limit to", capped),
+      h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
+    summary));
+  if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
   add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
     h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
     h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly), "Prefer captions that come with the source"),
     note(h, "When a source comes with captions, VERA reads them first.")));
+  return keep => { for (const dispose of release) dispose(keep); };
 }
 
 const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
@@ -386,18 +401,32 @@ const groups = [
 const roleNames = { producer: "Producer", editor: "Editor", researcher: "Researcher", viewer: "Viewer" };
 function members({ h, add, settings, actorId, readOnly }) {
   let live = true;
+  let readNumber = 0;
   const summary = h("span", "ps-about", { role: "status" }, readOnly ? "Only Producers manage members." : "");
   add(h("div", "ps-heading", null, h("span", "ps-section", null, "Members"), summary));
   const list = h("div", "ps-roster");
-  if (!readOnly) {
+  const feedback = h("span", "ps-note", { role: "status" });
+  const management = settings.canManageMembers ? createMemberControls({
+    feedback, changeMember: settings.changeMember,
+    classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
+  }) : null;
+  if (management) {
+    add(h("div", "ps-invite", null, cardTitle(h, "Manage access"), note(h, memberCodeNote), management.form, feedback));
+  } else if (!readOnly && settings.sharedCatalog) {
     add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
       h("div", "ps-actions", null,
         unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" })),
         unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" })),
         unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"))),
       note(h, "They get an email and show here as pending until they accept.")));
-    void settings.members().then(roster => {
-      if (!live) return;
+  }
+  async function loadRoster(pending) {
+    if (!live) return;
+    const read = ++readNumber;
+    try {
+      const roster = await (pending ?? settings.members());
+      if (!live || read !== readNumber) return;
+      list.replaceChildren();
       const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
       const writers = known.filter(member => canEditAuthoring(member.role)).length;
       summary.textContent = known.length + (known.length === 1 ? " member" : " members") + " · " + writers + " can write the script";
@@ -408,17 +437,27 @@ function members({ h, add, settings, actorId, readOnly }) {
           h("ul", "ps-people", { "aria-label": title + " · " + people.length }, people.map(member => {
             const name = member.displayName ?? "Member " + member.actorId.slice(0, 8);
             const initials = name.split(/\s+/u).map(word => word[0]).slice(0, 2).join("").toUpperCase();
-            return h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, initials),
-              h("span", "ps-person-name", null, name + (member.actorId === actorId ? " (you)" : "")),
-              unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
+            const label = name + (member.actorId === actorId ? " (you)" : "");
+            return h("li", "ps-person", management ? { "aria-label": label + " · " + member.actorId } : null,
+              h("span", "ps-initials", { "aria-hidden": "true" }, initials),
+              h("span", "ps-person-name", null, label, management && h("br"), management && h("code", "", null, member.actorId)),
+              management ? h("div", "ps-actions ps-member-actions", null, management.roleControls(member, roleNames[role])) :
+                unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
           })));
       }
-    }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
+    } catch {
+      if (!live || read !== readNumber) return;
+      list.replaceChildren();
+      summary.textContent = "Could not read the members.";
+    }
   }
+  const stop = management && settings.onRosterChange(loadRoster);
+  if (!readOnly) void loadRoster();
   add(list);
-  const releaseOwnership = mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
+  const releaseOwnership = management ? undefined :
+    mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
   const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; releaseOwnership?.(); join?.release(); };
+  return () => { live = false; stop?.(); releaseOwnership?.(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

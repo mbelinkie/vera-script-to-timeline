@@ -2,10 +2,11 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { request as nodeRequest } from "node:http";
 import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient } from "@vera/project-collaboration";
+import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { FRONT_DOOR_ANSWER_HEADER, FRONT_DOOR_HEADER, FRONT_DOOR_SESSION_ENDED_PATH, signHandover, type Handover } from "../src/front-door.js";
+import { FRONT_DOOR_ANSWER_HEADER, FRONT_DOOR_HEADER, FRONT_DOOR_ITEM_USE_PATH, FRONT_DOOR_SESSION_ENDED_PATH, signHandover, type Handover } from "../src/front-door.js";
 import { hasPostgres } from "./disposable-postgres.js";
 import { sharedNextHost, type CatalogPerson, type SharedNextHost } from "./shared-next-host.js";
 
@@ -16,7 +17,7 @@ const secret = randomBytes(32).toString("base64url");
 describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
   let host: SharedNextHost, origin: string;
   const sessions = new Map<string, { sessionId: string; csrfToken: string }>();
-  beforeAll(async () => { host = await sharedNextHost(secret); origin = `http://127.0.0.1:${host.port}`; });
+  beforeAll(async () => { host = await sharedNextHost(secret, true); origin = `http://127.0.0.1:${host.port}`; });
   afterAll(async () => { await host?.stop(); });
 
   const sessionOf = (who: string) => {
@@ -31,6 +32,30 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     fetch(origin + path, { method, headers: { ...browser(who), [FRONT_DOOR_HEADER]: statement(who, method, path), ...headers },
       ...(body !== undefined && { body: JSON.stringify(body) }) });
   const project = () => `/authoring/projects/${host.projectId}`;
+
+  // #793: the key comes from the front door's own secret, and the tables are used through the restricted login.
+  it("lets each catalog person catch up and acknowledge only for themselves", async () => {
+    const path = project() + "/contributions";
+    const read = async (who: CatalogPerson, query = "") => {
+      const response = await call(who, path + query);
+      return { status: response.status, view: await response.json() as { selfActorId: string; pendingCount: number; boundaryToken: string; viewToken: string } };
+    };
+    const review = async (who: CatalogPerson, boundaryToken: string) =>
+      (await call(who, path + "/review", "POST", { boundaryToken, clientMutationId: randomUUID() })).status;
+    expect(await (await call("editor", "/authoring/account")).json()).toMatchObject({ contributions: true });
+    for (const who of ["editor", "viewer"] as const) expect((await read(who)).view).toMatchObject({ selfActorId: host.ids[who], pendingCount: 0 });
+    const { document, revision } = await host.documents.getDocument(host.projectId, host.as("owner"));
+    await host.documents.putDocument(host.projectId, host.as("owner"), { expectedRevision: revision, clientMutationId: randomUUID(),
+      document: { ...document, title: "Retitled" } });
+    const mine = (await read("editor")).view, theirs = (await read("viewer")).view;
+    expect(mine.pendingCount).toBeGreaterThan(0);
+    expect([await review("owner", mine.boundaryToken), await review("editor", theirs.boundaryToken), await review("viewer", theirs.boundaryToken)])
+      .toEqual([400, 400, 403]);
+    expect(await review("editor", mine.boundaryToken)).toBe(200);
+    const again = await read("editor", "?" + new URLSearchParams({ viewToken: mine.viewToken, refresh: "true", range: "rev" }).toString());
+    expect([again.status, again.view.pendingCount, (await read("viewer")).view.pendingCount]).toEqual([200, 0, theirs.pendingCount]);
+  });
+
   const ticketFor = async (who: CatalogPerson) => {
     const access = await (await call(who, project() + "/access")).json() as Record<string, unknown>;
     const issued = await call(who, project() + "/collaboration-ticket", "POST", { actorId: access.actorId,
@@ -143,6 +168,82 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     expect(JSON.stringify(again.client.read())).toContain("After.");
     again.socket.close(); owner.socket.close();
     await Promise.all([again.closed, owner.closed]);
+  });
+
+  // Research #1058: asked before a Library item is deleted, so a script never points at nothing.
+  it("tells Research whether any script uses a Library item, and nothing more", async () => {
+    const itemUse = (item: string, change: Partial<Handover> = {}) => {
+      const path = `${FRONT_DOOR_ITEM_USE_PATH}?item=${item}`;
+      return fetch(origin + path, { method: "POST", headers: { [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "control", method: "POST",
+        path, issuedAt: Date.now(), sessionId: "r".repeat(43), expiresAt: Date.now() + 30_000, ...change }) } });
+    };
+    const used = async (item: string) => {
+      const response = await itemUse(item);
+      expect(response.status).toBe(200);
+      return await response.json() as unknown;
+    };
+    const clip = randomUUID(), idea = randomUUID(), elsewhere = randomUUID(), other = randomUUID();
+    expect(await used(clip)).toEqual({ used: false });
+
+    // Placed by somebody writing live. The answer covers it as soon as the server has it.
+    const owner = await join("owner");
+    owner.client.change(value => {
+      const { document } = value as unknown as { document: ScriptDocumentV2 };
+      document.activeDraft.blocks.push(createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(), orderKey: "zz",
+        candidate: { id: clip, projectId: other, catalogVideoId: randomUUID(), version: 1, englishText: "Synthetic words",
+          video: { youtubeVideoId: "synthetic01", canonicalUrl: "https://www.youtube.com/watch?v=synthetic01", title: "Synthetic" },
+          selection: { trackId: randomUUID(), transcriptVersion: 1, firstSegmentId: randomUUID(), lastSegmentId: randomUUID(),
+            transcriptStartMs: 0, transcriptEndMs: 1000, exportStartMs: 0, exportEndMs: 1000, text: "Synthetic words", timingPrecision: "cue" } } }));
+    });
+    await vi.waitFor(() => { expect(owner.client.hasUnsyncedChanges).toBe(false); }, 5000);
+    expect(await used(clip)).toEqual({ used: true });
+    expect(await used(clip.toUpperCase())).toEqual({ used: true });
+    owner.socket.close(); await owner.closed;
+    await vi.waitFor(async () => {
+      expect((await host.documents.getDocument(host.projectId, host.as("owner"))).document.activeDraft.blocks.length).toBeGreaterThan(1);
+      const { rows } = await host.admin.query("SELECT 1 FROM stt_authoring.stt_document_heads WHERE position($1 in document_json)>0", [clip]);
+      expect(rows).toHaveLength(1);
+    }, 5000);
+
+    // Each place by itself: the live text alone, then the saved script alone.
+    const swap = (table: string, column: string, value: string) => host.admin.query(`UPDATE stt_authoring.${table} SET ${column}=$2 WHERE project_id=$1`, [host.projectId, value]);
+    const { rows: [saved] } = await host.admin.query<{ document_json: string; state_base64: string }>(
+      "SELECT d.document_json,l.state_base64 FROM stt_authoring.stt_document_heads d JOIN stt_authoring.stt_live_heads l USING(project_id) WHERE project_id=$1", [host.projectId]);
+    await swap("stt_document_heads", "document_json", "{}");
+    expect(await used(clip)).toEqual({ used: true });
+    await swap("stt_live_heads", "state_base64", "");
+    expect(await used(clip)).toEqual({ used: false });
+    await swap("stt_document_heads", "document_json", saved!.document_json);
+    expect(await used(clip)).toEqual({ used: true });
+    await swap("stt_live_heads", "state_base64", saved!.state_base64);
+
+    // A project the asker may know nothing about, and Ideas.
+    await host.admin.query("INSERT INTO public.projects VALUES($1,'Another')", [other]);
+    await host.admin.query("INSERT INTO stt_authoring.stt_projects(id,title,created_by,client_create_request_id,create_request_digest) SELECT $1,'Another',created_by,$2,create_request_digest FROM stt_authoring.stt_projects WHERE id=$3",
+      [other, randomUUID(), host.projectId]);
+    await host.admin.query("INSERT INTO stt_authoring.stt_document_heads(project_id,document_id,revision,document_json,content_digest,updated_by) SELECT $1,$2,0,$3,content_digest,updated_by FROM stt_authoring.stt_document_heads WHERE project_id=$4",
+      [other, randomUUID(), JSON.stringify({ stash: [{ researchStill: { itemId: elsewhere } }] }), host.projectId]);
+    await host.admin.query("INSERT INTO stt_authoring.stt_idea_heads(project_id,document_id,revision,ideas_json,content_digest,updated_by) SELECT $1,document_id,1,$2,content_digest,updated_by FROM stt_authoring.stt_document_heads WHERE project_id=$1",
+      [other, JSON.stringify([{ itemId: idea }])]);
+    expect(await used(elsewhere)).toEqual({ used: true });
+    expect(await used(idea)).toEqual({ used: true });
+    expect(await used(randomUUID())).toEqual({ used: false });
+
+    // Taken out of the script again by live editing: free to delete, with nothing left behind.
+    const again = await join("owner");
+    again.client.change(value => {
+      const { activeDraft } = (value as unknown as { document: ScriptDocumentV2 }).document;
+      activeDraft.blocks = activeDraft.blocks.filter(block => !JSON.stringify(block).includes(clip));
+    });
+    await vi.waitFor(async () => { expect(await used(clip)).toEqual({ used: false }); }, 5000);
+    again.socket.close(); await again.closed;
+
+    // Only Research's own signed question is answered.
+    const path = `${FRONT_DOOR_ITEM_USE_PATH}?item=${clip}`;
+    expect((await fetch(origin + path, { method: "POST" })).status).toBe(403);
+    expect((await fetch(origin + path, { method: "POST", headers: { [FRONT_DOOR_HEADER]: statement("owner", "POST", path) } })).status).toBe(403);
+    expect((await itemUse(clip, { path: `${FRONT_DOOR_ITEM_USE_PATH}?item=${randomUUID()}` })).status).toBe(403);
+    for (const bad of ["", "clip", clip + "&item=" + clip, "%25"]) expect((await itemUse(bad)).status, bad).toBe(404);
   });
 
   it("loses no edit while two people write at once", async () => {
