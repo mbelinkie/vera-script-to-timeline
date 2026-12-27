@@ -15,7 +15,8 @@ import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
-import { openLiveScript } from "./live-script.js";
+import { holdWallActionPlace, openLiveScript } from "./live-script.js";
+import { holdWallReaders } from "./z32-wall-of-text.js";
 import { mountBuildHandoff } from "./build-handoff.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
@@ -231,7 +232,7 @@ function regionReceipt(project) {
   return receipt;
 }
 
-async function remount(scriptDocument, restore) {
+async function remount(scriptDocument, restore, wallAction) {
   if (!savedProject) return;
   const scroller = document.getElementById("next-page-scroller");
   const view = views.take();
@@ -239,10 +240,13 @@ async function remount(scriptDocument, restore) {
   const { revision, digest } = edits.state() ?? savedProject.head;
   const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
   const load = view ? beginView(project) : activeLoad;
+  let restoreWall, restoreReaders;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
     const restorePanel = view?.changed.has("panel") ? () => {} : holdPanelPlace(document);
+    restoreReaders = holdWallReaders(document);
+    if (wallAction) restoreWall = holdWallActionPlace(document, wallAction);
     const redraw = runtime.remount(regionReceipt(project), view?.changed);
     if (load) load.redraw = redraw;
     const { settled } = await redraw;
@@ -258,11 +262,13 @@ async function remount(scriptDocument, restore) {
   } finally {
     if (load) load.redraw = undefined;
   }
+  restoreReaders();
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
+  if (restoreWall) restoreWall();
+  else if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
 }
 

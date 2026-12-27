@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { chromium, type Page, type Route } from "playwright";
+import { chromium, type Page, type Request, type Route } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, savedTexts, status, studio, type Fixture } from "./next-live-studio.js";
+import { caret, narration, place, savedTexts, status, studio, type Fixture } from "./next-live-studio.js";
 
 async function localStudio(work: (page: Page, h: Fixture, spoken: string, empty: string) => Promise<void>,
-  beforeLoad?: (page: Page) => Promise<void>) {
+  beforeLoad?: (page: Page) => Promise<unknown>) {
   const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
   const browser = await chromium.launch();
   try {
@@ -37,6 +37,8 @@ const copyField = (page: Page) => wallCard(page).getByRole("textbox", { name: "W
 const routePattern = "**/authoring/projects/*/document";
 const focusedSummary = (page: Page) => expect.poll(() => wallCard(page).locator("summary").evaluate(
   node => node === node.ownerDocument.activeElement)).toBe(true);
+const settled = (page: Page) =>
+  expect.poll(() => page.evaluate('import("/next/app.js").then(app => app.currentEdits()?.settled)')).toBe(true);
 
 it.each(["refused write", "lost receipt"])("adds and edits a Wall of Text while narration saves, then retries the same mutation after a %s", async failure => {
   await localStudio(async (page, h, spoken, empty) => {
@@ -241,6 +243,86 @@ it.each([false, true])("reads back a cancelled Wall of Text save whose reply was
   });
 }, 60_000);
 
+it("prevents the original PUT from committing after Cancel reads the old revision", async () => {
+  let original: Request | undefined;
+  let delay = false;
+  await localStudio(async (page, h, spoken, empty) => {
+    await page.locator(`[data-addvisual="${empty}"]`).click();
+    await page.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    const card = wallCard(page);
+    await card.locator("summary").click();
+    await copyField(page).fill("Do not save this copy");
+    delay = true;
+    await card.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => card.getByRole("status").textContent()).toMatch(/save/iu);
+    const previousSummary = await card.locator("summary").elementHandle();
+    await card.getByRole("button", { name: "Cancel", exact: true }).click();
+    await previousSummary.waitForElementState("hidden");
+    await settled(page);
+    expect(await card.locator("textarea").inputValue()).toBe("");
+    await expect.poll(() => status(page)).toBe("");
+
+    // Deliver the exact original PUT to the real host after Cancel has finished.
+    const late = await page.request.fetch(original!, {
+      headers: { ...await original!.allHeaders(), "sec-fetch-site": "same-origin" },
+    });
+    expect(late.status()).toBe(409);
+    await caret(page, spoken, "Narration".length);
+    await page.keyboard.type("!");
+    await expect.poll(() => savedTexts(h)).toEqual(["Narration!", "visual_only"]);
+    await page.reload();
+    await card.locator("summary").click();
+    expect(await copyField(page).inputValue()).toBe("");
+  }, page => page.route(routePattern, async route => {
+    if (!delay || route.request().method() !== "PUT") return route.continue();
+    delay = false;
+    original = route.request();
+    await route.fulfill({ status: 503, json: {} });
+  }));
+}, 60_000);
+
+it("keeps a narration caret placed while Cancel waits for the saved copy", async () => {
+  let refuseSave = false;
+  let takeRead: ((route: Route) => void) | undefined;
+  await localStudio(async (page, h, spoken, empty) => {
+    await page.locator(`[data-addvisual="${empty}"]`).click();
+    await page.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    const card = wallCard(page);
+    await card.locator("summary").click();
+    await copyField(page).fill("Cancel this copy");
+    refuseSave = true;
+    await card.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => card.getByRole("status").textContent()).toMatch(/save/iu);
+    const reading = new Promise<Route>(resolve => { takeRead = resolve; });
+    await card.getByRole("button", { name: "Cancel", exact: true }).click();
+    const read = await reading;
+    const previousSummary = await card.locator("summary").elementHandle();
+    try {
+      await caret(page, spoken, 3);
+      await page.keyboard.type("!");
+    } finally {
+      await read.continue();
+    }
+    await previousSummary.waitForElementState("hidden");
+    await settled(page);
+    await expect.poll(() => place(page)).toEqual([spoken, 4, 4]);
+    await page.keyboard.type("?");
+    await expect.poll(() => savedTexts(h)).toEqual(["Nar!?ration", "visual_only"]);
+  }, page => page.route(routePattern, route => {
+    if (refuseSave && route.request().method() === "PUT") {
+      refuseSave = false;
+      return route.fulfill({ status: 503, json: {} });
+    }
+    if (takeRead && route.request().method() === "GET") {
+      const take = takeRead;
+      takeRead = undefined;
+      take(route);
+      return;
+    }
+    return route.continue();
+  }));
+}, 60_000);
+
 it("keeps the focused Wall of Text in place as a collaborator's changes redraw", async () => {
   const paragraphs = Array.from({ length: 10 }, (_, index) => `Narration ${index + 1}`);
   await studio([...paragraphs, "", ...paragraphs], async ({ h, rows, open }) => {
@@ -278,18 +360,34 @@ it("keeps the focused Wall of Text in place as a collaborator's changes redraw",
     await redrawn("5");
 
     await summary.click();
+    // An open editor with no draft and no focus still holds the redraw.
+    await first.locator("[data-undo]").first().focus();
+    await changeHold("5.5");
+    await expect.poll(() => first.evaluate(`import("/next/app.js").then(app =>
+      app.currentEdits()?.document.activeDraft.blocks[${paragraphs.length}]?.visualOnlyTiming?.durationOverrideMs)`)).toBe(5500);
+    await expect(hold.evaluate(node => new Promise(resolve => {
+      const observer = new MutationObserver(() => { if (!node.isConnected) finish(false); });
+      const finish = (mounted: boolean) => { observer.disconnect(); resolve(mounted); };
+      observer.observe(document.body, { childList: true, subtree: true });
+      setTimeout(() => finish(node.isConnected), 750);
+    }))).resolves.toBe(true);
+    expect(await hold.inputValue()).toBe("5");
+    await card.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.poll(() => hold.inputValue()).toBe("5.5");
+
+    await summary.click();
     await copy.fill("Unsaved text");
     // Even with focus elsewhere, the open editor and a collapsed draft hold the redraw.
     await first.locator("[data-undo]").first().focus();
     await changeHold("6");
     await first.waitForFunction(`import("/next/app.js").then(app =>
       app.currentEdits()?.document.activeDraft.blocks[${paragraphs.length}]?.visualOnlyTiming?.durationOverrideMs === 6000)`);
-    expect(await hold.inputValue()).toBe("5");
+    expect(await hold.inputValue()).toBe("5.5");
     await summary.click();
     await changeHold("7");
     await first.waitForFunction(`import("/next/app.js").then(app =>
       app.currentEdits()?.document.activeDraft.blocks[${paragraphs.length}]?.visualOnlyTiming?.durationOverrideMs === 7000)`);
-    expect(await hold.inputValue()).toBe("5");
+    expect(await hold.inputValue()).toBe("5.5");
     await summary.click();
     expect(await copy.inputValue()).toBe("Unsaved text");
     await card.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -304,6 +402,60 @@ it("keeps the focused Wall of Text in place as a collaborator's changes redraw",
     await redrawn("9");
     await summary.click();
     expect(await copy.inputValue()).toBe("Saved text");
+  });
+}, 60_000);
+
+it.each(["Save", "Cancel"])("anchors the card on %s after a collaborator adds a row above it", async action => {
+  const paragraphs = Array.from({ length: 12 }, (_, index) => `Narration ${index + 1}`);
+  await studio([...paragraphs, "", ...paragraphs], async ({ rows, open }) => {
+    const [splitId, wallId] = [rows[0]!, rows[paragraphs.length]!];
+    const first = await open("owner");
+    await first.locator(`[data-addvisual="${wallId}"]`).click();
+    await first.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    const second = await open("editor");
+    const card = wallCard(first), summary = card.locator("summary");
+    await summary.click();
+    await copyField(first).fill("New copy");
+    const button = card.getByRole("button", { name: action, exact: true });
+    await button.scrollIntoViewIfNeeded();
+    await caret(second, splitId, "Narration".length);
+    await second.keyboard.press("Tab");
+    await expect.poll(() => first.evaluate('import("/next/app.js").then(app => app.currentEdits()?.document.activeDraft.blocks.length)'))
+      .toBe(rows.length + 1);
+    expect(await first.locator("[data-z20-block]").count()).toBe(rows.length);
+    const position = () => summary.evaluate(node => node.getBoundingClientRect().top);
+    const before = await position();
+    await button.click();
+    await expect.poll(() => first.locator("[data-z20-block]").count()).toBe(rows.length + 1);
+    await focusedSummary(first);
+    expect(await position()).toBeCloseTo(before, 0);
+    expect(await card.locator("textarea").inputValue()).toBe(action === "Save" ? "New copy" : "");
+  });
+}, 60_000);
+
+it("keeps an open read-only disclosure and its selection through a collaborator redraw", async () => {
+  await studio(["Narration", ""], async ({ rows, open }) => {
+    const owner = await open("owner");
+    await owner.locator(`[data-addvisual="${rows[1]}"]`).click();
+    await owner.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    await wallCard(owner).locator("summary").click();
+    await copyField(owner).fill("Copy the Viewer is reading");
+    await wallCard(owner).getByRole("button", { name: "Save", exact: true }).click();
+    await focusedSummary(owner);
+
+    const viewer = await open("viewer");
+    const card = wallCard(viewer), field = copyField(viewer);
+    await card.getByText("Read text", { exact: true }).click();
+    await field.focus();
+    await field.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(5, 12, "backward"));
+    const hold = wallCard(owner).locator("header input");
+    await hold.fill("9");
+    await hold.press("Tab");
+    await card.getByText("Hold 9 s").waitFor();
+    expect(await card.locator("details").getAttribute("open")).not.toBeNull();
+    expect(await field.evaluate((node: HTMLTextAreaElement) =>
+      [node === document.activeElement, node.selectionStart, node.selectionEnd, node.selectionDirection]))
+      .toEqual([true, 5, 12, "backward"]);
   });
 }, 60_000);
 

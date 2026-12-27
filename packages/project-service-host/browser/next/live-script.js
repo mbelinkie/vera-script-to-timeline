@@ -202,7 +202,7 @@ export function paintText(prose, text) {
 // ---- the person's place in the page ------------------------------------------------
 
 /** Keep what is being read where it is while content above it changes height. */
-function holdScroll(document) {
+function holdScroll(document, preferredRow) {
   const scroller = () => document.getElementById("next-page-scroller");
   const now = scroller();
   if (!now) return () => {};
@@ -211,7 +211,7 @@ function holdScroll(document) {
     .map(block => ({ id: block.getAttribute("data-z20-block"), box: block.getBoundingClientRect() }))
     .filter(({ box }) => box.bottom > top && box.top < bottom);
   const active = document.activeElement;
-  const activeRow = proseAt(active)?.getAttribute("data-prose") ?? wallControl(active)?.dataset.z32Row;
+  const activeRow = preferredRow ?? proseAt(active)?.getAttribute("data-prose") ?? wallControl(active)?.dataset.z32Row;
   seen.sort((a, b) => (b.id === activeRow) - (a.id === activeRow));
   return () => {
     const next = scroller();
@@ -245,6 +245,28 @@ function holdControl(document) {
       : document.querySelector(owner)?.querySelectorAll(control)[at];
     next?.focus({ preventScroll: true });
     return next;
+  };
+}
+
+/** Save and Cancel can include a queued peer edit in their own redraw. */
+export function holdWallActionPlace(document, target) {
+  const active = document.activeElement;
+  const returning = active === target.ifActive || active === document.body;
+  const place = returning ? null : selectionIn(document);
+  const control = returning || place?.focused ? null : holdControl(document);
+  const restoreScroll = holdScroll(document, returning ? target.rowId : undefined);
+  return () => {
+    if (document.activeElement === document.body) {
+      if (returning) document.querySelector(target.selector)?.focus(target.options);
+      else if (place?.focused) {
+        const prose = proseOf(document, place.rowId);
+        if (prose?.isContentEditable) {
+          prose.focus({ preventScroll: true });
+          select(prose, place.anchor, place.focus);
+        }
+      } else control?.();
+    }
+    restoreScroll();
   };
 }
 

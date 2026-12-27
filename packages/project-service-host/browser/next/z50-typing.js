@@ -262,7 +262,7 @@ export function createEdits({ document, status, remount }) {
     }
   };
   const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
-  const redraw = (focus, focusOptions, owner = writer) => {
+  const redraw = (focus, focusOptions, owner = writer, wallAction) => {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
@@ -311,7 +311,7 @@ export function createEdits({ document, status, remount }) {
         if (target?.find) { target.find()?.focus?.({ preventScroll: true }); return; }
         if (focus?.selector) (document.querySelector(focus.selector) ??
           (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focus.options ?? focusOptions);
-      });
+      }, wallAction);
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
     }).finally(() => { redraws--; notify(); });
@@ -320,6 +320,12 @@ export function createEdits({ document, status, remount }) {
     // every region has settled and the redraw has finished restoring focus.
     notify();
     return remounting;
+  };
+  const redrawWallCopy = async (owner, focus) => {
+    // Narration typed while the copy was saving or reading back belongs in this redraw.
+    await owner.settled();
+    await writing?.finished;
+    if (owner === writer) await redraw(null, undefined, owner, focus);
   };
   // Only the blur refresh waits for a menu gesture. Explicit model redraws
   // supersede it, including a refused edit, and invalidate old mount holds.
@@ -730,9 +736,10 @@ export function createEdits({ document, status, remount }) {
     },
     /** Cancel the draft and read the writer's current copy before restoring focus. */
     async refreshWallCopy(rowId, focus) {
-      const owner = writer, target = { ...focus, ifActive: document.activeElement };
-      await owner?.cancelWallCopy(rowId);
-      if (owner && owner === writer) await redraw(target);
+      const owner = writer, target = { ...focus, rowId, ifActive: document.activeElement };
+      if (!owner) return;
+      await owner.cancelWallCopy(rowId);
+      await redrawWallCopy(owner, target);
     },
     /**
      * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.
@@ -745,11 +752,12 @@ export function createEdits({ document, status, remount }) {
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
       const wallCopy = command.kind === "set_wall_of_text_copy";
-      const drawFocus = wallCopy ? { ...focus, ifActive: document.activeElement } : focus;
+      const wallAction = wallCopy ? { ...focus, rowId, ifActive: document.activeElement } : undefined;
       const result = await owner.visual(rowId, command, label, focus, expectedCopy);
       if (owner !== writer) return result;
       if (result.ok) onSaved?.();
-      if (result.ok || !wallCopy) await redraw(drawFocus);
+      if (result.ok && wallAction) await redrawWallCopy(owner, wallAction);
+      else if (!wallCopy) await redraw(focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },

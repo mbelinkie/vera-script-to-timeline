@@ -494,34 +494,46 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return saved;
       };
       try {
-        const saved = await readSaved("/document");
+        let saved = await readSaved("/document");
         if (saved.revision < revision || saved.revision === revision && saved.digest !== digest)
           return refuse(uncertainWallCopy, true);
         const attemptedRevision = mutation.expectedRevision + 1;
-        let landed = false, confirmed = true;
-        if (saved.revision >= attemptedRevision) {
+        let fenceId;
+        if (saved.revision === mutation.expectedRevision) {
+          // The original PUT can still be on its way to the host. Compete for
+          // the same revision with the exact saved document and a fresh ID.
+          // Once either PUT wins, the original can never commit another write.
+          fenceId = newId();
           try {
-            const first = await readSaved("/history/" + attemptedRevision);
-            confirmed = first.revision === attemptedRevision && typeof first.attribution?.clientMutationId === "string" &&
-              (first.revision < saved.revision || first.digest === saved.digest);
-            landed = confirmed && first.attribution?.clientMutationId === mutation.clientMutationId;
-          } catch { confirmed = false; }
+            await send(path + "/document", "PUT", { expectedRevision: saved.revision,
+              document: saved.document, clientMutationId: fenceId });
+          } catch { /* A lost reply here also requires reading the saved head. */ }
+          saved = await readSaved("/document");
         }
-        if (saved.revision !== revision) {
+        if (saved.revision < attemptedRevision) return refuse(uncertainWallCopy, true);
+        let first;
+        try {
+          const candidate = await readSaved("/history/" + attemptedRevision);
+          if (candidate.revision === attemptedRevision && typeof candidate.attribution?.clientMutationId === "string" &&
+              (candidate.revision < saved.revision || candidate.digest === saved.digest)) first = candidate;
+        } catch { /* The head has advanced, even if attribution is unavailable. */ }
+        const landed = first?.attribution.clientMutationId === mutation.clientMutationId;
+        const onlyFence = !!fenceId && first?.attribution.clientMutationId === fenceId && saved.revision === attemptedRevision;
+        if (!onlyFence) {
           // Snapshot undo from before someone else's save would overwrite their work.
           redo.length = 0;
           if (landed && saved.revision === attemptedRevision) undo.push(copy.entry);
           else undo.length = 0;
           historyChanged();
-          document = saved.document;
-          revision = saved.revision;
-          digest = saved.digest;
-          group = null;
         }
+        document = saved.document;
+        revision = saved.revision;
+        digest = saved.digest;
+        group = null;
         failure = null;
         saveRefused = false;
         refusal = landed ? "Your Wall of Text copy was already saved. The card shows the latest saved text."
-          : confirmed ? "" : "The card shows the saved text. The original Wall of Text save could not be confirmed.";
+          : first ? "" : "The card shows the saved text. The original Wall of Text save could not be confirmed.";
       } catch { return refuse(uncertainWallCopy, true); }
     });
   }

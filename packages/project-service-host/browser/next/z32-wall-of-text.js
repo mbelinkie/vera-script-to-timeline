@@ -9,11 +9,29 @@ export function wallEditing(document) {
     !!(wallControl(active) && active.matches("input") && active.value !== active.defaultValue);
 }
 
+const wallSelector = id => `[data-z32-kind="wall-of-text"][data-z32-occurrence="${CSS.escape(id)}"]`;
 export function wallFocus(target) {
   const card = wallControl(target);
-  if (!card || !target.matches("summary, input")) return null;
-  return `[data-z32-kind="wall-of-text"][data-z32-occurrence="${CSS.escape(card.dataset.z32Occurrence)}"] ` +
-    (target.matches("summary") ? "[data-wall-copy] summary" : "header input");
+  if (!card || !target.matches("summary, input, textarea[readonly]")) return null;
+  const control = target.matches("input") ? "header input" : "[data-wall-copy] " + target.localName;
+  return wallSelector(card.dataset.z32Occurrence) + " " + control;
+}
+
+export function holdWallReaders(document) {
+  const readers = [...document.querySelectorAll('[data-wall-copy=""][open]')].map(details => {
+    const field = details.querySelector("textarea");
+    return { selector: wallFocus(field), start: field.selectionStart, end: field.selectionEnd,
+      direction: field.selectionDirection, scrollTop: field.scrollTop };
+  });
+  return () => {
+    for (const reader of readers) {
+      const field = document.querySelector(reader.selector);
+      if (!field?.readOnly) continue;
+      field.closest("details").open = true;
+      field.setSelectionRange(reader.start, reader.end, reader.direction);
+      field.scrollTop = reader.scrollTop;
+    }
+  };
 }
 
 export function createWallOfTextCard(document, card, edits) {
