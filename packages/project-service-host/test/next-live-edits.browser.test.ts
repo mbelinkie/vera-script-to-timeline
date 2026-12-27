@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { decodeMessage, encodeMessage } from "@vera/project-collaboration";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { caret, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
@@ -256,14 +257,26 @@ const reconnect = (page: Page) => page.unroute("**/collaboration-ticket");
 const unsaved = "Couldn’t save the script. Your unsaved changes are still here.";
 const offered = (words: string) => "Input not applied; copy your pending text here: " + words;
 
-it.each([false, true])("offers a deleted section title only if the offline rename was unsaved (saved first: %s)", async savedFirst => {
+it.each(["unsaved", "acknowledged", "ack lost"])("offers a deleted section title only if the offline rename was unsaved (%s)", async save => {
   await studio(["Before", "After"], async ({ h, open }) => {
     const owner = h.actors.owner!;
     const { document, revision } = await h.documents.getDocument(h.projectId, owner);
     const sectionId = randomUUID();
     document.activeDraft.blocks.splice(1, 0, { id: sectionId, orderKey: "middle", type: "section", title: "Middle", version: 1 });
     await h.documents.putDocument(h.projectId, owner, { document, expectedRevision: revision, clientMutationId: randomUUID() });
-    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    let lostAck = false;
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", save === "ack lost" ? page =>
+      page.routeWebSocket(/\/collaboration/u, socket => {
+        const server = socket.connectToServer();
+        server.onMessage(bytes => {
+          const message = typeof bytes === "string" ? null : decodeMessage(bytes);
+          if (message?.type === "status" && message.body.ackedSeq > 0) {
+            // Keep the shared head and peer updates flowing while B misses the save receipt.
+            lostAck = true;
+            socket.send(Buffer.from(encodeMessage({ ...message, body: { ...message.body, ackedSeq: 0 } })));
+          } else socket.send(bytes);
+        });
+      }) : undefined)]);
     const heading = (page: Page) => page.locator(`[data-z20-block="${sectionId}"]`);
     const action = async (page: Page, name: "Rename" | "Delete break") => {
       await heading(page).hover();
@@ -276,17 +289,25 @@ it.each([false, true])("offers a deleted section title only if the offline renam
     await b.locator("[data-secedit]").press("Enter");
     await heading(b).getByRole("heading", { name: "Typed offline" }).waitFor();
     await expect.poll(() => status(b)).toBe(unsaved);
-    if (savedFirst) {
+    if (save !== "unsaved") {
       await reconnect(b);
       await heading(a).getByRole("heading", { name: "Typed offline" }).waitFor({ timeout: 45_000 });
-      await b.locator('#next-frame[data-save="saved"]').waitFor();
+      await expect.poll(async () => {
+        const saved = await h.documents.getDocument(h.projectId, owner);
+        return saved.document.activeDraft.blocks.find(row => row.id === sectionId);
+      }).toMatchObject({ title: "Typed offline" });
+      if (save === "acknowledged") await b.locator('#next-frame[data-save="saved"]').waitFor();
+      else {
+        await expect.poll(() => lostAck).toBe(true);
+        await b.locator('#next-frame[data-save="saving"]').waitFor();
+      }
     }
     await action(a, "Delete break");
     await heading(a).waitFor({ state: "detached" });
     await expect.poll(() => savedTexts(h)).toEqual(["Before", "After"]);
-    if (!savedFirst) await reconnect(b);
+    if (save === "unsaved") await reconnect(b);
     await heading(b).waitFor({ state: "detached", timeout: 45_000 });
-    await expect.poll(() => status(b)).toBe(savedFirst ? "" : offered("Typed offline"));
+    await expect.poll(() => status(b)).toBe(save === "unsaved" ? offered("Typed offline") : "");
     expect(await status(a)).toBe("");
   });
 }, 90_000);

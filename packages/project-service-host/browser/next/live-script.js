@@ -787,8 +787,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       const held = unsentRows.get(id);
       if (!held && words === text) continue;
       held?.watch?.close();
+      const section = row.type === "section";
       unsentRows.set(id, { before: held ? held.before : text,
-        watch: binding.watchRowText(id, words, row.type === "section" ? "title" : "text"),
+        watch: binding.watchRowText(id, words, section ? "title" : "text"),
+        // Renaming a section also writes a new row version, even if only letters were deleted.
+        storedTitle: words === text ? held?.storedTitle : section ? binding.watchStoredChange() : undefined,
         change: held && words === text ? held.change : change });
     }
   }
@@ -806,10 +809,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       return sum;
     }, 0);
     const lost = new Map();
-    for (const [id, { before, watch }] of unsentRows) {
-      if (!watch?.gone) continue;
+    for (const [id, { before, watch, storedTitle }] of unsentRows) {
+      if (!watch) continue;
+      const gone = watch.gone;
+      // A saved head can still confirm this title if the connection missed its save receipt.
+      if (!gone && !(storedTitle?.() && rowOf(next, id)?.title === watch.basis)) continue;
       watch.close();
       unsentRows.delete(id);
+      if (!gone) continue;
       const row = allRows(known).find(row => row.id === id);
       const words = row && wordsOf(row);
       if (!words || words === before) continue;
@@ -1225,7 +1232,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     takeEarlier();
     if (lostAccess?.checked === false) showLostAccess();
     const next = binding.readDocument();
-    if (next !== known) keepLostWords(next);
+    keepLostWords(next);
     const { hasUnsyncedChanges, storedChangeCount } = binding.readState();
     forgetUnsent(hasUnsyncedChanges ? storedChangeCount : Infinity);
     takeSavedHead();
