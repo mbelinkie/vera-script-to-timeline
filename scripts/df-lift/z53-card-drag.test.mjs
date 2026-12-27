@@ -247,11 +247,16 @@ test("#2226 Library picker sends exactly one authorized insert and one save; sta
     const catalog = { status: "available", projectId: clip.projectId, cards: [clip], stills: [still] };
     const source = media === "clip" ? captureLibraryCard(model, catalog, clip) :
       captureStillCard(model, catalog, { researchProjectId: catalog.projectId, ...still });
-    for (const scenario of ["success", "stale", "denied", "unchanged"]) {
+    // A prepared clip must be exactly the chosen one, waiting in the chosen row (#2227's placement check).
+    for (const scenario of ["success", "stale", "denied", "unchanged", ...(media === "clip" ? ["misplaced"] : [])]) {
       const calls = [];
       const initial = structuredClone(model);
       if (scenario === "stale") row(initial, "b").version++;
       const next = structuredClone(initial); row(next, "b").primaryVisualSequence.version++;
+      next.rowEditRevision = 1;
+      if (media === "clip") row(next, scenario === "misplaced" ? "a" : "b").unattachedVisuals = [{ slotId: fresh(5), version: 1, payload: {
+        ...picture(fresh(6)), pictureKind: "clip",
+        researchClip: { researchProjectId: clip.projectId, clipId: clip.clipId, clipVersion: clip.clipVersion } } }];
       let count = 0;
       const writer = createScriptWriter({ projectId: initial.projectId, head: { document: initial, revision: 1, digest: "digest" },
         headers: {}, newId: () => fresh(++count + 100), libraryCatalog: () => catalog,
