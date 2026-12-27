@@ -84,6 +84,7 @@ export function shortfallText(card, changed) {
 export const messages = {
   kept: "Kept the saved range. You can update later.",
   updated: "Clip range updated to match Research.",
+  compareDenied: "You no longer have access to this Research project. Nothing changed.",
   denied: "Couldn't update this use. You no longer have access to this Research project. You can still edit the script.",
   unconfirmed: "Couldn't confirm your access. Nothing changed.",
   // r3 has no words for these three.
