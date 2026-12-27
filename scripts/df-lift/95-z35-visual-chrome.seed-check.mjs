@@ -152,6 +152,9 @@ export const labelFor = (block, card) => {
 // The seeded session is a producer, so the chrome is the editable default.
 async function assertChrome(next, saved, expected, viewport) {
   const variant = "default";
+  // The explicit words-only capture fixture uses r36's zero-thumbnail insertion
+  // zone (6 CSS px); all other states retain the normal 10 CSS px zone.
+  const expectedGapHeight = new URL(next.url()).searchParams.get("thumbs") === "0" ? 6 : 10;
   const actual = await next.locator('#z20-script > [data-z20-kind="row"] > [data-z20-mount="right"]').evaluateAll(cells =>
     cells.map(cell => {
       const direct = [...cell.children];
@@ -199,8 +202,8 @@ async function assertChrome(next, saved, expected, viewport) {
           node.getAttribute("data-next-card-owner") !== "z35" ? [{
             slot: node.getAttribute("data-next-card-slot"),
             gap: direct[index - 1]?.getAttribute("data-z35-card-gap") ?? null,
-            // The gap is 10 CSS px; r36's document-body zoom (&text=small, DF-34)
-            // scales its rendered box, so divide that scale back out.
+            // r36's document-body zoom (&text=small, DF-34) scales the
+            // insertion zone's rendered box; divide that scale back out.
             height: direct[index - 1] ? Math.round(direct[index - 1].getBoundingClientRect().height /
               (direct[index - 1].currentCSSZoom || 1) * 1000) / 1000 : null,
           }] : []),
@@ -256,10 +259,10 @@ async function assertChrome(next, saved, expected, viewport) {
     }
     // DF-51 wires + Visual in a writable session (z51-visual-menus.js): no note, opens its menu.
     for (const control of zone.controls) assert.equal(control.unwired, null);
-    // r36 opens each card's slot with a 10 px insertion gap.
+    // Check the exact r36 insertion gap for the requested fixture state.
     for (const gap of row.gaps) {
       assert.equal(gap.gap, gap.slot, "insertion gap before card " + gap.slot);
-      assert.equal(gap.height, 10);
+      assert.equal(gap.height, expectedGapHeight, "insertion gap height before card " + gap.slot);
     }
     for (const [index, chip] of row.returns.entries()) {
       const card = reference.cards[index];
