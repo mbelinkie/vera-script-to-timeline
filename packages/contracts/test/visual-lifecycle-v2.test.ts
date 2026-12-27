@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -14,6 +14,7 @@ import {
   validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
+import { boundPrimaryFixture } from "./issue-367-fixture.js";
 import type {
   CompilerDependenciesV2,
   ContentSlot,
@@ -30,6 +31,31 @@ type AttachCommand = Extract<VisualSequenceEditCommandV2, { kind: "attach_visual
 type AddCommand = Extract<VisualSequenceEditCommandV2, { kind: "add_visual_on_selection" }>;
 type ChangeCommand = Extract<VisualSequenceEditCommandV2, { kind: "change_visual_type" }>;
 type StashCommand = Extract<RowEditCommandV2, { kind: "stash_visual" }>;
+
+it("#2296 replaces a Research cutaway on the same words without changing its parent, return or neighbours", () => {
+  const { slot } = boundPrimaryFixture();
+  if (slot.payload.kind !== "visual") throw new Error("Missing pinned clip");
+  const fixture = twoRows();
+  const start = act(fixture, add(fixture, 2, 2, 3)).document;
+  const cutaway = placed(start, 2, "ADD")!;
+  cutaway.payload = slot.payload;
+  const command = { kind: "replace_research_clip", blockId: rowId(2), slotId: cutaway.id,
+    payloadId: slot.payload.payloadId, newSlotId: randomUUID(), newPayloadId: randomUUID(),
+    visualType: "visual_undefined" } as const;
+  const before = find(start, 2).primaryVisualSequence!;
+  const result = applyVisualSequenceEditV2(start, before.version, command);
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  const after = find(result.document, 2).primaryVisualSequence!;
+  expect(after.slots.filter(item => item.id !== command.newSlotId)).toEqual(before.slots.filter(item => item !== cutaway));
+  expect(after.slots[1]).toMatchObject({
+    id: command.newSlotId, relation: cutaway.relation, boundaryBefore: cutaway.boundaryBefore,
+    payload: { kind: "undefined", payloadId: command.newPayloadId },
+  });
+  expect(result.evidence?.dropped?.map(detail => detail.what)).toEqual(["source", "trim", "research_clip"]);
+  const camera = applyVisualSequenceEditV2(start, before.version, { kind: "replace_research_clip",
+    blockId: command.blockId, slotId: command.slotId, payloadId: command.payloadId, visualType: "on_camera" });
+  expect(camera).toMatchObject({ ok: false, document: start, diagnostics: [{ code: "RESEARCH_CLIP_CAMERA_CUTAWAY" }] });
+});
 
 /**
  * #578: move a visual to another row unattached, attach it to words, change

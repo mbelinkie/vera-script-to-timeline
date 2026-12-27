@@ -231,7 +231,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (before !== after) typingTransitions.set(after, { before, rowId, generation: nonTypingGeneration });
   };
   const unacknowledgedWallCopies = new WeakMap();
-  let pendingWallCopy = null;
+  let pendingVisualSave = null;
   let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
   let audioPending = false;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
@@ -287,11 +287,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     restoreLocked: !!restoreLock, restoreVerified,
   });
   const changed = () => onChange(read());
-  const applyDocument = async (path, body) => {
+  const applyDocument = async (path, body, evidence) => {
     if (disposed) throw new Error("The script editor has closed.");
     const response = await send(path, "POST", body);
     const result = await response.json();
     if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message || result?.error);
+    evidence?.(result.evidence);
     return result.document;
   };
   const apply = (current, command, extra = {}) => applyDocument("/authoring/command", { document: current, command, ...extra });
@@ -344,9 +345,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     });
   }
   function discardRefusedWallCopy(rowId) {
-    if (!pendingWallCopy || !saveRefused || saving || rowId && pendingWallCopy.command.rowId !== rowId) return;
+    if (pendingVisualSave?.command.kind !== "set_wall_of_text_copy" || !saveRefused || saving ||
+        rowId && pendingVisualSave.command.rowId !== rowId) return;
     pending = undefined;
-    pendingWallCopy = null;
+    pendingVisualSave = null;
     failure = null;
     saveRefused = false;
     refusal = "";
@@ -390,12 +392,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return;
         }
         acknowledgedMutation = pending;
-        if (pendingWallCopy) {
-          undo.push(pendingWallCopy.entry);
+        if (pendingVisualSave) {
+          undo.push(pendingVisualSave.entry);
           redo.length = 0;
           historyChanged();
           document = pending.document;
-          pendingWallCopy = null;
+          pendingVisualSave = null;
         }
         revision = receipt.revision;
         digest = receipt.digest;
@@ -407,9 +409,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         saveRefused = false;
         retryable = true;
       } finally {
-        if (pendingWallCopy && failure === "conflict") {
+        if (pendingVisualSave && (failure === "conflict" ||
+            saveRefused && pendingVisualSave.command.kind === "replace_research_clip")) {
           pending = undefined;
-          pendingWallCopy = null;
+          pendingVisualSave = null;
         }
         saving = null;
         if (retryable) retryLater();
@@ -451,16 +454,17 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // Do not announce a saved revision until the entire command queue drains.
     queued += 1;
     const result = queue.then(live ? () => onLatestScript(task) : async () => {
-      if (pendingWallCopy) {
+      if (pendingVisualSave) {
         if (saving) await saving;
-        if (pendingWallCopy && same(wallCopy, pendingWallCopy.command)) {
+        if (pendingVisualSave && same(wallCopy, pendingVisualSave.command)) {
           const mutation = pending;
           await save(true);
           return pending || document !== mutation.document ? { ok: false, message: read().message }
             : { ok: true, undoToken: undoEpoch };
         }
         discardRefusedWallCopy();
-        if (pendingWallCopy) return refuse("Confirm the Wall of Text save before editing the script.");
+        if (pendingVisualSave) return refuse(pendingVisualSave.command.kind === "set_wall_of_text_copy"
+          ? "Confirm the Wall of Text save before editing the script." : "Finish saving the shot replacement before editing the script.");
       }
       return task();
     }).finally(() => {
@@ -506,7 +510,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         : row.unattachedVisuals.find(item => item.slotId === slotId);
     };
     const original = slot(mounted, oldCard);
-    if (original.payload.researchClip || original.payload.researchStill) return null;
+    if (original.payload.researchClip) {
+      return oldCard.occurrence === "content" && mounted === current && resolveMoveCard(current, oldCard)
+        ? Object.freeze({ ...newCard, draftId: current.activeDraft.id ?? null, revision: state.revision, digest: state.digest }) : null;
+    }
+    if (original.payload.researchStill) return null;
     const captured = Object.freeze({ ...newCard, draftId: current.activeDraft.id ?? null });
     if (resolveMoveCard(current, oldCard)) return captured;
     let cursor = current;
@@ -1906,7 +1914,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
-      const typeChange = command?.kind === "card_type_intent" ? structuredClone(command) : null;
+      let typeChange = null, confirmReplacement;
+      if (command?.kind === "card_type_intent") {
+        const { confirmReplacement: confirm, ...intent } = command;
+        confirmReplacement = confirm;
+        typeChange = structuredClone(intent);
+      }
       const rowAdd = command?.kind === "row_add_visual" ? structuredClone(command) : null;
       const selected = command?.kind === "selected_words_visual";
       const type = selected ? command.type : null;
@@ -1916,6 +1929,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (command.kind === "replace_research_clip") return refuse("Open Change type to review this shot replacement.");
         if (cardIntent) {
           if (!await acknowledged() || !read().writable || blocked())
             return refuse("Finish saving the script before editing this card.");
@@ -2018,6 +2032,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             return refuse("Finish saving the script before adding a visual.");
           if (live && latest() !== document) throw scriptMoved;
         }
+        const replacement = typeChange?.replacement;
         if (typeChange) {
           const basis = typeChange.basis;
           const row = basis?.rowId === rowId && basis.slotId === typeChange.slotId &&
@@ -2025,9 +2040,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             ? resolveMoveCard(document, basis) : null;
           const payload = row?.primaryVisualSequence?.slots.find(slot => slot.kind === "content" && slot.id === typeChange.slotId)?.payload
             ?? row?.unattachedVisuals?.find(slot => slot.slotId === typeChange.slotId)?.payload;
-          if (!payload || payload.payloadId !== typeChange.payloadId || payload.researchClip || payload.researchStill)
+          if (!payload || payload.payloadId !== typeChange.payloadId || payload.researchStill ||
+              (replacement ? !payload.researchClip || replacement.kind !== "replace_research_clip" ||
+                replacement.blockId !== rowId || replacement.slotId !== basis.slotId || replacement.payloadId !== basis.payloadId ||
+                basis.revision !== read().revision || basis.digest !== read().digest || typeof confirmReplacement !== "function"
+                : payload.researchClip))
             return refuse("The card changed. Choose its type again.");
-          command = { kind: "change_visual_type", blockId: rowId, slotId: typeChange.slotId, to: typeChange.to };
+          command = replacement ?? { kind: "change_visual_type", blockId: rowId, slotId: typeChange.slotId, to: typeChange.to };
         }
         if (rowAdd) {
           const picked = rowAdd.basis?.rowId === rowId ? rowAddAction(rowAdd.type, document, rowAdd.basis, newId) : null;
@@ -2067,12 +2086,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             return { ok: false, message: "The Wall of Text changed. Open the current copy before editing again." };
           }
         }
-        let next;
+        let next, dropped;
         try {
           // As the classic editor sends it: the version the edit was made on.
           // The host takes edit_row with no revision; lowerThirdCommand has checked the row and graphic.
-          next = await apply(document, command, lowerThirdAction ? {} : rowCommand ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
-            : { expectedSequenceVersion: row.primaryVisualSequence.version });
+          const versions = lowerThirdAction ? {} : rowCommand ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
+            : { expectedSequenceVersion: row.primaryVisualSequence.version };
+          next = replacement
+            ? await applyDocument("/authoring/command", { document, command, ...versions }, evidence => { dropped = evidence?.dropped; })
+            : await apply(document, command, versions);
         } catch (error) {
           refusal = error.message || "Edit could not be applied.";
           changed();
@@ -2080,10 +2102,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         if ((selected || rowAdd || typeChange) && (blocked() || !read().writable || next.id !== document.id || JSON.stringify(next) === JSON.stringify(document)))
           return refuse("The script changed or the visual edit made no change.");
-        if (wallCopy && !live) {
+        if (replacement) {
+          if (latest() !== document) return refuse("The script changed. Choose the card’s type again.");
+          if (!dropped?.length) return refuse("The shot replacement could not be reviewed.");
+          if (!confirmReplacement(dropped)) return { ok: false, message: "Change type canceled." };
+        }
+        if ((wallCopy || replacement) && !live) {
           // A document PUT can be refused. Only install the candidate and its
           // Undo entry once its immutable mutation has a receipt.
-          pendingWallCopy = { command, entry: { document, label, focus } };
+          pendingVisualSave = { command, entry: { document, label, focus } };
           pending = { expectedRevision: revision, clientMutationId: newId(), document: next };
           retryUsed = false;
           await save();

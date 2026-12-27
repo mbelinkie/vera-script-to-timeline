@@ -5,8 +5,9 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
-import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
+import { boundPrimaryFixture, researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
 import { caret, narration, opened, prose, studio, type Fixture, type Studio } from "./next-live-studio.js";
 
@@ -48,6 +49,100 @@ const reload = async (page: Page) => {
 };
 const undo = (page: Page) => page.locator("[data-undo]").click();
 const poll = { timeout: 20_000 };
+
+it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+  "#2296 Editor replaces exactly one pinned shot and can undo and redo it at $width x $height", async viewport => {
+    const { doc, row, slot } = boundPrimaryFixture();
+    if (slot.payload.kind !== "visual") throw new Error("Missing pinned shot");
+    const originalPayloadId = slot.payload.payloadId;
+    await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+      undefined, undefined, undefined, doc), async ({ h, open }) => {
+      const page = await open("editor", "&panel=comments", page => page.setViewportSize(viewport));
+      const trigger = page.locator(`[data-vmore="${slot.id}"]`);
+      const menu = page.locator("[data-menu-pop]");
+      const chooseType = async () => {
+        await trigger.hover();
+        await trigger.click();
+        await menu.locator('[data-z51-action="type"]').click();
+      };
+      const documentRow = async () => {
+        const found = (await saved(h)).document.activeDraft.blocks.find(block => block.id === row.id);
+        if (found?.type !== "narration") throw new Error("Missing narration");
+        return found;
+      };
+      await trigger.hover();
+      await trigger.click();
+      await menu.locator('[data-z51-action="comment"]').click();
+      await page.locator("[data-cmt-composer]").fill("Check this pinned shot");
+      await page.locator("[data-cmt-post]").click();
+      await page.locator("[data-cmt-msgs]").getByText("Check this pinned shot").waitFor();
+      await page.locator("[data-cmt-close]").click();
+      const comments = page.locator("[data-cmt-item]").filter({ hasText: "Check this pinned shot" });
+      const orphans = page.locator('[data-cmt-grp="orph"]');
+      const isOrphaned = async () => {
+        await orphans.waitFor();
+        if (await orphans.getAttribute("aria-expanded") === "false") await orphans.click();
+        await expect.poll(() => comments.getAttribute("aria-label"), poll).toContain("Shot replaced");
+      };
+      await comments.waitFor();
+      const beforeCancel = await saved(h);
+      await chooseType();
+      expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
+        "On Camera", "Web Capture", "Onscreen Placeholder", "Need to Find", "Visual Undefined",
+      ]);
+      expect(await menu.innerText()).toContain("Still Image, Graphic and Footage need a source picked.");
+      const select = async (type: string, accept: boolean) => {
+        const dialog = page.waitForEvent("dialog", { timeout: 10_000 });
+        const click = menu.locator(`[data-z51-action="change:${type}"]`).click();
+        const warning = await dialog;
+        const message = warning.message();
+        if (accept) await warning.accept(); else await warning.dismiss();
+        await click;
+        expect(message).toContain('The link to the logged Research clip');
+        expect(message).toContain("The trim (in and out points) was dropped");
+      };
+      await select("needfind", false);
+      await menu.waitFor({ state: "hidden" });
+      expect(await saved(h)).toEqual(beforeCancel);
+      const choices = [
+        ["capture", { kind: "visual", source: { kind: "unresolved_visual", wantedPictureKind: "capture" } }],
+        ["placeholder", { kind: "visual", pictureKind: "intentional_placeholder" }],
+        ["needfind", { kind: "visual", pictureKind: "unresolved_visual", source: { description: "Need to Find" } }],
+        ["undefined", { kind: "undefined" }],
+        ["oc", { kind: "on_camera" }],
+      ] as const;
+      for (const [type, payload] of choices) {
+        const before = await saved(h);
+        await chooseType();
+        await select(type, true);
+        await expect.poll(async () => (await saved(h)).revision, poll).toBe(before.revision + 1);
+        const changed = await documentRow();
+        const replacement = changed.primaryVisualSequence?.slots[0];
+        expect(replacement).toMatchObject({ kind: "content", boundaryBefore: slot.boundaryBefore, payload });
+        if (replacement?.kind !== "content") throw new Error("Missing replacement interval");
+        expect(replacement.id).not.toBe(slot.id);
+        if (replacement.payload.kind !== "on_camera") expect(replacement.payload.payloadId).not.toBe(originalPayloadId);
+        expect(changed.tokens).toEqual(row.tokens);
+        expect(changed.unattachedVisuals).toEqual(row.unattachedVisuals);
+        await isOrphaned();
+        await undo(page);
+        await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([slot]);
+        await expect.poll(() => orphans.count(), poll).toBe(0);
+        await comments.waitFor();
+        await page.keyboard.press("ControlOrMeta+Shift+z");
+        await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([replacement]);
+        await isOrphaned();
+        if (type !== "oc") {
+          await undo(page);
+          await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([slot]);
+        }
+      }
+      await reload(page);
+      await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots[0], poll)
+        .toMatchObject({ payload: { kind: "on_camera" } });
+      await isOrphaned();
+    });
+  }, 180_000);
 
 async function withClip(work: (s: Studio) => Promise<void>) {
   const h = await accountFixture();
@@ -507,7 +602,8 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await page.locator("[data-r20rensave]").click();
       await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Harbor placement");
       await expect.poll(() => card.locator('[data-df-node="0.1.1.0"]').innerText(), poll).toBe("Harbor placement");
-      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + original.researchClip!.video.title);
+      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll)
+        .toContain("Source: " + researchClipTitleV2(original.researchClip!));
       await capture(page, "03-verified-renamed");
       await action(page, rowId, "stash");
       const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)

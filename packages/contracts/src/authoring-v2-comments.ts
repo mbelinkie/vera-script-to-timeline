@@ -2,6 +2,7 @@ import type { NarrationBlockV2, ScriptDocumentV2 } from "./generated/contracts-v
 import { deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "./authoring-v2-rows.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { commentQuoteV2 } from "./authoring-v2-stage-directions.js";
+import { replacedResearchShotV2 } from "./authoring-v2-visual-lifecycle.js";
 
 export type CommentAnchorV2 =
   | { kind: "text"; blockId: string; startTokenId: string; endTokenId: string }
@@ -67,6 +68,8 @@ export interface CommentAttachmentV2 {
   quotedText: string | null;
   /** Replay-derived provenance for a single document edit, not an auto-repair hint. */
   orphanedByDocumentOperationId?: string;
+  /** An explicit shot replacement can be reversed by restoring this exact occurrence. */
+  replacedShotPayloadId?: string;
   /** Internal replay evidence. The service projects current status and omits it from thread views. */
   anchorCapture?: CommentAnchorCaptureV2;
 }
@@ -386,10 +389,22 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           undoRevision !== beforeRevision + 1) throw new Error("Undo document is not the verified pre-edit image.");
       }
       next.document = document;
+      const oldRows = new Map(state.document.activeDraft.blocks.map(row => [row.id, row]));
+      const newRows = new Map(document.activeDraft.blocks.map(row => [row.id, row]));
       for (const thread of next.threads) {
         // Live text identity is evaluated against the authoritative CRDT, not the saved snapshots.
         if (thread.attachment.anchorCapture) continue;
         if (thread.attachment.status === "stale") {
+          const { anchor, replacedShotPayloadId } = thread.attachment;
+          if (anchor.kind === "card" && replacedShotPayloadId) {
+            const row = newRows.get(anchor.blockId);
+            const shot = row?.type === "narration" && row.primaryVisualSequence?.slots.find(slot => slot.id === anchor.cardId);
+            if (shot && shot.kind === "content" && shot.payload.kind === "visual" &&
+                shot.payload.researchClip && shot.payload.payloadId === replacedShotPayloadId) {
+              const restored = attachment(document, anchor);
+              if (restored) thread.attachment = restored;
+            }
+          }
           if (op.kind === "undo_document" && thread.attachment.orphanedByDocumentOperationId === op.undoOfOperationId) {
             const restored = attachment(document, thread.attachment.anchor);
             if (restored && sameAuthoringJsonV2(restored.tokens, thread.attachment.tokens) &&
@@ -421,6 +436,13 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           current.quotedText !== thread.attachment.quotedText && !classificationOnly) {
           thread.attachment.status = "stale";
           if (op.kind === "replace_document") thread.attachment.orphanedByDocumentOperationId = op.id;
+          if (anchor.kind === "card") {
+            const before = oldRows.get(anchor.blockId), after = newRows.get(anchor.blockId);
+            if (before?.type === "narration" && after?.type === "narration") {
+              const replaced = replacedResearchShotV2(before, after, anchor.cardId);
+              if (replaced) thread.attachment.replacedShotPayloadId = replaced;
+            }
+          }
         }
         else thread.attachment.quotedText = current.quotedText;
       }

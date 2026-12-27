@@ -127,7 +127,7 @@ export function commentTargets(view, head) {
     }
     const key = thread.resolved ? "res" : attached ? "active" : "orph";
     const why = attached ? "" : rowState === "stash" ? "Row in Stash" : rowState === "deleted" ? "Row deleted" :
-      {text: "Words edited", card: card ? "Visual no longer attached" : "Visual removed",
+      {text: "Words edited", card: attachment.replacedShotPayloadId ? "Shot replaced" : card ? "Visual no longer attached" : "Visual removed",
         between_blocks: next?.index === position.index + 1 ? "Gap no longer attached" : "Rows moved apart",
         block: "Row no longer attached"}[anchor.kind];
     const target = anchor.kind === "text" ? "Words in " + quote(rowLabel(rowId)) :

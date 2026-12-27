@@ -226,6 +226,8 @@ export type VisualDestinationV2 =
       returnSlotId?: string;
     };
 
+type SourceFreeVisualTypeV2 = "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture";
+
 export type VisualSequenceEditCommandV2 =
   | {
       kind: "insert_sequential";
@@ -336,8 +338,18 @@ export type VisualSequenceEditCommandV2 =
       payloadId: string;
       startTokenId: string;
       endTokenId: string;
-      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture" | "on_camera";
+      visualType: SourceFreeVisualTypeV2 | "on_camera";
     }
+  | ({
+      /** Remove a pinned clip occurrence and optionally put a new visual on its words. */
+      kind: "replace_research_clip";
+      blockId: string;
+      slotId: string;
+      payloadId: string;
+    } & (
+      | { visualType: SourceFreeVisualTypeV2; newSlotId: string; newPayloadId: string }
+      | { visualType: "on_camera" }
+    ))
   | {
       /** Add a source-free picture waiting for an explicit word range. */
       kind: "add_waiting_visual";
