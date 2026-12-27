@@ -15,6 +15,7 @@ import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
+import { mountBuildHandoff } from "./build-handoff.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { veraLogo } from "./vera-logo.js";
@@ -53,6 +54,7 @@ let projectSettings;
 let sortTrial;
 let scriptWriter;
 let liveScript;
+let buildHandoff;
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
 let startSorting = () => null;
@@ -178,7 +180,8 @@ async function explainEnd() {
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, catchUp, openComment, openView: views.open,
+    projectSettings, sortTrial, commentAccount, catchUp, openComment, openView: views.open, openBuild: buildHandoff?.open,
+    observeBuild: buildHandoff?.observe,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     accessEnded() {
       // Leave the comment in place so any unposted text can still be copied.
@@ -215,6 +218,7 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      if (changed || left) void buildHandoff?.refresh();
       syncSpelling();
       // An open discussion shows its writing controls at once. When the page is closing it stays as it
       // is, so that words not posted yet can still be copied.
@@ -257,7 +261,7 @@ async function remount(scriptDocument, restore) {
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('[role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
+  if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
 }
 
@@ -396,6 +400,12 @@ async function start() {
     });
     await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
+    if (liveScript && context) {
+      const live = liveScript;
+      buildHandoff = mountBuildHandoff(frame, { projectId, headers: () => requestHeaders,
+        role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
+      addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
+    }
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncSpelling(project);
@@ -446,6 +456,8 @@ function signInButton() {
 }
 
 function failProject(reason, memberCode) {
+  buildHandoff?.stop();
+  buildHandoff = undefined;
   spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;

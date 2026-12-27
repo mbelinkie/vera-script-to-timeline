@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { request } from "node:http";
-import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, ProjectCollaborationService } from "@vera/project-collaboration";
+import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, connectCollaborationSocket, ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { chromium, type Browser, type Page } from "playwright";
 import { expect, it, vi } from "vitest";
@@ -539,3 +539,20 @@ it("posts from an acknowledged browser capture through the composer and verified
     }] } });
   } finally { await browser?.close(); await h.stop(); }
 }, 45_000);
+
+// #2322: the listener waited for the open pages, which were only disconnected after it, so stopping never ended.
+it("stops while someone has the script open, and saves what they had just typed", async () => {
+  const h = await accountFixture(false, 60_000), client = new CollaborationClient();
+  try {
+    const { closed } = await connectCollaborationSocket(client, `${h.origin.replace("http", "ws")}/v1/projects/${h.projectId}/collaboration`,
+      { authorization: h.bearers.editor! });
+    await client.whenSynced();
+    client.change(root => { (root as unknown as { document: ScriptDocumentV2 }).document.title = "Typed just before stopping"; });
+    await expect.poll(() => client.unsentUpdate()).toBeUndefined();
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document.title).toBe("Synthetic account script");
+    const stopped = h.host.stop().then(() => "stopped");
+    expect(await Promise.race([stopped, new Promise(resolve => { setTimeout(resolve, 10_000, "still waiting"); })])).toBe("stopped");
+    expect(await closed).toBe(1001);
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document.title).toBe("Typed just before stopping");
+  } finally { client.destroy(); await h.stop(); }
+}, 30_000);

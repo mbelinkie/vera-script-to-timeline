@@ -126,7 +126,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
   }
   const path = `/authoring/projects/${projectId}`;
   const refuse = status => refusal(status === 401 ? (identity.mode === "local" ? "not-connected" : "signed-out") :
-      [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
+    [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
   const read = () => Promise.all([get(path), get(path + "/document")]);
   let [metadata, saved] = await read();
   // Either one: another tab may make the script between these two reads.
