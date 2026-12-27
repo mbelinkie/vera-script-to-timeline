@@ -1872,7 +1872,10 @@
           "description": "Per-occurrence still-image override; absent inherits the frozen authoring default."
         },
         "researchClip": {
-          "$ref": "#/$defs/ResearchClipSnapshotV2"
+          "oneOf": [
+            { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+            { "$ref": "#/$defs/ResearchPlainClipSnapshotV2" }
+          ]
         },
         "researchStill": {
           "$ref": "#/$defs/ResearchStillSnapshotV2",
@@ -4091,7 +4094,10 @@
           "$ref": "#/$defs/EntityVersion"
         },
         "researchClip": {
-          "$ref": "#/$defs/ResearchClipSnapshotV2"
+          "oneOf": [
+            { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+            { "$ref": "#/$defs/ResearchPlainClipSnapshotV2" }
+          ]
         },
         "frameBinding": {
           "$ref": "#/$defs/ResearchFrameBindingV2"
@@ -4168,7 +4174,12 @@
       "properties": {
         "payload": { "$ref": "#/$defs/StandaloneVisualPayloadV2" },
         "visualOnlyTiming": { "$ref": "#/$defs/VisualOnlyTimingV2" },
-        "researchClip": { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+        "researchClip": {
+          "oneOf": [
+            { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+            { "$ref": "#/$defs/ResearchPlainClipSnapshotV2" }
+          ]
+        },
         "frameBinding": { "$ref": "#/$defs/ResearchFrameBindingV2" }
       },
       "allOf": [
@@ -5063,6 +5074,51 @@
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
         }
+      }
+    },
+    "ResearchPlainClipSnapshotV2": {
+      "description": "A Research clip placed without transcript evidence. It names no track, segment or word timing, and its own words are never timed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["form", "transcriptEvidence", "researchProjectId", "clipId", "clipVersion", "sourceId", "source", "startMs", "endMs"],
+      "properties": {
+        "form": {
+          "description": "library_item is stored only in the Library; player_range was marked by hand on the player. Each has its own exact-version read in Research.",
+          "enum": ["library_item", "player_range"]
+        },
+        "transcriptEvidence": {
+          "description": "This record carries none, even if Research has a transcript of the source.",
+          "const": "none"
+        },
+        "researchProjectId": { "$ref": "#/$defs/EntityId" },
+        "clipId": { "$ref": "#/$defs/EntityId" },
+        "clipVersion": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "sourceId": { "$ref": "#/$defs/EntityId" },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": { "description": "Absent when nobody has named the source.", "type": "string", "minLength": 1 },
+            "url": { "type": "string", "minLength": 1 },
+            "youtubeVideoId": { "type": "string", "minLength": 1 },
+            "localFile": {
+              "description": "The original's media identity when it is a file on someone's Mac. Never a path.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sha256", "byteSize"],
+              "properties": {
+                "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "byteSize": { "$ref": "#/$defs/PositiveSafeInteger" }
+              }
+            }
+          }
+        },
+        "startMs": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+        "endMs": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "title": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 },
+        "originalText": { "type": "string", "minLength": 1 },
+        "speaker": { "type": "string", "minLength": 1 }
       }
     },
     "ResearchClipSnapshotV2": {
