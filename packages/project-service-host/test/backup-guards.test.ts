@@ -30,6 +30,7 @@ const migrationSql = [
   "project-documents/migrations/006_stt_contribution_review.sql",
   "project-documents/migrations/007_stt_presenter_recordings.sql",
   "project-documents/migrations/011_stt_prompter_exports.sql",
+  "project-documents/migrations/012_stt_prompter_export_receipts.sql",
   "project-documents/migrations/008_stt_project_dictionary.sql",
   "project-builds/migrations/001_project_builds.sql",
   "project-builds/migrations/002_preflight_refusals.sql",

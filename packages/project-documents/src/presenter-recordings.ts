@@ -49,6 +49,7 @@ export interface PresenterStatusView extends PresenterRecordingStatusV2 {
   /** The day of the latest recording, where its date is known. */
   lastShotOn: string | null;
   lastPrompter?: LastPrompterView;
+  prompterExportSequence?: string;
 }
 
 export interface PrompterSnapshot extends Omit<LastPrompterExportV2, "document"> {
@@ -61,7 +62,37 @@ export interface LastPrompterView extends PrompterStalenessV2 {
   scope: PrompterSnapshot["scope"];
 }
 
-export type SavePrompterSnapshot = (projectId: string, revision: number, digest: string, snapshot: PrompterSnapshot) => Promise<string>;
+interface PrompterExportResult {
+  output: Record<string, unknown>;
+  lastPrompter?: Omit<LastPrompterView, "createdAt">;
+}
+
+export interface PrompterExportReceipt extends PrompterExportResult {
+  createdAt: string;
+}
+
+interface PrompterExportRow {
+  created_at: Date | string;
+  export_result: PrompterExportResult;
+}
+
+export interface PrompterExportStore {
+  replay(projectId: string, creationId: string): Promise<PrompterExportReceipt | undefined>;
+  save(projectId: string, creationId: string, revision: number, digest: string, snapshot: PrompterSnapshot,
+    result: PrompterExportResult): Promise<PrompterExportReceipt>;
+}
+
+function exportReceipt(row: PrompterExportRow): PrompterExportReceipt {
+  return { ...row.export_result, createdAt: new Date(row.created_at).toISOString() };
+}
+
+async function findPrompterExport(db: SqlClient, projectId: string, actor: string, creationId: string) {
+  const { rows } = await db.query<PrompterExportRow>(
+    "SELECT created_at,export_result FROM stt_prompter_exports WHERE project_id=$1 AND created_by=$2 AND creation_id=$3",
+    [projectId, actor, creationId],
+  );
+  return rows[0] && exportReceipt(rows[0]);
+}
 
 export interface PresenterAnalysisReceipt {
   /** True when this exact analysis had already been published; nothing changed. */
@@ -412,18 +443,39 @@ export class PresenterRecordingsService {
     }));
   }
 
-  /** The host already prepared the export from this exact saved head. This
-   * append has the same permission as Create and never writes the document. */
-  async savePrompter(projectId: string, principal: PrincipalRef, revision: number, digest: string, snapshot: PrompterSnapshot): Promise<string> {
-    return await this.authorized(projectId, principal, "view_document", async (db) => {
-      const { rows } = await db.query<{ created_at: Date | string }>(
-        "INSERT INTO stt_prompter_exports(project_id,sequence,script_revision,snapshot) " +
-        "SELECT h.project_id,coalesce((SELECT max(sequence) FROM stt_prompter_exports WHERE project_id=$1),0)+1,h.revision,$4::jsonb " +
-        "FROM stt_document_heads h WHERE h.project_id=$1 AND h.revision=$2 AND h.content_digest=$3 RETURNING created_at",
-        [projectId, revision, digest, JSON.stringify(snapshot)],
+  /** The host prepares exports from a saved head. Creating a shared baseline
+   * is an authoring action beside the script, including while it is locked. */
+  prompterExports(principal: () => Promise<PrincipalRef>): PrompterExportStore {
+    return {
+      replay: async (projectId, creationId) => this.authorized(projectId, await principal(), "work_beside_script",
+        (db, actor) => findPrompterExport(db, projectId, actor, creationId)),
+      save: async (projectId, creationId, revision, digest, snapshot, result) =>
+        this.authorized(projectId, await principal(), "work_beside_script", async (db, actor) => {
+          // The original call may have committed while the retry was preparing its export.
+          const previous = await findPrompterExport(db, projectId, actor, creationId);
+          if (previous) return previous;
+          const { rows } = await db.query<PrompterExportRow>(
+            "INSERT INTO stt_prompter_exports(project_id,sequence,script_revision,snapshot,created_by,creation_id,export_result) " +
+            "SELECT h.project_id,coalesce((SELECT max(sequence) FROM stt_prompter_exports WHERE project_id=$1),0)+1," +
+            "h.revision,$4::jsonb,$5,$6,$7::jsonb FROM stt_document_heads h " +
+            "WHERE h.project_id=$1 AND h.revision=$2 AND h.content_digest=$3 RETURNING created_at,export_result",
+            [projectId, revision, digest, JSON.stringify(snapshot), actor, creationId, JSON.stringify(result)],
+          );
+          if (!rows[0]) throw new ProjectDocumentError("content_mismatch", 409);
+          return exportReceipt(rows[0]);
+        }),
+    };
+  }
+
+  /** A cheap check for a shared export made without a script edit. */
+  async prompterExportSequence(projectIdInput: string, principal: PrincipalRef): Promise<string | null> {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async db => {
+      const { rows } = await db.query<{ sequence: string }>(
+        "SELECT sequence::text FROM stt_prompter_exports WHERE project_id=$1 ORDER BY stt_prompter_exports.sequence DESC LIMIT 1",
+        [projectId],
       );
-      if (!rows[0]) throw new ProjectDocumentError("content_mismatch", 409);
-      return new Date(rows[0].created_at).toISOString();
+      return rows[0]?.sequence ?? null;
     });
   }
 
@@ -445,8 +497,8 @@ export class PresenterRecordingsService {
       const readings = await db.query<{ record_json: string }>(
         "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 ORDER BY reading_id", [projectId],
       );
-      const last = (await db.query<{ revision: string; created_at: Date | string; snapshot: PrompterSnapshot } & StoredVersion>(
-        "SELECT e.created_at,e.snapshot,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_prompter_exports e " +
+      const last = (await db.query<{ revision: string; sequence: string; created_at: Date | string; snapshot: PrompterSnapshot } & StoredVersion>(
+        "SELECT e.sequence::text,e.created_at,e.snapshot,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_prompter_exports e " +
         "JOIN stt_document_revisions r ON r.project_id=e.project_id AND r.revision=e.script_revision " +
         "WHERE e.project_id=$1 ORDER BY e.sequence DESC LIMIT 1", [projectId],
       )).rows[0];
@@ -479,6 +531,7 @@ export class PresenterRecordingsService {
       projectId, script: { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest },
       ...status,
       ...(lastPrompter && { lastPrompter }),
+      ...(saved.last && { prompterExportSequence: saved.last.sequence }),
       entries: status.entries.map((entry, index) => ({
         ...entry, ...words[index]!,
         changedAt: entry.kind === "changed" ? dates.get(entry) ?? null : null,

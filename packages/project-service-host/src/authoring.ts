@@ -36,7 +36,7 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type FootageReplacementRequest, type YouTubePresentationSave, type ProjectDocumentService,
-  type PresenterStatusView, type SavePrompterSnapshot, type PrompterSnapshot } from "@vera/project-documents";
+  type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
 import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
@@ -165,7 +165,7 @@ export function isDictionaryBrowserRoute(path: string, method: string): boolean 
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
-const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/status|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:status|export-sequence)|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -334,6 +334,10 @@ function prompterReply(body: unknown, status: number): Response {
   return Response.json(body, { status, headers: {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
   } });
+}
+
+function savedPrompterReply({ output, createdAt, lastPrompter }: PrompterExportReceipt): Response {
+  return prompterReply({ ...output, createdAt, ...(lastPrompter && { lastPrompter: { ...lastPrompter, createdAt } }) }, 200);
 }
 
 /** Reject client-supplied Research records, frame bindings and arbitrary row commands. */
@@ -941,7 +945,7 @@ export function createAuthoringHandler(
   readReplacementReceipt?: (request: FootageReplacementRequest) =>
     ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
   localActorId?: () => Promise<string>,
-  savePrompterSnapshot?: SavePrompterSnapshot,
+  prompterExports?: PrompterExportStore,
 ) {
   const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
@@ -1677,9 +1681,12 @@ export function createAuthoringHandler(
       }
       const pickupsOnly = record(body) && Object.hasOwn(body, "pickups");
       const make = record(body) && body.make === true;
+      const hasCreationId = record(body) && make && Object.hasOwn(body, "creationId");
       if (!record(body) ||
           !exact(body, ["expectedRevision", "expectedDigest", ...(Object.hasOwn(body, "settings") ? ["settings"] : []),
-            ...(pickupsOnly ? ["pickups"] : []), ...(make ? ["make"] : [])]) ||
+            ...(pickupsOnly ? ["pickups"] : []), ...(make ? ["make"] : []), ...(hasCreationId ? ["creationId"] : [])]) ||
+          hasCreationId && (typeof body.creationId !== "string" ||
+            !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(body.creationId)) ||
           !Number.isSafeInteger(body.expectedRevision) || (body.expectedRevision as number) < 0 ||
           typeof body.expectedDigest !== "string" || !SAVED_DIGEST.test(body.expectedDigest)) {
         return prompterReply({ error: "invalid_prompter_export" }, 400);
@@ -1702,6 +1709,12 @@ export function createAuthoringHandler(
         { includeSectionNavigation: false, includeBeatNumbers: false } :
         requestedSettings as { includeSectionNavigation: boolean; includeBeatNumbers: boolean; includeNonSpokenAnnotations?: boolean };
       try {
+        const projectId = prompterRoute[1]!;
+        const creationId = hasCreationId ? body.creationId as string : randomUUID();
+        if (hasCreationId) {
+          const previous = await prompterExports?.replay(projectId, creationId);
+          if (previous) return savedPrompterReply(previous);
+        }
         const read = (part: string) => projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/${part}`, {
           method: "GET", headers: { authorization },
         }));
@@ -1710,7 +1723,7 @@ export function createAuthoringHandler(
           [401, 403, 404].includes(response.status) ? response.status : 503);
         const saved = await read("document");
         if (!saved.ok) return refused(saved);
-        const expected = { projectId: prompterRoute[1]!, revision: body.expectedRevision as number, digest: body.expectedDigest };
+        const expected = { projectId, revision: body.expectedRevision as number, digest: body.expectedDigest };
         const view = await saved.json() as DocumentView;
         const full = pickups ? undefined : prepareSavedPrompter(view, expected, settings);
         if (full && (!make || full.status !== 200)) return prompterReply(full.body, full.status);
@@ -1727,7 +1740,7 @@ export function createAuthoringHandler(
         if (!make || pickup?.canCreate === false) {
           return prompterReply(pickup ? { ...output, lastPrompter: status?.lastPrompter } : output, 200);
         }
-        if (!savePrompterSnapshot || !status) return prompterReply({ error: "saved_script_unavailable" }, 503);
+        if (!prompterExports || !status) return prompterReply({ error: "saved_script_unavailable" }, 503);
         const range = ({ rowId, startTokenId, endTokenId }: { rowId: string; startTokenId: string; endTokenId: string }) =>
           ({ rowId, startTokenId, endTokenId });
         const snapshot: PrompterSnapshot = {
@@ -1742,9 +1755,13 @@ export function createAuthoringHandler(
         };
         const current = { document: view.document, recording: status };
         const lastPrompter = pickup ? compareLastPrompterExportV2({ ...snapshot, document: view.document }, current) : undefined;
-        const createdAt = await savePrompterSnapshot(expected.projectId, expected.revision, expected.digest, snapshot);
-        return prompterReply({ ...output, createdAt, ...(lastPrompter && { lastPrompter: { ...lastPrompter, createdAt, scope: snapshot.scope } }) }, 200);
+        return savedPrompterReply(await prompterExports.save(projectId, creationId, expected.revision, expected.digest, snapshot, {
+          output: { ...output }, ...(lastPrompter && { lastPrompter: { ...lastPrompter, scope: snapshot.scope } }),
+        }));
       } catch (error) {
+        if (error instanceof ProjectAuthError && [401, 403, 404].includes(error.status)) {
+          return prompterReply({ error: "saved_script_unavailable" }, error.status);
+        }
         if (error instanceof ProjectDocumentError && error.status === 409) return prompterReply({ error: "saved_script_changed" }, 409);
         return prompterReply({ error: "saved_script_unavailable" }, 503);
       }

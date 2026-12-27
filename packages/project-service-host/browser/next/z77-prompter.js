@@ -4,6 +4,7 @@ import { entryRange } from "./z75-recording.js";
 import { plural, recordingRangeKey } from "./z75-recording-model.js";
 import { recordingRead } from "./recording-read.js";
 import { openAddress } from "./sidebar-navigation.js";
+import { canEditAuthoring } from "./authoring-role.js";
 import { drawNothingLeft, drawPickups, nothingChosen, placeNodes } from "./z77-pickups.js";
 import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest, readNoMore, readToo, unlabeledPassages } from "./z77-pickups-model.js";
 
@@ -111,6 +112,7 @@ export function mountPrompter(ctx) {
   }
 
   let waiting = 0, pending, generation = 0, disposed = false, prepared = null, basis = null;
+  let creation = null;
   const head = () => savedPrompterHead(saved, ctx.edits);
   const currentPair = () => samePrompterHead(prepared, head()) ? prepared : null;
   const setStatus = (message, failed = false) => {
@@ -368,13 +370,20 @@ export function mountPrompter(ctx) {
     answered = false;
     pending = controller;
     if (make) live.textContent = pickups ? "Creating pickup script…" : "Creating prompter script…";
+    const shared = make && canEditAuthoring(saved.headerContext?.role) && !saved.headerContext?.archived;
+    const request = pickups ? pickupRequest(at, options, choices) : prompterRequest(at, options);
+    if (shared) {
+      const key = JSON.stringify(request);
+      if (creation?.key !== key) creation = { key, id: view.crypto.randomUUID() };
+      Object.assign(request, { make: true, creationId: creation.id });
+    }
     const isCurrent = () => !disposed && own === generation && samePrompterHead(at, head());
     try {
       const response = await view.fetch("/authoring/projects/" + encodeURIComponent(projectId) + "/prompter-export", {
         method: "POST", headers: { ...saved.requestHeaders, "Content-Type": "application/json" },
         credentials: "same-origin", redirect: "error", cache: "no-store",
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
-        body: JSON.stringify({ ...(pickups ? pickupRequest(at, options, choices) : prompterRequest(at, options)), ...(make && { make: true }) }),
+        body: JSON.stringify(request),
       });
       if (!isCurrent()) return;
       if (!response.ok) throw Object.assign(Error("Prompter unavailable"), { status: response.status });
@@ -390,9 +399,10 @@ export function mountPrompter(ctx) {
         if (Object.keys(choices).length) return await prepare(false);
       }
       const made = make && (!pickups || pair.canCreate);
-      if (made && (typeof pair.createdAt !== "string" || !Number.isFinite(Date.parse(pair.createdAt)))) {
+      if (made && shared && (typeof pair.createdAt !== "string" || !Number.isFinite(Date.parse(pair.createdAt)))) {
         throw Error("Prompter export has no saved date");
       }
+      if (make) creation = null;
       setStatus("");
       if (pickups) showPickups(pair);
       else {
@@ -404,8 +414,8 @@ export function mountPrompter(ctx) {
       if (made) {
         prepared = pair;
         note.replaceWith(...ready);
-        createdText.textContent = "Created " + createdAt(new Date(pair.createdAt));
-        void recording()?.refresh();
+        createdText.textContent = shared ? "Created " + createdAt(new Date(pair.createdAt)) : "Ready to copy or download";
+        if (shared) void recording()?.refresh();
         const fact = (name, value) => span("z77-fact", span("", name), span("", value));
         createdScope.textContent = pickups ? "Pickups · " + plural(chosenCount(pair), "passage") : "Current script";
         const pickupFacts = () => [fact("Passages", passageCount(pair)), fact("Text identity", pair.textSha256)];

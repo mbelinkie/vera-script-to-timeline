@@ -11,6 +11,7 @@ const showing = ctx => Boolean(ctx.savedProject) &&
   row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "recording";
 /** How far below the header a row is brought to, as r6.3 draws it. */
 const ROW_TOP = 22;
+const EXPORT_CHECK_MS = 5000;
 
 export default {
   id: "z75-recording",
@@ -47,6 +48,24 @@ export default {
     const visible = () => { if (!document.hidden) void read.refresh(request); };
     document.addEventListener("visibilitychange", visible);
     ctx.defer(() => { clearTimeout(timer); document.removeEventListener("visibilitychange", visible); });
+    // Exports leave the script revision alone. Check the latest sequence before
+    // doing another full recording-status read on an open page.
+    let exportTimer, stopped = false;
+    const checkExports = async () => {
+      if (!document.hidden && read.status && read.wait !== null) {
+        try {
+          const response = await request(`/authoring/projects/${saved.project.projectId}/presenter-recordings/export-sequence`);
+          if (response.ok) {
+            const { sequence } = await response.json();
+            if (!stopped && (sequence === null || typeof sequence === "string") &&
+                sequence !== (read.status.prompterExportSequence ?? null)) await read.refresh(request);
+          }
+        } catch { /* The next check can pick up the shared export. */ }
+      }
+      if (!stopped) exportTimer = setTimeout(checkExports, EXPORT_CHECK_MS);
+    };
+    exportTimer = setTimeout(checkExports, EXPORT_CHECK_MS);
+    ctx.defer(() => { stopped = true; clearTimeout(exportTimer); });
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(follow));
     follow();
     ctx.defer(read.subscribe(follow));
