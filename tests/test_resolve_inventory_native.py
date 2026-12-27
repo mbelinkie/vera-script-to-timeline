@@ -99,6 +99,7 @@ class FakeProject:
         self.settings: dict[str, Any] = {}
         self.jobs: list[dict[str, Any]] = []
         self.rendering = False
+        self.app: FakeResolve | None = None
 
     def GetUniqueId(self) -> str:
         return self.name
@@ -160,6 +161,8 @@ class FakeProject:
         return {"format": self.format, "codec": "x"}
 
     def LoadRenderPreset(self, _name: str) -> bool:
+        if self.app:
+            self.app.page = "deliver"
         if self.loads:
             self.format = "mp4"
         return True
@@ -190,6 +193,8 @@ class FakeResolve:
         self.closed: list[str] = []
         self.loads = True
         self.changes_folder = False
+        self.own_presets: set[str] = set()
+        self.page = "edit"
 
     def GetProductName(self) -> str:
         return "DaVinci Resolve Studio"
@@ -198,7 +203,11 @@ class FakeResolve:
         return [21, 2, 0, 6, ""]
 
     def GetCurrentPage(self) -> str:
-        return "edit"
+        return self.page
+
+    def OpenPage(self, page: str) -> bool:
+        self.page = page
+        return True
 
     def GetProjectManager(self) -> FakeResolve:
         return self
@@ -211,6 +220,7 @@ class FakeResolve:
 
     def CreateProject(self, name: str) -> FakeProject:
         project = FakeProject(name)
+        project.app = self
         project.loads, project.changes_folder = self.loads, self.changes_folder
         self.created.append(project)
         self.current = project
@@ -222,7 +232,12 @@ class FakeResolve:
         return True
 
     def ExportRenderPreset(self, name: str, path: str) -> bool:
-        Path(path).write_text(name, encoding="utf-8")
+        # As seen on 21.2.1: Resolve's own presets are refused, and the path is
+        # a folder that gets "<name>.xml".
+        if name in self.own_presets:
+            return False
+        Path(path).mkdir(exist_ok=True)
+        (Path(path) / f"{name}.xml").write_text(name, encoding="utf-8")
         return True
 
 
@@ -256,6 +271,17 @@ def test_a_check_only_reads(resolve: FakeResolve, tmp_path: Path) -> None:
     assert inventory.lists["fusion_transition"].status == "partial"
 
 
+def test_an_exported_preset_is_read_from_the_folder_resolve_writes(
+    resolve: FakeResolve,
+) -> None:
+    resolve.own_presets = {"H.264 Master"}
+    with NativeResolve().session() as session:
+        assert session.export_render_preset("My MP4") == b"My MP4"
+        # Twice, because the command records two copies.
+        assert session.export_render_preset("My MP4") == b"My MP4"
+        assert session.export_render_preset("H.264 Master") is None
+
+
 @needs_ffmpeg
 def test_transition_request_matches_the_measured_one(resolve: FakeResolve) -> None:
     reading = NativeResolve().test_transition("simple", "Cross Dissolve")
@@ -286,6 +312,16 @@ def test_preset_starts_from_mov_so_a_load_that_does_nothing_fails(
     assert (reading.loaded, reading.file_suffix) == (True, ".mov")
     # Every throwaway project was closed, even though one test failed.
     assert resolve.closed == [project.name for project in resolve.created]
+
+
+@needs_ffmpeg
+def test_a_second_preset_can_be_tested_straight_after_the_first(
+    resolve: FakeResolve,
+) -> None:
+    judge_preset(NativeResolve().test_preset("H.264 Master"))
+    assert resolve.page == "edit"
+    resolve.current = resolve.mine
+    judge_preset(NativeResolve().test_preset("H.264 Master"))
 
 
 @needs_ffmpeg

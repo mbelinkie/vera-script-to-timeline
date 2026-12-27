@@ -46,7 +46,7 @@ BUILTIN_TRANSITIONS: tuple[tuple[str, str], ...] = (
 # A preset for one of these can send its render to an online account.
 _SHARING = re.compile(
     r"(?<![a-z])(?:youtube|vimeo|tiktok|twitter|facebook|dropbox|frame\.?io"
-    r"|presentations?)(?![a-z])",
+    r"|presentations?|replay)(?![a-z])",
     re.IGNORECASE,
 )
 _MAX_SETTING_BYTES = 32 * 1024 * 1024

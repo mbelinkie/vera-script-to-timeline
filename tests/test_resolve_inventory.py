@@ -66,7 +66,7 @@ class ExampleResolve:
     """Plays back answers. Set ``answers`` keys to change what Resolve says."""
 
     def __init__(self, roots: Sequence[TemplateRoot] = ()) -> None:
-        self.answers = json.loads((DATA / "answers.json").read_text(encoding="utf-8"))
+        self.answers = json.loads((DATA / "scenario.json").read_text(encoding="utf-8"))
         self.roots = roots
         self.connected = 0
         self.unavailable: ResolveUnavailable | None = None
@@ -458,7 +458,15 @@ def test_a_cancelled_render_proves_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["YouTube_1080p", "YouTube1080p", "my_vimeo", "Frame.io", "TikTok"]
+    "name",
+    [
+        "YouTube_1080p",
+        "YouTube1080p",
+        "my_vimeo",
+        "Frame.io",
+        "TikTok",
+        "Replay - 1080p",
+    ],
 )
 def test_presets_that_may_upload_are_never_rendered(name: str) -> None:
     port = ExampleResolve()
@@ -552,6 +560,27 @@ def test_command_remembers_tests_and_reports_them_after_resolve_closes(
     assert set(RememberedTests(memory).read()) == {cross, push}
     memory.write_text("damaged", encoding="utf-8")
     assert RememberedTests(memory).read() == {}
+
+
+def test_the_recorded_answers_list_every_preset_and_only_saved_ones_export() -> None:
+    """answers.json is what Studio 21.2.1 build 7 answered."""
+    port = ExampleResolve()
+    port.answers = json.loads((DATA / "answers.json").read_text(encoding="utf-8"))
+    port.answers["presetExports"] = {
+        name: copies[0] for name, copies in port.answers["presetExports"].items()
+    }
+    inventory = check(port, {})
+    assert (inventory.outcome, inventory.version) == ("checked", "21.2.1.7")
+    presets = [item for item in inventory.items if item.kind == "render_preset"]
+    assert [item.name for item in presets] == port.answers["renderPresets"]
+    assert [item.name for item in presets if not item.unsupported] == [
+        f"Custom Preset {number}" for number in range(1, 6)
+    ]
+    # Resolve's own presets can't be exported, so none of them can be tested.
+    assert {item.unsupported for item in presets if not item.fingerprint} == {
+        "may_upload",
+        "preset_unreadable",
+    }
 
 
 def test_recording_keeps_raw_answers_without_preset_contents(tmp_path: Path) -> None:
