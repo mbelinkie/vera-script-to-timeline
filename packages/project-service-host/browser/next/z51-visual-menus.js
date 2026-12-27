@@ -24,8 +24,8 @@ const SELECTION_ADD_ORDER = ["clip", "oc", "still", "capture", "graphic", "place
 const STASHABLE = ["clip", "still", "capture", "graphic", "placeholder", "needfind"];
 // The types the Authoring host saves without a source picked (authoring.ts visualCommand).
 const CHANGE_TO = { undefined: { type: "visual_undefined" }, placeholder: { type: "onscreen_placeholder" },
-  needfind: { type: "need_to_find" }, still: { type: "still_image" } };
-const WORDLESS_ADD = { placeholder: "onscreen_placeholder", needfind: "need_to_find" };
+  needfind: { type: "need_to_find" }, still: { type: "still_image" }, capture: { type: "web_capture" } };
+const WORDLESS_ADD = { placeholder: "onscreen_placeholder", needfind: "need_to_find", capture: "web_capture" };
 const R36_KIND = { still: "still", "web-capture": "capture", placeholder: "placeholder", "need-to-find": "needfind", undefined: "undefined" };
 
 function kindOf(payload, pin = payload?.researchClip) {
@@ -118,9 +118,9 @@ export function addMenu({ wordless }) {
 }
 
 /** r36 "addsel": the selection heading and the two source-free picks. */
-export function selectionMenu(words, shortcut) {
+export function selectionMenu(words, shortcut, graphics = false) {
   return { label: selectionHeading(words), items: SELECTION_ADD_ORDER.map(type => entry(KIND_NAME[type],
-    selectionTypeAvailable(type) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
+    (selectionTypeAvailable(type) || (graphics && type === "graphic")) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
 }
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
@@ -175,7 +175,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable }) {
   let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -209,6 +209,44 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   }
   let open = null, release = null, pointer = null, cancelTimer = null;
   let pendingPick = null, disposed = false;
+  const inside = (target) => !!target && !!open && (open.node.contains(target) || open.submenu?.contains(target));
+  function showGraphicMenu(selected) {
+    if (selected.submenu) { selected.submenu.querySelector("[data-z51-action]")?.focus(); return; }
+    const node = document.createElement("div");
+    node.setAttribute("data-menu-pop", "1");
+    node.setAttribute("data-z73-graphic-menu", "");
+    node.setAttribute("role", "menu");
+    node.setAttribute("aria-label", "Graphic");
+    const element = (tag, className, text) => { const made = document.createElement(tag); made.className = className; made.textContent = text; return made; };
+    const heading = (name, meaning) => {
+      const line = element("div", "z73-menu-heading", "");
+      line.append(element("span", "", name), element("span", "", meaning));
+      node.append(line);
+    };
+    heading("TRANSPARENT", "over the picture underneath");
+    for (const [name, action, detail] of [["EV24 Lower third", onLowerThird && "select:lower-third", "Pinned revision 2"], ["EV24 Quote Box", null, "Pinned revision"],
+      ["EV24 Table", onTable && "select:table", "Pinned revision 1 · paste from a sheet"]]) {
+      const choice = element("button", "", "");
+      choice.type = "button";
+      choice.setAttribute("role", "menuitem");
+      choice.append(element("span", "", name), element("span", "", detail));
+      if (action) choice.setAttribute("data-z51-action", action);
+      else choice.setAttribute("data-z51-unwired", "");
+      node.append(choice);
+    }
+    node.append(element("div", "z73-menu-rule", ""));
+    heading("OPAQUE", "replaces the picture");
+    node.append(element("div", "z73-menu-empty", "None set up for this project yet."));
+    selected.submenu = node;
+    selected.node.querySelector('[data-z51-action="select:graphic"]').setAttribute("aria-expanded", "true");
+    selected.node.setAttribute("data-z73-graphic-open", "");
+    frame.append(node);
+    const rect = selected.node.getBoundingClientRect();
+    const left = rect.right + 306 <= window.innerWidth ? rect.right + 4 : Math.max(6, rect.left - 306);
+    node.style.left = left + "px";
+    node.style.top = Math.max(6, Math.min(rect.top, window.innerHeight - node.getBoundingClientRect().height - 6)) + "px";
+    node.querySelector("[data-z51-action]")?.focus({ preventScroll: true });
+  }
   const releasePick = intent => {
     if (pendingPick !== intent) return;
     pendingPick = null;
@@ -250,10 +288,11 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   const close = (restore, keepHold = false, leave = true) => {
     releaseOverlay(document, close);
     if (!open) return;
-    const { node, trigger } = open;
+    const { node, trigger, submenu } = open;
     // Navigation is not a committed action; dismissal cancels it immediately.
     if (pendingPick?.navigation && pendingPick.selected === open) releasePick(pendingPick);
     open = null;
+    submenu?.remove();
     node.remove();
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "false");
     if (restore) (trigger.prose ?? trigger.button)?.focus();
@@ -298,7 +337,14 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!action) return;
     if (trigger.snapshot) {
       const type = action.startsWith("select:") ? action.slice(7) : null;
-      if (!selectionTypeAvailable(type) || !edits.writable) return;
+      if (!edits.writable) return;
+      if (type === "graphic" && (onTable || onLowerThird)) { showGraphicMenu(selected); return; }
+      const openPanel = type === "lower-third" ? onLowerThird : type === "table" ? onTable : null;
+      if (openPanel) {
+        if (openPanel(trigger.snapshot, trigger.prose) && open === selected) close(false, false, false);
+        return;
+      }
+      if (!selectionTypeAvailable(type)) return;
       close(false, false, false);
       void edits.visual(trigger.rowId, { kind: "selected_words_visual", type, snapshot: trigger.snapshot },
         undefined, { rowId: trigger.rowId, offset: trigger.words.endOffset });
@@ -365,19 +411,19 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       close(false);
     } else {
       const choice = open && event.target.closest?.("[data-menu-pop] [role=menuitem]");
-      if (choice && open.node.contains(choice)) void pick(choice, keyboard);
+      if (choice && inside(choice)) void pick(choice, keyboard);
     }
     endPointer();
   };
   const pointerdown = (event) => {
     if (triggers.some(t => t.footage && t.button?.contains(event.target)) ||
-        (open?.trigger.footage && open.node.contains(event.target))) event.preventDefault();
+        (open?.trigger.footage && inside(event.target))) event.preventDefault();
     if (event.isPrimary && event.button === 0 && (open || (edits.writable && triggerOf(event.target)))) {
       window.clearTimeout(cancelTimer);
       hold();
       pointer = event.pointerId;
     }
-    if (open && !open.node.contains(event.target) && !open.trigger.button?.contains(event.target)) close(false);
+    if (open && !inside(event.target) && !open.trigger.button?.contains(event.target)) close(false);
   };
   const pointerup = event => {
     if (pointer !== event.pointerId) return;
@@ -390,11 +436,24 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
-    if (!open || event.isComposing || !(open.node.contains(event.target) || open.trigger.button?.contains(event.target) || open.trigger.snapshot)) return;
+    if (!open || event.isComposing || !(inside(event.target) || open.trigger.button?.contains(event.target) || open.trigger.snapshot)) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if (event.key === "Tab") { close(false); return; }
+    // The Graphic submenu, as a submenu does: Right opens it and Left goes back.
+    const graphic = open.node.querySelector('[data-z51-action="select:graphic"]');
+    if (event.key === "ArrowRight" && graphic && event.target === graphic) { event.preventDefault(); graphic.click(); return; }
+    if (event.key === "ArrowLeft" && open.submenu?.contains(event.target)) {
+      event.preventDefault();
+      const { submenu } = open;
+      open.submenu = undefined;
+      open.node.removeAttribute("data-z73-graphic-open");
+      graphic.setAttribute("aria-expanded", "false");
+      graphic.focus();
+      submenu.remove();
+      return;
+    }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
-    const items = [...open.node.querySelectorAll("[role=menuitem]")];
+    const items = [...(open.submenu?.contains(event.target) ? open.submenu : open.node).querySelectorAll("[role=menuitem]")];
     event.preventDefault();
     const index = items.indexOf(document.activeElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
@@ -405,7 +464,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   // Scroll events arrive a frame late, so a scroll that brought the trigger into view
   // before the menu opened still fires afterwards; close only once the trigger has moved.
   const scroll = (event) => {
-    if (!open || open.node.contains(event.target)) return;
+    if (!open || inside(event.target)) return;
     if (open.trigger.snapshot) {
       if (event.target === document.getElementById("next-page-scroller")) close(false);
       return;
@@ -420,8 +479,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   window.addEventListener("blur", windowBlur);
   document.addEventListener("keydown", keydown);
   const focusout = event => {
-    if (open?.trigger.snapshot && open.node.contains(event.target) &&
-        !open.node.contains(event.relatedTarget)) close(false);
+    if (open?.trigger.snapshot && inside(event.target) &&
+        !inside(event.relatedTarget)) close(false);
   };
   document.addEventListener("scroll", scroll, true);
   document.addEventListener("focusout", focusout);
@@ -446,7 +505,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const words = resolveSelection(edits.state().document, snapshot);
     if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
-    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut), keyboard);
+    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut, !!(onTable || onLowerThird)), keyboard);
+    const graphic = open?.node.querySelector('[data-z51-action="select:graphic"]');
+    graphic?.setAttribute("aria-haspopup", "menu");
+    graphic?.setAttribute("aria-expanded", "false");
     return true;
   };
   dispose.close = () => close(false);

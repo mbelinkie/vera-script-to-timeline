@@ -12,7 +12,8 @@ export function createCommentAccountCapability({mode, projectId, access, headers
   if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !isAuthoringRole(access.role) ||
       !Number.isSafeInteger(access.membershipVersion) || access.membershipVersion < 1 ||
       typeof headers?.["X-VERA-CSRF"] !== "string" || !headers["X-VERA-CSRF"]) return null;
-  const basis = {...access}, readOnly = access.archived === true;
+  let basis = {...access};
+  let readOnly = access.archived === true;
   const accountHeaders = {"X-VERA-Authoring": "1", "X-VERA-CSRF": headers["X-VERA-CSRF"]};
   const lifetime = new AbortController();
   const path = "/authoring/projects/" + projectId;
@@ -50,7 +51,18 @@ export function createCommentAccountCapability({mode, projectId, access, headers
     get canStatus() { return canEditAuthoring(basis.role) && !readOnly && !lifetime.signal.aborted; },
     /** May write a comment, a reply, or change their own. */
     get canComment() { return !readOnly && !lifetime.signal.aborted; },
-    readOnly,
+    get readOnly() { return readOnly; },
+    /**
+     * The project was archived or restored while the page is open. While it is archived the server calls
+     * everyone a Viewer, so the role changes with it. Any other change of role still ends this capability.
+     * True when that changes anything here.
+     */
+    setArchived(archived, role) {
+      if (readOnly === archived || !isAuthoringRole(role)) return false;
+      readOnly = archived;
+      basis = {...basis, role};
+      return true;
+    },
     dispose,
     async capture(head, anchor) {
       if (busy || head?.projectId !== projectId || anchor?.kind !== "text") return null;

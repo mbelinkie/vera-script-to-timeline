@@ -6,12 +6,26 @@ const syncLabels = {
   synced: "Synced",
   "sync failed": "Sync failed",
 };
+const draftReadMessage = "Saved Restore drafts could not be loaded.";
 // Producer-approved wording (#1412).
 const restoreDraftMessage = "A checkpoint was restored while you were offline. Your edits were kept as a draft.";
 
+// Write recovery always takes precedence. A read-only recovery is not a
+// grant to write, and its scope/lifetime has been checked by the binding.
+export function collaborationRetryKind(snapshot) {
+  const { state, role, hold, hasUnsyncedChanges } = snapshot;
+  if (state === "sync failed" && !snapshot.connectionRefused && snapshot.recoverableFailure === true &&
+      hasUnsyncedChanges && !hold && (role === "editor" || role === "producer")) return "write";
+  if (snapshot.restoreDraftReadState === "failed" && snapshot.canRetryRestoreDraftLoad === true &&
+      !hold && !snapshot.connectionRefused && !snapshot.lockedOut && state !== "sync failed" &&
+      !(state === "offline" && hasUnsyncedChanges)) return "draft-read";
+  return null;
+}
+
 /**
  * binding.read() returns { state: SyncState, hasUnsyncedChanges, role, hold,
- * recoverableFailure, connectionRefused, keptOfflineRestoreDraft, actorId, roster: RosterEntry[], presence: Activity[] }.
+ * recoverableFailure, connectionRefused, keptOfflineRestoreDraft, restoreDraftReadState,
+ * canRetryRestoreDraftLoad, actorId, roster: RosterEntry[], presence: Activity[] }.
  * The binding projects ephemeral awareness into Activity records keyed by
  * verified roster actorId: { actorId, selectedRowId?, selectedCardId?, cursor?,
  * recentEdit? }. recentEdit is supplied only for an observed accepted edit.
@@ -48,7 +62,8 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
   live.setAttribute("aria-atomic", "false");
   const liveStatus = node("span", "");
   liveStatus.setAttribute("aria-atomic", "true");
-  live.append(liveStatus);
+  const draftReadAnnouncement = node("span", "");
+  live.append(liveStatus, draftReadAnnouncement);
   panel.append(sync, retry, presence, live);
   const restoreNotice = node("div", "collaboration-panel__restore-notice", restoreDraftMessage);
   restoreNotice.hidden = true;
@@ -56,9 +71,11 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
   const lockNotice = node("div", "collaboration-panel__lock-notice");
   lockNotice.setAttribute("role", "status");
   lockNotice.hidden = true;
-  root.append(panel, restoreNotice, lockNotice);
+  const draftReadNotice = node("div", "collaboration-panel__draft-read-notice");
+  draftReadNotice.hidden = true;
+  root.append(panel, restoreNotice, lockNotice, draftReadNotice);
 
-  let disposed = false, retryPending = false, canRetry = false;
+  let disposed = false, retryPending = false, retryKind = null;
   let lastAnnouncement = "", lastPresence = "";
   let hovered = false, focused = false, dismissed = false;
   const label = actor => labelForActor?.(actor)?.trim() || actor;
@@ -111,17 +128,23 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
   function render() {
     if (disposed) return;
     const snapshot = binding.read();
-    const { state, role, hold, hasUnsyncedChanges } = snapshot;
+    const { state, hasUnsyncedChanges } = snapshot;
     const status = state === "offline"
       ? (hasUnsyncedChanges ? "Offline · changes kept here" : "Offline")
       : syncLabels[state];
     sync.textContent = status;
     sync.dataset.state = state;
     // Failed storage is not necessarily retryable (e.g. a revoked edit lease).
-    canRetry = state === "sync failed" && !snapshot.connectionRefused && snapshot.recoverableFailure === true &&
-      hasUnsyncedChanges && !hold && (role === "editor" || role === "producer");
-    if (!canRetry) retryPending = false;
-    retry.hidden = !canRetry;
+    const readFailed = snapshot.restoreDraftReadState === "failed";
+    const nextRetry = collaborationRetryKind(snapshot);
+    if (retryKind !== nextRetry || !nextRetry) retryPending = false;
+    retryKind = nextRetry;
+    retry.hidden = !retryKind;
+    const readText = readFailed ? draftReadMessage : "";
+    if (draftReadNotice.textContent !== readText) draftReadNotice.textContent = readText;
+    draftReadNotice.hidden = !readFailed;
+    const readAnnouncement = readText ? " " + readText : "";
+    if (draftReadAnnouncement.textContent !== readAnnouncement) draftReadAnnouncement.textContent = readAnnouncement;
     retry.disabled = retryPending;
 
     const activities = new Map((snapshot.presence ?? []).map(item => [item.actorId, item]));
@@ -157,11 +180,12 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
   }
 
   function onRetry() {
-    if (!canRetry || retryPending || disposed) return;
+    if (!retryKind || retryPending || disposed) return;
     retryPending = true;
     retry.disabled = true;
     try {
-      binding.retry();
+      if (retryKind === "draft-read") binding.retryRestoreDraftLoad();
+      else binding.retry();
     } catch {
       // A synchronous adapter failure has not started an attempt.
       retryPending = false;
@@ -188,6 +212,7 @@ export function mountCollaborationPanel({ root, binding, labelForActor, labelFor
       panel.remove();
       restoreNotice.remove();
       lockNotice.remove();
+      draftReadNotice.remove();
     },
   };
 }

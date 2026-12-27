@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createProjectBuildHttpHandler } from "../src/http-builds.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "../src/submission.js";
 import type { ProjectResolveInventoryService } from "../src/resolve-inventory.js";
-import { type ProjectBuildStatusService } from "../src/status.js";
+import { type LatestBuildDisplay, type ProjectBuildStatusService } from "../src/status.js";
 
 const projectId = randomUUID();
 const jobId = randomUUID();
@@ -24,10 +24,11 @@ function harness() {
   });
   const submit = vi.fn(async () => ({ jobId, status: "queued" }));
   const get = vi.fn(async () => ({ jobId, status: "queued" }));
-  const latestDisplay = vi.fn(async () => null);
+  const latestDisplay = vi.fn(async (): Promise<LatestBuildDisplay | null> => null);
   const latestMusicWarnings = vi.fn(async () => null);
   const publishMusicWarnings = vi.fn(async () => undefined);
   const cancel = vi.fn(async () => "cancelled");
+  const resume = vi.fn(async () => "queued");
   const pollQueued = vi.fn(async () => [jobId]);
   const claim = vi.fn(async () => ({ jobId, leaseEpoch: 1 }));
   const frozenForAgent = vi.fn(async () => ({ jobId, documentJson: "{}" }));
@@ -38,7 +39,7 @@ function harness() {
     resolveInventory: {} as ProjectResolveInventoryService,
     identity: { authenticate: async () => ({ issuer: "test", subject: "synthetic" }) },
     authorization: { authenticateRequest } as unknown as ProjectAuthorizationService,
-    submissions: { submit } as unknown as ProjectBuildSubmissionService,
+    submissions: { submit, resume } as unknown as ProjectBuildSubmissionService,
     status: { get, cancel, pollQueued, claim, frozenForAgent, appendProgress,
       latestDisplay, latestMusicWarnings, publishMusicWarnings,
       inspectEvidence, reportBarResults } as unknown as ProjectBuildStatusService,
@@ -52,7 +53,7 @@ function harness() {
       ...(body ? { body } : {}),
     }));
   }
-  return { send, authenticateRequest, submit, get, cancel, pollQueued, claim, frozenForAgent,
+  return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent,
     appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings };
 }
 
@@ -82,6 +83,26 @@ describe("#382 private build transport boundary", () => {
     expect((await h.send(`/v1/projects/${projectId}/builds/${jobId}`, "GET", machineToken)).status).toBe(401);
   });
 
+  it("retries a build only through an exact, authenticated, bodyless POST", async () => {
+    const h = harness();
+    const route = `/v1/projects/${projectId}/builds/${jobId}/resume`;
+    expect((await h.send(route, "POST", machineToken)).status).toBe(401);
+    expect((await h.send(route, "POST", "wrong")).status).toBe(401);
+    expect((await h.send(route)).status).toBe(404);
+    expect((await h.send(route, "POST", userToken, { force: true })).status).toBe(404);
+    expect((await h.send(route + "?force=1", "POST")).status).toBe(400);
+    expect(h.resume).not.toHaveBeenCalled();
+    const response = await h.send(route, "POST");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "queued" });
+    expect(h.resume).toHaveBeenCalledWith(projectId, principal, jobId);
+    h.resume.mockRejectedValueOnce(new BuildServiceError("submitter_access_changed", 409));
+    const refusal = await h.send(route, "POST");
+    expect(refusal.status).toBe(409);
+    expect(await refusal.json()).toEqual({ error: "submitter_access_changed" });
+    expect(h.cancel).not.toHaveBeenCalled();
+  });
+
   it("routes only exact authorized GET to the passive display projection", async () => {
     const h = harness();
     const route = `/v1/projects/${projectId}/builds/latest-display`;
@@ -93,12 +114,17 @@ describe("#382 private build transport boundary", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({ build: null });
     expect(h.latestDisplay).toHaveBeenCalledWith(projectId, principal);
+    const ready: LatestBuildDisplay = { projectId, jobId, targetId: randomUUID(), revision: 1,
+      documentDigest: "sha256:" + "a".repeat(64), mode: "free", status: "verified_package",
+      stageKey: null, leaseEpoch: 1, buildElapsedMs: 8_123 };
+    h.latestDisplay.mockResolvedValueOnce(ready);
+    expect(await (await h.send(route)).json()).toEqual({ build: ready });
     h.latestDisplay.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
     expect((await h.send(route)).status).toBe(403);
     expect((await h.send(route + "?jobId=" + jobId)).status).toBe(400);
     expect((await h.send(route, "POST", userToken, {})).status).toBe(404);
     expect((await h.send(route, "DELETE")).status).toBe(404);
-    expect(h.latestDisplay).toHaveBeenCalledTimes(2);
+    expect(h.latestDisplay).toHaveBeenCalledTimes(3);
     expect(h.get).not.toHaveBeenCalled();
     expect(h.submit).not.toHaveBeenCalled();
     expect(h.cancel).not.toHaveBeenCalled();

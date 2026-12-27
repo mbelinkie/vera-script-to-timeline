@@ -73,7 +73,7 @@ const textOf = (node) => descendants(node).map((item) => item.text ?? "").join("
 test("Members describes Editors using the shared Research wording", async () => {
   const body = fakeDocument.createElement("div");
   const release = mountSection("members", {
-    h: builder(fakeDocument), add: node => body.append(node),
+    h: builder(fakeDocument), add: node => { body.append(node); return node; },
     settings: { members: async () => [{ role: "editor", actorId: "editor", displayName: "Edda" }] },
     readOnly: false, actorId: "owner",
   });
@@ -145,6 +145,10 @@ test("Z10 r3 templates bind saved text, four roles and explicit synthetic states
       const links = root.querySelectorAll("a");
       assert.equal(links.length, 3);
       assert.equal(find(root, "data-vera-home").attrs["aria-label"], "VERA home");
+      const logo = find(root, "data-vera-home").children[0];
+      assert.equal(logo.tag, "svg");
+      assert.deepEqual(logo.children.map(side => [side.attrs.fill, side.attrs.d]),
+        [["#c49b50", "M4 8H15L27 40H16Z"], ["#76a5dc", "M33 8H44L32 40H29.5L25.25 28.67Z"]]);
       const research = links.find(node => node.attrs["data-mode"] === "research");
       const authoring = links.find(node => node.attrs["data-mode"] === "authoring");
       assert.equal(textOf(research), "Research");
@@ -417,7 +421,8 @@ test("the open Project settings panel and focused control survive resize and scr
     current: { value: "Saved name", stored: "Saved name" }, message: "" };
   const title = { state: () => name, subscribe(listener) { listener(name); return () => {}; }, open() {}, close() {} };
   const view = { open: true, section: "general", sub: null };
-  const settings = { writable: true, title, view: () => view, subscribe(listener) { listener(view); return () => {}; } };
+  const settings = { writable: true, title, hasUnsavedName: () => false, view: () => view,
+    subscribe(listener) { listener(view); return () => {}; } };
   const panel = () => host.querySelector("section");
   let cleanup = mountHeader(host, saved, media, settings);
   const original = panel();

@@ -138,7 +138,8 @@ export type PageCaptureCommand =
   | { kind: "acquire"; commandId: string; url: string; regionIntent: CreateCaptureRequest["regionIntent"] }
   | { kind: "refresh"; commandId: string; captureId: string; expectedCaptureRowVersion: number }
   | { kind: "retry"; jobId: string; expectedCaptureRowVersion: number }
-  | { kind: "job" | "preview"; jobId: string };
+  | { kind: "job" | "preview"; jobId: string }
+  | { kind: "current" };
 export function parsePageCapture(value: unknown, route: string): PageBasis & { command: PageCaptureCommand } {
   const r = exact(value, ["occurrenceId", "expectedRevision", "expectedDigest", "command"], ["writeSessionId"]);
   const c = requireObject(r.command);
@@ -171,6 +172,8 @@ export function parsePageCapture(value: unknown, route: string): PageBasis & { c
   } else if (route === "acquire" && c.kind === "retry") {
     exact(c, ["kind", "jobId", "expectedCaptureRowVersion"]);
     command = { kind: "retry", jobId: requireUuid(c.jobId), expectedCaptureRowVersion: positive(c.expectedCaptureRowVersion) };
+  } else if (route === "current" && c.kind === route) {
+    exact(c, ["kind"]); command = { kind: "current" };
   } else if ((route === "job" || route === "preview") && c.kind === route) {
     exact(c, ["kind", "jobId"]); command = { kind: route, jobId: requireUuid(c.jobId) };
   } else throw invalid();
@@ -219,12 +222,16 @@ function protectedPages(visualsById: Map<string, Visual[]>): Map<string, unknown
 }
 const pageCommandRequired = () => new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
 
-/** Undefined means absent. Null means present but not an unambiguous active
- * protected owner; in history this is a tombstone, not permission to skip back. */
+/** A visual whose type was changed keeps its ID, for its comments, but holds no page. */
+const holdsNoPage = (copies: readonly Visual[] | undefined) => !copies?.length || copies.length === 1 && !selected(copies[0]!);
+
+/** Undefined means no page is there: the visual is absent, or its type was changed. Undo of
+ * either brings back the last saved page, exactly and in the same place. Null means a page or
+ * copies that are not one unambiguous active owner; history stops there and never skips back. */
 export function pageRestorationState(document: unknown, id: string): unknown {
   const copies = visualsById(document).get(id.toLowerCase());
-  if (!copies?.length) return undefined;
-  if (copies.length !== 1 || !selected(copies[0]!)) return null;
+  if (!copies || holdsNoPage(copies)) return undefined;
+  if (copies.length !== 1) return null;
   try {
     const occurrence = pageOccurrence(document as ScriptDocumentV2, copies[0]!.payloadId);
     if (occurrence.owners.some(owner => typeof owner.id !== "string")) return null;
@@ -368,7 +375,7 @@ export function pageWriteRestorations(previous: unknown, next: unknown): PageWri
     for (const value of values) {
       const index = candidates.findIndex(candidate => isDeepStrictEqual(candidate, value));
       if (index === -1) {
-        if (oldVisuals.has(id) || values.length !== 1) throw pageCommandRequired();
+        if (!holdsNoPage(oldVisuals.get(id)) || values.length !== 1) throw pageCommandRequired();
         const state = pageRestorationState(next, id);
         if (state == null) throw pageCommandRequired();
         restorations.set(id, { state, kind: "deleted" });
@@ -447,7 +454,8 @@ export interface PageAuthoringPort {
   latestResearch(principal: PrincipalRef, key: ResearchPageKey): Promise<PageRevision>;
   /** Verify candidate, warning decision and durable protection for this draft reference. */
   verifyLocal?(principal: PrincipalRef, reference: DraftOccurrenceReference, identity: LocalPageCaptureIdentityV2): Promise<void>;
-  capture?(principal: PrincipalRef, reference: DraftOccurrenceReference, command: PageCaptureCommand): Promise<unknown>;
+  capture?(principal: PrincipalRef, reference: DraftOccurrenceReference, command: Exclude<PageCaptureCommand, { kind: "current" }>): Promise<unknown>;
+  readLocal?(principal: PrincipalRef, reference: DraftOccurrenceReference, identity: LocalPageCaptureIdentityV2): Promise<unknown>;
   stageLocal(principal: PrincipalRef, reference: DraftOccurrenceReference,
     operation: PageOperation & { command: Extract<PageCommand, {kind: "insert_local"}> }): Promise<LocalPageCaptureIdentityV2>;
 }
@@ -584,12 +592,24 @@ export class PageAuthoringService {
   constructor(private readonly documents: ProjectDocumentService, private readonly port: PageAuthoringPort,
     private readonly writeGuard?: PageWriteGuard) {}
   async capture(projectId: string, principal: PrincipalRef, input: PageBasis & { command: PageCaptureCommand }) {
-    if (!this.port.capture) throw unavailable();
     const head = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
     checkBasis(head, input);
     const target = pageOccurrence(head.document, input.occurrenceId);
-    const result = await this.port.capture(principal, { projectId, kind: "draft_occurrence", resourceId: head.document.id,
-      resourceVersionDigest: head.document.liveContentHash, occurrenceId: target.payload.payloadId }, input.command);
+    const reference: DraftOccurrenceReference = { projectId, kind: "draft_occurrence", resourceId: head.document.id,
+      resourceVersionDigest: head.document.liveContentHash, occurrenceId: target.payload.payloadId };
+    let result: unknown;
+    if (input.command.kind === "current") {
+      if (!this.port.readLocal) throw unavailable();
+      const source = target.payload.source;
+      if (source.kind !== "capture_revision" || !source.identity) throw stale();
+      result = await this.port.readLocal(principal, reference, source.identity);
+    } else {
+      if (!this.port.capture) throw unavailable();
+      // A refresh is scoped to the exact saved capture for this occurrence.
+      if (input.command.kind === "refresh" && (target.payload.source.kind !== "capture_revision" ||
+          target.payload.source.captureId !== input.command.captureId)) throw stale();
+      result = await this.port.capture(principal, reference, input.command);
+    }
     const after = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
     checkCaptureTarget(head, target, after);
     return result;

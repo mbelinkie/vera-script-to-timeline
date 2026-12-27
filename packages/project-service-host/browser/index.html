@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#17191f">
     <title>VERA Authoring</title>
+    <link rel="icon" href="/vera-icon-32.png" type="image/png" sizes="32x32">
+    <link rel="icon" href="/vera-icon.svg" type="image/svg+xml" sizes="any">
     <link rel="stylesheet" href="/authoring.css">
     <link rel="stylesheet" href="/account-panel.css">
     <link rel="stylesheet" href="/collaboration-panel.css">
@@ -71,7 +73,7 @@
 
     <div id="authoring-view" class="authoring-view" hidden>
       <header class="app-bar">
-        <a id="project-home" class="home-link" href="/" aria-label="Home">VERA</a>
+        <a id="project-home" class="home-link" href="/" aria-label="Home"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 48 48"><path fill="#c49b50" d="M4 8H15L27 40H16Z"/><path fill="#76a5dc" d="M33 8H44L32 40H29.5L25.25 28.67Z"/></svg></a>
 
         <div class="document-heading">
           <h1 id="script-title" tabindex="-1">Untitled script</h1>
@@ -334,7 +336,10 @@
             <div class="cb-track" role="progressbar" aria-label="Build progress" aria-valuemin="0" aria-valuemax="100"><div class="cb-fill"></div></div>
             <button type="button" class="clip-breaker-offer" aria-haspopup="dialog" hidden>
               <svg width="30" height="22" viewBox="0 0 30 22" aria-hidden="true"><rect width="9" height="5" rx="1.5" fill="#2b8290"/><rect x="10.5" width="9" height="5" rx="1.5" fill="#c89b45"/><rect x="21" width="9" height="5" rx="1.5" fill="#2b8290"/><rect x="5" y="6.5" width="9" height="5" rx="1.5" fill="#c89b45"/><circle cx="19" cy="14" r="2.2" fill="#604719"/><rect x="9" y="19" width="12" height="3" rx="1.5" fill="#604719"/></svg>
-              <span>Play while you wait<small>Break your own script, one line at a time</small></span>
+              <span class="cb-offer-copy">
+                <span class="cb-offer-title">Play while you wait</span>
+                <small>Break your own script, one line at a time</small>
+              </span>
             </button>
             <p class="cb-result" tabindex="-1" hidden></p>
           </div>

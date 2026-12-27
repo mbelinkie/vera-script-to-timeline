@@ -486,6 +486,8 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
       expect(await composer.inputValue()).toBe("Keep this unsent draft");
       expect(await composer.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       expect(writes).toHaveLength(2);
+      // This test deliberately discards the unsent draft on reload.
+      page.once("dialog", async dialog => { expect(dialog.type()).toBe("beforeunload"); await dialog.accept(); });
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       expect(await badge.getAttribute("aria-label")).toContain("0 active");

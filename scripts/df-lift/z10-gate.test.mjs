@@ -21,7 +21,7 @@ function assertGateAppDiagnostic(region, app) {
 
 test("Z10 gate diagnostic distinguishes demotion refusal from capture failures", async () => {
   const inputs = await loadFidelityInputs();
-  for (const id of [...headerFixtureKeys.map(key => "s03.dfz-z10.header-row1." + key), ...syncFixtureIds]) {
+  for (const id of [...headerFixtureKeys.map(key => "s03.dfz-z10.header-row1." + key), "s03.header-row1.logo-848", ...syncFixtureIds]) {
     const viewer = id.endsWith(".made-viewer");
     const region = inputs.regions.regions.find(item => item.id === id);
     assert.ok(headerFixtureFor(region) || syncFixtureFor(region));
@@ -72,9 +72,9 @@ test("DF-61 exact scoped fixtures never alias account revalidation or neighborin
 });
 
 test("Z10 gate covers all registered header regions at both sizes", { timeout: 900_000 }, async () => {
-  const ids = [...headerFixtureKeys.map((state) => "s03.dfz-z10.header-row1." + state), ...syncFixtureIds];
+  const ids = [...headerFixtureKeys.map((state) => "s03.dfz-z10.header-row1." + state), "s03.header-row1.logo-848", ...syncFixtureIds];
   const inputs = await loadFidelityInputs();
-  assert.equal(ids.length, 16);
+  assert.equal(ids.length, 17);
   const viewports = ["1280x800", "1024x768"];
   const parent = path.join(REPOSITORY_ROOT, "out", "fidelity");
   await mkdir(parent, { recursive: true });

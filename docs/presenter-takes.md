@@ -480,6 +480,121 @@ How to read the result:
 - A dash standing on its own is a word in VERA's script. Nobody can say it, so
   it is listed as `omitted` with no time, even in a perfect read.
 
+## Importing recordings (#1966)
+
+VERA does the whole job from chosen files: checks each one, makes previews,
+pairs separate sound, finds the takes and lists them in the project. The local
+authoring service runs it, one step of one file at a time. Editors and producers
+only; viewers are refused, for looking too. There is no screen yet.
+
+**Where things are.** Originals are read in place and never copied, changed or
+uploaded. A private folder beside the identity file
+(`presenter-imports-<database>`, or `VERA_PRESENTER_IMPORT_ROOT`) holds the list
+with each file's location, the previews, each analysis and a `worker.log` per
+file. No reply and nothing published contains a location. If the folder cannot
+be used, importing is unavailable and writing still works.
+
+**Routes**, all under `/authoring/projects/<id>/presenter-import`:
+
+| Request | What it does |
+|---|---|
+| `GET` | Every file with its status, progress, time left and sync |
+| `POST /choose` | Opens this Mac's file chooser; answers when it closes |
+| `POST /cancel`, `/files/<id>/cancel` | Stops everything unfinished, or one file |
+| `POST /files/<id>/retry` | Carries on from the step that stopped |
+| `POST /files/<id>/sync` | `{"sound": "separate" or "camera", "nudgeFrames": 0}`. The nudge is the whole amount, positive is later |
+| `POST /files/<id>/pair` | Compares a clip with every sound file listed |
+| `POST /files/<id>/use-as-recording` | Treats a sound file no clip uses as a recording |
+
+**Statuses.** `waiting`, `checking`, `preparing`, `lining_up_sound`,
+`finding_takes`, `publishing` and `done` need nobody. These wait for a person,
+while other files carry on:
+
+- `cant_read`: missing, damaged, not a recording, or without sound. Retry.
+- `check_sync`: no sound file could be trusted, or one chosen with the clip could
+  not be read. Set the sync, use the camera sound, or add the right file and
+  retry the clip. Nothing is listed until then.
+- `not_matched`: nobody says any of this script. It is not listed. Retry.
+- `unused_sound`: there are clips in the list and none uses it. It is not read as
+  a recording by itself, because that could list the same takes twice. Pair it
+  with its clip, or use it as a recording.
+- `failed`, with a reason such as `engine_missing`, `uneven_frame_rate`,
+  `changed` or `not_allowed`; and `cancelled`. Retry.
+
+**Rules worth knowing**
+
+- The same bytes are one recording, whatever the file is called.
+- After a restart it carries on by itself. The step that was interrupted runs
+  again; finished steps and files do not.
+- Access is checked again before every step, for the person who added the file.
+- A nudge moves the published times by whole frames and recognises nothing
+  again. Readings keep their IDs. It is refused if speech would fall outside the
+  recording. Changing to the camera sound does run the engines again.
+- Speech heard on the camera's sound, where the separate sound did not reach,
+  does not move with a nudge. Such a reading can get a new ID after a nudge of
+  more than two frames; a saved choice still finds the old one.
+- Phone recordings with an uneven frame rate are refused, because cuts are
+  counted in frames.
+- A picture the preview maker cannot take still has its takes found;
+  `previewProblem` says why there is no preview.
+- The shoot date and time come only from Apple's tag that states local time.
+  Other files have none, because their usual tag may be UTC or local.
+- A recording of sound only is counted on the project's frame rate.
+- Time left uses the speed measured in this project. Before the first file is
+  done it assumes 1.5 times the recording's length (#45), and
+  `remainingBasis` is `earlier_measurement`.
+
+### Mac checks: not yet done
+
+**None of this is proven.** It was built where there is no Mac file chooser and
+no speech engine; tests use stand-ins for both. Use a test project and synthetic
+speech first, not private footage.
+
+1. Set the engine variables from "Engine settings" above in the shell that
+   starts VERA, with `ffmpeg` and `ffprobe` on the path. Start `npm run
+   serve:authoring` as usual. In a second Terminal window, set `P` to the
+   project's ID and `VERA_STT_QA_AUTHORING_TOKEN` to the same value, then:
+
+   ```sh
+   vera() { curl -sS -H "Authorization: Bearer $VERA_STT_QA_AUTHORING_TOKEN" "$@"; }
+   API="http://127.0.0.1:38429/v1/projects/$P/presenter-import"
+   vera "$API" | python3 -m json.tool        # empty list, canChooseFiles true
+   ```
+
+2. **File chooser.** Make synthetic speech from the project's own script and a
+   clip that holds it:
+
+   ```sh
+   say -o /tmp/line.aiff "the first two rows of the script, word for word"
+   ffmpeg -f lavfi -i color=gray:s=1280x720:r=25 -i /tmp/line.aiff -shortest \
+     -c:v libx264 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 \
+     -color_trc bt709 -color_range tv -c:a pcm_s16le "$HOME/Desktop/take 1.mov"
+   vera -X POST "$API/choose"
+   ```
+
+   Check that the chooser opens **in front of** other windows, allows several
+   files, and that the answer holds names and no folders. Run it again and press
+   Cancel: it should answer with `"added": 0`. Run it again and press Ctrl-C in
+   Terminal: the chooser should close. Note any permission macOS asks for, and
+   try a file on an external drive and one in iCloud Drive.
+3. **Real engines.** Repeat the `GET` until the clip is `done`, with
+   `"takes": 1`. Then open the analysis named there with
+   `vera "http://127.0.0.1:38429/v1/projects/$P/presenter-recordings/analyses/<id>"`
+   and check that the words and times are right. If it is `failed`, read
+   `worker.log` in the private folder.
+4. **Cancel and restart.** Choose a second clip. While it says `finding_takes`,
+   run `vera -X POST "$API/cancel"`, wait 15 seconds, and check in Activity
+   Monitor that no `python`, `micromamba` or `mfa` process from it is left.
+   Retry it, quit VERA with Ctrl-C part-way, start it again, and check that it
+   finishes by itself and `vera "http://127.0.0.1:38429/v1/projects/$P/presenter-recordings"`
+   lists each recording once.
+5. **Speed.** Write down the recording's length, the time from `choose` to
+   `done`, and what `remainingMs` said at the start and half-way. The only
+   earlier measurement is 5 to 6 minutes for a 4-minute recording. Do it with a
+   recording of 20 minutes or more as well: nothing that long has been run.
+6. Only then, one import of each `test files/presenter sample*`, which stay on
+   the Mac. Compare each original's `shasum -a 256` before and after.
+
 ## The project catalogue (#1956)
 
 VERA keeps its own record of recordings, takes and readings, separate from the

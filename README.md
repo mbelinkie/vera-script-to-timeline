@@ -79,6 +79,20 @@ sent to `VERA_RESEARCH_URL`. Research checks it on every read. Without the file,
 for a person not listed in it, Compare, Keep and Update are refused;
 `VERA_RESEARCH_BEARER` is never used in its place.
 
+To capture web pages from a script, make a separate PostgreSQL database named
+`vera_page_capture` (or `vera_page_capture_<name>`) with its own login, and have the
+database administrator run `CREATE ROLE ... NOLOGIN` once for `vera_capture_reader`,
+`vera_capture_api` and `vera_capture_worker`. Make a private folder (mode `0700`) and a
+private mode-`0600` file, both outside the checkout:
+`{"version": 1, "databaseUrl", "objectRoot", "secret"}`. The address must be on
+`127.0.0.1`, and `secret` is 32 random bytes as hex. Then run `npm run page-capture:setup
+--workspace @vera/project-service-host` once with `VERA_PAGE_CAPTURE_FILE` set to that
+file, and start the host with it set. The shared host takes the same file as
+`VERA_STT_SHARED_PAGE_CAPTURE_FILE`. The host then opens public pages in a clean
+Chromium and refuses private and local addresses. Keep the database, folder and secret
+together, and back them up: the script database backup does not include them. Without the
+file, writing works as before and the card says page capture isn't set up.
+
 Project countdown PNG sequences are copied into a private, persistent directory
 named `countdowns-<database name>` beside the QA identity file. The host creates
 it with mode `0700` if needed. Keep this directory with the database when backing
@@ -329,6 +343,15 @@ saves and briefly closes/reopens the named project as part of verification.
 **Whole-timeline native OTIO imports** are refused in existing-project
 mode because they cannot safely target a nonempty project using this SDK route.
 
+If importing media fails before the timeline exists, the build may write
+`failed-assembly-recovery.json` in its output directory. Inspect the project
+and retry explicitly with the same project and timeline name, a fresh
+`--output` directory, and `--recover-assembly /path/to/failed-assembly-recovery.json`.
+The retry checks the recorded project, timeline inventory, bin IDs and media
+inventory before moving the failed assembly into a new recovery bin. It does
+not delete media or overwrite an existing timeline. A changed or ambiguous
+inventory refuses recovery; inspect the retained target instead.
+
 The command prints `preparation`, `media needs`, `compile`, `package`,
 `attest`, `connect`, `preflight`, `build`, `save/reopen`, and `verify` with
 elapsed seconds, plus `Resolve step + check` for the entire locked native route
@@ -516,6 +539,11 @@ Before any change it duplicates the timeline and keeps the copy, named
 closes and reopens the project and checks that every clip it did not mean to
 change, every transition, every clip you added and the archive read back as
 expected.
+
+Production notes are green markers. Changed, new and removed ones are listed as
+`Production notes`; to choose that line alone, type `notes`. Markers you made
+yourself stay as they are. Notes are updated only when `compiler-dependencies.json`
+has a `productionNotes` list; an empty list removes every note marker.
 
 What it can do depends on the Resolve version:
 

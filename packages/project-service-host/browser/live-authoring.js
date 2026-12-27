@@ -14,7 +14,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const subscribers = new Set();
   let reconnect;
   let connectionClosed = Promise.resolve();
-  let sharedDocument = client.doc;
+  let sharedDocument = client.doc, documentsReplaced = 0;
   let retryWindow = 1000;
   let connectionRefused = false;
   let connecting = false;
@@ -74,6 +74,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     if (client.hasCompletedHandshake) retryWindow = 1000;
     if (sharedDocument !== client.doc) {
       sharedDocument = client.doc;
+      documentsReplaced++;
       // Draft retention replaced the document. Wait for the old socket to
       // release its binding, then request the new head without backoff.
       void connectionClosed.then(() => {
@@ -131,7 +132,19 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     }
     return [...activities.values()];
   }
+  // A read retry is scoped to this active account/project binding. It never
+  // calls the write retry or opens a socket, including for read-only members.
+  const canRetryRestoreDraftLoad = () => !socketSignal.aborted && !held && !paused &&
+    !(connectionRefused && client.state === "offline") && !client.lockedOut && client.failure === undefined &&
+    !(client.hasUnsyncedChanges && client.state === "offline") &&
+    client.status?.materialization !== "unstorable" &&
+    client.restoreDraftReadState === "failed";
+  const draftReadState = () => ({
+    restoreDraftReadState: client.restoreDraftReadState,
+    canRetryRestoreDraftLoad: canRetryRestoreDraftLoad(),
+  });
   const read = () => ({
+    ...draftReadState(),
     document: client.read().document,
     documentReady: client.isDocumentReady,
     state: connectionRefused && client.state === "offline" ? "sync failed" : client.state, status: client.status,
@@ -261,14 +274,27 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     keepWords,
     // The save state alone, without projecting the document.
     readState: () => ({
+      ...draftReadState(),
       ready: client.isDocumentReady, held, status: client.status, failure: client.failure,
       state: connectionRefused && client.state === "offline" ? "sync failed" : client.state,
       hasUnsyncedChanges: client.hasUnsyncedChanges, acknowledged: client.hasAcknowledgedDocument,
+      changeCount: client.changeCount, storedChangeCount: client.storedChangeCount,
+      // A lock or a Restore refused what was unsent and began a new document: nothing unsent is not "stored" then.
+      documentsReplaced,
       keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
       scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
     }),
     // Presence-only consumers need neither a document projection nor undo history.
     readPresence: () => ({ actorId: access.actorId, roster: held ? [] : client.roster, presence: presence() }),
+    /** What the host has not stored, to keep in this browser (#1184), and the script as it was before it. */
+    unsentUpdate: () => client.unsentUpdate(),
+    unsentBasis: () => client.hasUnsyncedChanges ? settledBasis : null,
+    /** Take back edits this person made on an earlier visit. False: they have no place in this script. */
+    adopt(kept) {
+      if (!canChange()) return false;
+      beforeOwnEdit();
+      return client.adopt(kept);
+    },
     editRow: module.applyRowEditV2,
     sameCommentRow: module.sameJson,
     watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
@@ -331,6 +357,9 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     subscribe(listener) {
       subscribers.add(listener);
       return () => subscribers.delete(listener);
+    },
+    retryRestoreDraftLoad() {
+      if (canRetryRestoreDraftLoad()) client.retryRestoreDraftLoad();
     },
     retry() {
       if (!editable()) return;

@@ -186,7 +186,7 @@ function mountDiscussion(ctx) {
   // What a view shows, with the replies known only from their receipt and what the panel says.
   // "Just now" becoming a time is no reason to draw again under someone who is writing.
   const shownOf = view => JSON.stringify([view, saved.commentDiscussions.confirmed ?? [], refreshRequired, statusNotice, createNotice,
-    work.sending, saved.commentAccount?.active, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
+    work.sending, saved.commentAccount?.active, saved.commentAccount?.readOnly, statusAvailable(), [...versions], failedReplies.get(openId)?.text,
     ...[work.editing, work.deleting].map(own => own && [own.messageId, own.status, own.denied])],
     (key, value) => ["timeLabel", "time", "edited"].includes(key) ? undefined : key === "versions" ? value.map(({body}) => body) : value);
   // Deliberate open focuses Reply, or the available Reopen action for an empty resolved thread.

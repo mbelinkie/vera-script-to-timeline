@@ -3,6 +3,8 @@ import { createSettingController, sameJson, settingKind, uuid } from "./setting-
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
+import { createCatalogSettingsClient } from "./catalog-settings-client.js";
+import { createProjectClosure } from "./project-closure.js";
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const nextBuild = " · applies from the next build";
@@ -29,9 +31,17 @@ export const motionLabel = value => value?.mode === "none" ? "None" : "Automatic
 export const motionKind = settingKind({ key: "imageMotionDefault", defaultValue: { mode: "automatic" }, label: motionLabel,
   valid: value => record(value) && ["none", "automatic", "native_dynamic_zoom"].includes(value.mode), note: nextBuild });
 
-export const barsLabel = value => value ? "On" : "Off";
-export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: false, label: barsLabel,
+export const onOffLabel = value => value ? "On" : "Off";
+export const barsKind = settingKind({ key: "hideEncodedBars", defaultValue: false, label: onOffLabel,
   valid: value => typeof value === "boolean", note: nextBuild });
+
+// Only what VERA flags and suggests: no build reads it, so it says nothing about the next build.
+export const jumpCutsKind = settingKind({ key: "allowJumpCuts", effective: true, defaultValue: false, label: onOffLabel,
+  valid: value => typeof value === "boolean" });
+
+export const lowAudioLabel = value => (value ?? -15) + " dB";
+export const lowAudioKind = settingKind({ key: "rowAudioLowAttenuationDb", effective: true, defaultValue: -15,
+  valid: value => Number.isFinite(value) && value >= -60 && value <= 0, label: lowAudioLabel, note: nextBuild });
 
 const validTitle = (value, longest = 300) => typeof value === "string" && value.length >= 1 && value.length <= longest && value.trim() === value;
 export const titleLabel = value => "“" + value + "”";
@@ -91,7 +101,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, script, sharedCatalog = false, actorId, ...options }) {
+export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
@@ -104,6 +114,8 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     still: createSettingController(stillKind, access),
     motion: createSettingController(motionKind, access),
     bars: createSettingController(barsKind, access),
+    jumpCuts: createSettingController(jumpCutsKind, access),
+    lowAudio: createSettingController(lowAudioKind, access),
   };
   const lifetime = new AbortController();
   const follow = (controller, hear) => {
@@ -116,6 +128,14 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   };
   follow(settings.title, onTitle);
   follow(settings.pace, onPace);
+  // A change of artwork the server has confirmed; the first read only says what it was.
+  let artwork;
+  if (onCountdown) settings.countdown.subscribe(({ phase, current }) => {
+    if (phase !== "ready" || !current) return;
+    const next = current.value?.assetId ?? null, before = artwork;
+    artwork = next;
+    if (before !== undefined && before !== next) onCountdown();
+  });
   const get = async path => {
     const response = await (access.request ?? fetch)("/authoring/projects/" + access.projectId + path, {
       method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
@@ -124,6 +144,9 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
     if (!response.ok) throw new Error("Unavailable");
     return response.json();
   };
+  // The name is explicitly saved, unlike fields that save on blur. Keep the raw input
+  // with the project lifetime so the navigation guard can see it even after a role redraw.
+  let nameDraft;
   let view = { open: false, section: "general", sub: null };
   const listeners = new Set();
   const emit = patch => {
@@ -134,9 +157,21 @@ export function createProjectSettings({ onTitle, onPace, script, sharedCatalog =
   return {
     ...settings,
     get writable() { return access.role === "producer"; },
+    get archived() { return access.archived === true; },
     sharedCatalog,
+    catalogSettings: sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null,
+    get nameDraft() { return nameDraft; },
+    setNameDraft(value) { nameDraft = value; },
+    hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,
+    /** Archive and Delete, which only the VERA catalog can do. onClosed hears that this person did one. */
+    closure: sharedCatalog ? createProjectClosure({ projectId: access.projectId, actorId, request: access.request }) : null,
+    onClosed: left => onClosed?.(left),
     /** A live role change keeps the open panel and everything typed in it. */
-    setAccess({ role, headers }) { Object.assign(access, { role, headers }); },
+    setAccess({ role, headers, archived = false }) {
+      const moved = archived !== !!access.archived;
+      Object.assign(access, { role, headers, archived });
+      if (moved) emit({});
+    },
     script,
     /** The roster, for Producers only: the server refuses it to everyone else. */
     async members() {

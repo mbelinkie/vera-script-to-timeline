@@ -16,7 +16,7 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
-import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
+import { assertReceipt, createFixtureSelector, recordNextRequests, unexpectedCaptureRequests } from "./df-lift/measure-seed.mjs";
 import assert from "node:assert/strict";
 import { selectText } from "./df-lift/select-text.mjs";
 import { assertApprovedRevisionFrame, clipBreakerMeasurementFailures, isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
@@ -178,9 +178,9 @@ export async function startSeededApp(seedRun, { viewer: wantViewer = false, edit
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, editor, researcher, readSaved }) => {
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, editor, researcher, readSaved, f19 }) => {
     const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
-    opened.resolve({ origin, projectId, account, viewer, editor, researcher, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
+    opened.resolve({ origin, projectId, account, viewer, editor, researcher, saved, revision: saved.revision, selectFixture, readSaved, f19, storageState: await page.context().storageState() });
     await held;
   }, { viewer: wantViewer, ...(wantEditor ? { editor: true } : {}), ...(wantResearcher ? { researcher: true } : {}) })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
@@ -714,6 +714,13 @@ async function captureChromeFree(page, regions, viewport, captures) {
 }
 
 export async function selectNextCaptureApp(app, plan) {
+  if (plan?.seedVariant === "f19") {
+    if (!app.f19 || typeof app.readSaved !== "function") throw Error("F19 capture requires its isolated saved fixture");
+    const selected = { projectId: app.projectId, saved: app.saved, verifySaved: async () =>
+      assert.deepEqual(await app.readSaved(), app.saved, "F19 capture preserves the saved receipt") };
+    await selected.verifySaved();
+    return { ...app, selected };
+  }
   if (plan?.provisionFixture === undefined) return app;
   if (plan.signedIn || !app.selectFixture) throw Error("selected fixture needs the enrolled seed");
   const selected = await app.selectFixture(plan);
@@ -1194,6 +1201,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   let nextStorage;
   let twoBedApp;
   let twoBedStorage;
+  let f19App;
+  let f19Storage;
   const results = [];
   const stateResults = [];
   try {
@@ -1206,9 +1215,17 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
-      const { requestedRoleAccounts } = await import("./df-lift/measure-seed.mjs");
-      nextApp = await startSeededApp(undefined, requestedRoleAccounts(work.flatMap(({ groups }) => groups.flatMap(group => group.regions))));
-      nextStorage = await enrollAppStorage(browser, nextApp);
+      const { requestedRoleAccounts, withF19Seed } = await import("./df-lift/measure-seed.mjs");
+      const { isF19Capture } = await import("./df-lift/z36-range-update.measure-state.mjs");
+      const selected = work.flatMap(({ groups }) => groups.flatMap(group => group.regions));
+      if (selected.some(region => region.app?.state === "next-project" && !isF19Capture(region))) {
+        nextApp = await startSeededApp(undefined, requestedRoleAccounts(selected));
+        nextStorage = await enrollAppStorage(browser, nextApp);
+      }
+      if (selected.some(isF19Capture)) {
+        f19App = await startSeededApp(withF19Seed);
+        f19Storage = await enrollAppStorage(browser, f19App);
+      }
       // Z23's audio over a visuals-only row needs the separate two-bed project.
       const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
       if (work.some(({ groups }) => groups.some(group => group.regions.some(isZ23AudioVisualOnly)))) {
@@ -1231,6 +1248,10 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     }
     failures.push(...blockingFailures(results));
     failures.push(...clipBreakerMeasurementFailures(work, results, skipApp));
+    // Pending F19 differences remain report-only, but a missing capture is
+    // not a successful evidence run.
+    const { f19MeasurementFailures } = await import("./df-lift/z36-range-update.measure-state.mjs");
+    failures.push(...f19MeasurementFailures(work, results, skipApp));
     for (const state of stateResults) {
       if (!state.selfCheck.pass) failures.push(`state ${state.state} at ${state.viewport}: ${state.selfCheck.summary}`);
     }
@@ -1256,6 +1277,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     await app?.stop();
     await nextApp?.stop();
     await twoBedApp?.stop();
+    await f19App?.stop();
     await server.close();
   }
 
@@ -1376,7 +1398,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
 
       const onNext = region.app?.state === "next-project";
       const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      const { isF19Capture } = await import("./df-lift/z36-range-update.measure-state.mjs");
       const [regionApp, regionStorage] = !onNext ? [app, appStorage]
+        : isF19Capture(region) ? [f19App, f19Storage]
         : isZ23AudioVisualOnly(region) ? [twoBedApp, twoBedStorage] : [nextApp, nextStorage];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
@@ -1394,9 +1418,13 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           await opened.clipBreaker?.verify();
           if (opened.selected) {
             await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
-            assert.ok(opened.selectedTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === regionApp.origin),
+            assert.deepEqual(unexpectedCaptureRequests(opened.selectedTraffic.requests, regionApp.origin, plan), [],
               "selected capture loads only same-origin GETs");
             await opened.selected.verifySaved();
+            if (isF19Capture(region)) {
+              await plan.verify({ page: opened.page, viewport: viewportName });
+              assert.deepEqual(opened.log.errors.filter(message => message.startsWith("pageerror:")), [], "F19 capture has no uncaught browser errors");
+            }
           }
           if (member) {
             await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);

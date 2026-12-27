@@ -1,5 +1,6 @@
 // The approved r7 Project settings dialog: heading, sidebar, focus and Escape.
 import { mountSection, sections } from "./project-settings-sections.js";
+import { createClosureQuestion } from "./project-closure.js";
 import { builder } from "./settings-dom.js";
 
 const focusable = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
@@ -20,7 +21,7 @@ function createPanel(doc, settings) {
   const h = builder(doc);
   const drafts = {};
   let wrap, gear, unsubscribe, held, project = {}, opener;
-  let scrim, dialog, body, nav, tip, title, about, role, last, moving, release, shown, drawn, tipFor, stopTitle, readOnly;
+  let scrim, dialog, body, nav, tip, title, about, role, last, moving, release, shown, drawn, tipFor, stopTitle, readOnly, archived, question;
   function drawTitle() {
     const text = "Project settings · " + (project.title ?? "");
     title.textContent = text; title.setAttribute("title", project.title ?? ""); dialog.setAttribute("aria-label", text);
@@ -28,6 +29,7 @@ function createPanel(doc, settings) {
   }
   function drawAccess() {
     readOnly = !settings.writable;
+    archived = settings.archived;
     about.textContent = (readOnly ?
       "Decisions for this project. Only a Producer can change project settings." :
       "Decisions for this project. Only Producers change them and manage members.") +
@@ -68,11 +70,29 @@ function createPanel(doc, settings) {
     drawTitle(); drawAccess();
   }
   function mount(section) {
-    release = mountSection(section, { h, settings, drafts, parent: body, add: node => body.append(node),
+    release = mountSection(section, { h, settings, drafts, parent: body, add: node => { body.append(node); return node; }, askClosure,
       readOnly, actorId: project.actorId });
+  }
+  // "Archive this project?" and "Delete this project?" hold the panel until they are answered.
+  function askClosure(kind, from) {
+    if (question || !dialog) return;
+    const behind = [...dialog.children];
+    const done = back => {
+      if (!question) return;
+      question.release(); question.scrim.remove(); question = undefined;
+      for (const part of behind) part.inert = false;
+      if (back) (from.isConnected ? from : dialog).focus();
+    };
+    question = createClosureQuestion(h, { kind, closure: settings.closure, onCancel: () => done(true),
+      onDone: left => { done(false); settings.close(); settings.onClosed(left); } });
+    question.done = done;
+    for (const part of behind) part.inert = true;
+    dialog.append(question.scrim);
+    question.open();
   }
   // The role changed under an open panel. Redraw the section where the reader is, keeping what was typed.
   function redrawAccess() {
+    question?.done(false);
     const top = body.scrollTop;
     drawAccess(); point(null);
     release?.(true);
@@ -105,6 +125,7 @@ function createPanel(doc, settings) {
     tip.style.left = Math.max(edge.left + 4, Math.min(at.left, edge.right - size.width - 4)) + "px";
     tip.style.top = (at.bottom + 4 + size.height > edge.bottom ? at.top - size.height - 4 : at.bottom + 4) + "px";
   }
+  const accessMoved = () => readOnly !== !settings.writable || archived !== settings.archived;
   function drawSection(view) {
     // A replaced header row hands over the same view again: leave the reader where they are.
     if (view === drawn) return;
@@ -133,6 +154,7 @@ function createPanel(doc, settings) {
     gear.setAttribute("aria-expanded", String(view.open));
     if (!view.open) {
       if (!dialog) return;
+      question?.done(false);
       release?.(); stopTitle?.(); removeScrim();
       release = stopTitle = dialog = shown = drawn = held = tipFor = last = undefined;
       const back = opener?.isConnected ? opener : gear;
@@ -148,20 +170,22 @@ function createPanel(doc, settings) {
     }
     if (scrim.parentNode !== wrap) wrap.append(scrim);
     if (opening) dialog.focus();
+    if (!opening && accessMoved()) { drawn = view; redrawAccess(); return; }
     drawSection(view);
   }
   const toggle = () => settings.view().open ? settings.close() : settings.show();
   function keydown(event) {
     if (!dialog) return;
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); settings.close(); return; }
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (question) question.cancel(); else settings.close(); return; }
     if (event.key !== "Tab") return;
-    const stops = [...dialog.querySelectorAll(focusable)].filter(node => !node.disabled && node.offsetParent !== null);
+    const within = question?.root ?? dialog;
+    const stops = [...within.querySelectorAll(focusable)].filter(node => !node.disabled && node.offsetParent !== null);
     // A radio group is one stop: its checked button, or its first.
     const ends = stops.filter(node => node.type !== "radio" || node.checked ||
       !stops.some(other => other.type === "radio" && other.name === node.name && (other.checked || stops.indexOf(other) < stops.indexOf(node))));
     // Focus may rest on a card, or have been lost with a removed control: go on from there.
     const active = doc.activeElement;
-    const from = dialog.contains(active) ? active : dialog.contains(last) ? last : dialog;
+    const from = within.contains(active) ? active : within.contains(last) ? last : within;
     const follows = node => Boolean(from.compareDocumentPosition(node) & 4), precedes = node => Boolean(from.compareDocumentPosition(node) & 2);
     const next = event.shiftKey ? ends.findLast(precedes) : ends.find(follows);
     if (next && from === active && ends.includes(from)) return; // The browser's own step stays inside.
@@ -201,7 +225,7 @@ function createPanel(doc, settings) {
         body.scrollTop = was.top;
         if (was.node && dialog.contains(was.node) && (!doc.activeElement || [doc.body, doc.documentElement].includes(doc.activeElement))) was.node.focus();
       }
-      if (dialog && readOnly !== !settings.writable) redrawAccess();
+      if (dialog && accessMoved()) redrawAccess();
       return () => { if (wrap === nextWrap) detach(); };
     },
   };

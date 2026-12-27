@@ -4,7 +4,10 @@ import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createProjectSettings, paceInUse } from "./project-settings.js";
 import { holdPanelPlace } from "./body-row.js";
+import { leaveForProjects, leavingText } from "./project-closure.js";
+import { warnForUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
+import { startCatchUp } from "./catch-up.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime } from "./region-runtime.js";
@@ -12,8 +15,10 @@ import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
+import { mountBuildHandoff } from "./build-handoff.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
+import { veraLogo } from "./vera-logo.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -39,6 +44,8 @@ let actorId;
 let membershipVersion;
 let admissionGeneration;
 let commentAccount;
+// What other people changed since this person last reviewed it (#793). Undefined where the host has it off.
+let catchUp;
 let sessionGet;
 let badgeGet;
 let activeLoad;
@@ -47,6 +54,7 @@ let projectSettings;
 let sortTrial;
 let scriptWriter;
 let liveScript;
+let buildHandoff;
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
 let startSorting = () => null;
@@ -74,6 +82,7 @@ function syncSpelling(project = savedProject) {
 edits.subscribe(() => syncSpelling());
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
+export function currentCatchUp() { return catchUp; }
 
 // Page-load ownership is separate from the region runtime's temporary receipt
 // and script redraws. Only this load may publish its full-settled signal.
@@ -109,10 +118,11 @@ function beginView(project) {
 // name or pace also updates the page's own copy, so a later redraw keeps it.
 function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
-  projectSettings = createProjectSettings({ ...options,
+  projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
     script: () => edits.state()?.document ?? project()?.head.document,
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
+    onCountdown: () => frame.dispatchEvent(new CustomEvent("vera-countdown")),
     onPace: pace => {
       const saved = project(), detail = paceInUse(pace);
       if (saved) saved.runtimePace = detail;
@@ -121,12 +131,65 @@ function openSettings(options, loading) {
   });
 }
 
+// The project closed under this page (Research #286): say so, and go to the project list. Nothing typed
+// from here on is sent. Words that were never saved stay on the page if the person chooses not to leave.
+// Settles only for someone who stayed: until then the page opens no new live connection.
+let leaving;
+function leaveProject(left) {
+  if (leaving) return leaving;
+  // This person's own archive or deletion, heard here before its answer: wait, and say what they did.
+  const own = left.interrupted && projectSettings?.closure?.pending;
+  if (own) return own.answer.then(outcome => leaveProject(outcome !== "done" ? { ...left } :
+    { kind: own.kind === "delete" ? "deleted" : "archived", name: left.name }));
+  let stayed;
+  leaving = new Promise(resolve => { stayed = resolve; });
+  const say = staying => {
+    // Kept words follow this in the same narrow line, so nothing more goes in front of them.
+    // They can also come back after this, so each redraw asks again.
+    const text = () => leavingText(left.kind, left.name, staying) +
+      (staying && !edits.hasRetainedInput() ? " Copy anything you want to keep, then reload the page." : "");
+    status.textContent = text();
+    edits.setNotice(text);
+  };
+  status.setAttribute("role", "alert");
+  say(false);
+  leaveForProjects(window, { actorId, ...left });
+  // Still here: the browser asked, and this person chose to stay.
+  setTimeout(() => { say(true); stayed(); }, 1500);
+  return leaving;
+}
+// Access ended for good. Only the catalog can say that the project itself is closed to this person;
+// a sign-in that ended, or no answer, keeps the page and its own message.
+async function explainEnd() {
+  const closure = projectSettings?.closure, name = savedProject?.project.title;
+  if (!closure || !name) return;
+  for (let wait = 500; !leaving && wait <= 8000; wait *= 2) {
+    try {
+      const now = await closure.read();
+      if (now === "gone") leaveProject({ kind: "gone", name, interrupted: true });
+      else if (now.state === "archived") {
+        leaveProject({ kind: "archived", name: now.name, interrupted: true });
+        // A terminal presence response can reach this path without a fresh role receipt.
+        projectSettings?.setAccess({ headers: requestHeaders, role: "viewer", archived: true });
+      }
+      return;
+    } catch { await new Promise(resolve => { setTimeout(resolve, wait); }); }
+  }
+}
+
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
+    projectSettings, sortTrial, commentAccount, catchUp, openComment, openView: views.open, openBuild: buildHandoff?.open,
+    observeBuild: buildHandoff?.observe,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
+    // Nothing is redrawn, so that a comment not posted yet can still be copied.
+    accessEnded: () => { commentAccount?.dispose(); void explainEnd(); },
     refreshPresenceAccess(fresh) {
+      // Archived while it was open here. A project opened while archived stays, to be looked at.
+      const left = fresh.archived && !receipt.headerContext.archived && projectSettings?.closure &&
+        leaveProject({ kind: "archived", name: savedProject?.project.title ?? project.project.title, interrupted: true });
+      receipt.headerContext.archived = fresh.archived === true;
       // Only the guarded, same-actor presence refresh reaches this callback.
       // Keep later region receipts current without renewing other capabilities.
       const context = receipt.headerContext;
@@ -140,7 +203,7 @@ function regionReceipt(project) {
         activeLoad?.badge?.cancel();
       }
       const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
-      projectSettings?.setAccess({ headers, role: fresh.role });
+      projectSettings?.setAccess({ headers, role: fresh.role, archived: fresh.archived === true });
       membershipVersion = fresh.membershipVersion;
       admissionGeneration = fresh.admissionGeneration;
       requestHeaders = headers;
@@ -151,7 +214,12 @@ function regionReceipt(project) {
         // This lightweight refresh does not read the producer roster.
         context.memberCount = null;
       }
+      if (changed || left) void buildHandoff?.refresh();
       syncSpelling();
+      // An open discussion shows its writing controls at once. When the page is closing it stays as it
+      // is, so that words not posted yet can still be copied.
+      if (!left && commentAccount?.setArchived(fresh.archived === true, fresh.role)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+      return left;
     } };
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
     showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
@@ -189,7 +257,7 @@ async function remount(scriptDocument, restore) {
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) await restore();
+  if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
 }
 
@@ -249,7 +317,7 @@ async function start() {
   }
   if (projectId !== null) {
     frame.dataset.state = "loading";
-    status.textContent = "Loading project…";
+    status.replaceChildren(veraLogo(document, 36), "Loading project…");
   }
   try {
     // The region CSS and the project session are independent requests: start both,
@@ -263,7 +331,7 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
     sessionGet = badgeGet = get;
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
       libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
@@ -294,12 +362,16 @@ async function start() {
     membershipVersion = verifiedMembershipVersion;
     admissionGeneration = accountAccess?.admissionGeneration;
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
-    addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
+    // Back can bring this page back from the browser's cache. The header's presence then reads the
+    // access again (accessEnded above), and each comment is checked again before it is sent.
+    addEventListener("pagehide", event => { if (!event.persisted) commentAccount?.dispose(); });
+    catchUp = startCatchUp({ enabled: contributions, projectId, access: accountAccess, headers: () => requestHeaders });
+    addEventListener("pagehide", event => { if (!event.persisted) catchUp?.dispose(); });
     // An enrolled local Editor or Producer saves here; a signed-in session writes
     // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId, archived: context.archived === true }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
@@ -315,13 +387,20 @@ async function start() {
     // while optional region reads are still settling.
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
-      if ((writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      warnForUnsentComments(event, commentAccount, savedProject?.commentDiscussions?.view);
+      if (projectSettings?.hasUnsavedName() || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }
     });
     await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
+    if (liveScript && context) {
+      const live = liveScript;
+      buildHandoff = mountBuildHandoff(frame, { projectId, headers: () => requestHeaders,
+        role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
+      addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
+    }
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncSpelling(project);
@@ -372,6 +451,8 @@ function signInButton() {
 }
 
 function failProject(reason) {
+  buildHandoff?.stop();
+  buildHandoff = undefined;
   spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
@@ -391,6 +472,8 @@ function failProject(reason) {
   admissionGeneration = undefined;
   commentAccount?.dispose();
   commentAccount = undefined;
+  catchUp?.dispose();
+  catchUp = undefined;
   sessionGet = undefined;
   savedProject = undefined;
   delete frame.dataset.projectId;

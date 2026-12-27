@@ -47,6 +47,11 @@ export function headerRoleAccount(region) {
 }
 export const headerFixtureKeys = Object.freeze(Object.keys(bySuffix));
 export function headerFixtureFor(region) {
+  // Research #848: the same live Producer row, against the design that has the logo.
+  if (region?.id === "s03.header-row1.logo-848") {
+    return region.state === "tl1104-848.authoring-producer"
+      ? { fixture: "role-producer", template: "authoring-producer", live: true } : null;
+  }
   // The DF-65 production-root overview is the same exact Editor fixture,
   // not a synthetic role override or a distinct presentation state.
   const productionOverview = region?.id === "s03.header-row1.default" && region.app?.entryPath === "/";

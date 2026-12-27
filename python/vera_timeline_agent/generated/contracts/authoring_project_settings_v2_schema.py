@@ -11,6 +11,12 @@ class HighlightAppearance(TypedDict):
     featherPageUnits: int
 
 
+type ProjectTransitionId = str
+
+
+type ProjectTransitionDefault = ProjectTransitionId | None
+
+
 type EntityId = str
 
 
@@ -121,6 +127,22 @@ class WallOfTextCountdownV2(TypedDict):
     thumbnailFrame: NotRequired[PositiveSafeInteger]
 
 
+class Entry(TypedDict):
+    id: ProjectTransitionId
+    startingDurationFrames: int
+
+
+class Defaults(TypedDict):
+    presenterToBroll: ProjectTransitionDefault
+    brollToPresenter: ProjectTransitionDefault
+    brollToBroll: ProjectTransitionDefault
+
+
+class ProjectTransitionsV2(TypedDict):
+    entries: list[Entry]
+    defaults: Defaults
+
+
 class PresenterStillReference(TypedDict):
     mediaReferenceId: EntityId
     artifactId: EntityId
@@ -142,6 +164,8 @@ class AuthoringProjectSettingsV2(TypedDict):
     visualOnlyStillDurationMs: NotRequired[PositiveSafeInteger]
     imageMotionDefault: NotRequired[SettingsImageMotionV2]
     hideEncodedBars: NotRequired[bool]
+    allowJumpCuts: NotRequired[bool]
+    rowAudioLowAttenuationDb: NotRequired[float]
     narrationPace: NotRequired[SettingsNarrationPaceV2]
     narratorVoice: NotRequired[SettingsNarratorVoiceV2]
     videoFormat: NotRequired[SettingsVideoFormatV2]
@@ -149,4 +173,5 @@ class AuthoringProjectSettingsV2(TypedDict):
     quoteTemplateProjectRevisionId: NotRequired[str]
     framingProfile: NotRequired[SettingsStillFramingProfileV2]
     highlightAppearance: NotRequired[HighlightAppearance]
+    transitions: NotRequired[ProjectTransitionsV2]
     wallOfTextCountdown: NotRequired[WallOfTextCountdownV2]

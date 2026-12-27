@@ -7,6 +7,7 @@ import { sha256 } from "@vera/project-documents";
 import { expect, it, vi } from "vitest";
 
 import { editRow, link, settle } from "../../project-collaboration/test/helpers.js";
+import { allRows } from "../../project-builds/test/all-rows.js";
 import { accountFixture } from "./account-fixture.js";
 
 vi.setConfig({ testTimeout: 60_000 });
@@ -184,5 +185,44 @@ it("refuses Preview while the live script cannot be saved, but still releases an
       snapshotDigest: built.body.snapshotDigest, source: { kind: "approved_checkpoint", checkpointId,
         documentId: h.document.id, revision: opened.revision, digest: opened.digest } } });
     expect(JSON.parse(frozen.body.documentJson as string)).toEqual(opened.document);
+  } finally { await h.stop(); }
+});
+
+it("refuses retries, removed members and unauthorized requests over HTTP without changing any table", async () => {
+  const h = await fixture();
+  try {
+    const opened = await h.head();
+    const checkpointId = randomUUID();
+    await h.send("owner", "/checkpoints", { checkpointId, clientMutationId: randomUUID(), name: "Approved cut",
+      sourceRevision: opened.revision });
+    await h.send("owner", `/checkpoints/${checkpointId}/approve`, { clientMutationId: randomUUID() });
+    // No accepted-source adapter is installed on this server, so a build naming a source waits.
+    const waiting = { ...h.intent(opened), selectedSources: [{ sourceId: randomUUID(), revision: "v1", sha256: sha256("clip") }] };
+    const blocked = await h.send("editor", "/builds", waiting);
+    expect(blocked).toMatchObject({ status: 202, body: { status: "blocked", reasonCode: "source_unverified" } });
+    const retry = `/builds/${blocked.body.jobId as string}/resume`;
+    const refused = async (label: string, who: string, path: string, body: unknown, status: number, error: string) => {
+      const before = await allRows(h.db);
+      expect(before["public.stt_build_submissions"], label).toHaveLength(1);
+      expect(await h.send(who, path, body, "POST"), label).toEqual({ status, body: { error } });
+      expect(await allRows(h.db), label).toEqual(before);
+    };
+    for (const who of ["viewer", "outsider"]) {
+      await refused(`${who} previews`, who, "/builds", h.intent(opened), 403, "action_not_allowed");
+      await refused(`${who} retries`, who, retry, undefined, 403, "action_not_allowed");
+    }
+    await refused("Editor releases", "editor", "/builds", h.intent(opened, checkpointId), 403, "action_not_allowed");
+    await refused("retry that still cannot run", "editor", retry, undefined, 409, "source_unverified");
+    await refused("retry with a body", "editor", retry, {}, 404, "not_found");
+
+    const editor = h.actors.editor!.principalId;
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, editor, null);
+    await refused("removed member previews", "editor", "/builds", h.intent(opened), 403, "action_not_allowed");
+    await refused("removed member repeats", "editor", "/builds", waiting, 403, "action_not_allowed");
+    await refused("retry for a removed member", "owner", retry, undefined, 403, "action_not_allowed");
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, editor, "editor");
+    await refused("repeat after returning", "editor", "/builds", waiting, 409, "submitter_access_changed");
+    await refused("retry after returning", "owner", retry, undefined, 409, "submitter_access_changed");
+    expect((await h.send("editor", "/builds", h.intent(opened))).status).toBe(202);
   } finally { await h.stop(); }
 });

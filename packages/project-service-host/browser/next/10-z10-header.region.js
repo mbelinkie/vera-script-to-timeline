@@ -52,8 +52,9 @@ export default {
         }
       }
       if (!current()) return;
-      receipt.refreshPresenceAccess(fresh);
+      const leaving = receipt.refreshPresenceAccess(fresh);
       if (changed) refreshHeader(host);
+      await leaving;
     }, ctx.edits?.openPresence));
   },
   // Report a problem outlives remounts; a real teardown ends it.

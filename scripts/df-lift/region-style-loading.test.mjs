@@ -79,19 +79,23 @@ function receipt({ role = "producer", footage = "available", status = "healthy",
   };
 }
 const library = ids.slice(0, 3);
+// Normal writable entry can open the lower-third panel without navigating or
+// remounting regions. Its shared shell, fields and missing-template CSS must
+// already be available, even when no lower third has been placed yet.
+const writableFloats = ["z70-dark-panel", "z72-lower-third"];
 const eligible = (query, savedProject) => owned.filter(region =>
   region.shouldLoadStyles({ params: new URLSearchParams(query), savedProject })).map(region => region.id);
 
 test("real descriptors follow role, side state, authorized catalog and Stash projection", () => {
   for (const [query, saved, expected] of [
-    ["", receipt(), library],
-    ["panel=unknown", receipt(), library],
-    ["panel=role-viewer", receipt(), library],
-    ["panel=stash", receipt(), ["z44-stash"]],
-    ["panel=stash", receipt({ role: "editor", stash: "empty" }), ["z44-stash"]],
-    ["panel=stash", receipt({ stash: "invalid" }), []],
-    ["panel=stash&stash-view=script", receipt(), []],
-    ["panel=comments", receipt(), ["z45-comments"]],
+    ["", receipt(), [...library, ...writableFloats]],
+    ["panel=unknown", receipt(), [...library, ...writableFloats]],
+    ["panel=role-viewer", receipt(), [...library, ...writableFloats]],
+    ["panel=stash", receipt(), ["z44-stash", ...writableFloats]],
+    ["panel=stash", receipt({ role: "editor", stash: "empty" }), ["z44-stash", ...writableFloats]],
+    ["panel=stash", receipt({ stash: "invalid" }), writableFloats],
+    ["panel=stash&stash-view=script", receipt(), writableFloats],
+    ["panel=comments", receipt(), ["z45-comments", ...writableFloats]],
     ["panel=stash", receipt({ role: "viewer" }), [...library, "z60-read-only-note"]],
     ["panel=comments", receipt({ role: "viewer" }), ["z45-comments", "z60-read-only-note"]],
     ["", receipt({ role: "researcher" }), [...library, "z60-read-only-note"]],
@@ -99,10 +103,10 @@ test("real descriptors follow role, side state, authorized catalog and Stash pro
     ["panel=comments", receipt({ role: "researcher" }), ["z45-comments", "z60-read-only-note"]],
     ["panel=stash", receipt({ role: "unknown" }), library],
     ["panel=comments", receipt({ role: null }), library],
-    ["", receipt({ status: "empty", counts: [] }), [...library, "z43-library-states"]],
-    ["", receipt({ status: "media", footage: "unavailable" }), ["z40-library", "z42-quotes", "z43-library-states"]],
-    ["", receipt({ status: "unknown", footage: "unavailable" }), ["z40-library", "z42-quotes"]],
-    ["panel=comments", receipt({ status: "empty" }), ["z45-comments"]],
+    ["", receipt({ status: "empty", counts: [] }), [...library, "z43-library-states", ...writableFloats]],
+    ["", receipt({ status: "media", footage: "unavailable" }), ["z40-library", "z42-quotes", "z43-library-states", ...writableFloats]],
+    ["", receipt({ status: "unknown", footage: "unavailable" }), ["z40-library", "z42-quotes", ...writableFloats]],
+    ["panel=comments", receipt({ status: "empty" }), ["z45-comments", ...writableFloats]],
     ["panel=stash", undefined, []],
   ]) assert.deepEqual(eligible(query, saved), expected, query + " " + saved?.headerContext.role);
 });
@@ -118,7 +122,10 @@ test("real floating descriptors distinguish shared shell from inline mismatch al
     ["float=lower-third", receipt({ role: "viewer" }), [...library, "z60-read-only-note"]],
     ["float=history", receipt({ role: "researcher" }), [...library, "z60-read-only-note", "z62-history"]],
     ["float=lower-third", receipt({ lowerThird: "mismatch" }), [...library, "z72-lower-third"]],
-    ["", receipt({ lowerThird: "mismatch" }), [...library, "z72-lower-third"]],
+    ["", receipt({ lowerThird: "mismatch" }), [...library, ...writableFloats]],
+    ["", receipt({ lowerThird: "absent" }), [...library, ...writableFloats]],
+    ["", receipt({ role: "editor", lowerThird: "absent" }), [...library, ...writableFloats]],
+    ["", receipt({ role: "viewer", lowerThird: "mismatch" }), [...library, "z60-read-only-note"]],
     ["float=music", receipt({ lowerThird: "mismatch" }), [...library, "z70-dark-panel", "z72-lower-third"]],
     ["panel=stash&float=music", receipt(), ["z44-stash", "z70-dark-panel"]],
     ["panel=comments&float=lower-third", receipt(), ["z45-comments", "z70-dark-panel", "z72-lower-third"]],
@@ -161,22 +168,25 @@ const commentsFiles = ["z45-comments-header.generated.css", "z45-comments-list.g
 const noteFile = "z60-read-only-note.generated.css";
 const historyFiles = ["z62-history.generated.css","z62-checkpoint-label.generated.css","z62-checkpoint-controls.generated.css","z62-history.css","history-visual-compare.css"];
 const floatFiles = ["z70-floating-shell.generated.css", "z70-side-shell.generated.css", "z70-side-header.generated.css", "z70-dark-panel.css"];
-const lowerFiles = ["z72-fields-base.generated.css", "z72-template-missing.generated.css"];
+const lowerFiles = ["z72-fields-base.generated.css", "z72-template-missing.generated.css", "z72-lower-third.css"];
+const writableFloatFiles = [...floatFiles, ...lowerFiles];
 
 test("cold CSS sources and family delta sets match visible real owners", async () => {
   for (const [query, saved, expected] of [
-    ["", receipt(), libraryFiles],
-    ["panel=stash", receipt(), [...sharedHeaderFiles, stashBase, stashPopulated, stashHand]],
-    ["panel=stash", receipt({ stash: "empty" }), [...sharedHeaderFiles, stashBase, stashEmpty, stashHand]],
-    ["panel=comments", receipt(), commentsFiles],
+    ["", receipt(), [...libraryFiles, ...writableFloatFiles]],
+    ["", receipt({ role: "editor", lowerThird: "absent" }), [...libraryFiles, ...writableFloatFiles]],
+    ["", receipt({ role: "viewer" }), [...libraryFiles, noteFile]],
+    ["panel=stash", receipt(), [...sharedHeaderFiles, stashBase, stashPopulated, stashHand, ...writableFloatFiles]],
+    ["panel=stash", receipt({ stash: "empty" }), [...sharedHeaderFiles, stashBase, stashEmpty, stashHand, ...writableFloatFiles]],
+    ["panel=comments", receipt(), [...commentsFiles, ...writableFloatFiles]],
     ["panel=comments", receipt({ role: "viewer" }), [...commentsFiles, noteFile]],
     ["", receipt({ role: "researcher" }), [...libraryFiles, noteFile]],
     ["float=music", receipt(), [...libraryFiles, ...floatFiles]],
     ["float=history", receipt(), [...libraryFiles, ...historyFiles]],
     ["float=lower-third", receipt(), [...libraryFiles, ...floatFiles, ...lowerFiles]],
     ["float=lower-third", receipt({ lowerThird: "mismatch" }), [...libraryFiles, ...lowerFiles]],
-    ["", receipt({ counts: [], status: "empty" }), [...libraryFiles.filter(file => !footage.includes(file)), "z43-empty.generated.css", "z43-media.generated.css"]],
-    ["", receipt({ footage: "unavailable", status: "media" }), [...libraryFiles.filter(file => !file.startsWith("z41-")), "z43-empty.generated.css", "z43-media.generated.css"]],
+    ["", receipt({ counts: [], status: "empty" }), [...libraryFiles.filter(file => !footage.includes(file)), "z43-empty.generated.css", "z43-media.generated.css", ...writableFloatFiles]],
+    ["", receipt({ footage: "unavailable", status: "media" }), [...libraryFiles.filter(file => !file.startsWith("z41-")), "z43-empty.generated.css", "z43-media.generated.css", ...writableFloatFiles]],
   ]) {
     const f = fixture(query);
     await f.load(saved);
