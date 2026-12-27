@@ -101,7 +101,7 @@ def graphic_controls(
     return controls
 
 
-def _check_badge_pin(asset_id: object, content_hash: object) -> None:
+def _checked_badge_pin(asset_id: object, content_hash: object) -> tuple[str, str]:
     if (
         not isinstance(asset_id, str)
         or not re.fullmatch(r"asset_[A-Za-z0-9_-]+", asset_id)
@@ -109,6 +109,7 @@ def _check_badge_pin(asset_id: object, content_hash: object) -> None:
         or not re.fullmatch(r"sha256:[0-9a-f]{64}", content_hash)
     ):
         raise StudioGraphicError("Invalid project badge identity or digest")
+    return asset_id, content_hash
 
 
 def _badge_pin(snapshot: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -118,11 +119,10 @@ def _badge_pin(snapshot: Mapping[str, Any]) -> tuple[str, str] | None:
         return None
     if asset_id is None or not isinstance(badge, Mapping):
         raise StudioGraphicError(_BADGE_REQUIRED)
-    content_hash = badge.get("contentHash")
-    _check_badge_pin(asset_id, content_hash)
-    if badge.get("assetId") != asset_id:
+    pin = _checked_badge_pin(asset_id, badge.get("contentHash"))
+    if badge.get("assetId") != pin[0]:
         raise StudioGraphicError("Project badge identity differs from its snapshot")
-    return asset_id, content_hash
+    return pin
 
 
 def graphic_badge_pins(graphics: Sequence[JsonObject]) -> dict[str, str]:
@@ -144,7 +144,7 @@ class BadgeBuildCopy:
     suffix: str
 
     def __post_init__(self) -> None:
-        _check_badge_pin(self.asset_id, self.content_hash)
+        _checked_badge_pin(self.asset_id, self.content_hash)
         if self.suffix not in BADGE_SIGNATURES:
             raise StudioGraphicError("Project badge must be PNG or JPEG")
 
