@@ -62,7 +62,7 @@ export default {
     shortcut.type = "button";
     shortcut.className = "z75-prompter";
     const labelShortcut = () => {
-      shortcut.hidden = !read.status;
+      shortcut.hidden = !read.status || sortingRequested(ctx.params);
       shortcut.textContent = read.status?.nothingRecorded ? "Prompter script" : "Pickup script";
     };
     shortcut.addEventListener("click", () => {

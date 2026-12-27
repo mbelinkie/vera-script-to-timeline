@@ -196,7 +196,7 @@ export function createRecordingList(document, { read, view, retry, select }) {
     node.append(head, quote);
     if (entry.kind === "pickup") {
       const shot = read.status.sentences.find(line => line.startTokenId === entry.startTokenId);
-      node.append(el("span", "z75-note", shot?.state === "recorded" ? recordedLabel(shot.shotOn) : "Marked for pickup"));
+      if (shot?.state === "recorded") node.append(el("span", "z75-note", recordedLabel(shot.shotOn)));
       const note = pickupNote(entry);
       if (note) {
         const detail = el("span", "z75-note");
