@@ -168,7 +168,8 @@ function keywordCatalog() {
             phrase: owner.aliases.find(alias => alias.normalizedPhrase === normalize(phrase))?.phrase } },
         } });
       }
-      const keyword = { id: randomUUID(), projectId: projectId!, label: body.label, description: body.description, enabled: true,
+      const keyword = { id: randomUUID(), projectId: projectId!, label: body.label, enabled: true,
+        ...(body.description === undefined ? {} : { description: body.description }),
         aliases: aliases.map(alias => ({ ...alias, normalizedPhrase: normalize(alias.phrase), enabled: true })) };
       rows.push(keyword);
       const reply = { projectId, keywordSetVersion: rows.length + 1, keyword };
