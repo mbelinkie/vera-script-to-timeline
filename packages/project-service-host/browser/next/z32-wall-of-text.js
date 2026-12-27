@@ -17,23 +17,6 @@ export function wallFocus(target) {
   return wallSelector(card.dataset.z32Occurrence) + " " + control;
 }
 
-export function holdWallReaders(document) {
-  const readers = [...document.querySelectorAll('[data-wall-copy=""][open]')].map(details => {
-    const field = details.querySelector("textarea");
-    return { selector: wallFocus(field), start: field.selectionStart, end: field.selectionEnd,
-      direction: field.selectionDirection, scrollTop: field.scrollTop };
-  });
-  return () => {
-    for (const reader of readers) {
-      const field = document.querySelector(reader.selector);
-      if (!field?.readOnly) continue;
-      field.closest("details").open = true;
-      field.setSelectionRange(reader.start, reader.end, reader.direction);
-      field.scrollTop = reader.scrollTop;
-    }
-  };
-}
-
 export function createWallOfTextCard(document, card, edits) {
   const { rowId, payloadId, copy, holdSeconds } = card;
   const make = (tag, text = "") => {
