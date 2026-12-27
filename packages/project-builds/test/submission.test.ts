@@ -177,7 +177,7 @@ afterEach(async () => {
 describe("saved Resolve handoff", () => {
   it("authorizes only the assigned Editor against the Producer-approved snapshot", async () => {
     const h = await buildHarness();
-    const requests = new ProjectBuildRequestService(h.auth, h.documents, h.savedHead);
+    const requests = new ProjectBuildRequestService(h.pool, h.auth, h.documents, h.savedHead);
     const draft = h.intent();
     const input = { requestId: randomUUID(), editorId: h.editor.principalId, kind: "rough_cut",
       note: "Synthetic rough cut", sourceRevision: draft.expectedRevision, sourceDigest: draft.expectedDigest };
@@ -223,7 +223,7 @@ describe("saved Resolve handoff", () => {
 
   it("lets the assigned Editor resume a handoff and retires the job if their membership changes", async () => {
     const h = await buildHarness();
-    const requests = new ProjectBuildRequestService(h.auth, h.documents, h.savedHead);
+    const requests = new ProjectBuildRequestService(h.pool, h.auth, h.documents, h.savedHead);
     const draft = h.intent();
     const sent = await requests.send(h.projectId, h.producer, {
       requestId: randomUUID(), editorId: h.editor.principalId, kind: "rough_cut",
@@ -240,7 +240,11 @@ describe("saved Resolve handoff", () => {
     const agent = await h.pair(["studio_readback_v1"]);
     const status = h.status();
     expect(await status.pollQueued(agent)).toEqual([job.jobId]);
+    expect(await requests.listUnread(h.editor)).toEqual([
+      { projectId: h.projectId, id: sent.id, kind: "rough_cut", ready: false },
+    ]);
     await h.auth.changeMembership(h.projectId, h.producer, h.editor.principalId, null);
+    expect(await requests.listUnread(h.editor)).toEqual([]);
     await h.auth.changeMembership(h.projectId, h.producer, h.editor.principalId, "editor");
     expect(await status.pollQueued(agent)).toEqual([]);
     const refusal = { code: "submitter_access_changed", status: 409 };
@@ -251,7 +255,7 @@ describe("saved Resolve handoff", () => {
   it.each(["cancellation", "lease expiry", "an uncertain Resolve step"] as const)(
     "lets a Producer take back a build request after %s", async (interruption) => {
       const h = await buildHarness();
-      const requests = new ProjectBuildRequestService(h.auth, h.documents, h.savedHead);
+      const requests = new ProjectBuildRequestService(h.pool, h.auth, h.documents, h.savedHead);
       const draft = h.intent();
       const input = { requestId: randomUUID(), editorId: h.editor.principalId, kind: "rough_cut", note: "",
         sourceRevision: draft.expectedRevision, sourceDigest: draft.expectedDigest };
@@ -308,7 +312,7 @@ describe("saved Resolve handoff", () => {
   it.each([["rough_cut", "exporting"], ["finished_video", "polishing"]] as const)(
     "restores the %s request and keeps a note-only follow-up on the same verified timeline", async (kind, phase) => {
       const h = await buildHarness();
-      const makeService = () => new ProjectBuildRequestService(h.auth, h.documents, h.savedHead);
+      const makeService = () => new ProjectBuildRequestService(h.pool, h.auth, h.documents, h.savedHead);
       let requests = makeService();
       const draft = h.intent();
       const input = { requestId: randomUUID(), editorId: h.editor.principalId, kind, note: "First pass",

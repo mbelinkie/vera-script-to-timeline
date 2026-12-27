@@ -17,6 +17,7 @@ import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from 
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
 import { mountBuildHandoff } from "./build-handoff.js";
+import { mountBuildMessages } from "./build-messages.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { veraLogo } from "./vera-logo.js";
@@ -507,4 +508,8 @@ function failProject(reason, memberCode) {
     status.append("\n", code);
   }
 }
-void start();
+void start().then(() => {
+  if (savedProject?.headerContext?.mode !== "local") {
+    mountBuildMessages(frame, () => buildHandoff && savedProject?.project.projectId);
+  }
+});
