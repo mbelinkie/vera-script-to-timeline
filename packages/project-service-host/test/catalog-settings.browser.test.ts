@@ -133,6 +133,162 @@ async function section(page: Page, id: string) {
 }
 const desc = (page: Page) => page.locator('[data-sub="desc"]');
 
+type KeywordPhrase = { phrase: string; language: string };
+type CreateKeyword = { label: string; description?: string; aliases?: KeywordPhrase[]; idempotencyKey: string };
+
+function keywordCatalog() {
+  const normalize = (phrase: string) => phrase.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+  const rows: { id: string; label: string; enabled: boolean; projectId: string; description?: string;
+    aliases: (KeywordPhrase & { normalizedPhrase: string; enabled: boolean })[] }[] = [];
+  const writes: CreateKeyword[] = [];
+  let available = true, allowed = true, dropReply = false;
+  const receipts = new Map<string, object>();
+  const fake = catalog("shared", async (page, root, role) => {
+    await page.route(origin + root + "/keywords", async route => {
+      const request = route.request(), projectId = root.split("/").at(-1);
+      if (!available) return reject(route, 503);
+      if (request.method() === "GET") return route.fulfill({ json: {
+        projectId, currentUserId: ids[role], keywordSetVersion: rows.length + 1, keywords: rows,
+      } });
+      expect(request.method()).toBe("POST");
+      expect(request.headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      const body = request.postDataJSON() as CreateKeyword;
+      writes.push(body);
+      expect(body.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
+      if (!allowed || !isProducer(role)) return reject(route, 403);
+      const replay = receipts.get(body.idempotencyKey);
+      if (replay) return route.fulfill({ status: 201, json: replay });
+      const aliases = [{ language: "mul", phrase: body.label }, ...(body.aliases ?? [])];
+      const duplicate = rows.find(row => normalize(row.label) === normalize(body.label));
+      if (duplicate) return route.fulfill({ status: 409, json: { error: { code: "keyword_exists", current: duplicate } } });
+      for (const { phrase } of aliases) {
+        const owner = rows.find(row => row.aliases.some(alias => alias.normalizedPhrase === normalize(phrase)));
+        if (owner) return route.fulfill({ status: 409, json: {
+          error: { code: "phrase_owned", current: { label: owner.label, keywordId: owner.id,
+            phrase: owner.aliases.find(alias => alias.normalizedPhrase === normalize(phrase))?.phrase } },
+        } });
+      }
+      const keyword = { id: randomUUID(), projectId: projectId!, label: body.label, description: body.description, enabled: true,
+        aliases: aliases.map(alias => ({ ...alias, normalizedPhrase: normalize(alias.phrase), enabled: true })) };
+      rows.push(keyword);
+      const reply = { projectId, keywordSetVersion: rows.length + 1, keyword };
+      receipts.set(body.idempotencyKey, reply);
+      if (dropReply) { dropReply = false; return route.abort(); }
+      await route.fulfill({ status: 201, json: reply });
+    });
+  });
+  return { ...fake, rows, writes, setAvailable(value: boolean) { available = value; }, refuse() { allowed = false; }, dropReply() { dropReply = true; } };
+}
+
+const keywords = (page: Page) => page.locator('[data-sub="keywords"]');
+const newKeyword = (page: Page) => keywords(page).getByRole("textbox", { name: "New keyword", exact: true });
+
+it("#2254 adds shared keywords, refuses duplicates and reloads descriptions and language-specific phrases", async () => {
+  const fake = keywordCatalog(), page = await fake.open("administrator");
+  try {
+    await section(page, "script");
+    const row = keywords(page), quick = newKeyword(page), add = row.getByRole("button", { name: "Add", exact: true });
+    const details = row.getByRole("button", { name: "Add with details…" }), list = row.getByRole("list", { name: "Keywords" });
+    for (const control of [quick, add, details]) expect(await control.getAttribute("data-ps-na")).toBeNull();
+    await expect.poll(() => quick.isEnabled()).toBe(true);
+    await quick.fill("  Rip current  ");
+    await add.click();
+    await expect.poll(() => list.innerText()).toBe("Rip current");
+    expect(fake.writes[0]).toEqual({ label: "Rip current", idempotencyKey: expect.any(String) });
+
+    await quick.fill("RIP   CURRENT");
+    await quick.press("Enter");
+    await expect.poll(() => row.getByRole("alert").textContent()).toBe("“Rip current” is already a keyword.");
+    expect(await quick.inputValue()).toBe("RIP   CURRENT");
+
+    await quick.fill("Storm surge");
+    await details.click();
+    const form = row.getByRole("group", { name: "New keyword" });
+    const label = form.getByRole("textbox", { name: "Keyword", exact: true });
+    expect(await label.inputValue()).toBe("Storm surge");
+    await label.press("Escape");
+    expect(await form.count()).toBe(0);
+    expect(await quick.inputValue()).toBe("Storm surge");
+    await details.click();
+    await form.getByRole("textbox", { name: "Description · optional" }).fill("Water pushed ashore by a storm.");
+    const phrase = form.getByRole("textbox", { name: "Phrase 1" });
+    await form.getByRole("button", { name: "+ Add phrase" }).click();
+    await phrase.fill("Rip current");
+    await form.getByRole("button", { name: "Add keyword" }).click();
+    await expect.poll(() => form.getByRole("alert").textContent()).toContain("already matches under the keyword “Rip current”");
+    expect(fake.rows).toHaveLength(1);
+    await phrase.fill("marejada ciclónica");
+    await form.getByRole("combobox", { name: "Language for phrase 1" }).selectOption("es");
+    await form.getByRole("button", { name: "+ Add phrase" }).click();
+    await form.getByRole("textbox", { name: "Phrase 2" }).fill("Storm surges");
+    await form.getByRole("combobox", { name: "Language for phrase 2" }).selectOption({ label: "Any language" });
+    fake.dropReply();
+    await form.getByRole("button", { name: "Add keyword" }).click();
+    await expect.poll(() => form.getByRole("alert").textContent()).toContain("catalog is unavailable");
+    await form.getByRole("button", { name: "Add keyword" }).click();
+    await expect.poll(() => form.count()).toBe(0);
+    const saved = { label: "Storm surge", description: "Water pushed ashore by a storm.",
+      aliases: [{ phrase: "marejada ciclónica", language: "es" }, { phrase: "Storm surges", language: "mul" }],
+      idempotencyKey: expect.any(String) };
+    const [unconfirmed, replayed] = fake.writes.slice(-2);
+    expect(unconfirmed).toEqual(saved);
+    expect(replayed).toEqual(unconfirmed);
+
+    await page.reload();
+    await section(page, "script");
+    const items = list.getByRole("listitem");
+    await expect.poll(() => items.allInnerTexts()).toEqual([
+      "Rip current", "Storm surge\nAlso matches: marejada ciclónica (Spanish) · Storm surges\nWater pushed ashore by a storm.",
+    ]);
+    expect(fake.rows).toHaveLength(2);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#2254 lets non-Producers read keywords and refuses writes after a permission change", async () => {
+  const fake = keywordCatalog(), producer = await fake.open("owner"), editor = await fake.open("editor");
+  try {
+    await section(producer, "script");
+    await newKeyword(producer).fill("Breakwater");
+    await newKeyword(producer).press("Enter");
+    await expect.poll(() => keywords(producer).getByRole("listitem").textContent()).toBe("Breakwater");
+    await section(editor, "script");
+    await expect.poll(() => keywords(editor).getByRole("listitem").textContent()).toBe("Breakwater");
+    expect(await newKeyword(editor).count()).toBe(0);
+    expect(await keywords(editor).getByRole("button").count()).toBe(0);
+    const status = await editor.evaluate(async ({ projectId, key }) => (await fetch(`/api/projects/${projectId}/keywords`, {
+      method: "POST", headers: { "Content-Type": "application/json", "X-VERA-CSRF": "synthetic-catalog-csrf" },
+      body: JSON.stringify({ label: "Refused editor keyword", idempotencyKey: key }),
+    })).status, { projectId: fake.project.id, key: randomUUID() });
+    expect(status).toBe(403);
+    fake.refuse();
+    await newKeyword(producer).fill("Refused Producer keyword");
+    await newKeyword(producer).press("Enter");
+    await expect.poll(() => keywords(producer).getByRole("alert").textContent()).toContain("refused");
+    expect(await newKeyword(producer).isDisabled()).toBe(true);
+    expect(fake.rows.map(row => row.label)).toEqual(["Breakwater"]);
+  } finally { await Promise.all([producer.context().close(), editor.context().close()]); }
+}, 30_000);
+
+it("#2254 keeps keyword writes disabled when the catalog is unavailable or the session belongs to another person", async () => {
+  const fake = keywordCatalog();
+  for (const session of ["owner", "viewer"] as const) {
+    fake.setAvailable(session === "viewer");
+    const page = await fake.open("owner", session);
+    try {
+      await section(page, "script");
+      await expect.poll(() => keywords(page).getByRole("alert").textContent()).toContain("catalog is unavailable");
+      expect(await newKeyword(page).isDisabled()).toBe(true);
+      expect(await keywords(page).getByRole("list").count()).toBe(0);
+    } finally { await page.context().close(); }
+  }
+  const local = await fake.open("owner", "owner", false);
+  try {
+    await section(local, "script");
+    expect(await keywords(local).locator("[data-ps-na]").count()).toBe(3);
+    expect(fake.writes).toEqual([]);
+  } finally { await local.context().close(); }
+}, 30_000);
+
 it("saves and reloads the catalog description, rejects stale saves and preserves a refused draft", async () => {
   const fake = catalog();
   const page = await fake.open("administrator");
