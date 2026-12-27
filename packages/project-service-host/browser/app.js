@@ -101,6 +101,7 @@ let opening = false;
 let openRequest;
 let conflicted = false;
 let lastQuoteTarget = null;
+let libraryClipAudioPlacement = null;
 let selectedDropDrag;
 const browserRequired = "Open the private link printed by VERA Authoring to connect this browser.";
 const sessionKey = "vera.authoring.sessionProof";
@@ -641,9 +642,12 @@ async function accountFetch(path, options = {}) {
   if (accountPanel.accountMode() && generation !== accountGeneration) {
     throw new ApiError(409, { error: "access_changed" });
   }
-  if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status) &&
-      // A lock refuses the edit, not the person: their access and connection stay as they are.
-      (await response.clone().json().catch(() => null))?.error !== "script_locked") {
+  if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status)) {
+    const refusal = await response.clone().json().catch(() => null);
+    if (generation !== accountGeneration) throw new ApiError(409, { error: "access_changed" });
+    // Script locks and Research cut denials leave the account's access intact.
+    if (refusal?.error === "script_locked" || refusal?.code === "denied" &&
+        /^\/authoring\/research-clip-audio-(?:prepare|insert)$/u.test(path)) return response;
     if (!commentOperation && options.method && options.method !== "GET") {
       updateAccountAccess({ role: accountRole, unavailable: true });
     }
@@ -1769,7 +1773,12 @@ element("script-rows").addEventListener("pointerleave", () => {
 });
 document.addEventListener("selectionchange", () => {
   const target = selectedNarrationTarget();
-  if (target && document.activeElement?.matches?.("[data-narration-editor]")) lastQuoteTarget = target;
+  if (target && document.activeElement?.matches?.("[data-narration-editor]")) {
+    lastQuoteTarget = target;
+    if (target.selected && !element("footage-panel").hidden) {
+      libraryClipAudioPlacement = quotePlacementFromSelection(target);
+    }
+  }
   if (renderRequested) scheduleRender();
 });
 
@@ -2179,21 +2188,19 @@ export async function queueResearchClipAudioInsert({ researchProjectId, clipId, 
   const refused = reason => ({ ok: false, reason });
   const staleError = () => Object.assign(new Error("The selected narration changed. Select the words again."),
     { code: "stale-selection" });
-  const reasonFor = error => [401, 403].includes(error?.status) ? "denied" :
-    error?.code === "stale-selection" || !current() ? "stale-selection" : "unavailable-audio";
-  const target = selectedNarrationTarget() ?? lastQuoteTarget;
-  if (!placement && target?.selected) placement = quotePlacementFromSelection(target);
+  const failureFor = error => {
+    if ([401, 403].includes(error?.status)) return refused("denied");
+    if (error?.code === "stale-selection" || !current()) return refused("stale-selection");
+    return { ...refused("unavailable-audio"), detail: error?.message };
+  };
   // Copy a direct DTO before yielding; do not reread the DOM or the panel.
   if (placement && typeof placement !== "function") placement = { ...placement };
   clearAudioTarget();
-  if (!placement) {
-    setSaveStatus("Select current spoken words before placing clip audio.");
-    return refused("stale-selection");
-  }
+  if (!placement) return refused("stale-selection");
   if (!canEditAccount()) return refused("denied");
   if (!current()) return refused("stale-selection");
   if (!window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
-    return refused("denied");
+    return refused("cancelled");
   }
   // Wait for already queued typing to receive committed token IDs, without
   // reserving a queue position or disabling Undo during media acquisition.
@@ -2215,24 +2222,21 @@ export async function queueResearchClipAudioInsert({ researchProjectId, clipId, 
       timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0, ...intent,
     });
   } catch (error) {
-    // Preparation no longer goes through queueCommand's error reporting.
-    // Preserve the provider diagnostic, but not on a different open script.
-    if (current()) setSaveStatus(error.message || "Logged clip audio is unavailable.");
-    return refused(reasonFor(error));
+    return failureFor(error);
   }
   if (!canEditAccount()) return refused("denied");
   if (!current() || !selectedDropPlacement(scriptDocument, snapshot)) return refused("stale-selection");
   if (prepared.ok !== true || typeof prepared.preparedReceipt !== "string" || !prepared.preparedReceipt) {
     return refused("unavailable-audio");
   }
-  let failure = "stale-selection";
+  let failure = refused("stale-selection");
   const ok = await queueCommand((latest) => {
     if (!current() || !selectedDropPlacement(latest, snapshot)) throw staleError();
     return { ...intent, preparedReceipt: prepared.preparedReceipt };
   }, "Add logged clip audio", { structural: true, research: true, researchClipAudio: true,
     expectedProjectId: projectId, clipAudioCurrent: current,
-    onClipAudioError: error => { failure = reasonFor(error); } });
-  return ok ? { ok: true } : refused(!canEditAccount() ? "denied" : failure);
+    onClipAudioError: error => { failure = failureFor(error); } });
+  return ok ? { ok: true } : !canEditAccount() ? refused("denied") : failure;
 }
 
 function clearAudioTarget() {
@@ -4521,7 +4525,9 @@ function queueCommand(command, label, options = {}) {
       element("discard-edit").hidden = false;
       element("discard-edit").disabled = true;
     }
-    commandError = refusedMessage || (options.bindResearch ? "Could not confirm the media binding." : error.message) || "Edit could not be applied.";
+    if (!options.onClipAudioError) {
+      commandError = refusedMessage || (options.bindResearch ? "Could not confirm the media binding." : error.message) || "Edit could not be applied.";
+    }
     if (options.bindResearch) options.bindError = error;
     return false;
   }).finally(() => {
@@ -5051,7 +5057,11 @@ element("script-rows").addEventListener("click", event => {
 });
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
-  onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage.close(false); },
+  onOpen: () => {
+    const target = selectedNarrationTarget() ?? lastQuoteTarget;
+    libraryClipAudioPlacement = target?.selected ? quotePlacementFromSelection(target) : null;
+    closeHistory(false); comments?.close(); occurrenceFootage.close(false);
+  },
   usageBasis: () => ({
     timelineProjectId: activeProjectId, expectedRevision: documentRevision,
     expectedDigest: documentDigest, expectedRowEditRevision: editorDocument()?.rowEditRevision ?? 0,
@@ -5074,8 +5084,8 @@ researchPanel = mountResearchPanel({
     const target = selectedNarrationTarget() ?? lastQuoteTarget;
     return target ? audioPlacementFromTarget(target) : null;
   },
-  insertAudio: (clip, placement) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
-    clipId: clip.id, clipVersion: clip.version, placement }),
+  insertAudio: (clip) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
+    clipId: clip.id, clipVersion: clip.version, placement: libraryClipAudioPlacement }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
   onPlaceGraphic: (from) => {
@@ -5100,7 +5110,7 @@ researchPanel = mountResearchPanel({
   dragStill: (event, still) => startResearchStashDrag(event, { kind: "still", researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: still.itemVersion }, "footage-panel"),
   gapChoices: availableGaps, rowChoices: availableNarrationRows,
   onStatus: (message) => setSaveStatus(message),
-  onClose: () => { stashPickerLocation = null; lastQuoteTarget = null; },
+  onClose: () => { stashPickerLocation = null; lastQuoteTarget = null; libraryClipAudioPlacement = null; },
 });
 researchStillPanel = mountResearchStillPanel({
   root: element("research-still-panel"),
