@@ -340,3 +340,50 @@ it("follows someone else's change and a new shoot, and takes the older script aw
     await Promise.all([page.context().close(), editor.context().close()]);
   } finally { await h.stop(); }
 });
+
+// #2322: a shoot this close behind a colleague's edit left the page on the list from between the two, with its old script still offered.
+it.each(["after the edit is drawn", "while the edit is being drawn"])("follows a shoot whose answer brings the edit too, %s", async when => {
+  const h = await pickupScript();
+  try {
+    const page = await open(h, { who: "viewer", query: "" });
+    await page.locator("[data-prompter-btn]").click();
+    await passages(page).nth(11).waitFor();
+    const drawing = when.startsWith("while");
+    // The page's own read after the edit is slow, so it is answered only after the shoot.
+    let shoot = () => {};
+    const shot = new Promise<void>(resolve => { shoot = resolve; });
+    await page.route(/presenter-recordings\/status$/u, async route => { await shot; await route.continue(); });
+    // The list drawn for the edit is worked out before the shoot, and arrives after that answer.
+    if (drawing) await page.evaluate(() => {
+      const real = window.fetch, hold = window as unknown as { held: number; answer: () => void };
+      const answered = new Promise<void>(resolve => { hold.answer = resolve; });
+      hold.held = 0;
+      window.fetch = async (...asked) => {
+        const response = await real(...asked);
+        if (String(asked[0]).endsWith("/prompter-export") && response.ok) { hold.held++; await answered; }
+        return response;
+      };
+    });
+    const editor = await open(h, { who: "editor", query: "" });
+    await editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]').click();
+    await editor.keyboard.press("Control+End");
+    await editor.keyboard.type(" Again.");
+    if (drawing) await expect.poll(() => page.evaluate(() => (window as unknown as { held: number }).held), { timeout: 15_000 }).toBe(1);
+    else {
+      await expect.poll(() => count(page), { timeout: 15_000 }).toBe("Pickups · 13 of 13 passages");
+      await create(page).click();
+      await copy(page).waitFor();
+    }
+    await h.publish(document => readAll(document));
+    const status = page.waitForResponse(/presenter-recordings\/status$/u);
+    shoot();
+    await (await status).finished();
+    if (drawing) {
+      await page.waitForTimeout(300);
+      await page.evaluate(() => { (window as unknown as { answer: () => void }).answer(); });
+    }
+    await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 1 of 1 passage");
+    expect(await copy(page).count()).toBe(0);
+    await Promise.all([page.context().close(), editor.context().close()]);
+  } finally { await h.stop(); }
+});

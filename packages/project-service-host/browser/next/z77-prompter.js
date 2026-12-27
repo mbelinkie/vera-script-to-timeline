@@ -42,7 +42,7 @@ export function mountPrompter(ctx) {
   const about = el("p");
   intro.append(heading, about);
   // #2012: the whole script, or only what still needs recording. What is left out or added lasts while this page is open.
-  let mode = null, choices = {}, shownPickups = null, warned = "", counted = null;
+  let mode = null, choices = {}, shownPickups = null, warned = "", counted = null, answered = false;
   const pickupsMode = () => mode === "pickups";
   const modes = el("div", "z77-switch"), fullButton = button("Full script", () => void setMode("full")),
     pickupsButton = button("Pickups only", () => void setMode("pickups")), modeCount = el("span", "z77-switch-count");
@@ -354,6 +354,7 @@ export function mountPrompter(ctx) {
     basis = at;
     if (!at || disposed) { clearText(); setStatus("Save your script before exporting."); awaitSaved(); return; }
     const own = ++generation, controller = new AbortController();
+    answered = false;
     pending = controller;
     if (make) live.textContent = pickups ? "Creating pickup script…" : "Creating prompter script…";
     const isCurrent = () => !disposed && own === generation && samePrompterHead(at, head());
@@ -409,6 +410,7 @@ export function mountPrompter(ctx) {
         pending = null;
         // The script moved on while this was read, so read it again once it is saved.
         if (!disposed && root.dataset.z77Prompter === "loading") awaitSaved();
+        else if (answered) catchUp();
       }
     }
   }
@@ -472,20 +474,23 @@ export function mountPrompter(ctx) {
   const recording = () => recordingRead(saved);
   const opensOn = () => { const read = recording(); return read?.status ? read.status.nothingRecorded ? "full" : "pickups" : !read || read.failed ? "full" : null; };
   const needs = () => { const status = recording()?.status; return { at: status?.script.revision, list: JSON.stringify(status?.entries) }; };
-  let opened = () => {}, needed = needs();
+  let opened = () => {};
   const initial = new Promise(resolve => { opened = resolve; });
   const start = () => { if (!mode && opensOn()) setMode(opensOn()); };
   let stopReading = () => {};
-  // A new shoot changes what is left to record without changing the script. The same answer again changes nothing here.
+  // A new shoot changes what is left to record without changing the script. What is shown is compared with the answer
+  // itself: a shoot can follow a colleague's edit so closely that one answer brings both, after the edit was drawn alone.
+  function catchUp() {
+    const now = needs();
+    if (!disposed && pickupsMode() && shownPickups?.revision === now.at && JSON.stringify(shownPickups.needed) !== now.list) void prepare(false);
+  }
   const follow = () => {
     stopReading();
     stopReading = recording()?.subscribe(() => {
       start();
-      // Where the script changed too, that has already drawn the page again.
-      const now = needs(), changed = now.at === needed.at && now.list !== needed.list;
-      needed = now;
       showCount();
-      if (changed && pickupsMode() && shownPickups) void prepare(false);
+      // What is being read now may be from before this answer or after it, so it is compared once it is here.
+      if (pending) answered = true; else catchUp();
     }) ?? (() => {});
   };
   // Until it is known what this opens on, it says so; either script can be chosen at once.

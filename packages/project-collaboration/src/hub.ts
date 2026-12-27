@@ -578,8 +578,13 @@ export class CollaborationHub {
 
   /** Stop new socket admissions synchronously before draining HTTP work. */
   beginDrain(): void {
-    this.closing = true;
     this.service.beginDrain();
+    this.disconnectAll();
+  }
+
+  /** End every live connection and admit no more. Edits still being stored get their scheduled save, which close() finishes. */
+  disconnectAll(): void {
+    this.closing = true;
     if (this.timer) clearInterval(this.timer);
     for (const pending of this.pendingLeaseReleases.values()) pending.wake?.();
     for (const project of [...this.projects.values()]) {
