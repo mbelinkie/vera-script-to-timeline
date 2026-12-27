@@ -4869,12 +4869,13 @@ describe("browser authoring over the local project service", () => {
           const place = page.getByRole("button", { name: "Place " + title + " on selected words", exact: true });
           await place.waitFor();
           if (count === 0) { await place.scrollIntoViewIfNeeded(); await shot("library"); }
-          await selectText(editor, 0, role === "effects" ? 5 : role === "music" ? 22 : 10);
+          await selectText(editor, role === "effects" ? 5 : 0, role === "effects" ? 5 : role === "music" ? 22 : 10);
           await place.click();
           await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
           const saved = await read();
           const cue = saved.document.rowAudioSpans?.at(-1);
           expect(cue?.role ?? "music").toBe(role);
+          if (role === "effects") expect(cue?.timing?.timelineIn).toMatchObject({ anchor: { quotedWord: "alpha" } });
           if (role === "dialogue") {
             expect(cue?.settings.overlapPolicy).toBe("allow_overlap");
             expect(cue?.settings.narrationOverlapAcknowledged).toBeUndefined();
