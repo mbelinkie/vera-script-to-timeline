@@ -37,6 +37,11 @@ export default {
       await next.setViewportSize(size);
       await next.goto(origin + "/next/?project=" + copyId);
       await next.locator(frame).waitFor({ timeout: 30_000 });
+      // The previous viewport's real Stash/Undo exercises restore the document
+      // but advance its revision. Compare preferences against this viewport's
+      // starting revision, not the revision when the project was created.
+      const beforeView = await fixture(page, path);
+      assert.deepEqual(beforeView.document, original.document);
       const view = next.locator("[data-vs-btn]");
       const panel = next.locator("#r33-view");
       async function expectViewClosed() {
@@ -69,7 +74,7 @@ export default {
       await sizeStop.locator.focus();
       const afterView = await fixture(page, path);
       assert.deepEqual(afterView.document, original.document);
-      assert.equal(afterView.revision, original.revision);
+      assert.equal(afterView.revision, beforeView.revision, `View settings must not write at ${size.width}x${size.height}`);
       await next.keyboard.press("Escape");
       await expectViewClosed();
 
