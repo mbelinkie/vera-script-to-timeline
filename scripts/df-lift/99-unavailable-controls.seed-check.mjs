@@ -207,6 +207,8 @@ async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixtu
   await record("audio-trim", "[data-z70-dark-panel] [data-z71-music-body]", '[data-z70-dark-panel] button[data-f="play"]');
   await load({ float: "prompter" }, prompter.projectId);
   await record("prompter", '[data-z77-prompter="base"] .z77-row');
+  assert.ok(receipts.at(-1).controls.some(item => item.id === "prompter.simplify-camera-changes" && item.markers.includes("css::after")),
+    "Full script Prompter CSS-only unavailable control is witnessed");
   return proof;
 }
 

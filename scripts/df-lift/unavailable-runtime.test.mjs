@@ -137,3 +137,16 @@ test("runtime union preserves not-observed source entries as outstanding rather 
     outstanding: [{ id: "script.menu.other", sites: ["z30.js#render"], issue: manifest.unavailableControls[1].issue, status: "not-observed" }],
   });
 });
+
+test("CSS-only unavailable tooltip on a disabled control is discovered independently of its identity", t => {
+  const disabled = element({ "aria-disabled": "true", "data-unavailable-control": "script.card.menu" });
+  const unknown = element({ "aria-disabled": "true" });
+  const ordinary = element({ "aria-disabled": "true" });
+  globalThis.getComputedStyle = (el, pseudo) => ({ visibility: "visible", content: pseudo === "::after" && el !== ordinary ? '"Not available yet"' : "none" });
+  t.after(() => { delete globalThis.getComputedStyle; });
+  const observed = collectUnavailable({ querySelectorAll: () => [disabled, unknown, ordinary] });
+  assert.equal(observed.length, 2);
+  assert.equal(observed[0].debt, "script.card.menu");
+  assert.deepEqual(observed[0].markers, ["css::after"]);
+  assert.throws(() => matchUnavailable([observed[1]], manifest, "prompter"), /exactly one stable unavailable identity required/);
+});

@@ -129,7 +129,17 @@ export function collectUnavailable(root = document) {
       (["title", "aria-description", "aria-label"].includes(a.name) && wording.test(a.value.trim())) ||
       (a.name === "aria-describedby" && a.value.trim().split(/\s+/u).some(id =>
         wording.test(root.getElementById?.(id)?.textContent?.trim() ?? ""))))
-      .map(a => a.name).sort();
+      .map(a => a.name);
+    // Prompter and other CSS-only disabled controls can expose the unavailable
+    // wording solely as generated content. Inspect it without using identity
+    // attributes as discovery input; ordinary disabled controls remain excluded.
+    if (!marks.length && el.getAttribute("aria-disabled") === "true") {
+      for (const pseudo of ["::before", "::after"]) {
+        const content = getComputedStyle(el, pseudo).content ?? "";
+        if (wording.test(content.trim().replace(/^["']|["']$/gu, ""))) marks.push("css" + pseudo);
+      }
+    }
+    marks.sort();
     if (!marks.length) continue;
     const condition = el.getAttribute("data-unavailable-condition");
     result.push({
