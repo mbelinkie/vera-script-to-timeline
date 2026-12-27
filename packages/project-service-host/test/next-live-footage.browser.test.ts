@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { FootageReplacementRequest } from "@vera/project-documents";
-import type { Page, Response } from "playwright";
+import type { Page, Response as PlaywrightResponse } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
@@ -113,7 +113,7 @@ it("decodes actual PNG, JPEG and WebP bytes before publishing either picture rou
 it("shows the signed-in Viewer a Footage picture and refuses the same frame to a non-member (#2291)", async () => {
   await footage(true, async ({ h, open, rows }) => {
     const row = rows[1]!;
-    let frameReply: Response | undefined;
+    let frameReply: PlaywrightResponse | undefined;
     const page = await open("viewer", "", page => {
       page.on("response", response => {
         const request = response.request();
