@@ -95,6 +95,16 @@ export async function readFootageCatalog(get, timelineId, document, current = ()
     if (!clipsResponse.ok) return unavailable();
     const { clips } = await catalogJson(clipsResponse, current);
     const cards = footageCatalogCards(projectId, clips, uses);
-    return cards === null || !current() ? unavailable() : { status: "available", projectId, cards };
+    if (cards === null || !current()) return unavailable();
+    // Only the authorized catalog DTO supplies this optional display label.
+    // Keep ordinary Library card projections unchanged.
+    const pickerLoggerNames = Object.fromEntries(clips.flatMap(clip => {
+      const value = clip.createdByName;
+      if (typeof value !== "string" || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(value)) return [];
+      const name = value.trim();
+      return name && name.length <= 80 && !validId(name) ? [[key(clip.id), name]] : [];
+    }));
+    return { status: "available", projectId, cards,
+      ...(Object.keys(pickerLoggerNames).length ? { pickerLoggerNames } : {}) };
   }, unavailable, current);
 }

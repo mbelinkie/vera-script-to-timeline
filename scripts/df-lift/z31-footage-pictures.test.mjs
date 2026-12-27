@@ -10,6 +10,7 @@ class Node {
   getAttribute(key) { return this.attrs[key] ?? null; }
   hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node); } }
+  insertBefore(node, reference) { assert.ok(this.children.includes(reference)); node.remove(); node.parent = this; this.children.splice(this.children.indexOf(reference), 0, node); }
   remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = undefined; } }
   querySelectorAll(selector) {
     return this.children.flatMap(child => [

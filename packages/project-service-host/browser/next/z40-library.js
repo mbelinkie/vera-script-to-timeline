@@ -1,3 +1,4 @@
+import { mountVisualPicker } from "./z51-library-picker.js";
 import * as shell from "./z40-library-shell.generated.js";
 import * as header from "./z40-library-header.generated.js";
 import * as controlsAll from "./z40-library-controls-default.generated.js";
@@ -232,6 +233,7 @@ export function mountLibrary(ctx) {
     apply();
   }
   render();
+  mountVisualPicker(ctx, interior, footageList);
   ctx.onResize(render);
   // Z41 and Z42 mount their cards after this (Z42 once its read settles) and
   // re-render them on resize; filter whatever they put in the lists.
