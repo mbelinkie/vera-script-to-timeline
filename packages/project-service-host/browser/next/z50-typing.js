@@ -427,8 +427,8 @@ export function createEdits({ document, status, remount }) {
         return owner.retryRestoreDraftLoad();
       }
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
-      await owner.retry();
-      if (owner === writer && !owner.live && owner.read().document !== state.document) await redraw();
+      const result = await owner.retry();
+      if (owner === writer && result?.redraw) await redraw();
     },
     resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
     cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,

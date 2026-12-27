@@ -2359,7 +2359,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     retry() {
       if (live) { live.retry(); return Promise.resolve(); }
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
-      return save(true);
+      const shot = pendingVisualSave?.command.kind === "replace_research_clip" ? pending?.document : null;
+      const retry = save(true);
+      return shot ? retry.then(() => ({ redraw: document === shot })) : retry;
     },
     discardRefusedWallCopy,
     dispose() { disposed = true; pendingTrim = null; clearRetry(); live?.close(); },
