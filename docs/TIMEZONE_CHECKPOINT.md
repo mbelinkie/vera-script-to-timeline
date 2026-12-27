@@ -1,8 +1,11 @@
 # Advisory timezone checkpoints
 
 The stable [Timezone checkpoint](../.github/workflows/timezones.yml) workflow
-(`timezones.yml`, job `timezones`) runs the unchanged `npm run test:timezones`
-matrix in UTC, America/New_York and Pacific/Chatham. Its
+(`timezones.yml`, job `timezones`) runs `npm run test:timezones` as three
+parallel jobs, one each for UTC, America/New_York and Pacific/Chatham. Each job
+sets `VERA_TIMEZONE` to its zone; a failing zone does not stop the others. With
+`VERA_TIMEZONE` unset the command runs all three zones in turn, and an unknown
+or empty name is an error. Its
 assertions, report validation and failure exit status are unchanged. It runs
 only on manual dispatch or daily at **08:17 UTC** (`17 8 * * *`); GitHub may
 delay scheduled runs. Do not dispatch ordinary `Validate` just to obtain
@@ -62,7 +65,7 @@ different revision.
 For a scheduled checkpoint, no input is supplied: the event must be on
 `refs/heads/main` and the checkout must equal the event SHA. In both modes,
 check the run's `headSha`, the `Timezone checkpoint:` revision line and the
-matrix job conclusion/log. Scheduled success covers only the SHA actually
+conclusion and log of all three zone jobs. Scheduled success covers only the SHA actually
 tested, not all preceding chain heads; a queued, cancelled, mismatched or
 failed run is not a pass.
 
