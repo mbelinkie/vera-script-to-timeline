@@ -96,9 +96,8 @@ describe("compiler Spotlight refusals", () => {
     const result = compilePage(scenario);
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
     expect(result.report.status, JSON.stringify(result.report.diagnostics)).toBe("blocked");
-    expect(result.report.diagnostics).toContainEqual(expect.objectContaining({
-      code: "PAGE_SPOTLIGHT_UNAVAILABLE", message: expect.stringMatching(reason),
-    }));
+    const refusal = result.report.diagnostics.find(item => item.code === "PAGE_SPOTLIGHT_UNAVAILABLE");
+    expect(refusal?.message).toMatch(reason);
   });
 });
 
