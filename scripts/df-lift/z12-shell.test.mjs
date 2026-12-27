@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { URLSearchParams } from "node:url";
-import { createFooter, footerBindings, readRuntimePace, runtimeText, pictureChangeCount, spokenWordCount, transitionCount } from "../../packages/project-service-host/browser/next/footer.js";
+import { createFooter, footerBindings, readRuntimePace, runtimeText, runtimeParts, runtimeSeconds, cutRows, pictureChangeCount, spokenWordCount, transitionCount } from "../../packages/project-service-host/browser/next/footer.js";
 import { createPageScroller } from "../../packages/project-service-host/browser/next/page-scroller.js";
 import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
 import shellRegion from "../../packages/project-service-host/browser/next/40-z12-shell.region.js";
@@ -89,6 +89,10 @@ test("runtime uses precise timed visual-only rows, excludes incomplete rows, and
     aria:"Est. 21:44 · excludes 1 untimed row. 3,117 spoken words · 150 wpm manual · 0:58 visual-only. Opens Project settings, Narration pace."});
   assert.equal(runtimeText(doc(visualOnly(still({durationOverrideMs:4000}))),pace).main,"Est. 0:04");
   assert.equal(runtimeText(doc(narration(Array.from({length:150},()=>({})))),{source:"measured",wpm:100}).main,"Est. 1:30");
+  // The Clip Breaker ready card reads the same rows and total.
+  assert.equal(cutRows(data).length, 3);
+  assert.equal(Math.round(runtimeSeconds(runtimeParts(data),pace)), 21*60+44);
+  assert.equal(runtimeSeconds(runtimeParts(data),null), null);
   assert.equal(runtimeText(data,null).sub,"3,117 spoken words · no pace set · 0:58 visual-only");
   for (const untimed of [still({durationOverrideMs:4000,matchAudioDuration:{cueId:"cue"}}),
     {...clip,frameBinding:{...clip.frameBinding,clipVersion:1}}, {...clip,frameBinding:undefined},

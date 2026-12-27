@@ -14,14 +14,19 @@ import pytest
 from vera_timeline_agent import timeline_baseline
 from vera_timeline_agent import timeline_retime_native as retime
 from vera_timeline_agent import timeline_update as planning
+from vera_timeline_agent import timeline_update_native as native
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
-from vera_timeline_agent.build_timeline_once import exclusive_resolve_build
+from vera_timeline_agent.build_timeline_once import (
+    StageTimings,
+    exclusive_resolve_build,
+)
 from vera_timeline_agent.observe_timeline_cli import observe_current
 from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
 )
+from vera_timeline_agent.timeline_update_baseline import STARTED_NAME, mark_started
 from vera_timeline_agent.transition_delivery_v2 import QUALIFIED_EDGE_WIPE
 from vera_timeline_agent.workflow_v2 import _marker_stamp, _stamp
 
@@ -37,9 +42,14 @@ class Media:
     def __init__(self, name: str) -> None:
         self.name = name
         self.stale = False
+        self.path = ""
 
     def GetUniqueId(self) -> str:
         return f"pool-{self.name}"
+
+    def GetClipProperty(self, key: str) -> str:
+        assert key == "File Path"
+        return self.path
 
     def GetMediaId(self) -> str | None:
         # A handle taken from the Media Pool dies when the project closes.
@@ -342,11 +352,32 @@ class Timeline:
         return clone
 
 
+class Folder:
+    def __init__(self, name: str, uid: str) -> None:
+        self.name, self.uid = name, uid
+        self.children: list[Folder] = []
+        self.clips: list[Media] = []
+
+    def GetName(self) -> str:
+        return self.name
+
+    def GetUniqueId(self) -> str:
+        return self.uid
+
+    def GetSubFolderList(self) -> list[Folder]:
+        return self.children[:]
+
+    def GetClipList(self) -> list[Media]:
+        return self.clips[:]
+
+
 class Project:
     def __init__(self) -> None:
         self.timelines: list[Timeline] = []
         self.current: Timeline | None = None
         self.imported: list[str] = []
+        self.root = Folder("root", "root")
+        self.folder = self.root
 
     def GetName(self) -> str:
         return "P"
@@ -370,13 +401,16 @@ class Project:
     def GetMediaPool(self) -> Project:
         return self
 
-    def GetRootFolder(self) -> str:
-        return "root"
+    def GetRootFolder(self) -> Folder:
+        return self.root
 
-    def AddSubFolder(self, _parent: str, name: str) -> str:
-        return name
+    def AddSubFolder(self, parent: Folder, name: str) -> Folder:
+        folder = Folder(name, f"folder-{len(parent.children)}")
+        parent.children.append(folder)
+        return folder
 
-    def SetCurrentFolder(self, _folder: str) -> bool:
+    def SetCurrentFolder(self, folder: Folder) -> bool:
+        self.folder = folder
         return True
 
     def AppendToTimeline(self, infos: list[dict[str, Any]]) -> list[Item]:
@@ -394,6 +428,9 @@ class Project:
     def ImportMedia(self, paths: list[str]) -> list[Media]:
         self.imported.extend(paths)
         self.handles = [Media(Path(path).stem) for path in paths]
+        for item, path in zip(self.handles, paths, strict=True):
+            item.path = path
+        self.folder.clips.extend(self.handles)
         return self.handles
 
 
@@ -426,6 +463,13 @@ class Resolve:
 
     def LoadProject(self, _name: str) -> Project:
         self.reopens += 1
+        pending = [self.project.root]
+        while pending:
+            folder = pending.pop()
+            folder.clips = [copy.copy(item) for item in folder.clips]
+            for item in folder.clips:
+                item.stale = False
+            pending.extend(folder.children)
         return self.project
 
 
@@ -916,6 +960,444 @@ def test_same_length_swap_updates_one_row_and_keeps_the_rest(
     assert after.updated_in_place and after.saved["timelineName"] == "T"
     observed = observe_current(case.resolve, after.saved, after.view)
     assert observed["differenceCount"] == 0
+
+
+def test_retry_after_later_import_reuses_archive_bin_and_first_media(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    import_media = case.project.ImportMedia
+    save_project = case.resolve.SaveProject
+    add_folder = case.project.AddSubFolder
+    marker = case.baseline / STARTED_NAME
+    calls = 0
+    saves = 0
+
+    def save_with_intent() -> bool:
+        nonlocal saves
+        setup = json.loads(marker.read_text())["setup"]
+        assert setup["archiveName"] == "T archive 2026-11-14 093000"
+        assert setup["binName"] == "VERA update 2026-11-14 093000"
+        if saves == 0:
+            assert setup["archiveId"] is setup["binId"] is None
+            assert setup["saved"] is False
+            assert not setup["media"]
+        saves += 1
+        return save_project()
+
+    def add_folder_with_archive(parent: Folder, name: str) -> Folder:
+        setup = json.loads(marker.read_text())["setup"]
+        assert setup["archiveId"] == case.project.timelines[1].GetUniqueId()
+        assert setup["saved"] is True
+        assert setup["binId"] is None
+        return add_folder(parent, name)
+
+    def reject_second(paths: list[str]) -> list[Media]:
+        setup = json.loads(marker.read_text())["setup"]
+        assert setup["binId"] == case.project.root.children[0].GetUniqueId()
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return []
+        return import_media(paths)
+
+    monkeypatch.setattr(case.project, "AddSubFolder", add_folder_with_archive)
+    monkeypatch.setattr(case.resolve, "SaveProject", save_with_intent)
+    monkeypatch.setattr(case.project, "ImportMedia", reject_second)
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    archive = case.project.timelines[1]
+    folder = case.project.root.children[0]
+    first_media = folder.clips[0]
+    setup = json.loads(marker.read_text())["setup"]
+    assert setup["archiveId"] == archive.GetUniqueId()
+    assert setup["binId"] == folder.GetUniqueId()
+    assert list(setup["media"].values()) == [
+        {"id": first_media.GetMediaId(), "path": first_media.path}
+    ]
+    assert case.clip("row-2").media.name == "clip-row-2"  # type: ignore[union-attr]
+    case.output = tmp_path / "retry"
+    report = case.run("safe")
+    assert report["status"] == "updated"
+    assert report["archiveTimeline"] == archive.name
+    assert case.project.timelines == [case.timeline, archive]
+    assert case.project.root.children == [folder]
+    assert folder.clips[0].GetMediaId() == f"media-{first_media.name}"
+    assert folder.clips[0].path == first_media.path
+    assert len(folder.clips) == 2
+    assert calls == 3
+    assert report["retainedMediaPaths"] == [first_media.path]
+    assert case.read("timeline-update.json")["retainedMediaPaths"] == [first_media.path]
+    assert first_media.path in case.said[-1]
+    assert not marker.exists()
+
+    case.baseline, case.output = case.output, tmp_path / "third"
+    case.document, case.manifest, case.view = _build(
+        "build-3",
+        {"row-1": ("third-picture", 10), **SWAP, "row-3": ("another-picture", 10)},
+    )
+    case.script.write_text(json.dumps(case.document))
+    # The retry-specific save and import spies belong to the first attempt.
+    monkeypatch.setattr(case.resolve, "SaveProject", save_project)
+    monkeypatch.setattr(case.project, "ImportMedia", import_media)
+    monkeypatch.setattr(case.project, "AddSubFolder", add_folder)
+    assert case.run("safe")["status"] == "updated"
+    assert case.read("timeline-update.json")["retainedMediaPaths"] == [first_media.path]
+
+
+def test_setup_retry_failure_preserves_previous_edit_failure_report_pointer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+
+    def stop_before_edit(*_: Any) -> None:
+        raise native.NativeUpdateError("cannot edit")
+
+    monkeypatch.setattr(native, "swap_picture", stop_before_edit)
+    with pytest.raises(UncertainResult, match="cannot edit"):
+        case.run("safe")
+    first = case.output
+    assert (first / "update-report.json").is_file()
+    marker = case.baseline / STARTED_NAME
+    assert json.loads(marker.read_text())["setup"]["editsStarted"] is True
+    case.project.root.children[0].clips.clear()
+    case.output = tmp_path / "retry"
+    with pytest.raises(UncertainResult, match="cannot be identified"):
+        case.run("safe")
+    assert json.loads(marker.read_text())["output"] == str(first)
+    case.clip("row-1").properties["ZoomX"] = 1.25
+    case.output = tmp_path / "third"
+    with pytest.raises(NeedsAction, match="stopped partway") as refusal:
+        case.run("safe")
+    assert str(first) in str(refusal.value)
+
+
+def test_retry_after_discarding_unsaved_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    original_import = case.project.ImportMedia
+    monkeypatch.setattr(case.project, "ImportMedia", lambda _: [])
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    # Model close without saving: Resolve has the same inventory as before.
+    case.project.timelines = [case.timeline]
+    case.project.root.children.clear()
+    case.project.SetCurrentTimeline(case.timeline)
+    monkeypatch.setattr(case.project, "ImportMedia", original_import)
+    case.output = tmp_path / "retry"
+    assert case.run("safe")["status"] == "updated"
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.children) == 1
+
+
+@pytest.mark.parametrize("remaining", ["archive", "nested-bin", "moved-media"])
+def test_partial_setup_disappearance_does_not_admit_fresh_setup(
+    remaining: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    existing = case.project.AddSubFolder(case.project.root, "Existing")
+    original_import = case.project.ImportMedia
+    calls = 0
+
+    def reject_second(paths: list[str]) -> list[Media]:
+        nonlocal calls
+        calls += 1
+        return [] if calls == 2 else original_import(paths)
+
+    monkeypatch.setattr(case.project, "ImportMedia", reject_second)
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    folder = case.project.root.children.pop()
+    if remaining != "archive":
+        case.project.timelines = [case.timeline]
+    if remaining == "nested-bin":
+        existing.children.append(folder)
+    elif remaining == "moved-media":
+        existing.clips.extend(folder.clips)
+    case.project.SetCurrentTimeline(case.timeline)
+    before = native.snapshot(case.timeline)
+    case.output = tmp_path / "retry"
+    with pytest.raises(
+        UncertainResult, match=r"can no longer be found|cannot be identified"
+    ):
+        case.run("safe")
+    assert case.project.root.children == [existing]
+    assert len(case.project.timelines) == (2 if remaining == "archive" else 1)
+    assert calls == 2
+    assert native.snapshot(case.timeline) == before
+
+
+def test_setup_only_hand_work_is_refused_without_claiming_clip_edits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    monkeypatch.setattr(case.project, "ImportMedia", lambda _: [])
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    case.clip("row-1").properties["ZoomX"] = 1.25
+    case.output = tmp_path / "retry"
+    saves = case.resolve.saves
+    with pytest.raises(NeedsAction, match="stopped before editing any clip") as refusal:
+        case.run("safe")
+    assert "fresh Build" in str(refusal.value)
+    assert "no later work to keep" in str(refusal.value)
+    assert "preserve your work" in str(refusal.value)
+    assert case.project.timelines[1].GetUniqueId() in str(refusal.value)
+    assert case.project.root.children[0].GetUniqueId() in str(refusal.value)
+    assert case.resolve.saves == saves
+    assert len(case.project.timelines) == 2
+
+
+@pytest.mark.parametrize("during_retry", [False, True])
+def test_unreadable_setup_inventory_refuses_without_saving(
+    during_retry: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    if during_retry:
+        monkeypatch.setattr(case.resolve, "SaveProject", lambda: False)
+        with pytest.raises(UncertainResult, match="could not save"):
+            case.run("safe")
+        case.output = tmp_path / "retry"
+    monkeypatch.setattr(case.project.root, "GetClipList", lambda: None)
+    saves = case.resolve.saves
+    with pytest.raises(NeedsAction, match="Media Pool inventory is unreadable"):
+        case.run("safe")
+    assert case.resolve.saves == saves
+    assert case.project.timelines == [case.timeline]
+    assert not case.project.root.children
+
+
+def test_failed_initial_save_does_not_fence_a_new_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    save = case.resolve.SaveProject
+    monkeypatch.setattr(case.resolve, "SaveProject", lambda: False)
+    with pytest.raises(UncertainResult, match="could not save"):
+        case.run("safe")
+    assert len(case.project.timelines) == 1
+    assert not case.project.root.children
+    monkeypatch.setattr(case.resolve, "SaveProject", save)
+    case.output = tmp_path / "retry"
+    assert case.run(["2"])["status"] == "updated"
+
+
+def test_save_confirmation_must_be_durable_before_archive_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    mark = mark_started
+    marker = case.baseline / STARTED_NAME
+
+    def fail_save_checkpoint(*args: Any) -> None:
+        setup = args[-1]
+        if setup["saved"] is True:
+            raise OSError("save confirmation disk full")
+        mark(*args)
+
+    monkeypatch.setattr(cli, "mark_started", fail_save_checkpoint)
+    with pytest.raises(UncertainResult, match="save confirmation disk full"):
+        case.run("safe")
+    assert case.resolve.saves == 1
+    assert json.loads(marker.read_text())["setup"]["saved"] is False
+    assert case.project.timelines == [case.timeline]
+    assert not case.project.root.children
+    case.project.root.clips.append(Media("unrelated"))
+    monkeypatch.setattr(cli, "mark_started", mark)
+    case.output = tmp_path / "retry"
+    assert case.run("safe")["status"] == "updated"
+
+
+@pytest.mark.parametrize("hand_edit", [False, True])
+def test_failed_initial_save_with_unrelated_pool_change_saves_before_setup(
+    hand_edit: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    save = case.resolve.SaveProject
+    duplicate = case.timeline.DuplicateTimeline
+    monkeypatch.setattr(case.resolve, "SaveProject", lambda: False)
+    with pytest.raises(UncertainResult, match="could not save"):
+        case.run("safe")
+    case.project.root.clips.append(Media("unrelated"))
+    if hand_edit:
+        case.clip("row-1").properties["ZoomX"] = 1.25
+    monkeypatch.setattr(case.resolve, "SaveProject", save)
+
+    def duplicate_after_save(name: str) -> Timeline:
+        assert case.resolve.saves == 1
+        return duplicate(name)
+
+    monkeypatch.setattr(case.timeline, "DuplicateTimeline", duplicate_after_save)
+    case.output = tmp_path / "retry"
+    assert case.run("safe")["status"] == "updated"
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.clips) == 1
+
+
+def test_failed_initial_save_does_not_fence_hand_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    save = case.resolve.SaveProject
+    monkeypatch.setattr(case.resolve, "SaveProject", lambda: False)
+    with pytest.raises(UncertainResult, match="could not save"):
+        case.run("safe")
+    case.clip("row-1").properties["ZoomX"] = 1.25
+    monkeypatch.setattr(case.resolve, "SaveProject", save)
+    case.output = tmp_path / "retry"
+    assert case.run("safe")["status"] == "updated"
+    assert case.clip("row-1").properties["ZoomX"] == 1.25
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "archive",
+        "archive-name",
+        "archive-content",
+        "bin",
+        "bin-name",
+        "subfolder",
+        "unrecorded-media",
+        "media-id",
+        "path",
+        "bytes",
+    ],
+)
+def test_retry_refuses_unverified_setup_without_creating_duplicates(
+    damage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    original_import = case.project.ImportMedia
+    calls = 0
+
+    def reject_second(paths: list[str]) -> list[Media]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            if damage == "unrecorded-media":
+                # Resolve may write despite reporting a failed call.
+                original_import(paths)
+            return []
+        return original_import(paths)
+
+    monkeypatch.setattr(case.project, "ImportMedia", reject_second)
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    folder = case.project.root.children[0]
+    if damage == "archive":
+        case.project.timelines[1].uid = "different-archive"
+    elif damage == "archive-name":
+        case.project.timelines[1].name = "renamed archive"
+    elif damage == "archive-content":
+        case.project.timelines[1].length += 1
+    elif damage == "bin":
+        folder.uid = "different-bin"
+    elif damage == "bin-name":
+        folder.name = "renamed bin"
+    elif damage == "subfolder":
+        folder.children.append(Folder("unexpected", "unexpected"))
+    elif damage == "media-id":
+        folder.clips[0].name = "different-media"
+    elif damage == "path":
+        folder.clips[0].path = str(tmp_path / "other-picture")
+    elif damage == "bytes":
+        Path(folder.clips[0].path).write_bytes(b"changed since the import")
+    before = native.snapshot(case.timeline)
+    saves = case.resolve.saves
+    case.output = tmp_path / "retry"
+    with pytest.raises(
+        UncertainResult,
+        match={
+            "archive": "timeline can no longer be found by its ID",
+            "archive-name": "recorded archive cannot be identified",
+            "archive-content": "archive copy differs",
+            "bin": "recorded update bin cannot be identified",
+            "bin-name": "recorded update bin cannot be identified",
+            "subfolder": "unexpected subfolders",
+            "media-id": "recorded replacement picture cannot be identified",
+            "path": "recorded replacement picture cannot be identified",
+            "unrecorded-media": "contains unrecorded media",
+            "bytes": "differs from the current package",
+        }[damage],
+    ):
+        case.run("safe")
+    assert len(case.project.timelines) == 2
+    assert case.project.root.children == [folder]
+    assert calls == 2
+    assert case.resolve.saves == saves
+    assert native.snapshot(case.timeline) == before
+
+
+@pytest.mark.parametrize("object_kind", ["archive", "bin"])
+def test_retry_refuses_creation_with_no_returned_id(
+    object_kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    duplicate = case.timeline.DuplicateTimeline
+    add_folder = case.project.AddSubFolder
+    calls = 0
+
+    def uncertain_duplicate(name: str) -> None:
+        nonlocal calls
+        calls += 1
+        duplicate(name + " renamed")
+
+    def uncertain_bin(parent: Folder, name: str) -> None:
+        nonlocal calls
+        calls += 1
+        add_folder(parent, name + " renamed")
+
+    if object_kind == "archive":
+        monkeypatch.setattr(case.timeline, "DuplicateTimeline", uncertain_duplicate)
+    else:
+        monkeypatch.setattr(case.project, "AddSubFolder", uncertain_bin)
+    with pytest.raises(UncertainResult, match="VERA did not edit any clip"):
+        case.run("safe")
+    case.project.SetCurrentTimeline(case.timeline)
+    case.output = tmp_path / "retry"
+    with pytest.raises(UncertainResult, match="inventory changed before"):
+        case.run("safe")
+    assert calls == 1
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.children) == (1 if object_kind == "bin" else 0)
+    assert not case.project.imported
+
+
+def test_retry_refuses_legacy_marker_without_setup_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    monkeypatch.setattr(case.project, "ImportMedia", lambda _: [])
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    marker = case.baseline / STARTED_NAME
+    note = json.loads(marker.read_text())
+    del note["setup"]
+    marker.write_text(json.dumps(note))
+    case.output = tmp_path / "retry"
+    saves = case.resolve.saves
+    with pytest.raises(NeedsAction, match="no recorded setup IDs"):
+        case.run("safe")
+    assert case.resolve.saves == saves
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.children) == 1
+    assert json.loads(marker.read_text()) == note
+
+
+def test_retry_refuses_a_different_selection_for_incomplete_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, {**SWAP, "row-3": ("another-picture", 10)})
+    monkeypatch.setattr(case.project, "ImportMedia", lambda _: [])
+    with pytest.raises(UncertainResult, match="did not import"):
+        case.run("safe")
+    case.output = tmp_path / "retry"
+    with pytest.raises(NeedsAction, match="same script and selected rows"):
+        case.run(["2"])
+    assert len(case.project.timelines) == 2
+    assert len(case.project.root.children) == 1
 
 
 def test_longer_row_and_the_rows_after_it_are_refused_with_the_reason(
@@ -2028,3 +2510,75 @@ def test_rows_that_moved_are_reported_even_when_their_own_change_waits(
     assert [r["rowId"] for r in report["rowsMovedAlong"]] == ["row-2", "row-3"]
     pending = {r["rowId"]: r["reason"] for r in report["rowsOutOfSync"]}
     assert list(pending) == ["row-3"] and "moved to make room" in pending["row-3"]
+
+
+@pytest.mark.parametrize("frozen", [None, {"speechOverNarration": "warn"}])
+def test_update_keeps_the_sound_defaults_of_the_finished_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen: dict[str, Any] | None
+) -> None:
+    """New default fades must not look like edits to an older finished timeline."""
+    package = (tmp_path / "finished/package").resolve()
+    (package / "Builds/build-1").mkdir(parents=True)
+    (package / "Builds/build-1/compiler-dependencies.json").write_text(
+        json.dumps({} if frozen is None else {"rowAudioTreatment": frozen})
+    )
+    monkeypatch.setattr(
+        timeline_baseline,
+        "_load_readback_package",
+        lambda _root, **_: SimpleNamespace(
+            root=package, manifest={"buildId": "build-1"}
+        ),
+    )
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        cli,
+        "compile_prepared",
+        lambda options, **_: seen.append(options.row_audio_treatment),
+    )
+    checked: Any = SimpleNamespace()
+    monkeypatch.setattr(cli, "package_compiled", lambda *_, **__: (checked, {}, {}))
+    options = cli.UpdateOptions(
+        tmp_path / "finished", tmp_path / "script.json", tmp_path / "updated"
+    )
+    assert cli.prepare_current(options, StageTimings()) is checked
+    assert seen == [frozen]
+
+
+def test_update_refuses_to_move_a_placed_effect() -> None:
+    def view(start: int) -> dict[str, Any]:
+        record = {"startFrame": start, "durationFrames": 6}
+        original = {
+            "kind": "row_audio",
+            "provenance": {"blockId": "r1"},
+            "recordRange": {"startFrame": start, "endFrame": start + 6},
+        }
+        return {
+            "tracks": [{"id": "effects-a7", "kind": "audio", "index": 7}],
+            "sources": [{"id": "hit", "kind": "audio", "contentHash": "h"}],
+            "events": [
+                {
+                    "id": "effect",
+                    "sourceId": "hit",
+                    "trackId": "effects-a7",
+                    "recordRange": record,
+                    "sourceRange": {"startFrame": 0, "durationFrames": 6},
+                    "v2Event": original,
+                }
+            ],
+        }
+
+    refusal, edits, _ = planning._retime_row(
+        {"rowId": "r1", "scriptChange": "unchanged", "reordered": False},
+        baseline_manifest={},
+        baseline_view=view(24),
+        current_manifest={},
+        current_view=view(48),
+        saved_items={"effect": {"resolveItemId": "native-effect"}},
+        observed={"native-effect": {"status": ["unchanged"]}},
+        takes={},
+        saved_map={},
+        observation={},
+        kind_of_change=None,
+    )
+    assert refusal is not None and "Build the timeline afresh" in refusal
+    assert edits == []

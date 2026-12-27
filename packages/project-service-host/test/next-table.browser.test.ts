@@ -179,7 +179,7 @@ it("a pasted table waits when its words change before it is placed", async () =>
     if (await page.locator(panel).count()) {
       await at(page, "place").click();
       await expect.poll(() => page.locator(`${panel} [role=alert]`).innerText()).toContain("Your table will still be here.");
-      await at(page, "cancel").click();
+      await page.keyboard.press("Escape");
       await open(page, s.rows[0]!);
       expect(await page.locator(`${panel} .z73-data`).innerText()).toContain("3 rows × 3 columns");
       await at(page, "place").click();
@@ -209,5 +209,38 @@ it("a stalled connection while placing never puts the Table in twice", async () 
     await page.evaluate(() => window.dispatchEvent(new Event("test-cut-sockets")));
     await expect.poll(async () => (await saved(s)).length, { timeout: 15_000 }).toBe(1);
     expect(await page.locator("[data-z73-row]").count()).toBe(1);
+  });
+}, 60_000);
+
+it("Tab goes on from a changed field, quick ticks all count, and Escape in the script leaves the panel alone", async () => {
+  await studio(["The jury and the public disagreed"], async (s) => {
+    const page = await s.open("editor", "", interceptable);
+    await open(page, s.rows[0]!);
+    await paste(page, sheet);
+    await at(page, "cancel").click();
+    await open(page, s.rows[0]!);
+    expect(await at(page, "row-1").count()).toBe(0); // Cancel gave it up.
+    await paste(page, sheet);
+    await at(page, "place").click();
+    await page.locator(panel).waitFor({ state: "detached" });
+    await page.locator("[data-z73-edit]").click();
+
+    await at(page, "title").fill("Tabbed");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement).dataset.z73Key)).toBe("paste");
+    await expect.poll(async () => (await saved(s))[0]?.title).toBe("Tabbed");
+
+    const first = await actAndHold(page, "command", "row 1", () => at(page, "row-1").check({ force: true }));
+    await at(page, "row-2").check({ force: true });
+    const second = actAndHold(page, "command", "row 2", () => first.continue());
+    const held = await second;
+    expect(await at(page, "row-2").isChecked()).toBe(true);
+    await at(page, "row-3").check({ force: true });
+    await held.continue();
+    await expect.poll(async () => (await saved(s))[0]?.highlightRows).toEqual([1, 2, 3]);
+
+    await caret(page, s.rows[0]!, 3);
+    await page.keyboard.press("Escape");
+    expect(await page.locator(panel).count()).toBe(1);
   });
 }, 60_000);

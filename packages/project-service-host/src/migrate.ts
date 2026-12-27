@@ -53,11 +53,13 @@ import {
   CATALOG_CREDENTIAL_MIGRATION, CATALOG_CREDENTIAL_MIGRATION_DIGEST,
   PRODUCTION_NOTES_MIGRATION, PRODUCTION_NOTES_MIGRATION_DIGEST,
   FROZEN_BUILD_SOURCE_MIGRATION, FROZEN_BUILD_SOURCE_MIGRATION_DIGEST,
+  SUBMITTER_ACCESS_MIGRATION, SUBMITTER_ACCESS_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
   PROJECT_BUILDS_MIGRATION_DIGEST,
   RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST,
+  BUILD_REQUESTS_MIGRATION, BUILD_REQUESTS_MIGRATION_DIGEST,
 } from "@vera/project-builds";
 
 import {
@@ -112,6 +114,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_build_dispatches",
   "stt_build_events",
   "stt_build_evidence",
+  "stt_build_requests",
   "stt_build_preflight_refusals",
   "stt_project_latest_music_warnings",
   "stt_build_bar_results",
@@ -144,8 +147,10 @@ export const EXPECTED_MIGRATIONS = [
   { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
   { name: CATALOG_CREDENTIAL_MIGRATION, version: 1, checksum: CATALOG_CREDENTIAL_MIGRATION_DIGEST },
   { name: FROZEN_BUILD_SOURCE_MIGRATION, version: 1, checksum: FROZEN_BUILD_SOURCE_MIGRATION_DIGEST },
+  { name: SUBMITTER_ACCESS_MIGRATION, version: 1, checksum: SUBMITTER_ACCESS_MIGRATION_DIGEST },
   { name: RESOLVE_INVENTORY_MIGRATION, version: 1, checksum: RESOLVE_INVENTORY_MIGRATION_DIGEST },
   { name: PRODUCTION_NOTES_MIGRATION, version: 1, checksum: PRODUCTION_NOTES_MIGRATION_DIGEST },
+  { name: BUILD_REQUESTS_MIGRATION, version: 1, checksum: BUILD_REQUESTS_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ] as const;
@@ -286,6 +291,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_build_dispatches: HEAD,
   stt_build_events: APPEND,
   stt_build_evidence: APPEND,
+  stt_build_requests: HEAD,
   stt_build_preflight_refusals: APPEND,
   stt_project_latest_music_warnings: HEAD,
   stt_build_bar_results: APPEND,

@@ -70,14 +70,15 @@ Before restoring, the script validates private path ownership/modes, archive
 size and SHA-256, migration digests against *this checkout*, and archive TOC
 readability; it refuses nonloopback/malformed URLs, wrong database prefixes,
 privileged/unexpected users, existing user relations/functions/extensions or
-additional schemas, and other active sessions. It then restores with
-`pg_restore --single-transaction --exit-on-error --no-owner --no-acl` to the
-already-created empty database; no `--clean`, `--create` or DROP. An SQL error
-rolls back the restore transaction. Finally, it recomputes **all migration
-receipts and row inventories** and refuses mismatches. Never treat a restore
-failure (or incomplete archive directory) as accepted data recovery; use a
-newly provisioned empty destination for each retry, rather than reusing a
-possibly partially populated target.
+additional schemas, and other active sessions. It then streams the archive's SQL
+from `pg_restore --exit-on-error --no-owner --no-acl --file=-` into a single
+transaction on the already-created empty database; no `--clean`, `--create` or
+DROP. Before committing, it checks **all migration receipts and row
+inventories**, sorted using the bytewise PostgreSQL `C` collation. An SQL error
+or inventory mismatch rolls back the transaction, so a refused verification
+does not populate the destination and a corrected archive can be retried there.
+Do not treat a restore failure (or incomplete archive directory) as accepted
+data recovery; the empty-target guard still applies on every retry.
 
 ## Phase 4 verification requirements (exercised below)
 

@@ -40,7 +40,7 @@ function stepName(item, values, label) {
 // As in S17 r10, a change to a placed lower third is saved as it is made. Each save redraws the
 // script, so the open panel belongs to a session that the next mount takes over.
 function createSession(document, pinned) {
-  let ctx, open = null, submitting = false, carried = false, alert = null;
+  let ctx, open = null, submitting = false, carried = false, alert = null, waiting = null;
   const omitted = pinned?.values.if?.properties?.country?.const ?? "otis";
 
   const find = selector => open.panel.querySelector(selector);
@@ -146,7 +146,15 @@ function createSession(document, pinned) {
     submitting = true;
     const result = await send(open.basis, next.values, stepName(open.item, next.values, label));
     submitting = false;
-    if (open !== attempt) { await finish(attempt, attempt.last ?? shown, result, label); return; }
+    if (open !== attempt) {
+      await finish(attempt, attempt.last ?? shown, result, label);
+      // A card pressed, or a field changed in a panel opened, while that save was on its way.
+      const card = waiting && savedLowerThirds(liveDocument()).find(value => value.id === waiting);
+      waiting = null;
+      if (card && !open) edit(card, cardOf(card.id));
+      else if (open?.again) { open.again = false; await commit(); }
+      return;
+    }
     const item = liveItem();
     if (item) refresh(item);
     // A change that is in the script but not confirmed yet is the save status's to report, not a failure.
@@ -189,6 +197,7 @@ function createSession(document, pinned) {
       value: { templateRevision: pinned.revision, values: next.values } } }, "Place EV24 Lower third", { rowId, offset: open.basis.endOffset ?? 0 })
       .catch(() => ({ ok: false }));
     submitting = false;
+    waiting = null;
     if (open !== attempt) return;
     // Placing again after a stalled connection would put it in twice.
     if (!result.ok && !result.committed) { find("[data-z72-place]").disabled = false; say(failed(result)); return; }
@@ -290,6 +299,7 @@ function createSession(document, pinned) {
 
   function edit(item, from, { useCurrent = false } = {}) {
     const basis = lowerThirdEditBasis(liveDocument(), item.rowId, item.id);
+    if (submitting && !useCurrent && open?.kind !== "place") { close(false); waiting = item.id; return; }
     if (!basis || busy()) return;
     show("edit", useCurrent ? { ...item, templateRevision: pinned.revision } : item, basis, from);
     if (useCurrent) {

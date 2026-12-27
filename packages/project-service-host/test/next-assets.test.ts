@@ -23,7 +23,7 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   expect(shell?.headers.get("content-type")).toBe("text/html; charset=utf-8");
   expect(shell?.headers.get("content-security-policy")).toContain("default-src 'none'; script-src 'self'");
   expect(shell?.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
-  expect(shell?.headers.get("content-security-policy")).toContain("media-src blob:;");
+  expect(shell?.headers.get("content-security-policy")).toContain("media-src 'self' blob:;");
   expect(shell?.headers.get("x-content-type-options")).toBe("nosniff");
   expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");
@@ -124,7 +124,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
   // Public root modules needed by the rebuilt shell, including literal lazy
   // imports. A new dependency must be intentionally classified as shared.
   const shared = new Set([
-    "/row-model.js", "/comment-model.js", "/history-comparison-model.js",
+    "/row-model.js", "/comment-model.js", "/history-comparison-model.js", "/member-controls.js",
     "/live-authoring.js", "/comments-client.js", "/stash-actions.js",
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
     "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",

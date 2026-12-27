@@ -328,18 +328,18 @@ export function compareStructure(design, app, { ignoreProperties = [], exactWidt
 // Locked references
 
 /**
- * A supplement is a committed file a zipped design loads at run time but its
- * handoff zip left out (r36 imports `S03 Comment Discussion r32`, #1165). It is
- * hash-locked like a member and staged at `stageAs`, beside the design, so the
+ * A supplement is a committed file a design loads at run time but its own files
+ * leave out (r36 imports `S03 Comment Discussion r32`, #1165; S04 links the
+ * shared system's stylesheet, #1181). It is hash-locked like a member and staged at `stageAs`, beside the design, so the
  * design's own import finds it. It never replaces a locked member.
  */
 export function validateSupplements(design) {
   const supplements = design.supplements;
   if (supplements === undefined) return;
-  invariant(design.source?.kind === "repo-zip", `${design.id}: only a zipped design can carry supplements`);
+  invariant(["repo-zip", "repo-files"].includes(design.source?.kind), `${design.id}: only a committed design can carry supplements`);
   invariant(supplements.kind === "repo-files" && isSafeArchivePath(supplements.root ?? ""), `${design.id}: supplements need a safe repo-files root`);
   invariant(Object.keys(supplements.files ?? {}).length > 0, `${design.id}: supplements list no files`);
-  const members = design.source.members ?? {};
+  const members = design.source.members ?? design.source.files ?? {};
   for (const [name, entry] of Object.entries(supplements.files)) {
     invariant(isSafeArchivePath(name), `${design.id}: unsafe supplement ${name}`);
     validateHashEntry(`${design.id} supplement ${name}`, entry);
@@ -525,17 +525,17 @@ async function writeLockedFile(destination, bytes) {
 
 /**
  * Give a renderable copy of a design: committed files are served where they
- * are; zipped ones are unpacked byte for byte (hash-checked) under `stagingRoot`.
+ * are, unless a supplement has to sit beside them; zipped ones are unpacked byte for byte (hash-checked) under `stagingRoot`.
  * Returns the directory that holds the design's paths.
  */
 export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot }) {
   const { source } = design;
-  if (source.kind === "repo-files") return path.join(root, source.root);
-  invariant(source.kind === "repo-zip", `${design.id}: only committed designs can be rendered (${source.kind})`);
+  if (source.kind === "repo-files" && !design.supplements) return path.join(root, source.root);
+  invariant(["repo-files", "repo-zip"].includes(source.kind), `${design.id}: only committed designs can be rendered (${source.kind})`);
   const target = path.join(stagingRoot, design.id);
-  const zipPath = path.join(root, source.path);
-  for (const [name, expected] of Object.entries(source.members)) {
-    const bytes = await readZipMember(zipPath, name, expected.size);
+  for (const [name, expected] of Object.entries(source.members ?? source.files)) {
+    const bytes = source.kind === "repo-zip" ? await readZipMember(path.join(root, source.path), name, expected.size) :
+      await readFile(path.join(root, source.root, name));
     invariant(sha256Buffer(bytes) === expected.sha256, `${design.id} ${name}: SHA-256 drift while staging`);
     await writeLockedFile(path.join(target, name), bytes);
   }

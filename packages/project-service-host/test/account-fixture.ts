@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { applyProjectBuildsMigration } from "@vera/project-builds";
-import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
+import { applyProjectCommentsMigration, applyProjectContributionReviewMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration, applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, ProjectDocumentService,
   type ResearchAuthorizedReadPort } from "@vera/project-documents";
-import { applyProjectCollaborationMigration, liveCommentAnchorResolver } from "@vera/project-collaboration";
+import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
@@ -36,9 +36,10 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
-  accountResearch?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability">,
+  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector">,
   seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice,
-  presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void }) {
+  presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void },
+  contributionSigningKey?: Uint8Array) {
   const localMode = qaAuthoring !== undefined || localIdentity;
   // A measurement may bring its own disposable database and real connection pool.
   const db = database?.db ?? new PGlite(); await db.waitReady;
@@ -111,8 +112,9 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(countdownRoot && { countdownRoot }),
       ...(localFiles && { localFiles }),
       ...(presenter && { presenterImport: presenter.imports }),
-      ...accountResearch,
+      ...accountInfrastructure,
       ...(previewVoice && { previewVoice }),
+      ...(contributionSigningKey && { contributionSigningKey }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];
@@ -121,13 +123,15 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       await applyProjectIdeasMigration(db); await applyProjectSubtitleCopiesMigration(db);
       await applyProjectPresenterRecordingsMigration(db);
       await applyProjectDictionaryMigration(db);
-      await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db); return [];
+      await applyProjectBuildsMigration(db); await applyProjectCollaborationMigration(db);
+      if (contributionSigningKey) await applyProjectContributionReviewMigration(db);
+      return [];
     } });
     let host = await startHost(true);
     setupHost = host;
     const origin = `http://127.0.0.1:${port}`;
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth, undefined, undefined, undefined, undefined, liveCommentAnchorResolver);
+    const documents = new ProjectDocumentService(pool, auth);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,
       await auth.resolveActor({ issuer: localMode ? qaIssuer : "https://account.synthetic.test", subject: who })] as const)));
     const document = seed ? structuredClone(seed) : (JSON.parse(readFileSync(new URL(

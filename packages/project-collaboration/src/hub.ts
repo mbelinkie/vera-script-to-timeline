@@ -46,6 +46,8 @@ export class CollaborationConnection {
   private queuedBytes = 0;
   private processing: Promise<void> | undefined;
   private ackedSeq = 0;
+  /** Later Yjs updates may depend on bytes from a permanently refused update. */
+  private updateRefused = false;
   private readonly outbox: Uint8Array[] = [];
   private outboundBytes = 0;
   private sending: Promise<void> | undefined;
@@ -218,6 +220,12 @@ export class CollaborationConnection {
   }
 
   private async store(seq: number, update: Uint8Array, restoreRevision: number): Promise<void> {
+    // Do not accept or acknowledge dependent frames already queued behind a
+    // rejected change. The client must reconnect from the accepted head.
+    if (this.updateRefused) {
+      this.send({ type: "refused", body: { code: "update_refused", seq } });
+      return;
+    }
     for (let attempt = 0; ; attempt += 1) {
       try {
         if (!this.canEdit || this.writeSessionId === undefined) throw new ProjectAuthError("action_not_allowed", 403);
@@ -241,6 +249,7 @@ export class CollaborationConnection {
             error.code !== "script_locked" && access === "edit") continue;
         const code = error instanceof ProjectAuthError || error instanceof CollaborationError ||
           error instanceof ProjectDocumentError ? error.code : "service_unavailable";
+        if (code === "update_refused") this.updateRefused = true;
         this.send({ type: "refused", body: { code, seq } });
         if (access === "gone") this.close(CLOSE_ACCESS_REMOVED, "access_removed");
         return;
@@ -490,14 +499,18 @@ export class CollaborationHub {
    * hold the lock up: its late edits are refused, and it keeps them to copy.
    */
   async setScriptLock(projectIdInput: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> {
+    if (!locked) return await this.service.setScriptLock(projectIdInput, principal, false);
+    return await this.withEditorsSettled(projectIdInput, principal, () => this.service.setScriptLock(projectIdInput, principal, true));
+  }
+
+  async withEditorsSettled<T>(projectIdInput: string, principal: PrincipalRef, action: () => Promise<T>): Promise<T> {
     const projectId = projectIdInput.toLowerCase();
-    // Asked first, because only a Producer may make everyone's saves wait, even for a moment.
+    // Only a Producer may make everyone's saves wait, even for a moment.
     await this.service.assertMayLock(projectId, principal);
-    if (!locked) return await this.service.setScriptLock(projectId, principal, false);
     const connections = [...this.projects.get(projectId)?.connections ?? []];
     try {
       await Promise.all(connections.map((connection) => connection.finishEditing(LOCK_WAIT_MS)));
-      return await this.service.setScriptLock(projectId, principal, true);
+      return await action();
     } finally {
       for (const connection of connections) {
         if (connection.canEdit && !connection.mayLock) connection.send({ type: "lockPending", body: { pending: false } });
@@ -578,8 +591,13 @@ export class CollaborationHub {
 
   /** Stop new socket admissions synchronously before draining HTTP work. */
   beginDrain(): void {
-    this.closing = true;
     this.service.beginDrain();
+    this.disconnectAll();
+  }
+
+  /** End every live connection and admit no more. Edits still being stored get their scheduled save, which close() finishes. */
+  disconnectAll(): void {
+    this.closing = true;
     if (this.timer) clearInterval(this.timer);
     for (const pending of this.pendingLeaseReleases.values()) pending.wake?.();
     for (const project of [...this.projects.values()]) {

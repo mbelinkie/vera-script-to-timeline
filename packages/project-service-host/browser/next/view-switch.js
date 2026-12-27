@@ -4,7 +4,7 @@
 // Whatever cannot be shown safely in place is loaded, as every view was before.
 import { canSort } from "./z56-sort-bar-model.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
-import { addressParams, row2Markers, row2Selected, row2Tab, row2TabMarkers, sidebarPanel } from "./sidebar-navigation.js";
+import { addressParams, row2Markers, row2Selected, row2Tab, row2TabMarkers, showsPrompter, sidebarPanel } from "./sidebar-navigation.js";
 
 const viewKeys = ["panel", "stash-view", "z56-state", "float"];
 const attempts = 5, askAgainMs = 40;
@@ -28,9 +28,11 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
   const { document, history, location } = view;
   let turn = null, waiting = null, returning = null;
   let index = history.state?.veraView ?? 0;
-  // The writer's place in the script while the Sorting list stands in for it, also after a reload.
+  // The writer's place in the script while the Sorting list or the Prompter page stands in for it, also after a reload.
   let scriptTop = history.state?.scriptTop ?? 0;
-  const note = () => history.replaceState({ ...history.state, veraView: index, scriptTop }, "");
+  // The floating panel the Prompter page took the place of, for the way back.
+  let under = history.state?.under ?? null;
+  const note = () => history.replaceState({ ...history.state, veraView: index, scriptTop, under }, "");
   note();
 
   const locked = () => !!edits.state()?.restoreLocked;
@@ -103,11 +105,16 @@ export function createViewSwitch({ view, frame, params, runtime, edits, page }) 
     const { destination, options, next, changed } = opening;
     const scroller = document.getElementById("next-page-scroller");
     const top = scroller?.scrollTop ?? 0;
-    if (changed.has("sorting") && opening.sorting) scriptTop = top;
+    const prompting = showsPrompter(params);
+    if (changed.has("sorting") ? opening.sorting : showsPrompter(next) && !prompting) scriptTop = top;
+    if (showsPrompter(next) && !prompting) under = params.get("float") === "history" ? "history" : null;
     opening.scrollTop = !changed.has("sorting") ? top : opening.sorting ? 0 : scriptTop;
+    // The Prompter page keeps the script as it was under it; only a reload there starts the script at its top.
+    if (prompting && !showsPrompter(next) && top === 0) opening.scrollTop = scriptTop;
     const pressed = document.activeElement;
     opening.hadFocus = !!pressed && pressed !== document.body;
     opening.marker = pressed?.closest?.("#next-z11-row2") && row2Markers.find(marker => pressed.hasAttribute(marker));
+    if (!opening.marker && prompting && !showsPrompter(next)) opening.marker = "data-prompter-btn";
     for (const key of [...params.keys()]) params.delete(key);
     for (const [key, value] of next) params.append(key, value);
     if (options.traverse) index = history.state?.veraView ?? index;

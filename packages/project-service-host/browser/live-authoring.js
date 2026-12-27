@@ -14,7 +14,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const subscribers = new Set();
   let reconnect;
   let connectionClosed = Promise.resolve();
-  let sharedDocument = client.doc;
+  let sharedDocument = client.doc, documentsReplaced = 0;
   let retryWindow = 1000;
   let connectionRefused = false;
   let connecting = false;
@@ -33,17 +33,21 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   let projected, projectedFrom, watched;
   // #2046: the script as it was before the edits the host has not stored yet, and the
   // words of this person's that a lock refused. They are offered to copy, never sent again.
-  let settledBasis = null, lockRefusals = 0;
+  let settledBasis = null, lockRefusals = 0, updateRefusals = 0;
   const refusedWords = [];
+  const updateRefusedWords = [];
   const beforeOwnEdit = () => { if (!client.hasUnsyncedChanges) settledBasis = readDocument(); };
   const wordsIn = document => new Map([...(document?.activeDraft.blocks ?? []),
     ...(document?.extras ?? []).flatMap(bundle => bundle.rows ?? [])].map(row => [row.id, row.text ?? row.title ?? ""]));
   function keepRefusedWords() {
-    if (!(client.lockRefusals > lockRefusals)) return;
+    const byLock = client.lockRefusals > lockRefusals;
+    const byUpdate = client.updateRefusals > updateRefusals;
+    if (!byLock && !byUpdate) return;
     lockRefusals = client.lockRefusals;
+    if (byUpdate) updateRefusals = client.updateRefusals;
     const was = wordsIn(settledBasis);
     for (const [rowId, text] of wordsIn(client.retainedRestoreDrafts.at(-1).root.document))
-      if (text && was.get(rowId) !== text) refusedWords.push({ rowId, text });
+      if (text && was.get(rowId) !== text) (byLock ? refusedWords : updateRefusedWords).push({ rowId, text });
   }
   function keepWords(texts) {
     refusedWords.push(...texts.map(text => ({ text })));
@@ -74,6 +78,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     if (client.hasCompletedHandshake) retryWindow = 1000;
     if (sharedDocument !== client.doc) {
       sharedDocument = client.doc;
+      documentsReplaced++;
       // Draft retention replaced the document. Wait for the old socket to
       // release its binding, then request the new head without backoff.
       void connectionClosed.then(() => {
@@ -156,6 +161,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     recoverableFailure: client.failure === "service_unavailable" || client.failure === "restore_draft_storage_failed",
     acknowledged: client.hasAcknowledgedDocument,
     scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
+    updateRefusals, updateRefusedWords,
     canUndo: client.undoManager.canUndo() || extrasUndo.length > 0,
     canRedo: client.undoManager.canRedo() || extrasRedo.length > 0,
   });
@@ -277,11 +283,24 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       ready: client.isDocumentReady, held, status: client.status, failure: client.failure,
       state: connectionRefused && client.state === "offline" ? "sync failed" : client.state,
       hasUnsyncedChanges: client.hasUnsyncedChanges, acknowledged: client.hasAcknowledgedDocument,
+      changeCount: client.changeCount, storedChangeCount: client.storedChangeCount,
+      // A lock or a Restore refused what was unsent and began a new document: nothing unsent is not "stored" then.
+      documentsReplaced,
       keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
       scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
+      updateRefusals, updateRefusedWords,
     }),
     // Presence-only consumers need neither a document projection nor undo history.
     readPresence: () => ({ actorId: access.actorId, roster: held ? [] : client.roster, presence: presence() }),
+    /** What the host has not stored, to keep in this browser (#1184), and the script as it was before it. */
+    unsentUpdate: () => client.unsentUpdate(),
+    unsentBasis: () => client.hasUnsyncedChanges ? settledBasis : null,
+    /** Take back edits this person made on an earlier visit. False: they have no place in this script. */
+    adopt(kept) {
+      if (!canChange()) return false;
+      beforeOwnEdit();
+      return client.adopt(kept);
+    },
     editRow: module.applyRowEditV2,
     sameCommentRow: module.sameJson,
     watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),

@@ -7,11 +7,14 @@ import { fileURLToPath } from "node:url";
 import { readFrontDoorSecret } from "./front-door.js";
 import { verifySharedCatalogStartup } from "./migrate.js";
 import { createSharedCatalogPgPool } from "./pg-pool.js";
+import { loadPageCaptureConfig, type PageCaptureConfig } from "./page-capture.js";
 import { parseSharedCatalogConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { readPrivateFile } from "./qa-identity.js";
 import { protectedCheckoutRoots, RELEASE_MANIFEST, startSharedCatalogServer, type QaRunningServer,
   type SharedCatalogHostInfrastructure } from "./serve.js";
 import { SharedAdmissionGate, type AdmissionIdentity } from "./shared-admission-fence.js";
+import { sharedResearchOrigin } from "./shared-research.js";
+import type { ResearchMediaConfig } from "./research-media-authoring.js";
 
 /**
  * Research #287: Authoring's own start command in shared mode. Research's host runs it from a
@@ -30,7 +33,34 @@ const INTAKE_TOKEN = /^[A-Za-z0-9_]{20,255}$/u;
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/u, "");
 const ALLOWED = new Set(["MODE", "SHARED_HOST", "SHARED_PORT", "SOURCE_SHA", "SHARED_CONTRACT", "SHARED_DATABASE_PORT",
   "SHARED_PASSWORD_FILE", "SHARED_FRONT_DOOR_SECRET_FILE", "SHARED_COUNTDOWN_ROOT", "SHARED_ADMISSION_ROOT",
-  "SHARED_IDENTITY", "SHARED_PENDING_FILE", "SHARED_INTAKE_TOKEN_FILE"].map(name => "VERA_STT_" + name));
+  "SHARED_IDENTITY", "SHARED_PENDING_FILE", "SHARED_INTAKE_TOKEN_FILE", "SHARED_PAGE_CAPTURE_FILE", "SHARED_RESEARCH_ORIGIN",
+  "SHARED_RESEARCH_MEDIA_ROOT", "SHARED_RESEARCH_EXPORT_ROOT", "SHARED_RESEARCH_PYTHON",
+  "SHARED_RESEARCH_PREPARED_ROOT"].map(name => "VERA_STT_" + name));
+
+export function sharedResearchSettings(env: NodeJS.ProcessEnv, cwd: string) {
+  const origin = env.VERA_STT_SHARED_RESEARCH_ORIGIN;
+  if (origin === undefined) return {};
+  const privateResearchOrigin = sharedResearchOrigin(origin);
+  const { VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: mediaRoot, VERA_STT_SHARED_RESEARCH_PYTHON: python,
+    VERA_STT_SHARED_RESEARCH_EXPORT_ROOT: exportRoot, VERA_STT_SHARED_RESEARCH_PREPARED_ROOT: preparedRoot } = env;
+  if (mediaRoot === undefined || python === undefined || !isAbsolute(mediaRoot) || !isAbsolute(python) ||
+      (exportRoot !== undefined && !isAbsolute(exportRoot)) || (preparedRoot !== undefined && !isAbsolute(preparedRoot))) {
+    throw new Error("Invalid shared Research media paths.");
+  }
+  const media = new Map<string, ResearchMediaConfig>();
+  return {
+    privateResearchOrigin,
+    accountResearchMedia(this: void, projectId: string) {
+      const existing = media.get(projectId);
+      if (existing) return existing;
+      const config: ResearchMediaConfig = { projectId, mediaRoot, python, cwd,
+        ...(exportRoot && { exportRoot }), ...(preparedRoot && { preparedInputs: resolve(preparedRoot, projectId) }) };
+      if (media.size >= 1_000) media.delete(media.keys().next().value!);
+      media.set(projectId, config);
+      return config;
+    },
+  };
+}
 
 /** What this build is, from its own files and never from the host's word for it. */
 export function builtRelease(root: string = ROOT): { commit: string; contract: number } {
@@ -62,7 +92,9 @@ const portIsFree = (port: number) => new Promise<boolean>(done => {
   probe.listen(port, "127.0.0.1", () => { probe.close(() => { done(true); }); });
 });
 
-export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = ROOT): Promise<{
+export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = ROOT,
+  pageInfrastructure: Pick<SharedCatalogHostInfrastructure, "pageAuthoring" | "pageAuthoringPort"> = {},
+): Promise<{
   config: SharedCatalogConfig; infrastructure: SharedCatalogHostInfrastructure;
 }> {
   const problems: string[] = [];
@@ -82,6 +114,11 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
   };
   const passwordFile = path("SHARED_PASSWORD_FILE"), secretFile = path("SHARED_FRONT_DOOR_SECRET_FILE");
   const countdownRoot = path("SHARED_COUNTDOWN_ROOT"), admissionRoot = path("SHARED_ADMISSION_ROOT");
+  let research: ReturnType<typeof sharedResearchSettings> = {};
+  try { research = sharedResearchSettings(env, root); }
+  catch {
+    problems.push("shared Research needs a private HTTP origin on 127.0.0.1 and absolute media and Python paths");
+  }
 
   const expected = value("SOURCE_SHA"), contract = value("SHARED_CONTRACT");
   let built: ReturnType<typeof builtRelease> | undefined;
@@ -124,6 +161,11 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
     if (!INTAKE_TOKEN.test(read)) throw new Error();
     return read;
   });
+  // Optional in the same way: without it a page can't be captured.
+  const captureFile = env.VERA_STT_SHARED_PAGE_CAPTURE_FILE;
+  let pageCapture: PageCaptureConfig | undefined;
+  if (captureFile !== undefined) try { pageCapture = await loadPageCaptureConfig(captureFile, roots); }
+  catch { problems.push("the page capture file, or the private folder it names, is missing or not usable (chmod 600 and 700, outside both checkouts)"); }
   if (countdownRoot) try {
     const info = lstatSync(countdownRoot);
     if (!info.isDirectory() || (info.mode & 0o777) !== 0o700 || realpathSync(countdownRoot) !== countdownRoot) throw new Error();
@@ -163,7 +205,8 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
       new SharedStartRefusal(["the database's migrations or privileges are not the ones this Authoring release needs"]);
   } finally { await pool.close(); }
   const pendingFile = env.VERA_STT_SHARED_PENDING_FILE;
-  return { config, infrastructure: { countdownRoot, frontDoorSecretFile: secretFile,
+  return { config, infrastructure: { ...(pageCapture && { pageCapture }), ...pageInfrastructure,
+    countdownRoot, frontDoorSecretFile: secretFile, ...research,
     admission: { root: admissionRoot, identity }, ...(pendingFile !== undefined && { pendingFile }),
     ...(intakeToken && { problemReports: { token: intakeToken } }) } };
 }
