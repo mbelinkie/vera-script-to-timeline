@@ -2910,7 +2910,7 @@ export class ProjectDocumentService {
       const { rows } = await db.query<Revision>(
         "SELECT settings_id,settings_revision::text,settings_json,content_digest,actor_id,created_at " +
         "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision BETWEEN $2 AND $3 " +
-        "ORDER BY settings_revision DESC LIMIT 32", [projectId, base + 1, revision]);
+        "ORDER BY stt_settings_revisions.settings_revision DESC LIMIT 32", [projectId, base + 1, revision]);
       if (!rows.length) throw unavailable();
       for (const row of rows) {
         if (int(row.settings_revision) !== revision) throw unavailable();

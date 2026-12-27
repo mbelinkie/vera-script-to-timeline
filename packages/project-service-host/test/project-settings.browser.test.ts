@@ -118,9 +118,12 @@ it.each(sizes)("shows who saved the current setting until they leave, at $width 
     await conflict.waitFor();
     expect(await conflict.innerText()).toContain("Sam Lee changed this while you had settings open");
     expect(await conflict.innerText()).toContain("Now in effect: 6 s, saved by Sam Lee at 3:04 pm.");
+    await conflict.scrollIntoViewIfNeeded();
     const bounds = (await conflict.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
+    expect(bounds.y).toBeGreaterThanOrEqual(0);
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(size.height);
     await capture(page, "still-conflict");
     await conflict.getByRole("button", { name: "Keep 6 s" }).click();
 
