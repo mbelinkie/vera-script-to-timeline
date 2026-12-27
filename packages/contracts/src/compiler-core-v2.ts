@@ -731,12 +731,28 @@ function attachOrdinaryPdfPages(document: ScriptDocumentV2, dependencies: Compil
 }
 
 /** Give a page with saved cues its timed highlights; it never quietly builds without them. */
-function attachPageSpotlights(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, rows: ProgramRow[], events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
-  const refuse = (payloadId: string, message: string) => diagnostics.push(diagnostic("PAGE_SPOTLIGHT_UNAVAILABLE", message, entity("occurrence", payloadId, "pageCues"), undefined, ["prepare_media"]));
+const SPOTLIGHT_NEEDS_UNINTERRUPTED_NARRATION = "A page with highlight cues must be one uninterrupted shot over its own narration.";
+
+function spotlightUnavailable(payloadId: string, message: string): BuildDiagnosticV2 {
+  return diagnostic("PAGE_SPOTLIGHT_UNAVAILABLE", message, entity("occurrence", payloadId, "pageCues"), undefined, ["prepare_media"]);
+}
+
+function standalonePageCueError(item: AuthoringDiagnosticV2): item is AuthoringDiagnosticV2 & { entityId: string } {
+  return item.code === "PAGE_CUE_ANCHOR_INVALID" && item.entityId !== undefined &&
+    /^\/activeDraft\/blocks\/\d+\/(?:additionalVisuals\/\d+\/)?payload\/pageCues$/u.test(item.jsonPath);
+}
+
+function attachPageSpotlights(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, rows: ProgramRow[], events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[], invalidStandalone: ReadonlySet<string>): void {
+  const refuse = (payloadId: string, message: string) => diagnostics.push(spotlightUnavailable(payloadId, message));
   const inputs = new Map((dependencies.pageSpotlights ?? []).map(input => [input.payloadId, input]));
   const used = new Set<string>();
   for (const [payloadId, payload] of authoredVisualPayloads(document)) {
     if (!payload.pageCues?.length) continue;
+    if (invalidStandalone.has(payloadId)) {
+      refuse(payloadId, SPOTLIGHT_NEEDS_UNINTERRUPTED_NARRATION);
+      used.add(payloadId);
+      continue;
+    }
     const matches = events.filter(event => event.provenance.payloadId === payloadId &&
       (event.kind === "primary_visual" || event.kind === "overlay_visual"));
     // The PDF route already carries its own drawn masks.
@@ -745,6 +761,14 @@ function attachPageSpotlights(document: ScriptDocumentV2, dependencies: Compiler
     // A page with no event reports its own problem.
     if (matches.length === 0) continue;
     const event = matches[0]!;
+    // A cutaway can interrupt a page even when its root clip stays on the lower track.
+    if (event.trackRole === "primary_root" && events.some(child => child.trackRole === "child" &&
+        child.provenance.sequenceId === event.provenance.sequenceId &&
+        child.recordRange.startFrame < event.recordRange.endFrame &&
+        child.recordRange.endFrame > event.recordRange.startFrame)) {
+      refuse(payloadId, SPOTLIGHT_NEEDS_UNINTERRUPTED_NARRATION);
+      continue;
+    }
     const row = rows.find(candidate => candidate.block.id === event.provenance.blockId);
     const narration = row?.kind === "narration" ? row : undefined;
     const spotlight = pageSpotlight({ payload, projectId: document.projectId, row: narration?.block,
@@ -3214,7 +3238,11 @@ function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput:
   const provenanceJsonProblem = graphicProvenanceJsonProblem(dependenciesInput);
   if (provenanceJsonProblem) return fail(provenanceJsonProblem);
   const validDocument = validateScriptDocumentV2(documentInput);
-  if (!validDocument.valid) return fail(...validDocument.diagnostics.map((item) => ({ code: item.code, message: item.message, jsonPath: item.jsonPath, ...(item.entityId ? { entityId: item.entityId } : {}) })));
+  // A cue on an active standalone picture is structurally readable. Keep
+  // authoring validation strict and carry this refusal into the build report.
+  const errors = validDocument.diagnostics.filter(item => wallCountdownPlanning || !standalonePageCueError(item));
+  if (!validDocument.valid && errors.some(item => item.severity !== "warning"))
+    return fail(...errors.map((item) => ({ code: item.code, message: item.message, jsonPath: item.jsonPath, ...(item.entityId ? { entityId: item.entityId } : {}) })));
   if (!validateDependencies(dependenciesInput)) return fail(...schemaDiagnostics(validateDependencies.errors, "DEPENDENCIES"));
   const document = documentInput as ScriptDocumentV2;
   const dependencies = dependenciesInput;
@@ -3346,7 +3374,8 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
-    attachPageSpotlights(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
+    const standaloneCueErrors = new Set(documentDiagnostics.filter(standalonePageCueError).map(item => item.entityId));
+    attachPageSpotlights(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics, standaloneCueErrors);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
     if (walls.length) {
