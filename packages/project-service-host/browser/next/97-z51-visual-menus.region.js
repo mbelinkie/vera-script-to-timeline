@@ -78,7 +78,9 @@ export default {
     const pick = (anchor, preview = false) => {
       const intent = reattach();
       if (!intent) return ctx.savedProject.openComment?.(anchor);
-      if (intent.mode !== anchor.kind || !ctx.savedProject.commentAccount?.canStatus) return false;
+      // Attach discussion here means these words, even while the panel is offering cards.
+      const choosesWords = anchor.kind === "text" && !preview;
+      if (intent.mode !== anchor.kind && !choosesWords || !ctx.savedProject.commentAccount?.canStatus) return false;
       ctx.frame.dispatchEvent(new CustomEvent("vera-reattach-pick", {detail:{intent,anchor,preview}}));
       return true;
     };
@@ -116,7 +118,7 @@ export default {
           { rowId: basis.rowId, offset: selected.words.endOffset });
         return true;
       },
-      commentable: () => reattach() ? reattach().mode === "text" && ctx.savedProject.commentAccount?.canStatus :
+      commentable: () => reattach() ? ctx.savedProject.commentAccount?.canStatus :
         ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
       reattaching: reattach,
       onComment: pick, onReattachPreview: anchor => pick(anchor, true),

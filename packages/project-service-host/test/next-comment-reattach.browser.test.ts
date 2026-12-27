@@ -257,3 +257,33 @@ it("lets a locked Editor undo and redo only the saved comment, not an earlier sc
     } finally { await page.context().close(); }
   });
 },120_000);
+
+it("attaches to selected words in one click while the panel is offering cards", async()=>{
+  await inFixture(async(f,browser)=>{
+    const {selectText} = await import(new URL("../../../scripts/df-lift/select-text.mjs",import.meta.url).href) as {
+      selectText:(page:Page,locator:Locator,start:number,end:number)=>Promise<void>};
+    const page=await f.open(browser,"editor","1280x800");
+    const id=f.threads.t10!, row=f.rows.s01!, word=row.tokens[0]!;
+    try {
+      const before=await f.read();
+      const panel=await openThread(page,id);
+      await panel.getByRole("button",{name:"Reattach…"}).click();
+      await panel.getByRole("button",{name:"Choose a card"}).click();
+      await panel.locator("[data-cmt-reat-opt]").first().click();
+      await expect.poll(()=>panel.locator("[data-cmt-reat]").innerText()).toContain("Selected:");
+      await selectText(page,page.locator(`[data-prose="${row.id}"]`),word.startOffset,word.endOffset);
+      const here=page.getByRole("button",{name:"Attach discussion here"});
+      await here.waitFor();
+      expect(await here.getAttribute("data-z51-unwired")).toBeNull();
+      // Selecting words alone neither saves nor drops the chosen card.
+      expect(await panel.getByRole("button",{name:"Attach to selected card"}).getAttribute("aria-disabled")).not.toBe("true");
+      expect(await f.read()).toEqual(before);
+      await here.click();
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toMatchObject({
+        status:"attached",anchor:{kind:"text",blockId:row.id,startTokenId:word.id,endTokenId:word.id}});
+      const after=await f.read();
+      expect(after.commentRevision).toBe(before.commentRevision+1);
+      expect(after.threads.find(t=>t.id===id)?.messages).toEqual(before.threads.find(t=>t.id===id)?.messages);
+    } finally { await page.context().close(); }
+  });
+},60_000);

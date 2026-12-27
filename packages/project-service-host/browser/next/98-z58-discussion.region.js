@@ -588,7 +588,7 @@ function mountDiscussion(ctx) {
 
   const pickReattach = async (intent, anchor, preview = false) => {
     if (!alive || !intent || work.reattach !== intent || !canReattach() || work.sending || intent.retry ||
-        anchor?.kind !== intent.mode || !reattachCurrent(intent, saved.commentDiscussions.view, saved.head)) return;
+        anchor?.kind !== intent.mode && (preview || anchor?.kind !== "text") || !reattachCurrent(intent, saved.commentDiscussions.view, saved.head)) return;
     // Live selection previews are read-only. Only an explicit toolbar click
     // attaches words; the panel button can confirm the same captured proof.
     const same = sameCommentAnchor(intent.selectionAnchor, anchor);
@@ -598,7 +598,7 @@ function mountDiscussion(ctx) {
       return;
     }
     // A second selection supersedes the first even while its capture is pending.
-    const staged = {...intent, capture:null, preview:null, selectionAnchor:anchor};
+    const staged = {...intent, mode:anchor.kind, capture:null, preview:null, selectionAnchor:anchor};
     work.reattach = staged;
     reattachPicking = true;
     render();
