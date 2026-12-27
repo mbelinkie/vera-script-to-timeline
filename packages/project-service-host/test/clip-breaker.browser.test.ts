@@ -52,6 +52,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       await status.waitFor({ state: "hidden" });
       expect(await progress.isVisible()).toBe(false);
       expect(await offer.isVisible()).toBe(false);
+      expect(await game.isVisible()).toBe(false);
       noBuild = false;
       await offer.waitFor();
       expect(await game.isVisible()).toBe(false);
