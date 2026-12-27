@@ -29,22 +29,19 @@ export function confirmedRemoval(receipt, projectId, requested) {
     projectDictionaryWordKey(receipt.word) === projectDictionaryWordKey(requested);
 }
 
-export function withoutWord(words, word) {
-  const key = projectDictionaryWordKey(word);
-  return words.filter(value => projectDictionaryWordKey(value) !== key);
-}
-
 const sameHeaders = (a, b) => Object.keys(a).length === Object.keys(b).length &&
   Object.keys(a).every(key => Object.hasOwn(b, key) && a[key] === b[key]);
 
 /** Page-scoped dictionary, independent of revisioned settings and the editor's checker cache. */
 export function createSpellcheckSettings(options, onChanged) {
   const { projectId, request = fetch } = options;
-  let role = options.role, headers = { ...options.headers };
+  let role = options.role, archived = options.archived === true, headers = { ...options.headers };
   const lifetime = new AbortController(), listeners = new Set();
+  const uncertainRemovals = new Set();
   let generation = 0, pending = false, refreshAfter = false;
   let view = { open: false, phase: "idle", words: [], removing: null, message: "" };
-  const state = () => ({ ...view, writable: role === "producer" && !lifetime.signal.aborted });
+  const writable = () => role === "producer" && !archived && !lifetime.signal.aborted;
+  const state = () => ({ ...view, writable: writable() });
   const emit = patch => {
     if (lifetime.signal.aborted) return;
     view = { ...view, ...patch };
@@ -68,13 +65,20 @@ export function createSpellcheckSettings(options, onChanged) {
     emit({ phase: "loading", words: [], message: "", removing: null });
     try {
       const words = dictionaryWords(await send("GET"), projectId);
-      if (turn === generation && view.open) emit({ phase: "ready", words });
+      if (turn !== generation || !view.open) return;
+      if (uncertainRemovals.size) {
+        for (const word of words) uncertainRemovals.delete(projectDictionaryWordKey(word));
+        const confirmed = uncertainRemovals.size > 0;
+        uncertainRemovals.clear();
+        if (confirmed) onChanged?.(projectId);
+      }
+      emit({ phase: "ready", words });
     } catch {
       if (turn === generation && view.open) emit({ phase: "unavailable", message: "Could not load the project dictionary." });
     }
   }
   async function remove(word) {
-    if (lifetime.signal.aborted || !view.open || role !== "producer" ||
+    if (!writable() || !view.open ||
         pending || view.phase !== "ready" || !isProjectDictionaryWord(word)) return false;
     const key = projectDictionaryWordKey(word);
     const original = view.words.find(value => projectDictionaryWordKey(value) === key);
@@ -94,12 +98,14 @@ export function createSpellcheckSettings(options, onChanged) {
     const refresh = refreshAfter || turn !== generation;
     refreshAfter = false;
     if (accepted) {
-      if (!refresh && view.open) emit({ phase: "ready", words: withoutWord(view.words, original), removing: null });
+      uncertainRemovals.delete(key);
       onChanged?.(projectId);
-    } else if (!refresh && view.open) {
-      emit({ phase: "ready", removing: null, message: "Could not confirm removal. Try again." });
+    } else {
+      // The host may have saved the deletion even if we could not verify the reply.
+      uncertainRemovals.add(key);
+      if (!refresh && view.open) emit({ phase: "ready", removing: null, message: "Could not confirm removal. Try again." });
     }
-    if (refresh && view.open) await reload();
+    if (accepted || refresh) await reload();
     return accepted;
   }
   return {
@@ -122,8 +128,9 @@ export function createSpellcheckSettings(options, onChanged) {
     },
     reload, remove,
     setAccess(next) {
-      if (lifetime.signal.aborted || (role === next.role && sameHeaders(headers, next.headers))) return;
-      role = next.role; headers = { ...next.headers };
+      const nextArchived = next.archived === true;
+      if (lifetime.signal.aborted || (role === next.role && archived === nextArchived && sameHeaders(headers, next.headers))) return;
+      role = next.role; archived = nextArchived; headers = { ...next.headers };
       ++generation;
       emit({ phase: view.open ? "loading" : "idle", words: [], removing: null, message: "" });
       return reload();

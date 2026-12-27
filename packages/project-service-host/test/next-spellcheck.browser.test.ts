@@ -183,6 +183,35 @@ async function openSpellSettings(page: Page) {
 }
 const closeSettings = (page: Page) => page.locator("[data-set-close]").click();
 
+it("reflags a removed word when Retry confirms a deletion whose reply was lost", async () => {
+  await studio(["Zorvellan met the crew at the harbr."], async ({ h, open }) => {
+    const path = `/authoring/projects/${h.projectId}/dictionary/words`;
+    const added = await h.request(path, "editor", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ word: "Zorvellan" }) });
+    expect(added.status).toBe(200);
+    let deletionStatus: number | undefined;
+    const page = await open("owner", "", async page => {
+      await page.route(h.origin + path + "/Zorvellan", async route => {
+        const committed = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+        deletionStatus = committed.status();
+        await route.abort();
+      });
+    });
+    await flags(page, ["harbr"]);
+    await openSpellSettings(page);
+    await removeWord(page, "Zorvellan").click();
+    const retry = spellCard(page).getByRole("button", { name: "Retry", exact: true });
+    await retry.waitFor();
+    expect(deletionStatus).toBe(200);
+    expect(await dictionary(h)).toEqual([]);
+    expect(await wordsIn(page)).toEqual(["Zorvellan"]);
+    expect(await flagged(page)).toEqual(["harbr"]);
+    await retry.click();
+    await spellCard(page).getByText(/^No words yet\./u).waitFor();
+    await flags(page, ["Zorvellan", "harbr"]);
+  });
+}, 45_000);
+
 it("personal settings isolate browsers and Producer removal reflags the saved script", async () => {
   const script = ["Zorvellan met the crew at the harbr."];
   await studio(script, async ({ h, open }) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { confirmedRemoval, createSpellcheckSettings, dictionaryPath, dictionaryWords, withoutWord } from "../browser/next/spellcheck-settings-model.js";
+import { confirmedRemoval, createSpellcheckSettings, dictionaryPath, dictionaryWords } from "../browser/next/spellcheck-settings-model.js";
 import { createProjectSettings } from "../browser/next/project-settings.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -20,7 +20,6 @@ function setup(role = "producer") {
 describe("dictionary receipts", () => {
   it("sorts original words and compares canonical spelling", () => {
     expect(dictionaryWords(receipt(["Zorvellan", "José", "Alba", "JOSE\u0301"]), projectId)).toEqual(["Alba", "José", "Zorvellan"]);
-    expect(withoutWord(["José", "Alba"], "JOSE\u0301")).toEqual(["Alba"]);
     expect(dictionaryPath(projectId, "José")).toBe("/authoring/projects/" + projectId + "/dictionary/words/Jos%C3%A9");
     expect(confirmedRemoval(removed("José", false), projectId, "JOSE\u0301")).toBe(true);
   });
@@ -61,9 +60,31 @@ describe("settings dictionary", () => {
     expect(await model.remove("Alba")).toBe(false);
     expect(changed).not.toHaveBeenCalled();
     expect(request.mock.calls[1]).toEqual([dictionaryPath(projectId, "José"), expect.objectContaining({ method: "DELETE", headers: options.headers })]);
+    request.mockResolvedValueOnce(Response.json(receipt(["Alba"])));
     response.resolve(Response.json(removed("José", false)));
     expect(await removal).toBe(true);
     expect(model.state()).toMatchObject({ phase: "ready", words: ["Alba"], removing: null });
+    expect(changed.mock.calls).toEqual([[projectId]]);
+    model.dispose();
+  });
+  it("reads the current list when a delayed removal receipt arrives", async () => {
+    const { model, request, changed } = setup();
+    let words = ["José"];
+    const response = deferred();
+    request.mockImplementation(async (_path, init) => {
+      if (init?.method === "DELETE") {
+        words = [];
+        return response.promise;
+      }
+      return Response.json(receipt(words));
+    });
+    await model.open();
+    const removal = model.remove("José");
+    expect(words).toEqual([]);
+    words.push("José", "Alba");
+    response.resolve(Response.json(removed()));
+    expect(await removal).toBe(true);
+    expect(model.state()).toMatchObject({ phase: "ready", words: ["Alba", "José"], removing: null });
     expect(changed.mock.calls).toEqual([[projectId]]);
     model.dispose();
   });
@@ -156,12 +177,31 @@ describe("settings dictionary", () => {
     const settings = createProjectSettings({ ...options, onDictionaryChanged: changed });
     request.mockResolvedValueOnce(Response.json(receipt(["José"])));
     await settings.dictionary.open();
-    request.mockResolvedValueOnce(Response.json(removed()));
+    request.mockResolvedValueOnce(Response.json(removed())).mockResolvedValueOnce(Response.json(receipt([])));
     expect(await settings.dictionary.remove("José")).toBe(true);
     expect(changed.mock.calls).toEqual([[projectId]]);
     request.mockResolvedValueOnce(Response.json(receipt([])));
     settings.setAccess({ role: "viewer", headers: { "X-VERA-CSRF": "new" } });
     expect(settings.dictionary.state().writable).toBe(false);
     settings.dispose();
+  });
+  it("keeps the dictionary readable and blocks removal when Producer access is archived", async () => {
+    const { request, changed, options } = setup();
+    const settings = createProjectSettings({ ...options, archived: true, onDictionaryChanged: changed });
+    request.mockImplementation(async () => Response.json(receipt(["José"])));
+    try {
+      await settings.dictionary.open();
+      expect(settings.dictionary.state()).toMatchObject({ phase: "ready", words: ["José"], writable: false });
+      expect(await settings.dictionary.remove("José")).toBe(false);
+      settings.setAccess({ role: options.role, headers: options.headers, archived: false });
+      await vi.waitFor(() => expect(settings.dictionary.state()).toMatchObject({ phase: "ready", writable: true }));
+      settings.setAccess({ role: options.role, headers: options.headers, archived: true });
+      await vi.waitFor(() => expect(settings.dictionary.state()).toMatchObject({ phase: "ready", words: ["José"], writable: false }));
+      expect(await settings.dictionary.remove("José")).toBe(false);
+      expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "GET"]);
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      settings.dispose();
+    }
   });
 });

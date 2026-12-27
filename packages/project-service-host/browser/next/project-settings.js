@@ -172,7 +172,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   function setAccess({ role, headers, archived = false }) {
     const moved = role !== access.role || archived !== !!access.archived;
     Object.assign(access, { role, headers, archived });
-    void settings.dictionary.setAccess({ role, headers });
+    void settings.dictionary.setAccess({ role, headers, archived });
     if (moved) emit({});
   }
   async function recheckMemberAccess() {
