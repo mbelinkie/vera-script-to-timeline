@@ -844,7 +844,7 @@ async function preparePrompter() {
     documentRevision === revision && documentDigest === digest;
   try {
     const pair = await api(`/${projectId}/prompter-export`, "POST", {
-      expectedRevision: revision, expectedDigest: digest,
+      expectedRevision: revision, expectedDigest: digest, make: true,
       settings: {
         includeSectionNavigation: element("prompter-sections").checked,
         includeBeatNumbers: element("prompter-beats").checked,

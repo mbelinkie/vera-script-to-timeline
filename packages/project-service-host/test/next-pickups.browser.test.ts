@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { presenterWordMarkV2 } from "@vera/contracts/presenter-choices";
+import type { PresenterStatusView } from "@vera/project-documents";
 import { chromium, type Browser, type Page } from "playwright";
 import { PNG } from "pngjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -307,6 +310,51 @@ it("opens on the full script before the first shoot, and lists every row in Pick
     { headers: { authorization: unshot.bearers.editor! } })).json() as { entries: unknown[] };
   expect(await passages(page).count()).toBe(entries.length);
   await page.context().close();
+});
+
+it("dates pickup exports, labels missing words and counts a new pickup without changing what is recorded", async () => {
+  const h = await pickupScript();
+  try {
+    const page = await open(h);
+    await passages(page).nth(11).waitFor();
+    await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
+    await expect.poll(() => count(page)).toBe("Pickups · 11 of 12 passages");
+    await h.db.query("UPDATE test_clock SET at=$1", ["2026-12-12T21:10:00Z"]);
+    await create(page).click();
+    await copy(page).waitFor();
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = document.activeDraft.blocks.find(block => block.id === "00000000-0000-4000-8000-000000000018");
+    if (row?.type !== "narration" || !row.presenterPickups?.length) throw Error("Fixture needs a marked pickup");
+    const status = await (await fetch(`${h.origin}/v1/projects/${h.projectId}/presenter-recordings/status`,
+      { headers: { authorization: h.bearers.editor! } })).json() as PresenterStatusView;
+    const sentence = status.sentences.find(line => line.rowId === row.id && line.state === "recorded" &&
+      line.startTokenId !== row.presenterPickups![0]!.words.startTokenId)!;
+    const { startTokenId, endTokenId } = sentence;
+    const from = row.tokens.findIndex(token => token.id === startTokenId);
+    const to = row.tokens.findIndex(token => token.id === endTokenId);
+    row.presenterPickups.push({ id: randomUUID(), note: "Read this more slowly.",
+      words: { startTokenId, endTokenId, wordMarks: row.tokens.slice(from, to + 1)
+        .filter(token => token.spoken !== false).map(token => presenterWordMarkV2(token.id)).join("") } });
+    await h.save(document, "2026-12-13T14:40:00Z");
+    await page.reload();
+    await page.getByText("The last one was made 12 Dec, 4:10 pm. 1 line has changed since then.").waitFor();
+    await passage(page, MAINTENANCE).getByText("Not in the 12 Dec script").waitFor();
+    expect(await passage(page, ENTRY).getByText(NOTE, { exact: false }).count()).toBe(1);
+    await page.getByRole("button", { name: "← Back to script" }).click();
+    const prompter = page.locator("[data-prompter-btn]");
+    expect(await prompter.locator("[data-prompter-count]").innerText()).toBe("1");
+
+    await prompter.click();
+    await passage(page, MAINTENANCE).getByText("Not in the 12 Dec script").waitFor();
+    await create(page).click();
+    await copy(page).click();
+    expect(await copied(page)).toContain(MAINTENANCE);
+    expect(await copied(page)).not.toContain("Not in the 12 Dec script");
+    expect(await count(page)).toBe("Pickups · 13 of 13 passages");
+    await page.getByRole("button", { name: "← Back to script" }).click();
+    await expect.poll(() => prompter.locator("[data-prompter-count]").count()).toBe(0);
+    await page.context().close();
+  } finally { await h.stop(); }
 });
 
 it("follows someone else's change and a new shoot, and takes the older script away", async () => {

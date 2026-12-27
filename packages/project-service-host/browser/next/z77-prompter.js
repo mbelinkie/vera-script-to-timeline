@@ -71,8 +71,8 @@ export function mountPrompter(ctx) {
   }, "z77-create");
   create.setAttribute("aria-describedby", "s04-create-note");
   const noteText = span("", "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
-  const note = span("z77-note-line", noteText);
-  note.id = "s04-create-note";
+  noteText.id = "s04-create-note";
+  const lastMade = span(""), note = span("z77-note-line", noteText, lastMade);
   const createdText = span(""), createdScope = span("z77-created-scope"),
     created = span("z77-created", span("z77-created-when", hidden(span("", "✓")), " ", createdText), createdScope);
   const spacer = span("z77-spacer");
@@ -241,9 +241,10 @@ export function mountPrompter(ctx) {
     const actionNote = empty ? "Nothing to record." : pickupsMode() && shownPickups && nothingChosen(shownPickups) ?
       "Choose at least one passage to read." :
       "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.";
-    noteText.textContent = last ? (empty || nothingChosen(shownPickups) ? actionNote + " " : "") +
+    noteText.textContent = !last || empty || nothingChosen(shownPickups) ? actionNote : "";
+    lastMade.textContent = last ? (noteText.textContent ? " " : "") +
       "The last one was made " + createdAt(new Date(last.createdAt)) + "." +
-      (last.count ? " " + prompterChanges(last.count) + " since then." : "") : actionNote;
+      (last.count ? " " + prompterChanges(last.count) + " since then." : "") : "";
   }
 
   /** The control to focus once a choice has been drawn: its own successor, or the next best. */
@@ -374,6 +375,10 @@ export function mountPrompter(ctx) {
       if (!response.ok) throw Object.assign(Error("Prompter unavailable"), { status: response.status });
       const answer = await response.json(), pair = pickups ? checkedPickups(answer, at) : checkedPrompterPair(answer, at);
       if (!isCurrent()) return;
+      const made = make && (!pickups || pair.canCreate);
+      if (made && (typeof pair.createdAt !== "string" || !Number.isFinite(Date.parse(pair.createdAt)))) {
+        throw Error("Prompter export has no saved date");
+      }
       setStatus("");
       if (pickups) showPickups(pair);
       else {
@@ -382,7 +387,7 @@ export function mountPrompter(ctx) {
       }
       setCreate(!pickups || pair.canCreate);
       create.toggleAttribute("data-off", pickups && !pair.canCreate);
-      if (make && (!pickups || pair.canCreate)) {
+      if (made) {
         prepared = pair;
         note.replaceWith(...ready);
         createdText.textContent = "Created " + createdAt(new Date(pair.createdAt));
@@ -479,7 +484,6 @@ export function mountPrompter(ctx) {
   // It opens on Pickups only once anything has been recorded, and on the full script before that, or when nothing can say.
   const recording = () => recordingRead(saved);
   const opensOn = () => { const read = recording(); return read?.status ? read.status.nothingRecorded ? "full" : "pickups" : !read || read.failed ? "full" : null; };
-  const needs = () => { const status = recording()?.status; return { at: status?.script.revision, list: JSON.stringify(status?.entries) }; };
   let opened = () => {};
   const initial = new Promise(resolve => { opened = resolve; });
   const start = () => { if (!mode && opensOn()) setMode(opensOn()); };
@@ -489,8 +493,12 @@ export function mountPrompter(ctx) {
   function catchUp() {
     // A read that failed is no answer: it still holds the one before.
     if (disposed || !pickupsMode() || !shownPickups || recording()?.failed) return;
-    const now = needs();
-    if (shownPickups.revision === now.at && JSON.stringify(shownPickups.needed) !== now.list) void prepare(false);
+    const current = recording()?.status;
+    if (shownPickups.revision !== current?.script.revision) return;
+    if (JSON.stringify(shownPickups.needed) !== JSON.stringify(current.entries)) void prepare(false);
+    else if (JSON.stringify(shownPickups.lastPrompter) !== JSON.stringify(current.lastPrompter)) {
+      showPickups({ ...shownPickups, lastPrompter: current.lastPrompter });
+    }
   }
   const follow = () => {
     stopReading();

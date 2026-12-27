@@ -242,7 +242,7 @@ export async function applyProjectSubtitleCopiesMigration(db: SqlClient): Promis
   }
 }
 
-/** Forward-only presenter catalogue; run after 001. Existing tables are untouched. */
+/** Forward-only presenter catalogue and prompter exports; run after 001. */
 export async function applyProjectPresenterRecordingsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
@@ -273,7 +273,8 @@ export async function applyProjectPresenterRecordingsMigration(db: SqlClient): P
         throw new Error("project prompter exports migration checksum mismatch");
       }
     } else {
-      await db.query(PROMPTER_EXPORTS_SQL);
+      if (db.exec) await db.exec(PROMPTER_EXPORTS_SQL);
+      else await db.query(PROMPTER_EXPORTS_SQL);
       await db.query(
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,11,decode($2,'hex'))",
         [PROJECT_PROMPTER_EXPORTS_MIGRATION, PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST],

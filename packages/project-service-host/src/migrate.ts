@@ -460,6 +460,13 @@ export async function applySharedAuthoringMigrations(db: SqlClient): Promise<rea
 async function applySharedRuntimeGrants(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
+    // Shared catalog 003 predates this table. Install its guards on upgrades too.
+    await db.query("CREATE OR REPLACE TRIGGER vera_shared_project_archive_guard BEFORE INSERT OR UPDATE OR DELETE " +
+      "ON stt_authoring.stt_prompter_exports FOR EACH ROW " +
+      "EXECUTE FUNCTION stt_authoring.vera_shared_project_archive_guard('project_id')");
+    await db.query("CREATE OR REPLACE TRIGGER vera_shared_no_truncate BEFORE TRUNCATE " +
+      "ON stt_authoring.stt_prompter_exports FOR EACH STATEMENT " +
+      "EXECUTE FUNCTION stt_authoring.vera_shared_archive_immutable()");
     await db.query("REVOKE ALL ON SCHEMA stt_authoring FROM PUBLIC");
     await db.query("REVOKE ALL ON ALL TABLES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
     await db.query("REVOKE ALL ON ALL SEQUENCES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
