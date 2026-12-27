@@ -6,18 +6,43 @@ const languages = new Map([
 ]);
 const normalize = phrase => phrase.normalize("NFKC").trim().replace(/\s+/gu, " ").toLocaleLowerCase("en-US");
 const pendingWrites = new WeakMap();
+const refreshRefusals = new Set(["keyword_exists", "phrase_owned", "keyword_limit"]);
+const lostPermission = error => [401, 403].includes(error.status);
 
 function say(at, message) {
   at.textContent = message;
   at.hidden = !message;
 }
 
-function refusalMessage(error, detailed) {
-  const { code, current } = error.refusal ?? {};
-  if (code === "keyword_exists" && typeof current?.label === "string") return `“${current.label}” is already a keyword.`;
+const duplicateLabel = label => `“${label}” is already a keyword.`;
+
+function ownedPhrase(phrase, label, owner, detailed) {
+  const conflict = `“${phrase}” already matches under the keyword “${label}”`;
+  if (!detailed) return conflict + ".";
+  return conflict + (owner?.enabled === false ? ", which is disabled. Restore that keyword or choose another phrase." :
+    ". A phrase can belong to only one keyword.");
+}
+
+function refusalMessage(error, fields, detailed, keywords, refreshed) {
+  const { code, current, message } = error.refusal ?? {};
+  if (code === "keyword_exists" && typeof current?.label === "string") return duplicateLabel(current.label);
   if (code === "phrase_owned" && typeof current?.label === "string" && typeof current.phrase === "string") {
-    const conflict = `“${current.phrase}” already matches under the keyword “${current.label}”.`;
-    return detailed ? conflict + " A phrase can belong to only one keyword." : conflict;
+    const owner = keywords.find(keyword => keyword.id === current.keywordId);
+    return ownedPhrase(current.phrase, current.label, owner, detailed);
+  }
+  if (code === "keyword_limit") {
+    if (refreshed) {
+      const duplicate = keywords.find(keyword => normalize(keyword.label) === normalize(fields.label));
+      if (duplicate) return duplicateLabel(duplicate.label);
+      for (const { phrase } of [{ phrase: fields.label }, ...(fields.aliases ?? [])]) {
+        const normalized = normalize(phrase);
+        for (const owner of keywords) {
+          const alias = owner.aliases.find(alias => alias.normalizedPhrase === normalized);
+          if (alias) return ownedPhrase(alias.phrase, owner.label, owner, detailed);
+        }
+      }
+    }
+    if (typeof message === "string" && message) return message;
   }
   return error.status >= 400 && error.status < 500 ? error.message : catalogUnavailable;
 }
@@ -118,7 +143,7 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
   row.append(status, failure);
   if (canOffer) row.append(quick);
   row.append(list, empty);
-  let keywords = [], editable = false, busy = false, editor, retry;
+  let keywords = [], editable = false, busy = false, editor;
 
   function controls() {
     for (const control of [input, add, details]) control.disabled = !editable || busy || !!editor;
@@ -141,31 +166,65 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
 
   function closeDetails() { editor?.form.remove(); editor = undefined; controls(); }
 
+  async function refreshKeywords() {
+    const current = await client.keywords(read.signal);
+    if (!read.signal.aborted) { keywords = current; drawList(); }
+  }
+
+  function showKeyword(saved) {
+    if (read.signal.aborted || keywords.some(keyword => keyword.id === saved.id)) return;
+    keywords = [...keywords, saved];
+    drawList();
+  }
+
+  async function post(command) {
+    const write = client.createKeyword(command.body);
+    pendingWrites.set(client, { ...command, write });
+    try {
+      const saved = await write;
+      pendingWrites.delete(client);
+      return saved;
+    } catch (error) {
+      // A missing receipt leaves the command in doubt, even across panel mounts.
+      if (error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status) &&
+          !(command.write && lostPermission(error))) pendingWrites.delete(client);
+      throw error;
+    }
+  }
+
   async function save(fields, errorLine) {
     if (!editable || busy || read.signal.aborted) return;
     const draft = JSON.stringify(fields);
-    if (retry?.draft !== draft) retry = { draft, body: { ...fields, idempotencyKey: crypto.randomUUID() } };
+    const previous = pendingWrites.get(client);
     busy = true;
     const from = row.ownerDocument.activeElement;
     say(errorLine, ""); say(status, ""); controls();
-    const write = client.createKeyword(retry.body);
-    pendingWrites.set(client, write);
     try {
-      const saved = await write;
+      if (previous && previous.draft !== draft) {
+        try {
+          showKeyword(await post(previous));
+        } catch (error) {
+          if (pendingWrites.has(client) || lostPermission(error) || read.signal.aborted) throw error;
+          await refreshKeywords();
+        }
+        if (read.signal.aborted) return;
+      }
+      const saved = await post(previous?.draft === draft ? previous :
+        { draft, body: { ...fields, idempotencyKey: crypto.randomUUID() } });
       if (read.signal.aborted) return;
-      retry = undefined;
-      keywords = [...keywords.filter(keyword => keyword.id !== saved.id), saved];
       input.value = "";
-      closeDetails(); drawList();
+      closeDetails(); showKeyword(saved);
       const count = saved.aliases.filter(alias => alias.enabled).length;
       say(status, `Added “${saved.label}”${count > 1 ? ` with ${count} phrases` : ""}.`);
     } catch (error) {
       if (read.signal.aborted) return;
-      if (error.status >= 400 && error.status < 500) retry = undefined;
-      if ([401, 403].includes(error.status)) editable = false;
-      say(errorLine, refusalMessage(error, !!editor));
+      if (lostPermission(error)) editable = false;
+      let refreshed = false;
+      if (refreshRefusals.has(error.refusal?.code)) {
+        try { await refreshKeywords(); refreshed = true; } catch { /* Keep the original refusal visible. */ }
+      }
+      if (!read.signal.aborted) say(errorLine, refusalMessage(error, fields, !!editor, keywords, refreshed));
     } finally {
-      if (pendingWrites.get(client) === write) pendingWrites.delete(client);
       busy = false;
       if (!read.signal.aborted) {
         controls();
@@ -196,7 +255,7 @@ export function mountCatalogKeywords(row, { h, settings, readOnly }) {
   controls();
   async function open() {
     try {
-      await pendingWrites.get(client)?.catch(() => {});
+      await pendingWrites.get(client)?.write.catch(() => {});
       if (read.signal.aborted) return;
       const [current, project] = await Promise.all([client.keywords(read.signal), canOffer && client.project(read.signal)]);
       if (read.signal.aborted) return;

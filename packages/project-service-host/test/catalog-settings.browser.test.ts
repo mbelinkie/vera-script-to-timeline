@@ -135,6 +135,7 @@ const desc = (page: Page) => page.locator('[data-sub="desc"]');
 
 type KeywordPhrase = { phrase: string; language: string };
 type CreateKeyword = { label: string; description?: string; aliases?: KeywordPhrase[]; idempotencyKey: string };
+const keywordLimitMessage = "This project already has the maximum 200 keywords.";
 
 function keywordCatalog() {
   const normalize = (phrase: string) => phrase.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
@@ -158,6 +159,9 @@ function keywordCatalog() {
       if (!allowed || !isProducer(role)) return reject(route, 403);
       const replay = receipts.get(body.idempotencyKey);
       if (replay) return route.fulfill({ status: 201, json: replay });
+      if (rows.length >= 200) return route.fulfill({ status: 409, json: {
+        error: { code: "keyword_limit", message: keywordLimitMessage },
+      } });
       const aliases = [{ language: "mul", phrase: body.label }, ...(body.aliases ?? [])];
       const duplicate = rows.find(row => normalize(row.label) === normalize(body.label));
       if (duplicate) return route.fulfill({ status: 409, json: { error: { code: "keyword_exists", current: duplicate } } });
@@ -178,7 +182,13 @@ function keywordCatalog() {
       await route.fulfill({ status: 201, json: reply });
     });
   });
-  return { ...fake, rows, writes, setAvailable(value: boolean) { available = value; }, refuse() { allowed = false; }, dropReply() { dropReply = true; } };
+  return { ...fake, rows, writes,
+    seed(label: string, enabled = true, aliases: KeywordPhrase[] = []) {
+      rows.push({ id: randomUUID(), projectId: fake.project.id, label, enabled,
+        aliases: [{ phrase: label, language: "mul" }, ...aliases]
+          .map(alias => ({ ...alias, normalizedPhrase: normalize(alias.phrase), enabled: true })) });
+    },
+    setAvailable(value: boolean) { available = value; }, refuse() { allowed = false; }, dropReply() { dropReply = true; } };
 }
 
 const keywords = (page: Page) => page.locator('[data-sub="keywords"]');
@@ -243,6 +253,120 @@ it("#2254 adds shared keywords, refuses duplicates and reloads descriptions and 
       "Rip current", "Storm surge\nAlso matches: marejada ciclónica (Spanish) · Storm surges\nWater pushed ashore by a storm.",
     ]);
     expect(fake.rows).toHaveLength(2);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#2254 replays an unconfirmed save before submitting a changed draft", async () => {
+  const fake = keywordCatalog(), page = await fake.open("owner");
+  try {
+    await section(page, "script");
+    const row = keywords(page), field = newKeyword(page), alert = row.getByRole("alert");
+    await field.fill("Breakwater");
+    fake.dropReply();
+    await field.press("Enter");
+    await expect.poll(() => alert.textContent()).toContain("catalog is unavailable");
+    expect(fake.rows.map(keyword => keyword.label)).toEqual(["Breakwater"]);
+
+    fake.setAvailable(false);
+    await field.fill("Harbor entrance");
+    await field.press("Enter");
+    await expect.poll(() => alert.textContent()).toContain("catalog is unavailable");
+    expect(await field.inputValue()).toBe("Harbor entrance");
+    fake.setAvailable(true);
+    await field.press("Enter");
+    await expect.poll(() => row.getByRole("listitem").allInnerTexts()).toEqual(["Breakwater", "Harbor entrance"]);
+    const [first, replay, second] = fake.writes;
+    expect(fake.writes.map(write => write.label)).toEqual(["Breakwater", "Breakwater", "Harbor entrance"]);
+    expect(replay).toEqual(first);
+    expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
+    expect(fake.rows.map(keyword => keyword.label)).toEqual(["Breakwater", "Harbor entrance"]);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#2254 refreshes stale keywords on label and phrase refusals from another Producer's saves", async () => {
+  const fake = keywordCatalog(), first = await fake.open("owner"), second = await fake.open("administrator");
+  try {
+    await section(first, "script");
+    const row = keywords(first), firstField = newKeyword(first), alert = row.getByRole("alert");
+    await row.getByText("No keywords yet", { exact: true }).waitFor();
+
+    await section(second, "script");
+    const secondField = newKeyword(second), secondRow = keywords(second);
+    await secondField.fill("Breakwater");
+    await secondField.press("Enter");
+    await expect.poll(() => secondRow.getByRole("listitem").allInnerTexts()).toEqual(["Breakwater"]);
+    await firstField.fill("BREAKWATER");
+    await firstField.press("Enter");
+    await expect.poll(() => alert.textContent()).toBe("“Breakwater” is already a keyword.");
+    expect(await firstField.inputValue()).toBe("BREAKWATER");
+    expect(await row.getByRole("listitem").allInnerTexts()).toEqual(["Breakwater"]);
+    expect(await row.getByText("No keywords yet", { exact: true }).isVisible()).toBe(false);
+
+    await secondField.fill("Harbor entrance");
+    await secondRow.getByRole("button", { name: "Add with details…" }).click();
+    const details = secondRow.getByRole("group", { name: "New keyword" });
+    await details.getByRole("button", { name: "+ Add phrase" }).click();
+    await details.getByRole("textbox", { name: "Phrase 1" }).fill("Port entrance");
+    await details.getByRole("button", { name: "Add keyword" }).click();
+    await expect.poll(() => secondRow.getByRole("listitem").count()).toBe(2);
+    await firstField.fill("Port entrance");
+    await firstField.press("Enter");
+    await expect.poll(() => alert.textContent()).toBe("“Port entrance” already matches under the keyword “Harbor entrance”.");
+    expect(await firstField.inputValue()).toBe("Port entrance");
+    expect(await row.getByRole("listitem").allInnerTexts()).toEqual(["Breakwater", "Harbor entrance\nAlso matches: Port entrance (English)"]);
+  } finally { await Promise.all([first.context().close(), second.context().close()]); }
+}, 30_000);
+
+it("#2254 explains when a details phrase belongs to a disabled keyword", async () => {
+  const fake = keywordCatalog(), page = await fake.open("owner");
+  try {
+    await section(page, "script");
+    const row = keywords(page), field = newKeyword(page);
+    await field.fill("Harbor entrance");
+    await row.getByRole("button", { name: "Add with details…" }).click();
+    const details = row.getByRole("group", { name: "New keyword" });
+    await details.getByRole("button", { name: "+ Add phrase" }).click();
+    const phrase = details.getByRole("textbox", { name: "Phrase 1" });
+    await phrase.fill("Sea wall");
+    fake.seed("Breakwater", false, [{ phrase: "Sea wall", language: "en" }]);
+    await details.getByRole("button", { name: "Add keyword" }).click();
+    await expect.poll(() => details.getByRole("alert").textContent()).toBe(
+      "“Sea wall” already matches under the keyword “Breakwater”, which is disabled. Restore that keyword or choose another phrase.");
+    expect(await phrase.inputValue()).toBe("Sea wall");
+    expect(fake.rows.map(keyword => keyword.label)).toEqual(["Breakwater"]);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#2254 distinguishes a normalized duplicate or owned phrase from a new keyword at the catalog limit", async () => {
+  const fake = keywordCatalog(), page = await fake.open("owner");
+  try {
+    await section(page, "script");
+    const row = keywords(page), field = newKeyword(page), alert = row.getByRole("alert");
+    await row.getByText("No keywords yet", { exact: true }).waitFor();
+    for (let i = 1; i < 200; i++) fake.seed(`Keyword ${i}`);
+    fake.seed("Harbor entrance", false, [{ phrase: "Sea wall", language: "en" }]);
+    await field.fill("ＨＡＲＢＯＲ   ENTRANCE");
+    await field.press("Enter");
+    await expect.poll(() => alert.textContent()).toBe("“Harbor entrance” is already a keyword.");
+    expect(await row.getByRole("listitem").count()).toBe(200);
+
+    await field.fill("Breakwater");
+    await row.getByRole("button", { name: "Add with details…" }).click();
+    const details = row.getByRole("group", { name: "New keyword" });
+    await details.getByRole("button", { name: "+ Add phrase" }).click();
+    const phrase = details.getByRole("textbox", { name: "Phrase 1" });
+    const submit = details.getByRole("button", { name: "Add keyword" });
+    await phrase.fill("SEA   WALL");
+    await submit.click();
+    await expect.poll(() => details.getByRole("alert").textContent()).toBe(
+      "“Sea wall” already matches under the keyword “Harbor entrance”, which is disabled. Restore that keyword or choose another phrase.");
+    expect(await phrase.inputValue()).toBe("SEA   WALL");
+
+    await phrase.fill("Barrier");
+    await submit.click();
+    await expect.poll(() => details.getByRole("alert").textContent()).toBe(keywordLimitMessage);
+    expect(await phrase.inputValue()).toBe("Barrier");
+    expect(fake.rows).toHaveLength(200);
   } finally { await page.context().close(); }
 }, 30_000);
 
