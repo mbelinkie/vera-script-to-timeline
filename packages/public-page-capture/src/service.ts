@@ -63,6 +63,8 @@ import {
 import type { CaptureDatabase, SqlClient } from "./database.js";
 import { pdfPageManifestDigest, readPdfPageManifest, verifyPdfPagePin,
   type PdfPagePinV1, type PdfPageRepresentationManifestV1 } from "@vera/contracts/pdf-page-representation";
+import type { YouTubePresentationCapturePinV2 } from "@vera/contracts/v2";
+import { youTubeCommentFromRaster, youTubePlayerFromLogical } from "@vera/contracts/youtube-page-composite";
 import type { PdfObservation, PdfObservationQualification } from "./pdf-observation.js";
 import { insertPdfRepresentation, verifyOptionalPdf, type PdfResourceEnvelope } from "./pdf-representation-store.js";
 import { RestrictedRequestCipher } from "./envelope.js";
@@ -1961,6 +1963,22 @@ export class CaptureService {
       requestId,
       "capture_provenance",
     );
+  }
+
+  /** The capture's framing measurements are scoped to the same saved occurrence as its raster. */
+  async readYouTubeWatchMeasurements(pin: YouTubePresentationCapturePinV2, reference: DraftOccurrenceReference,
+    principal: PrincipalRef) {
+    const { bytes } = await this.readRestrictedProvenance(reference.projectId, pin.revisionId, reference, principal);
+    const { identity, output, request, runtime } = this.parseProvenance(bytes);
+    const bounds = output?.watchMeasurements;
+    if (!output || !bounds || request.captureProfileDigest !== YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest ||
+        identity.captureId !== pin.captureId || output.raster.digest !== pin.rasterDigest) return undefined;
+    const player = youTubePlayerFromLogical(bounds.playerRect, runtime.viewport);
+    const comment = youTubeCommentFromRaster(bounds.topComment, bounds.topCommentTextRight, output);
+    return {
+      ...(player && { measuredPlayer: { ...player, revisionId: pin.revisionId } }),
+      ...(comment && { measuredComment: { ...comment, revisionId: pin.revisionId } }),
+    };
   }
 
   /** Separate negotiated representation lookup, not a change to the v1 revision view. */
@@ -4405,6 +4423,7 @@ export class CaptureService {
           height: raster.height,
         },
         highlightRects: candidate.output?.highlightRects ?? [],
+        ...(candidate.output?.watchMeasurements && { watchMeasurements: candidate.output.watchMeasurements }),
         decoder: "pngjs-7",
         byteIdentity: rasterReused
           ? ("exact_byte_reuse" as const)
