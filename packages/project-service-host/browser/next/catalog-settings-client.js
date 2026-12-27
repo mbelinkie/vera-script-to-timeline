@@ -26,7 +26,10 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
         typeof identity.csrfToken !== "string" || !identity.csrfToken.trim()) throw new Error("Catalog session changed");
     const response = await request(url, { ...shared, method, headers: { "X-VERA-CSRF": identity.csrfToken,
       ...(body && { "Content-Type": "application/json" }) }, ...(body && { body: JSON.stringify(body) }) });
-    if (!response.ok) throw Object.assign(new Error("Catalog request refused"), { status: response.status });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      throw Object.assign(new Error("Catalog request refused"), { status: response.status, code: payload?.error?.code });
+    }
     return response.status === 204 ? null : response.json();
   }
   function checkProject(project) {
@@ -53,13 +56,10 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
     async rightsBasis(signal) {
       return checkRights(await ask(path + "/rights-basis", signal));
     },
-    async confirmRightsBasis(basis, current, signal) {
-      const saved = checkRights(await ask(path + "/rights-basis", signal, "PUT", {
-        basis, expectedVersion: current.version, expectedExportsCovered: current.exportsCovered,
-        idempotencyKey: crypto.randomUUID(),
-      }));
-      if (saved.basis !== basis || saved.version !== current.version + 1 ||
-          saved.previousExportsCovered !== current.exportsCovered || saved.confirmedBy.userId !== actorId) {
+    async confirmRightsBasis(command, signal) {
+      const saved = checkRights(await ask(path + "/rights-basis", signal, "PUT", command));
+      if (saved.basis !== command.basis || saved.version !== command.expectedVersion + 1 ||
+          saved.previousExportsCovered !== command.expectedExportsCovered || saved.confirmedBy.userId !== actorId) {
         throw new Error("Unconfirmed catalog rights basis");
       }
       return saved;

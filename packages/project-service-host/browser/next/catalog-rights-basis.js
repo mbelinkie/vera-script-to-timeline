@@ -7,11 +7,15 @@ const descriptions = {
   permission_on_file: "The rights holder gave permission, and it’s kept on file.",
 };
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
 const exportsLabel = count => count === 1 ? "export" : "exports";
 const earlierExports = count => count + " earlier " + exportsLabel(count) + (count === 1 ? " keeps " : " keep ");
 const saveRefused = "The catalog refused the save.";
+const archivedRefusal = "This project is archived or deleted and cannot be changed.";
+const saveUnknown = "VERA couldn’t confirm the save. Try again to check the result.";
+const readFailed = "Couldn’t read the project’s rights basis.";
 
-export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
+export function mountCatalogRightsBasis({ h, add, settings, readOnly, drafts }) {
   const client = settings.catalogSettings;
   const chip = h("span", "ps-rights-chip");
   const summary = h("div", "ps-option-text");
@@ -24,6 +28,7 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
   const change = button(h, "Change basis…", " ps-start");
   const status = h("span", "ps-note", { role: "status" });
   const retry = button(h, "Try again", " ps-start");
+  const retryActions = h("div", "ps-actions", null, retry);
   const body = h("div", "ps-stack");
   const row = add(card(h, "rights", cardHead(h, "Rights basis", client && chip),
     note(h, "The project’s one confirmation of the basis for using its footage. A Producer confirms it once, for the whole project.")));
@@ -39,13 +44,32 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     row.append(readOnly ? note(h, "Only a Producer can change it.") : group);
     return;
   }
-  row.append(h("div", "ps-rights-body", null, body, status));
+  const content = h("div", "ps-rights-body", null, body, status);
+  row.append(content);
 
+  // Keep the submitted command and any refusal when General is left or reopened.
+  const recovery = drafts.rightsBasis ??= {};
   const lifetime = new AbortController(), { signal } = lifetime;
-  const writable = () => !readOnly && settings.writable && !settings.archived;
-  let current, choice, changing = false, busy = false, refused = false;
-  const ready = () => !signal.aborted && !busy && !refused && writable() && !!current;
-  const editing = () => !!current && writable() && !refused && (!current.basis || changing);
+  const writable = () => !readOnly && settings.writable && !settings.archived && !recovery.blocked;
+  const canChoose = () => !!current && writable() && !recovery.pending;
+  const ready = () => !signal.aborted && !busy && canChoose();
+  const editing = () => canChoose() && (!current.basis || changing);
+  const canRetrySave = () => writable() && !!recovery.pending;
+  let current, choice, changing = false, busy = false;
+  function showReceipt({ before, receipt }) {
+    const savedAt = time.format(new Date(receipt.confirmedAt));
+    const previous = before.basis ?
+      " The " + earlierExports(receipt.previousExportsCovered) + rightsBasisLabels[before.basis] + "." : "";
+    if (current.version > receipt.version) {
+      status.textContent = "Saved " + savedAt + " · " + rightsBasisLabels[current.basis] + " is now in effect." + previous;
+    } else if (before.basis) {
+      status.textContent = "Saved " + savedAt + " · new exports and paid online work run under " +
+        rightsBasisLabels[receipt.basis] + "." + previous;
+    } else {
+      status.textContent = "Confirmed " + savedAt + " · paid online work and exports can run.";
+    }
+    recovery.pending = undefined;
+  }
   function drawChoice() {
     const basis = current?.basis, label = rightsBasisLabels[basis];
     for (const field of fields) {
@@ -80,11 +104,11 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     change.disabled = !ready();
     body.replaceChildren(...[
       current && summary,
-      current && !writable() && note(h, basis ? "Only a Producer can change it." : "A Producer can confirm it."),
+      current && !writable() && !recovery.blocked && note(h, basis ? "Only a Producer can change it." : "A Producer can confirm it."),
       editing() && editor,
-      basis && writable() && !refused && !changing && change,
-      !current && !busy && retry,
+      basis && canChoose() && !changing && change,
     ].filter(Boolean));
+    show(retryActions, !busy && (!current || canRetrySave()), content);
   }
   function focusControl() {
     if (!signal.aborted && [row, row.ownerDocument.body].includes(row.ownerDocument.activeElement)) {
@@ -97,12 +121,16 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     status.textContent = "Reading the rights basis…";
     draw();
     try {
-      current = await client.rightsBasis(signal);
+      const fresh = await client.rightsBasis(signal);
+      if (signal.aborted) return;
+      current = fresh;
       changing = openChange && !!current.basis;
-      status.textContent = refused ? saveRefused : "";
+      if (recovery.pending?.receipt) showReceipt(recovery.pending);
+      else status.textContent = recovery.blocked ?? (canRetrySave() ? saveUnknown : "");
     } catch {
       current = undefined;
-      status.textContent = (refused ? saveRefused + " " : "") + "Couldn’t read the project’s rights basis.";
+      const outcome = recovery.blocked ?? (canRetrySave() && !recovery.pending.receipt ? saveUnknown : "");
+      status.textContent = outcome ? outcome + " " + readFailed : readFailed;
     } finally {
       busy = false;
       draw();
@@ -118,9 +146,10 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     drawChoice();
   });
   change.addEventListener("click", () => { if (ready()) void load(true); });
-  retry.addEventListener("click", async () => {
-    await load();
-    focusControl();
+  retry.addEventListener("click", () => {
+    if (busy || signal.aborted) return;
+    if (canRetrySave() && !recovery.pending.receipt) void save(recovery.pending, true);
+    else void load().then(focusControl);
   });
   function cancelChange() {
     changing = false;
@@ -135,37 +164,56 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     event.stopPropagation();
     cancelChange();
   });
-  confirm.addEventListener("click", async () => {
-    if (!ready() || !editing() || !choice || choice === current.basis) return;
-    const before = current;
+  async function save(pending, replay = false) {
+    const { before, command } = pending;
+    recovery.pending = pending;
+    changing = false;
+    choice = undefined;
     busy = true;
     status.textContent = "Saving the rights basis.";
     draw();
     try {
-      current = await client.confirmRightsBasis(choice, before, signal);
-      status.textContent = "";
+      const receipt = await client.confirmRightsBasis(command, signal);
+      if (signal.aborted) return;
+      pending.receipt = receipt;
+      if (replay) await load();
+      else {
+        current = receipt;
+        showReceipt(pending);
+      }
     } catch (error) {
       if (signal.aborted) return;
-      refused = error?.status === 401 || error?.status === 403;
+      const refused = error?.status >= 400 && error.status < 500;
+      if (refused) recovery.pending = undefined;
+      if (error?.status === 409 && error.code === "project_archived") recovery.blocked = archivedRefusal;
+      if (error?.status === 401 || error?.status === 403) recovery.blocked = saveRefused;
+      const outcome = recovery.blocked ?? (refused ? saveRefused : saveUnknown);
       try {
         current = await client.rightsBasis(signal);
-        status.textContent = refused ? saveRefused :
-          error?.status === 409 && current.version !== before.version ?
-            (current.confirmedBy?.displayName ?? "Another Producer") + " changed this while you had settings open." :
-            error?.status === 409 && current.exportsCovered !== before.exportsCovered ?
-              "The export count changed. Review it and confirm the change again." :
-              "VERA couldn’t confirm the save.";
+        const conflict = !recovery.blocked && error?.status === 409;
+        if (conflict && current.version !== before.version) {
+          status.textContent = (current.confirmedBy?.displayName ?? "Another Producer") + " changed this while you had settings open.";
+        } else if (conflict && current.exportsCovered !== before.exportsCovered) {
+          status.textContent = "The export count changed. Review it and confirm the change again.";
+        } else {
+          status.textContent = outcome;
+        }
       } catch {
         current = undefined;
-        status.textContent = (refused ? saveRefused + " " : "") + "Couldn’t read the project’s rights basis.";
+        status.textContent = outcome + " " + readFailed;
       }
     } finally {
-      choice = undefined;
-      changing = false;
       busy = false;
       draw();
       focusControl();
     }
+  }
+  confirm.addEventListener("click", () => {
+    if (!ready() || !editing() || !choice || choice === current.basis) return;
+    void save({ before: current, command: {
+      basis: choice, expectedVersion: current.version, expectedExportsCovered: current.exportsCovered,
+      idempotencyKey: crypto.randomUUID(),
+    } });
   });
   void load();
   return () => lifetime.abort();

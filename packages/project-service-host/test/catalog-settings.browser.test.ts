@@ -647,7 +647,8 @@ type Rights = { version: number; exportsCovered: number } & (
 function rightsCatalog() {
   let current: Rights = { version: 0, exportsCovered: 0, state: "not_confirmed" };
   const writes: RightsWrite[] = [];
-  let refused = false, readFailed = false;
+  const receipts = new Map<string, { command: RightsWrite; value: Rights & { previousExportsCovered: number } }>();
+  let refused = false, archived = false, readFailed = false, replyLost = false;
   function confirm(basis: Basis, who: CatalogPerson, exportsCovered = 0) {
     current = { version: current.version + 1, exportsCovered, state: "confirmed", basis,
       confirmedAt: "2026-12-27T09:20:00.000Z", confirmedBy: { userId: ids[who], displayName: "Synthetic " + who } };
@@ -665,15 +666,30 @@ function rightsCatalog() {
       expect(command.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/u);
       writes.push(command);
       if (refused || !isProducer(who)) return reject(route, 403);
+      if (archived) return route.fulfill({ status: 409, json: { error: {
+        code: "project_archived", message: "This project is archived or deleted and cannot be changed.",
+      } } });
+      const receipt = receipts.get(command.idempotencyKey);
+      if (receipt) {
+        expect(command).toEqual(receipt.command);
+        return route.fulfill({ json: { ...receipt.value, projectId: fake.project.id } });
+      }
       if (command.expectedVersion !== current.version || command.expectedExportsCovered !== current.exportsCovered) {
         return reject(route, 409);
       }
       const previousExportsCovered = current.exportsCovered;
       confirm(command.basis, who);
-      return route.fulfill({ json: { ...current, projectId: fake.project.id, previousExportsCovered } });
+      const value = { ...current, previousExportsCovered };
+      receipts.set(command.idempotencyKey, { command, value });
+      if (replyLost) {
+        replyLost = false;
+        return route.abort();
+      }
+      return route.fulfill({ json: { ...value, projectId: fake.project.id } });
     });
   });
   return { open: fake.open, writes, confirm, refuse() { refused = true; },
+    archive() { archived = true; }, dropReply() { replyLost = true; },
     failReads(value: boolean) { readFailed = value; }, recordExport() { current.exportsCovered += 1; } };
 }
 
@@ -715,6 +731,8 @@ it("explicitly confirms a rights basis, only changes it after asking, and reload
     await licensed.check();
     await change.click();
     await startChange.waitFor();
+    expect(await row.getByRole("status").textContent()).toBe(
+      "Saved 09:20 · new exports and paid online work run under Licensed or public domain. The 1 earlier export keeps Fair use (research and commentary).");
     expect(fake.writes[1]).toMatchObject({ basis: "licensed_or_public_domain", expectedVersion: 1, expectedExportsCovered: 1 });
     expect(fake.writes[1]!.idempotencyKey).not.toBe(fake.writes[0]!.idempotencyKey);
 
@@ -760,8 +778,7 @@ it("refreshes a stale rights basis, then reports a refused write without present
     fake.failReads(true);
     await change.click();
     const status = row.getByRole("status");
-    await expect.poll(() => status.textContent()).toContain("refused");
-    expect(await status.textContent()).toContain("Couldn’t read");
+    await expect.poll(() => status.textContent()).toBe("The catalog refused the save. Couldn’t read the project’s rights basis.");
     expect(await startChange.count()).toBe(0);
     fake.failReads(false);
     await row.getByRole("button", { name: "Try again" }).click();
@@ -773,6 +790,74 @@ it("refreshes a stale rights basis, then reports a refused write without present
     expect(fake.writes).toHaveLength(3);
   } finally { await page.context().close(); }
 }, 30_000);
+
+it("keeps the confirmed basis readable when the catalog refuses a change to an archived project", async () => {
+  const fake = rightsCatalog();
+  fake.confirm("fair_use", "owner");
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "general");
+    const row = rights(page), status = row.getByRole("status");
+    const startChange = row.getByRole("button", { name: "Change basis…" });
+    await startChange.click();
+    await row.getByRole("radio", { name: /Permission on file/u }).check();
+    fake.archive();
+    await row.getByRole("button", { name: "Change basis", exact: true }).click();
+    const refusal = "This project is archived or deleted and cannot be changed.";
+    await expect.poll(() => status.textContent()).toBe(refusal);
+    expect(await row.innerText()).toContain("Fair use (research and commentary)");
+    expect(await row.getByRole("button").count()).toBe(0);
+    expect(await row.getByRole("radio").count()).toBe(0);
+
+    await page.locator('[data-set-nav="members"]').click();
+    await page.locator('[data-set-nav="general"]').click();
+    await expect.poll(() => status.textContent()).toBe(refusal);
+    expect(await startChange.count()).toBe(0);
+    expect(fake.writes).toHaveLength(1);
+  } finally { await page.context().close(); }
+}, 20_000);
+
+it("replays the original rights command after a lost reply and rereads the current basis", async () => {
+  const fake = rightsCatalog();
+  fake.confirm("fair_use", "owner", 2);
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "general");
+    const row = rights(page), status = row.getByRole("status");
+    const startChange = row.getByRole("button", { name: "Change basis…" });
+    const retry = row.getByRole("button", { name: "Try again" });
+    await startChange.click();
+    await row.getByRole("radio", { name: /Permission on file/u }).check();
+    fake.dropReply();
+    await row.getByRole("button", { name: "Change basis", exact: true }).click();
+    const unverified = "VERA couldn’t confirm the save. Try again to check the result.";
+    await expect.poll(() => status.textContent()).toBe(unverified);
+    expect(await row.innerText()).toContain("Permission on file");
+    expect(await startChange.count()).toBe(0);
+    expect(fake.writes).toHaveLength(1);
+    expect(fake.writes[0]).toMatchObject({ basis: "permission_on_file", expectedVersion: 1, expectedExportsCovered: 2 });
+
+    // A newer catalog change may arrive before the Producer checks the saved command.
+    fake.confirm("licensed_or_public_domain", "owner", 1);
+    await page.locator('[data-set-nav="members"]').click();
+    await page.locator('[data-set-nav="general"]').click();
+    await expect.poll(() => status.textContent()).toBe(unverified);
+    fake.failReads(true);
+    await retry.click();
+    await expect.poll(() => status.textContent()).toBe("Couldn’t read the project’s rights basis.");
+    expect(fake.writes).toEqual([fake.writes[0], fake.writes[0]]);
+    expect(await startChange.count()).toBe(0);
+
+    fake.failReads(false);
+    await retry.click();
+    await expect.poll(() => status.textContent()).toBe(
+      "Saved 09:20 · Licensed or public domain is now in effect. The 2 earlier exports keep Fair use (research and commentary).");
+    expect(await row.locator(".ps-rights-current strong").textContent()).toBe("Licensed or public domain");
+    expect(fake.writes).toEqual([fake.writes[0], fake.writes[0]]);
+    expect(await retry.count()).toBe(0);
+    expect(await startChange.count()).toBe(1);
+  } finally { await page.context().close(); }
+}, 20_000);
 
 it("can retry reading the rights basis before offering a choice", async () => {
   const fake = rightsCatalog();

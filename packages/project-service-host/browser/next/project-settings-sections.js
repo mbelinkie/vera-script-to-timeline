@@ -88,7 +88,7 @@ function general({ h, add, settings, readOnly, askClosure, drafts }) {
   void settings.title.open();
 
   const releaseDescription = mountCatalogDescription({ h, add, settings, readOnly, drafts });
-  const releaseRightsBasis = mountCatalogRightsBasis({ h, add, settings, readOnly });
+  const releaseRightsBasis = mountCatalogRightsBasis({ h, add, settings, readOnly, drafts });
   // Only the VERA catalog can archive or delete a project (Research #286).
   const closure = settings.closure;
   const archive = add(card(h, "archive", cardTitle(h, "Archive"),
