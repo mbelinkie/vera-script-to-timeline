@@ -804,6 +804,7 @@ def update_once(
         moved_rows: Sequence[Mapping[str, str]] = ()
         baseline_saved = True
         applied_notes: NoteChanges | None = None
+        update_warnings: list[str] = []
         retained_media_paths = set(
             (read_record(baseline.root) or {}).get("retainedMediaPaths", [])
         )
@@ -833,6 +834,8 @@ def update_once(
                 moved_along=moved_rows,
                 baseline_saved=baseline_saved,
             )
+            if status == "updated" and update_warnings:
+                report["warnings"] = update_warnings
             if status == "updated" and applied_notes:
                 report["noteChanges"] = applied_notes.lines
             if retained_media_paths:
@@ -859,6 +862,14 @@ def update_once(
         )
         if evaluation.blockers:
             raise NeedsAction("; ".join(evaluation.blockers) + "; nothing was changed")
+        update_warnings = list(
+            dict.fromkeys(
+                warning
+                for plan in evaluation.plans
+                for warning in plan["warnings"]
+                if any(edit.get("preserveTrim") for edit in plan["edits"])
+            )
+        )
         for plan in plans:
             if plan["rowId"] in selected:
                 plan["refusal"] = None  # Refused alone, but these work together.
@@ -1072,6 +1083,9 @@ def update_once(
                     kept_note_markers=shape["kept_notes"],
                     uid_by_event=uid_by_event,
                     changed_events=changed_events,
+                    preserved_trims={
+                        edit["eventId"] for edit in edits if edit.get("preserveTrim")
+                    },
                     items=native.live_items(timeline),
                     archive_name=archive_name,
                     retained_media_paths=sorted(retained_media_paths),

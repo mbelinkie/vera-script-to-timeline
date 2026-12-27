@@ -121,6 +121,7 @@ def precheck(
             "swap": op["swapPicture"],
             "restamp": True,
             "gone": op["replaceAudio"],
+            **({"keepSourceEnd": True} if op.get("preserveTrim") else {}),
         }
     for uid, delta in editor.items():
         if uid not in items:
@@ -684,7 +685,9 @@ def check(
         if now is None:
             problems.append(f"clip on {where} is gone")
             continue
-        skip = {"id", "start", "duration", "sourceEnd"}
+        skip = {"id", "start", "duration"}
+        if not change.get("keepSourceEnd"):
+            skip.add("sourceEnd")
         if change.get("swap") or uid in created:
             skip |= {"name", "mediaId", "sourceStart", "takes"}
         if change.get("restamp"):

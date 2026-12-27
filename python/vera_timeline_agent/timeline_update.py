@@ -300,6 +300,23 @@ def _retime_row(
                     [],
                     [],
                 )
+            if (
+                kind == "music"
+                and same_media
+                and seen is not None
+                and seen["status"] == ["trimmed"]
+                and not seen.get("cannotRead")
+                and old["recordRange"]["startFrame"] == new["recordRange"]["startFrame"]
+            ):
+                edit, problem = _slide(old, new, saved, seen)
+                if problem is not None or edit is None:
+                    return problem, [], []
+                edits.append({**edit, "preserveTrim": True})
+                warnings.append(
+                    "The music still ends where you trimmed it in Resolve. "
+                    "The music may need a look after this change."
+                )
+                continue
             if seen is not None and seen["status"] == ["reframed"]:
                 return _HAND_REFRAMED, [], []
             if (
@@ -699,6 +716,18 @@ def plan_rows(
     old_sources = {source["id"]: source for source in baseline_view["sources"]}
     old_labels = _row_labels(baseline_document)
     new_labels = _row_labels(current_document)
+    old_music = {
+        event["eventId"]: event["music"].get("requestedEndFrame")
+        for event in baseline_manifest["events"]
+        if event["kind"] == "music"
+    }
+    music_end_changed = {
+        event["provenance"].get("blockId")
+        for event in current_manifest["events"]
+        if event["kind"] == "music"
+        and event["eventId"] in old_music
+        and event["music"].get("requestedEndFrame") != old_music[event["eventId"]]
+    }
     plans: list[dict[str, Any]] = []
     for row in comparison["rows"]:
         row_id = row["rowId"]
@@ -709,10 +738,12 @@ def plan_rows(
         transition_edited = _relative_transitions(
             old_transitions
         ) != _relative_transitions(new_transitions)
+        music_retimed = can_retime and row_id in music_end_changed
         if (
             row["scriptChange"] == "unchanged"
             and not row["shiftFrames"]
             and not transition_changed
+            and not music_retimed
         ):
             continue
         refusal: str | None = None
@@ -725,6 +756,7 @@ def plan_rows(
             or row["reordered"]
             or row["shiftFrames"]
             or old_length != new_length
+            or music_retimed
             or _layout(baseline_view, row_id) != _layout(current_view, row_id)
         )
         if changes.kind(row_id) is not None and not ALLOW_ROW_STRUCTURE_CHANGES:
@@ -1891,6 +1923,7 @@ def render_report(report: Mapping[str, Any]) -> str:
                 lines.append(f"  {row['label']}{reason}")
     lines.extend(f"Not updated: {gap}" for gap in report["notUpdated"])
     lines.extend(f"Production note. {line}" for line in report.get("noteChanges", []))
+    lines.extend(f"Note: {warning}" for warning in report.get("warnings", []))
     if report["handWorkKept"]:
         lines.append("Checked unchanged on every clip VERA did not touch:")
         lines.extend(f"  {item}" for item in report["handWorkKept"])

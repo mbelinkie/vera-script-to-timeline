@@ -164,17 +164,39 @@ def test_two_length_changes_under_music_are_applied_together(
 
 
 @pytest.mark.parametrize("song", [15, 25])
-def test_a_song_that_runs_out_early_never_leaves_an_unusable_folder(
+def test_a_song_that_runs_out_early_keeps_its_end_and_a_usable_baseline(
     song: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its marker says where it was asked to end, and nothing would rewrite it."""
     after = [(1, 10), (2, 14), (3, 10)]
     case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, song))
     report = case.run("safe")
-    if report["status"] == "updated":
-        _assert_reads_back(case)
-    else:
-        assert len(case.project.timelines) == 1
+    assert report["status"] == "updated", case.said
+    assert report["baselineComplete"]
+    _assert_at_the_script(case)
+    _assert_reads_back(case)
+
+
+def test_a_hand_trimmed_music_bed_keeps_its_end_and_the_report_says_to_check_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    after = [(1, 10), (2, 14), (3, 10)]
+    case = _finished(tmp_path, monkeypatch, FOUR[:3], after, bed=(1, 3, 60))
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    assert bed.GetEnd() == 25
+    report = case.run("safe")
+    assert report["status"] == "updated", case.said
+    assert report["baselineComplete"]
+    assert bed.GetEnd() == 25
+    assert "music may need a look" in " ".join(report["warnings"]).lower()
+    saved = timeline_baseline.load_baseline(case.output)
+    changes = [
+        item
+        for row in observe_current(case.resolve, saved.saved, saved.view)["rows"]
+        for item in row["items"]
+        if item["resolveItemId"] == bed.uid
+    ]
+    assert changes[0]["status"] == ["trimmed"]
 
 
 @pytest.mark.parametrize("lengths", [(10, 14, 10), (14, 10, 10), (10, 6, 10)])
