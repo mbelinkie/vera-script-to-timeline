@@ -1862,6 +1862,7 @@ export function createAuthoringHandler(
         if (error instanceof ResearchReadError) {
           if ([401, 403].includes(error.status)) return researchResponse(403, { error: "research_project_forbidden" });
           if ([404, 409].includes(error.status)) return researchResponse(409, { error: "research_label_changed" });
+          if (error.status === 422) return researchResponse(422, { error: "research_label_uneditable" });
         }
         return researchResponse(503, { error: "research_label_unconfirmed" });
       }

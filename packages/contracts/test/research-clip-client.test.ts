@@ -1189,7 +1189,7 @@ describe("versioned Research clip labels (#2227)", () => {
     await expect(client(fake.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "\u0000")).rejects.toMatchObject({ status: 400 });
     expect(fake.calls).toHaveLength(1);
     const missing = fakeService(() => Response.json(researchCandidate()));
-    await expect(client(missing.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 409 });
+    await expect(client(missing.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 422 });
     expect(missing.calls).toHaveLength(1);
     let reads = 0, writes = 0;
     const raced = client((_input, init) => {
@@ -1199,7 +1199,10 @@ describe("versioned Research clip labels (#2227)", () => {
       }
       return Promise.resolve(Response.json(reads++ ? { ...candidate, version: candidate.version + 2, tags: ["Other"] } : candidate));
     });
-    await expect(raced.setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 409 });
+    // Written, then changed again before the readback: unconfirmed, not "nothing changed".
+    const unconfirmed = await raced.setClipLabel(PROJECT, CLIP, candidate.version, "add", "New").catch((error: unknown) => error);
+    expect(unconfirmed).toBeInstanceOf(Error);
+    expect(unconfirmed).not.toHaveProperty("status");
     expect(writes).toBe(1);
   });
 });

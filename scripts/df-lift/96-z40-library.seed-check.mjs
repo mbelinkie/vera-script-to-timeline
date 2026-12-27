@@ -81,6 +81,17 @@ async function assertCatalog(panel) {
   assert.deepEqual(lists.footage, lists.footageAll.map(card => card.id));
   assert.deepEqual(lists.quotes, lists.quotesAll.map(card => card.id));
   assert.equal(await panel.locator("[data-fp-count]").innerText(), expectedCount("all", lists, lists.footageAll.length));
+  // #2227: the dropdowns offer the people and labels the real catalog has, each once and in order.
+  const found = await panel.evaluate(async root => {
+    const { cards } = (await import("/next/app.js")).currentProject().libraryFootage;
+    const names = key => [...root.querySelectorAll("[data-fp-" + key + "] > option")].slice(1).map(option => option.textContent);
+    return { labels: [...new Set(cards.flatMap(card => card.labels))], people: cards.flatMap(card => card.loggerName ?? []),
+      offered: { label: names("label"), logger: names("logger") } };
+  });
+  assert.ok(found.labels.length > 0, "the seeded clips have labels");
+  for (const label of found.labels) assert.ok(found.offered.label.includes(label), "Label offers " + label);
+  for (const name of found.people) assert.ok(found.offered.logger.includes(name), "Logged by offers " + name);
+  assert.deepEqual(found.offered.label, [...new Set(found.offered.label)].sort((a, b) => a.localeCompare(b)));
 }
 
 async function assertFrame(next, viewport, catalog = true) {

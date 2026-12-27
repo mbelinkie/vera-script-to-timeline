@@ -1,3 +1,5 @@
+import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
+
 // Research normalizes label identity this way, but its canonical spelling
 // belongs to the saved clip, not the browser's draft.
 const key = value => value.trim().normalize("NFKC").toLocaleLowerCase("en-US");
@@ -40,6 +42,7 @@ export function mountLibraryLabels(ctx, list, owned, colors) {
     const old = opening;
     opening = null;
     if (!old) return;
+    releaseOverlay(document, close);
     old.pop.remove();
     old.trigger.setAttribute("aria-expanded", "false");
     if (restore && old.trigger.isConnected) old.trigger.focus({ preventScroll: true });
@@ -65,6 +68,8 @@ export function mountLibraryLabels(ctx, list, owned, colors) {
   function open(root, trigger, card) {
     close();
     if (!current(card) || busy) return;
+    // As with any open menu, someone else's change waits until this one closes.
+    claimOverlay(document, close);
     const pop = make("div", { "data-flabpop": card.clipId, role: "group", "aria-label": "Add a label to " + card.title });
     const choices = labelChoices(catalog().cards, card);
     if (choices.length) {

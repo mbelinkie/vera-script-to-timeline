@@ -172,6 +172,8 @@ async function explainEnd() {
 }
 
 let mountedReceipt;
+// The copy a redraw is about to make current: a region read that ends meanwhile must reach it too.
+let redrawing;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
@@ -226,6 +228,7 @@ async function remount(scriptDocument, restore) {
   const { revision, digest } = edits.state() ?? savedProject.head;
   const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
   const load = view ? beginView(project) : activeLoad;
+  redrawing = project;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
@@ -244,6 +247,7 @@ async function remount(scriptDocument, restore) {
     return;
   } finally {
     if (load) load.redraw = undefined;
+    redrawing = undefined;
   }
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
@@ -331,7 +335,7 @@ async function start() {
         !leaving && savedProject?.project.projectId === projectId;
       if (!current()) return;
       await runtime.refreshRead("z41-library-footage", {
-        project: () => savedProject, receipt: () => mountedReceipt, get: sessionGet, params,
+        project: () => savedProject, receipt: () => mountedReceipt, redrawing: () => redrawing, get: sessionGet, params,
         document: scriptDocument, current,
       });
     }

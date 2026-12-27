@@ -761,7 +761,14 @@ export function createEdits({ document, status, remount }) {
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.editLibraryLabel(card, action, label, focus, () => writer === owner && current());
       if (owner !== writer) return result;
-      if (result.refreshCatalog) await redraw(focus);
+      if (result.refreshCatalog) {
+        // Research can take a while, and the writer may be elsewhere by now: never take their place.
+        const active = document.activeElement;
+        if (editableProse(active)) {
+          if (owner.live) owner.redrawSoon();
+          else typedSinceMount = true;
+        } else await redraw(!active || active === document.body || active.closest?.("#next-side-panel") ? focus : null);
+      }
       await actionReceipt(owner, sequence, result, action === "add" ? "Label added." : "Label removed.");
       return result;
     },

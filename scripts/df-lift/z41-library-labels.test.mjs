@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { labelDraft, labelChoices, labelIntent } from "../../packages/project-service-host/browser/next/z41-library-labels.js";
+import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 test("label picker distinguishes canonical names, normalized duplicates, limits and draft formatting", () => {
@@ -78,6 +79,38 @@ test("stale label history refuses rather than overwriting another actor; refresh
   assert.equal(f.writes.at(-1).expectedVersion, 4);
   assert.equal(w.read().redo.length, 0);
   assert.equal(f.refreshes(), 2);
+  assert.deepEqual(w.read().undo, [], "a step that can never apply does not block the ones before it");
+});
+
+test("a refused label Undo leaves the next step free; one that may still apply is kept", async () => {
+  const f = fixture(), w = f.writer;
+  assert.equal((await w.editLibraryLabel(f.card(), "add", "Fog")).ok, true);
+  f.collaborator();
+  assert.equal((await w.editLibraryLabel(f.card(), "add", "Tide")).ok, true);
+  f.deny();
+  assert.equal((await w.undo()).ok, false);
+  assert.equal(w.read().undo.length, 2, "access can return");
+});
+
+test("finishing a label edit never takes the caret from someone who went back to writing", async () => {
+  for (const where of ["prose", "liveProse", "body", "script"]) {
+    const prose = { isContentEditable: true, closest: selector => selector === "[data-prose]" ? prose : null };
+    const body = {}, elsewhere = { closest: () => null, getAttribute: () => null, hasAttribute: () => false };
+    const focused = [];
+    let mounts = 0, soon = 0;
+    const page = { body, activeElement: body, querySelector: selector => ({ focus: () => focused.push(selector) }) };
+    const edits = createEdits({ document: page, status: {}, remount: async (_model, restore) => { mounts++; await restore(); } });
+    const writer = { live: where === "liveProse", redrawSoon: () => { soon++; }, settled: async () => {},
+      read: () => ({ writable: true, undo: [], redo: [], document: {} }), subscribe() {},
+      editLibraryLabel: async () => {
+        page.activeElement = { prose, liveProse: prose, script: elsewhere }[where] ?? body;
+        return { ok: true, refreshCatalog: true };
+      } };
+    edits.attach(writer);
+    await edits.editLibraryLabel({}, "add", "Fog", { focus: { selector: "[data-flabadd]" } });
+    assert.deepEqual([where, mounts, soon, focused], [where, where.endsWith("rose") ? 0 : 1, where === "liveProse" ? 1 : 0,
+      where === "body" ? ["[data-flabadd]"] : []]);
+  }
 });
 
 test("revoked, disposed opening and lost answer do not produce false history or a second request", async () => {
@@ -128,4 +161,20 @@ test("successive local label inverses link only versions whose exact metadata wa
   f.collaborator();
   assert.equal((await w.undo()).ok, false);
   assert.deepEqual(f.card().labels, ["Fog", "Other actor"]);
+});
+
+test("a Library refresh that ends during a redraw also reaches the copy that redraw makes current", async () => {
+  const { default: region } = await import("../../packages/project-service-host/browser/next/97-z41-library-footage.region.js");
+  const document = { projectId, activeDraft: { blocks: [] } };
+  const saved = () => ({ project: { projectId }, headerContext: { role: "producer" }, head: { document }, libraryFootage: "old" });
+  const project = saved(), receipt = saved(), next = saved();
+  let redrawing;
+  await region.refreshRead({ project: () => project, receipt: () => receipt, redrawing: () => redrawing,
+    params: new URLSearchParams(), document, current: () => true,
+    get: async path => {
+      redrawing = next; // The redraw copied the old catalog before this answer arrived.
+      return Response.json(path.endsWith("/projects") ? { projects: [{ id: researchProjectId }] } : { clips: [], labelWrites: true });
+    } });
+  for (const copy of [project, receipt, next]) assert.deepEqual(copy.libraryFootage,
+    { status: "available", projectId: researchProjectId, cards: [], labelWrites: true });
 });

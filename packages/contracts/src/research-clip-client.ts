@@ -222,7 +222,7 @@ function canonicalClipMetadata(candidate: ResearchLoggedCandidateInputV2) {
         typeof tag === "string" && tag === tag.trim() && tag.length > 0 && tag.length <= 80 &&
         !Array.from(tag).some(char => char.charCodeAt(0) <= 31 || char.charCodeAt(0) === 127)) ||
       new Set(tags.map(labelKey)).size !== tags.length) {
-    throw new ResearchReadError(409, "Research clip metadata cannot be safely edited.");
+    throw new ResearchReadError(422, "Research clip metadata cannot be safely edited.");
   }
   return { notes, tags: tags as string[] };
 }
@@ -923,6 +923,7 @@ export function createResearchClient(options: {
       }
       const retained = tags.filter(tag => labelKey(tag) !== normalized);
       const desired = action === "add" ? [...tags, label] : retained;
+      // Past the write, a surprise means unconfirmed, never "nothing changed".
       const confirm = (saved: ResearchLoggedCandidateInputV2) => {
         const metadata = canonicalClipMetadata(saved);
         const added = metadata.tags.find(tag => labelKey(tag) === normalized);
@@ -930,14 +931,14 @@ export function createResearchClient(options: {
             metadata.tags.length !== desired.length ||
             retained.some(tag => !metadata.tags.includes(tag)) ||
             (action === "add" ? added === undefined || !validResearchLabel(added) : added !== undefined)) {
-          throw new ResearchReadError(409, "Research could not confirm the exact label edit.");
+          throw new Error("Research could not confirm the exact label edit.");
         }
         return { version: saved.version, label: action === "add" ? added! : label };
       };
       await beforeWrite?.();
       const receipt = confirm(read(await requestJson(path, { expectedVersion, notes, tags: desired })));
       const checked = confirm(read(await get(path)));
-      if (checked.label !== receipt.label) throw new ResearchReadError(409, "Research label changed.");
+      if (checked.label !== receipt.label) throw new Error("Research could not confirm the exact label edit.");
       return checked;
     },
 

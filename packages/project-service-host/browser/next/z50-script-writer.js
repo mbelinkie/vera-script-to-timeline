@@ -794,7 +794,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     try {
       const response = await send("/authoring/research-clip-label", "POST", {
         timelineProjectId: projectId, researchProjectId, clipId, expectedVersion, action, label,
-      });
+      }, undefined, 40_000);
       const receipt = await response.json();
       const key = value => value.normalize("NFKC").toLocaleLowerCase("en-US");
       if (response.ok && receipt.researchProjectId === researchProjectId && receipt.clipId === clipId &&
@@ -803,9 +803,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         result = { ok: true, document: latest(), inverse: { researchProjectId, clipId,
           expectedVersion: receipt.version, action: action === "add" ? "remove" : "add", label: receipt.label } };
       } else {
-        result = refuse(response.status === 409 ? "The Research clip changed. Choose the label again." :
+        // Clip versions only go up, so a refused version stays refused: its history step cannot return.
+        result = { ...refuse(response.status === 409 ? "The Research clip changed. Choose the label again." :
           response.status === 403 ? "Research label editing is not permitted." :
-          "Research could not confirm the label edit. Check the refreshed Library.");
+          response.status === 422 ? "This clip’s labels can only be changed in Research." :
+          "Research could not confirm the label edit. Check the refreshed Library."),
+          incompatible: response.status === 409 || response.status === 422 };
       }
     } catch {
       result = refuse("Research could not confirm the label edit. Check the refreshed Library.");
@@ -821,7 +824,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const result = await writeLabel(edit);
     if (result.ok) {
       if (result.inverse.label !== edit.label)
-        return { ...refuse("Research did not confirm the exact inverse label."), refreshCatalog: true };
+        return { ...refuse("Research did not confirm the exact inverse label."), incompatible: true, refreshCatalog: true };
       labelVersions.set(labelVersionKey(edit, entry.returnVersion), result.inverse.expectedVersion);
       entry.returnVersion = edit.expectedVersion;
       entry.labelEdit = result.inverse;
@@ -916,8 +919,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (entry.range) return rangeHistory(from, to, entry);
     if (entry.labelEdit) {
       const result = await replayLabel(entry);
-      if (result.ok) {
-        from.pop(); to.push(entry); historyChanged(); changed();
+      // Kept, a step that can never apply would block every earlier step behind it.
+      if (result.ok || result.incompatible) {
+        from.pop();
+        if (result.ok) to.push(entry);
+        historyChanged(); changed();
       }
       return { ...result, focus: entry.focus };
     }
