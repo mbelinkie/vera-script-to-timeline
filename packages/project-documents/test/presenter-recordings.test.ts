@@ -81,9 +81,28 @@ describe("presenter recordings catalogue", () => {
     const response = await h.recordings.paceSamples(PROJECT, h.viewer);
     expect(response.samples).toHaveLength(5);
     expect(response.samples[2]).toEqual({ takeId: analysis.takes[2]!.takeId, recordingName: "A001_C003.mov", takeNumber: 1,
-      shotOn: "2026-12-14", durationMs: 3754, spokenWords: 5, excerpt: "nobody could explain the bell", wordsPerMinute: 80 });
+      shotOn: "2026-12-14", startMs: 14598, durationMs: 3754, spokenWords: 5, excerpt: "nobody could explain the bell", wordsPerMinute: 80 });
     await h.recordings.publish(PROJECT, h.editor, second);
     expect(await h.recordings.paceSamples(PROJECT, h.viewer)).toEqual(response);
+  });
+
+  it("excludes takes with a gap in the heard words and refuses to save the partial measurement", async () => {
+    const h = await setup(), [submission] = example().submissions;
+    const secondReading = submission.takes[0]!.readings[1]!;
+    // The transcript had an ad-lib between the two readings that neither claimed.
+    secondReading.said.firstHeard++;
+    for (const word of secondReading.words) {
+      if (word.heard) { word.heard.first++; word.heard.last++; }
+    }
+    const { analysis } = await h.recordings.publish(PROJECT, h.editor, submission);
+    const takeId = analysis.takes[0]!.takeId;
+    const value = { source: "measured", manualWordsPerMinute: 150,
+      measured: { sampleMediaReferenceId: takeId, spokenWords: 13, durationMs: 6256, wordsPerMinute: 125 } };
+    await expect(h.service.patchSetting(PROJECT, h.owner, { baseSettingsRevision: 0,
+      clientMutationId: randomUUID(), setting: "narrationPace", value })).rejects.toMatchObject({ status: 400 });
+    expect((await h.service.getSettings(PROJECT, h.viewer)).settingsRevision).toBe(0);
+    const { samples } = await h.recordings.paceSamples(PROJECT, h.viewer);
+    expect(samples.map(sample => sample.takeId)).toEqual(analysis.takes.slice(1).map(take => take.takeId));
   });
 
   it("refuses forged, missing, foreign, out-of-range, stale and non-Producer measured pace saves", async () => {

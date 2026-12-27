@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { EV24_QUOTE_REVISION, selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { placeResearchQuoteV2 } from "@vera/contracts/authoring-v2";
+import type { PresenterAnalysisSubmissionV1, PresenterAnalysisV1, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
 let h: Awaited<ReturnType<typeof accountFixture>>, browser: Browser;
@@ -22,19 +23,19 @@ const sizes = [{ width: 1280, height: 800 }, { width: 1024, height: 768 }];
 const settingsPath = () => "/authoring/projects/" + h.projectId + "/settings";
 const stored = async () => (await (await h.request(settingsPath())).json() as { settings: Record<string, unknown> | null }).settings ?? {};
 const title = async () => (await (await h.request("/authoring/projects/" + h.projectId)).json() as { project: { title: string } }).project.title;
-async function signedInContext(who: string, viewport: typeof sizes[number]) {
+async function signedInContext(who: string, viewport: typeof sizes[number], fixture = h) {
   const context = await browser.newContext({ viewport });
-  await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+  await context.addCookies([{ name: "qa_account", value: fixture.cookies[who]!.slice(11), url: fixture.origin, httpOnly: true, sameSite: "Strict" }]);
   return context;
 }
-async function open(who: string, viewport: typeof sizes[number], setup?: (page: Page) => Promise<void>):
+async function open(who: string, viewport: typeof sizes[number], setup?: (page: Page) => Promise<void>, fixture = h):
 Promise<{ context: BrowserContext; page: Page; errors: string[]; writes: string[] }> {
-  const context = await signedInContext(who, viewport);
+  const context = await signedInContext(who, viewport, fixture);
   const page = await context.newPage(), errors: string[] = [], writes: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", request => { if (["PATCH", "PUT"].includes(request.method())) writes.push(request.url()); });
   await setup?.(page);
-  await page.goto(h.origin + "/next/?project=" + h.projectId);
+  await page.goto(fixture.origin + "/next/?project=" + fixture.projectId);
   await page.locator('#next-frame[data-state="ready"]').waitFor();
   return { context, page, errors, writes };
 }
@@ -840,6 +841,106 @@ it("measures a published take before saving it and preserves the manual pace", a
     expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("155 wpm manual");
   } finally { await context.close(); }
 }, 60_000);
+
+describe("recorded speech samples in Project settings", () => {
+  let fixture: typeof h, analysis: PresenterAnalysisV1;
+  beforeAll(async () => {
+    const { script, submissions: [submission] } = JSON.parse(await readFile(new URL(
+      "../../../tests/data/presenter_recordings/example.v1.json", import.meta.url), "utf8")) as {
+      script: ScriptDocumentV2; submissions: [PresenterAnalysisSubmissionV1];
+    };
+    fixture = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, false, undefined, undefined, undefined, script);
+    const { revision, digest } = await fixture.documents.getDocument(fixture.projectId, fixture.actors.owner!);
+    const response = await fetch(fixture.origin + "/v1/projects/" + fixture.projectId + "/presenter-recordings/analyses", {
+      method: "POST", headers: { authorization: fixture.bearers.owner!, "content-type": "application/json" },
+      body: JSON.stringify({ ...submission, script: { documentId: script.id, revision, digest } }),
+    });
+    expect(response.status, await response.clone().text()).toBe(201);
+    ({ analysis } = await response.json() as { analysis: PresenterAnalysisV1 });
+    await fixture.auth.changeMembership(fixture.projectId, fixture.actors.owner!, fixture.actors.editor!.principalId, "producer");
+  }, 60_000);
+  afterAll(async () => { await fixture?.stop(); });
+
+  async function patch(setting: string, value: unknown, who = "owner") {
+    const actor = fixture.actors[who]!;
+    const { settingsRevision } = await fixture.documents.getSettings(fixture.projectId, actor);
+    return await fixture.documents.patchSetting(fixture.projectId, actor, {
+      baseSettingsRevision: settingsRevision, clientMutationId: randomUUID(), setting, value,
+    });
+  }
+  async function openPace() {
+    return await open("owner", sizes[0]!, undefined, fixture);
+  }
+  async function showPace(page: Page) {
+    await page.locator("[data-gear]").click();
+    await section(page, "script");
+    return card(page, "pace");
+  }
+
+  it("saves the manual fallback independently of the measured pace", async () => {
+    await patch("narrationPace", { source: "manual", manualWordsPerMinute: 155 });
+    const { context, page } = await openPace();
+    try {
+      const pace = await showPace(page), footage = pace.getByRole("radio", { name: "Calculate from footage" });
+      await footage.check();
+      await pace.getByLabel("Timed speech sample").selectOption(analysis.takes[0]!.takeId);
+      await pace.getByRole("button", { name: "Measure pace from this sample" }).click();
+      await pace.getByRole("button", { name: "Use 125 wpm" }).click();
+      await saved(page, "pace");
+      const wpm = pace.getByRole("spinbutton");
+      await wpm.fill("164"); await wpm.press("Enter"); await saved(page, "pace");
+      const { effective } = await fixture.documents.getSettings(fixture.projectId, fixture.actors.owner!);
+      expect(effective.narrationPace).toMatchObject({ source: "measured", manualWordsPerMinute: 164,
+        measured: { sampleMediaReferenceId: analysis.takes[0]!.takeId, wordsPerMinute: 125 } });
+      expect(await footage.isChecked()).toBe(true);
+      expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("125 wpm measured");
+      await pace.getByRole("radio", { name: "Manual pace" }).check();
+      await saved(page, "pace");
+      expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("164 wpm manual");
+    } finally { await context.close(); }
+  }, 60_000);
+
+  it("restores the confirmed measured source when keeping it after a stale manual switch", async () => {
+    await patch("narrationPace", { source: "measured", manualWordsPerMinute: 164, measured: {
+      sampleMediaReferenceId: analysis.takes[0]!.takeId, spokenWords: 13, durationMs: 6256, wordsPerMinute: 125,
+    } });
+    const { context, page } = await openPace();
+    try {
+      const pace = await showPace(page), manual = pace.getByRole("radio", { name: "Manual pace" });
+      await pace.getByText("In use", { exact: true }).waitFor();
+      await patch("allowJumpCuts", true, "editor");
+      // A refused switch can immediately redraw the checked state, so send a user click.
+      await manual.click();
+      await pace.getByRole("button", { name: "Keep 125 wpm" }).click();
+      expect(await manual.isChecked()).toBe(false);
+      expect(await pace.getByRole("radio", { name: "Calculate from footage" }).isChecked()).toBe(true);
+      expect(await pace.getByLabel("Timed speech sample").inputValue()).toBe(analysis.takes[0]!.takeId);
+      expect(await pace.getByText("In use", { exact: true }).isVisible()).toBe(true);
+    } finally { await context.close(); }
+  }, 60_000);
+
+  it("shows recording start positions for colliding take labels and keeps their take IDs", async () => {
+    await patch("narrationPace", { source: "manual", manualWordsPerMinute: 155 });
+    const { context, page } = await openPace();
+    try {
+      const pace = await showPace(page);
+      await pace.getByRole("radio", { name: "Calculate from footage" }).check();
+      const picker = pace.getByLabel("Timed speech sample");
+      const labels = picker.locator("option").filter({ hasText: /^A001_C003\.mov · Take 1\b/u });
+      await expect.poll(() => labels.allTextContents()).toEqual([
+        "A001_C003.mov · Take 1 · 0.834 s", "A001_C003.mov · Take 1 · 14.598 s",
+      ]);
+      await picker.selectOption({ label: "A001_C003.mov · Take 1 · 14.598 s" });
+      expect(await picker.inputValue()).toBe(analysis.takes[2]!.takeId);
+      await pace.getByRole("button", { name: "Measure pace from this sample" }).click();
+      await pace.getByRole("button", { name: "Use 96 wpm" }).click();
+      await saved(page, "pace");
+      const { effective } = await fixture.documents.getSettings(fixture.projectId, fixture.actors.owner!);
+      expect(effective.narrationPace).toMatchObject({ measured: { sampleMediaReferenceId: analysis.takes[2]!.takeId } });
+    } finally { await context.close(); }
+  }, 60_000);
+});
 
 it("saves only approved Quote box defaults, preserving existing quotes", async () => {
   const choice: SelectableQuoteTemplate = { projectId: h.projectId, projectRevisionId: "revision_" + "d".repeat(24),

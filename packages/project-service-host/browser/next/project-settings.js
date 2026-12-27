@@ -237,7 +237,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
       if (projectId !== access.projectId || !Array.isArray(samples) || !samples.every(sample =>
         record(sample) && uuid(sample.takeId) && typeof sample.recordingName === "string" &&
         typeof sample.excerpt === "string" && (sample.shotOn === null || typeof sample.shotOn === "string") &&
-        [sample.takeNumber, sample.durationMs, sample.spokenWords, sample.wordsPerMinute]
+        [sample.takeNumber, sample.startMs, sample.durationMs, sample.spokenWords, sample.wordsPerMinute]
           .every(value => Number.isSafeInteger(value) && value >= 0))) throw new Error("Invalid speech samples");
       return samples;
     },

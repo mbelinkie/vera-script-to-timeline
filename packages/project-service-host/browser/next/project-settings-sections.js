@@ -239,11 +239,9 @@ function script({ h, add, settings, readOnly, drafts }) {
     samplesPanel,
     h("div", "ps-now", null, h("span", "ps-caps", null, "This project now"), now));
   add(row);
-  const saveManual = value => {
-    browsing = false;
-    const current = settings.pace.state().current?.value;
-    settings.pace.edit({ source: "manual", manualWordsPerMinute: value,
-      ...(current?.measured ? { measured: current.measured } : {}) });
+  const saveManual = (value, source = current?.source) => {
+    if (!current) return;
+    settings.pace.edit({ ...current, source, manualWordsPerMinute: value });
     void settings.pace.save();
   };
   const typed = typedField(wpm, { drafts, key: "pace", save: saveManual, invalid: (...args) => setting.invalid(...args),
@@ -251,6 +249,11 @@ function script({ h, add, settings, readOnly, drafts }) {
       ? { value: Number(input.value) } : { error: "Enter a whole number from 60 to 260 words per minute." } });
   let browsing, samples, loading = false, unread = false, previewId, current, canUse;
   const sampleName = sample => sample.recordingName + " · Take " + sample.takeNumber;
+  const sampleNames = new Map();
+  function selectSavedSample() {
+    const id = current?.measured?.sampleMediaReferenceId;
+    if (sampleNames.has(id)) sampleChoice.value = id;
+  }
   const selectedSample = () => samples?.find(sample => sample.takeId === sampleChoice.value);
   function drawSample() {
     const sample = selectedSample(), activeId = current?.source === "measured" && current.measured.sampleMediaReferenceId;
@@ -270,7 +273,7 @@ function script({ h, add, settings, readOnly, drafts }) {
     if (!sample) return;
     excerpt.textContent = sample.excerpt ? "“" + sample.excerpt + "”" : "";
     const length = sample.durationMs < 1000 ? sample.durationMs / 1000 + " s" : minutes(sample.durationMs / 1000);
-    facts.textContent = [sampleName(sample), sample.shotOn, length + " long",
+    facts.textContent = [sampleNames.get(sample.takeId), sample.shotOn, length + " long",
       sample.spokenWords + (sample.spokenWords === 1 ? " spoken word" : " spoken words")].filter(Boolean).join(" · ");
     const measurement = isActive ? current.measured : sample;
     measured.textContent = "Measured: " + measurement.wordsPerMinute + " wpm";
@@ -289,10 +292,18 @@ function script({ h, add, settings, readOnly, drafts }) {
     settings.paceSamples().then(list => {
       if (!live) return;
       samples = list;
-      sampleChoice.replaceChildren(...list.map(sample => h("option", "", { value: sample.takeId }, sampleName(sample))));
-      if (current?.measured && list.some(sample => sample.takeId === current.measured.sampleMediaReferenceId)) {
-        sampleChoice.value = current.measured.sampleMediaReferenceId;
+      const counts = new Map();
+      for (const sample of list) {
+        const name = sampleName(sample);
+        counts.set(name, (counts.get(name) ?? 0) + 1);
       }
+      sampleChoice.replaceChildren(...list.map(sample => {
+        const name = sampleName(sample);
+        const label = counts.get(name) > 1 ? name + " · " + sample.startMs / 1000 + " s" : name;
+        sampleNames.set(sample.takeId, label);
+        return h("option", "", { value: sample.takeId }, label);
+      }));
+      selectSavedSample();
     }).catch(() => { unread = true; }).finally(() => {
       loading = false;
       if (live) drawSample();
@@ -308,7 +319,8 @@ function script({ h, add, settings, readOnly, drafts }) {
   }
   manual.addEventListener("change", () => {
     if (!manual.checked || !current) return;
-    saveManual(current.manualWordsPerMinute);
+    browsing = false;
+    saveManual(current.manualWordsPerMinute, "manual");
     drawPaceSource();
   });
   footage.addEventListener("change", () => {
@@ -334,6 +346,13 @@ function script({ h, add, settings, readOnly, drafts }) {
     draw(s, enabled, value) {
       current = s.current?.value;
       canUse = enabled;
+      if (s.phase === "conflict") {
+        browsing = undefined;
+        previewId = undefined;
+        selectSavedSample();
+      } else if (current && browsing === (current.source === "measured")) {
+        browsing = undefined;
+      }
       const pace = paceInUse(current ?? null);
       inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
       inUse.hidden = !pace;

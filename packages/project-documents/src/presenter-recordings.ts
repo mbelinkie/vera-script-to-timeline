@@ -60,6 +60,7 @@ export interface PresenterPaceSample {
   recordingName: string;
   takeNumber: number;
   shotOn: string | null;
+  startMs: number;
   durationMs: number;
   spokenWords: number;
   excerpt: string;
@@ -351,22 +352,29 @@ export async function presenterPaceSamples(db: SqlClient, projectId: string, tak
     const { recordings, takes } = verified<PresenterAnalysisV1>(analysis_json, content_digest);
     const byId = new Map(recordings.map((recording) => [recording.recordingId, recording]));
     const selected = new Set(take_ids);
-    return takes.filter((take) => selected.has(take.takeId)).map((take) => {
+    return takes.filter((take) => selected.has(take.takeId)).flatMap((take) => {
       const recording = byId.get(take.recordingId);
       if (!recording) throw unavailable();
       const heard = new Map<number, string>();
       for (const { said } of take.readings) {
         said.words.forEach((word, index) => heard.set(said.firstHeard + index, word));
       }
-      const words = [...heard.keys()].sort((a, b) => a - b).map((index) => heard.get(index)!)
+      const indices = [...heard.keys()].sort((a, b) => a - b);
+      // Sentence readings can skip heard words between them. Their partial transcript
+      // cannot measure the whole take. This also excludes takes without readings.
+      if (!indices.length || indices.at(-1)! - indices[0]! + 1 !== indices.length) return [];
+      const words = indices.map((index) => heard.get(index)!)
         .join(" ").replace(/\[[^\]]*\]/gu, " ").split(/\s+/u).filter((word) => /[\p{L}\p{N}]/u.test(word));
+      if (!words.length) return [];
       const text = [...words.join(" ")];
-      const durationMs = Math.round((take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate));
-      return {
+      const frameMs = msPerFrame(recording.frameRate);
+      const startMs = Math.round(take.span.startFrame * frameMs);
+      const durationMs = Math.round((take.span.endFrame - take.span.startFrame) * frameMs);
+      return [{
         takeId: take.takeId, recordingName: recording.file.name, takeNumber: take.number, shotOn: recording.shotOn,
-        durationMs, spokenWords: words.length, excerpt: text.length > 140 ? text.slice(0, 140).join("").trimEnd() + "…" : text.join(""),
+        startMs, durationMs, spokenWords: words.length, excerpt: text.length > 140 ? text.slice(0, 140).join("").trimEnd() + "…" : text.join(""),
         wordsPerMinute: durationMs > 0 ? Math.round(words.length / (durationMs / 60_000)) : 0,
-      };
+      }];
     });
   });
 }
