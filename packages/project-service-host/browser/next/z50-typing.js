@@ -122,8 +122,17 @@ function textPoint(prose, offset) {
 
 /** Put back a caret or a directed selection at saved-text offsets. */
 export function placeCaret(prose, offset, anchor = offset) {
-  const to = textPoint(prose, offset), from = anchor === offset ? to : textPoint(prose, anchor);
-  prose.ownerDocument.getSelection().setBaseAndExtent(...from, ...to);
+  const document = prose.ownerDocument, selection = document.getSelection();
+  const to = textPoint(prose, offset);
+  if (anchor !== offset) {
+    selection.setBaseAndExtent(...textPoint(prose, anchor), ...to);
+    return;
+  }
+  const range = document.createRange();
+  range.setStart(...to);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
 }
 
 /**
@@ -376,7 +385,7 @@ export function createEdits({ document, status, remount }) {
       if (!writer || writing || composing || redraws) return false;
       // As in refresh(): a locked script keeps nothing typed for later.
       const prose = edits.writable ? editableProse(document.activeElement) : null;
-      const selection = document.getSelection();
+      const selection = prose && document.getSelection();
       const offset = prose && caretOffset(prose, selection);
       const anchor = offset == null ? null : textOffset(prose, selection.anchorNode, selection.anchorOffset);
       const focus = prose ? { rowId: activeRow(), offset: offset ?? 0, anchor: anchor ?? offset ?? 0 } : null;
