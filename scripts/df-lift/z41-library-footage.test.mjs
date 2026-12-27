@@ -567,3 +567,17 @@ test("preview wiring binds only actual card and leaves nested actions unwired", 
     assert.equal(Object.hasOwn(node.attrs, "data-z41-unwired"), !enabled);
   }
 });
+
+test("imported footage renders durable plain-text mark at both sizes without origin navigation", () => {
+  const [card] = footageCatalogCards(a,[clip]);
+  for (const viewport of ["1280x800","1024x768"]) {
+    const native = renderFootageCard(document, viewport, card);
+    assert.equal(native.querySelector("[data-amark]"), null);
+    const imported = renderFootageCard(document, viewport, { ...card, importMark: { text: "From <Project> · Dana Pell · 9 Aug 2025" } });
+    const mark = imported.querySelector("[data-amark]");
+    assert.equal(content(mark), "From <Project> · Dana Pell · 9 Aug 2025");
+    assert.equal(mark.tag, "span");
+    assert.equal(mark.attrs.href, undefined);
+    assert.equal(imported.attrs["data-z41-card"], native.attrs["data-z41-card"]);
+  }
+});

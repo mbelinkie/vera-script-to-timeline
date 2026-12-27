@@ -1,6 +1,7 @@
 import * as unused from "./z41-footage-unused-default.generated.js";
 import * as single from "./z41-footage-used-single-default.generated.js";
 import * as multiple from "./z41-footage-used-multiple-default.generated.js";
+import { appendImportMark } from "./library-import-mark.js";
 import { labelColors, loggedDate } from "./z41-library-data.js";
 
 // r36 has one card; the lifted samples differ only in the usage footer. Labels
@@ -103,6 +104,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
         part.append(document.createTextNode(child.whitespace));
       }
     }
+    if (node.path === "0.0.1.1") appendImportMark(document, part, card.importMark);
     return part;
   }
   const root = build(tree);

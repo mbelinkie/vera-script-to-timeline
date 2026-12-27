@@ -742,3 +742,16 @@ test("only the authorized writable placement affordance is bound, including used
     f.dispose();
   }
 });
+
+test("imported quote marks are plain text and do not enable placement on read-only cards", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const native = renderQuoteCard(dom, viewport, cards[0]);
+    assert.equal(native.querySelector("[data-amark]"), null);
+    const imported = renderQuoteCard(dom, viewport, { ...cards[0], importMark: { text: "From <Project> · 9 Aug 2025" } });
+    const mark = imported.querySelector("[data-amark]");
+    assert.equal(mark.textContent, "From <Project> · 9 Aug 2025");
+    assert.equal(mark.getAttribute("href"), null);
+    assert.equal(imported.getAttribute("data-z42-card"), native.getAttribute("data-z42-card"));
+    assert.equal(imported.querySelector("[data-q30place]").getAttribute("aria-disabled"), "true");
+  }
+});

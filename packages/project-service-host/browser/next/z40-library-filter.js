@@ -22,18 +22,37 @@ export function matchesQuery(fields, query) {
   return words.every(word => hay.includes(word));
 }
 
+// Facets are derived from authorized target records, not the origin roster.
+export function libraryFacets(footage, quotes) {
+  const cards = [...footage, ...(quotes ?? [])];
+  const unique = values => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const origins = new Map();
+  for (const card of cards) if (card.importMark) origins.set(card.importMark.originProjectId, card.importMark.originProjectName);
+  return {
+    logger: [["", "Logged by: anyone"], ...unique(cards.map(card => card.loggerName)).map(name => [name, name])],
+    label: [["", "Any label"], ...unique(footage.flatMap(card => card.labels ?? [])).map(name => [name, name])],
+    from: [["", "From: any project"], ["this", "From: this project"], ...[...origins].sort((a,b) => a[1].localeCompare(b[1])).map(([id, name]) => [id, "From: " + name])],
+  };
+}
+
+function facetsAllow(card, filters) {
+  return (!filters.logger || card.loggerName === filters.logger) &&
+    (!filters.label || card.labels?.includes(filters.label)) &&
+    (!filters.from || (filters.from === "this" ? !card.importMark : card.importMark?.originProjectId === filters.from));
+}
+
 const usageAllows = (use, count) => use === "all" || (use === "used") === count > 0;
 
 // Footage: title and transcript (r12Hay). Quotes: text, speaker, citation and
 // source title (r30Vals). Usage counts only uses in the script, as r36 does.
 export function footageShown(card, filters) {
   return filters.kind !== "quotes" && matchesQuery([card.title, card.transcript], filters.query) &&
-    usageAllows(filters.use, card.scriptCount);
+    usageAllows(filters.use, card.scriptCount) && facetsAllow(card, filters);
 }
 
 export function quoteShown(quote, filters) {
   return filters.kind !== "footage" && matchesQuery([quote.text, quote.speaker, quote.citation, quote.title], filters.query) &&
-    usageAllows(filters.use, quote.useCount);
+    usageAllows(filters.use, quote.useCount) && facetsAllow(quote, filters);
 }
 
 // The options never change; reuse the comparator instead of constructing a
@@ -108,7 +127,8 @@ export function noMatch(filters, plan, footage, quotes) {
 export function clearMatchFilters(filters, footage, quotes) {
   const emptyKind = (filters.kind === "footage" && footage?.length === 0) ||
     (filters.kind === "quotes" && quotes?.length === 0);
-  return { query: "", use: "all", kind: emptyKind ? "all" : filters.kind };
+  return { query: "", use: "all", kind: emptyKind ? "all" : filters.kind,
+    ...Object.fromEntries(["logger", "label", "from"].filter(key => key in filters).map(key => [key, ""])) };
 }
 
 // Roving radio keys (q30KindKey, fpUseKey).

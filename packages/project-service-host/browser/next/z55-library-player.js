@@ -1,3 +1,4 @@
+import { appendImportMark } from "./library-import-mark.js";
 import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
 import { APPROXIMATE_TIMES } from "./approximate-times.js";
@@ -95,7 +96,8 @@ export function mountLibraryPlayer(ctx) {
     const header = node("div", "z55-header");
     node("span", "", card.title, header);
     button("✕", header, () => close(), "Close the clip player");
-    node("span", "z55-muted", "Library · Logged clip");
+    const meta = node("span", "z55-muted", "Library · Logged clip");
+    appendImportMark(doc, meta, card.importMark);
     if (card.approximateTimes) {
       const approximate = node("div", "z55-approximate");
       node("span", "", "⚠\uFE0E", approximate).setAttribute("aria-hidden", "true");

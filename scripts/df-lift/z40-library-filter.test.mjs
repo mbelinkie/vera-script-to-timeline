@@ -166,3 +166,24 @@ test("clear resets the search and usage, preserves sort and viable Show, and rec
   const g = filters({ kind: "footage", sort: "title" });
   assert.deepEqual({ ...g, ...clearMatchFilters(g, [], quotes) }, filters({ sort: "title" }));
 });
+
+test("r3 facets distinguish native, imported, authorized logger and clip labels", async () => {
+  const { libraryFacets } = await import("../../packages/project-service-host/browser/next/z40-library-filter.js");
+  const mark = { originProjectId: "origin", originProjectName: "Stored project" };
+  const native = { ...footage[0], loggerName: "Ada", labels: ["Tide"] };
+  const imported = { ...footage[1], importMark: mark, labels: ["Fog"] };
+  const importedQuote = { ...quotes[0], importMark: mark, loggerName: "Ada" };
+  const inventory = [native, imported], qs = [importedQuote, quotes[1]];
+  const facets = libraryFacets(inventory, qs);
+  assert.deepEqual(facets.logger, [["", "Logged by: anyone"], ["Ada", "Ada"]]);
+  assert.deepEqual(facets.label, [["", "Any label"], ["Fog", "Fog"], ["Tide", "Tide"]]);
+  assert.deepEqual(facets.from, [["", "From: any project"], ["this", "From: this project"], ["origin", "From: Stored project"]]);
+  let plan = planLibrary(filters({ from: "origin" }), inventory, qs);
+  assert.deepEqual([...plan.footageShown], [imported.id]);
+  assert.deepEqual([...plan.quotesShown], [importedQuote.id]);
+  plan = planLibrary(filters({ from: "this", logger: "Ada", label: "Tide" }), inventory, qs);
+  assert.deepEqual([...plan.footageShown], [native.id]);
+  assert.equal(plan.quotesShown.size, 0);
+  assert.deepEqual(clearMatchFilters(filters({ logger: "Ada", label: "Tide", from: "origin" }), inventory, qs),
+    { query: "", use: "all", kind: "all", logger: "", label: "", from: "" });
+});

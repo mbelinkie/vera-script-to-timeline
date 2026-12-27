@@ -1,3 +1,4 @@
+import { appendImportMark } from "./library-import-mark.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import * as article from "./z42-quote-article.generated.js";
 import * as sharedArticle from "./z42-quote-article-shared.generated.js";
@@ -38,6 +39,9 @@ function pictureCaption(picture, shared, template) {
     "No picture · placing it adds a Need to Find background" : "No picture available";
   return "Picture unavailable";
 }
+
+const quoteOwners = new WeakMap();
+export const ownedQuoteCard = node => quoteOwners.get(node);
 
 export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, current = () => false } = {}) {
   const template = quoteTemplate(card, picture, shared);
@@ -100,6 +104,8 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
     "data-z42-text": card.text, "data-z42-use-count": card.useCount,
     "data-z42-picture": picture, "data-z42-kind": card.presentationKind,
   })) root.setAttribute(key, String(value));
+  appendImportMark(document, [...root.querySelectorAll("[data-df-node]")].find(node => node.getAttribute("data-df-node") === "0.2.0"), card.importMark);
+  quoteOwners.set(root, card);
   return root;
 }
 

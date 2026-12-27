@@ -2,10 +2,8 @@ import { initialFilters, SORTS } from "./z40-library-filter.js";
 
 export const COUNT_UNAVAILABLE = "Library count unavailable";
 // Bind the Library's filter chrome (S03 r30, carried in r36). Show, search,
-// Sort and Usage are wired by z40-library.js; Short transcripts, Logged by,
-// Label, Thumbnails and Close look as designed and are marked unwired: they
-// say "Not available yet" on hover or focus (z40-library.css) and do nothing.
-// The catalog has no loggers or labels yet, so those selects hold only "Any".
+// Sort, Usage and real catalog facets are wired by z40-library.js. Short
+// transcripts and Thumbnails retain the existing unwired presentation.
 const children = node => node.children?.filter(child => child.tag) ?? [];
 const walk = node => [node, ...children(node).flatMap(walk)];
 const marked = (root, marker) => walk(root).filter(node => Object.hasOwn(node.attrs ?? {}, marker));
@@ -150,13 +148,50 @@ export function renderLibraryControls(document, viewport, template, filters = in
   }
   // The lift disables every form control; the design's are enabled.
   for (const control of element.querySelectorAll("input, select")) control.removeAttribute("disabled");
-  for (const control of [checkbox, range, element.querySelector("[data-fp-logger]"), element.querySelector("[data-fp-label]")]) {
+  for (const control of [checkbox, range]) {
     unwire(control);
   }
   // A select or input draws no ::after; its wrapper carries the note.
   element.querySelector("[data-fp-short]").setAttribute("data-z40-note", "");
   range.parentElement.setAttribute("data-z40-note", "");
-  element.querySelector("[data-fp-logger]").parentElement.setAttribute("data-z40-note-select", "");
+  const logger = element.querySelector("[data-fp-logger]");
+  const label = element.querySelector("[data-fp-label]");
+  const sorter = element.querySelector("[data-fp-sort]");
+  const usage = element.querySelector("[data-fp-use]").parentElement;
+  const row = logger.parentElement;
+  const create = tag => document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+  const from = create("select");
+  from.setAttribute("data-fp-from", "1");
+  from.setAttribute("aria-label", "From");
+  for (const [value, name] of [["", "From: any project"], ["this", "From: this project"]]) {
+    const option = create("option");
+    option.setAttribute("value", value);
+    option.append(document.createTextNode(name));
+    from.append(option);
+  }
+  from.value = filters.from ?? "";
+  row.insertBefore(from, sorter);
+  const disclosure = create("button");
+  disclosure.setAttribute("type", "button");
+  disclosure.setAttribute("data-fp-filters-btn", "1");
+  disclosure.setAttribute("aria-controls", "fp-filters");
+  disclosure.setAttribute("aria-expanded", "false");
+  disclosure.append(document.createTextNode("Filters"));
+  row.append(disclosure);
+  const group = create("div");
+  group.setAttribute("id", "fp-filters");
+  group.setAttribute("data-fp-filters", "1");
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", "Filters");
+  if (viewport === "1024x768") {
+    row.parentElement.insertBefore(group, row.nextElementSibling ?? null);
+    group.append(logger, label, from, usage);
+    group.setAttribute("data-z40-hidden", "");
+  } else {
+    disclosure.setAttribute("data-z40-hidden", "");
+    group.setAttribute("data-z40-hidden", "");
+    element.append(group);
+  }
   return element;
 }
 

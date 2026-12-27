@@ -77,7 +77,7 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
       assert.equal(root.querySelector("[data-fp-use]").parentElement.attrs.role, "radiogroup");
       for (const node of root.querySelectorAll("input, select, button")) assert.equal(node.attrs.disabled, undefined);
       assert.deepEqual(root.querySelectorAll("[data-z40-unwired]").map(node => Object.keys(node.attrs).find(key => key.startsWith("data-fp-"))),
-        ["data-fp-shortcb", "data-fp-logger", "data-fp-label", "data-fp-thumb"]);
+        ["data-fp-shortcb", "data-fp-thumb"]);
       for (const node of root.querySelectorAll("[data-z40-unwired]")) assert.equal(node.attrs["aria-disabled"], undefined);
       for (const key of ["data-q30kind", "data-fp-use"]) {
         assert.deepEqual(root.querySelectorAll("[" + key + "]").map(node => node.tabIndex ?? Number(node.attrs.tabindex)),
@@ -871,4 +871,62 @@ test("Z40 redraw aborts stale recovery and the new nonblocking owner publishes i
   assert.deepEqual(old.list.querySelectorAll("[data-z42-card]"), []);
   assert.equal(f.calls.length, 8);
   f.dispose();
+});
+
+test("r3 import entry stays mounted for read-only and empty Library; shared dialog port cleans up", () => {
+  const panel = document.createElementNS("", "aside"), slots = new Map([["sidePanel", panel]]);
+  const cleanup = [], resizes = [];
+  let viewport = "1280x800", apply, opened = [], closed = 0;
+  const ctx = { document: { ...document, defaultView: { MutationObserver: class {
+    constructor(callback) { apply = callback; }
+    observe() {}
+    disconnect() {}
+  } } }, slots, savedProject: { headerContext: { role: "viewer" }, libraryStatus: "empty",
+    libraryFootage: { status: "available", cards: [] } }, viewport: () => viewport,
+    requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) };
+  mountLibrary(ctx);
+  const entry = panel.querySelector("[data-imp-entry]");
+  slots.get("libraryQuotes").setAttribute("data-z42-state", "available");
+  apply();
+  assert.ok(entry.parentElement.querySelector("[data-cmt-side-close]"));
+  assert.equal(entry.parentElement.hasAttribute("data-z40-hidden"), false);
+  entry.listeners.get("click")();
+  assert.match(panel.querySelector("[data-imp-entry-status]").textContent, /not available/);
+  slots.set("libraryImportDialog", { open: input => { opened.push(input); return () => closed++; } });
+  entry.listeners.get("click")();
+  assert.equal(opened[0].opener, entry);
+  assert.equal(opened[0].query, "");
+  assert.equal(opened[0].current(), true);
+  viewport = "1024x768";
+  resizes.forEach(fn => fn());
+  assert.equal(panel.querySelector("[data-imp-entry]"), entry);
+  cleanup.reverse().forEach(fn => fn());
+  assert.equal(closed, 1);
+  assert.equal(opened[0].current(), false);
+});
+
+test("r3 narrow disclosure hides and reveals the same facet controls, Escape closes it", () => {
+  const panel = document.createElementNS("", "aside"), slots = new Map([["sidePanel", panel]]);
+  const cleanup = [];
+  mountLibrary({ document, slots, savedProject: { headerContext: { role: "editor" } },
+    viewport: () => "1024x768", requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize() {} });
+  const button = panel.querySelector("[data-fp-filters-btn]");
+  const group = panel.querySelector("[data-fp-filters]");
+  const logger = panel.querySelector("[data-fp-logger]");
+  const block = panel.querySelector("[data-fp-q]").parentElement;
+  assert.equal(logger.parentElement, group);
+  assert.equal(group.hasAttribute("data-z40-hidden"), true);
+  // The lifted root owns the delegated input events.
+  const owner = walk(panel).find(node => node.listeners?.has("change") && node.listeners?.has("keydown"));
+  owner.listeners.get("click")({ target: button });
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  assert.equal(group.hasAttribute("data-z40-hidden"), false);
+  let prevented = false;
+  owner.listeners.get("keydown")({ target: logger, key: "Escape", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  assert.equal(group.hasAttribute("data-z40-hidden"), true);
+  assert.equal(panel.querySelector("[data-fp-logger]"), logger);
+  assert.ok(block);
+  cleanup.reverse().forEach(fn => fn());
 });
