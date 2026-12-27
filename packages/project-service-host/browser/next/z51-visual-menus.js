@@ -2,6 +2,7 @@ import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-
 import { captureMoveRow } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";
 import { capturePlacement, captureStashCard } from "./z51-card-action-model.js";
+import { canAddWallOfText } from "../visual-only-actions.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
@@ -126,15 +127,17 @@ export function typeMenu({ kind, cutaway, pinned, placement, camera }) {
 }
 
 /** r36 "add": + Visual. Only a row with no words can save a new visual with no words chosen. */
-export function addMenu({ wordless, graphics = false, picker = false, range = false }) {
-  return { label: "Add a visual", items: ADD_ORDER.flatMap(type => {
+export function addMenu({ wordless, graphics = false, picker = false, range = false, wallAllowed = false }) {
+  const items = ADD_ORDER.flatMap(type => {
     const action = wordless ? WORDLESS_ADD[type] && "add:" + type
       : WORDLESS_ADD[type] || type === "capture" ? "add:" + type
       : picker && ["clip", "still"].includes(type) ? "pick:" + type
       : range && (["oc", "undefined"].includes(type) || type === "graphic" && graphics) ? "range:" + type : null;
     return action ? [entry(KIND_NAME[type], action,
       type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)] : [];
-  }) };
+  });
+  if (wallAllowed) items.push(entry("Wall of Text", "add:wall"));
+  return { label: "Add a visual", items };
 }
 
 export function selectionMenu(words, shortcut, graphics = false, picker = false) {
@@ -144,13 +147,17 @@ export function selectionMenu(words, shortcut, graphics = false, picker = false)
 }
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
-export function menuAction(action, { visual, rowId }, newId) {
+export function menuAction(action, { visual, rowId, wallAllowed }, newId) {
   if (action === "stash" && visual?.stashBasis) {
     return { command: { kind: "stash_card_intent", basis: visual.stashBasis }, label: "Stash " + SHORT_NAME[visual.kind] };
   }
   if (visual?.kind === "oc" && action.startsWith("change:") && canChange(visual, action.slice(7))) {
     return { command: { kind: "camera_type_intent", basis: visual.camera, visualType: CAMERA_TO[action.slice(7)] },
       label: "Change type to " + KIND_NAME[action.slice(7)] };
+  }
+  if (action === "add:wall" && wallAllowed) {
+    return { command: { kind: "add_visual_to_wordless_row", rowId, payloadId: newId(), slotId: newId(),
+      visualType: "wall_of_text" }, label: "Add Wall of Text" };
   }
   if (action === "delete" && canDelete(visual)) {
     return { command: { kind: "delete_visual", blockId: visual.rowId, slotId: visual.slotId },
@@ -360,7 +367,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (visual) visual.commentAnchor = commentable() && trigger.visual.commentAnchor ? cardAnchorFor(state.document, trigger.rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
-    return { ...trigger, basis, graphics: !!(onLowerThird || onTable), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
+    return { ...trigger, basis, graphics: !!(onLowerThird || onTable), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false),
+      wallAllowed: canAddWallOfText(row, state.document.rowTransitions) };
   };
   const close = (restore, keepHold = false, leave = true) => {
     releaseOverlay(document, close);
@@ -551,7 +559,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         if (accepted && stillOpen) close(false);
         return;
       }
-      if (action.startsWith("add:") && live.basis) {
+      if (action.startsWith("add:") && action !== "add:wall" && live.basis) {
         void edits.visual(live.rowId, { kind: "row_add_visual", type: action.slice(4), basis: live.basis }, "Add " + SHORT_NAME[action.slice(4)], focusFor(trigger));
         if (stillOpen) close(false);
         return;
@@ -564,6 +572,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
           slotId: live.visual.slotId, payloadId: live.visual.payloadId, to: picked.command.to } : picked.command;
       const result = edits.visual(trigger.rowId, command, picked.label,
         stillOpen ? (action === "stash" ? { selector: "#next-z11-row2 [data-stash-btn]" }
+          : action === "add:wall" ? { selector: '[data-rowid="' + CSS.escape(trigger.rowId) + '"] [data-wall-copy] summary' }
           // Changed, On Camera is a new visual under a new name, so its own ⋯ is gone too.
           : focusFor(trigger, action === "delete" || live.visual?.kind === "oc")) : undefined);
       if (action === "stash") void result.then(saved => { if (saved?.ok) onStashed?.(); });
@@ -615,7 +624,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     cancelTimer = window.setTimeout(endPointer, 0);
   };
   const pointercancel = event => { if (pointer === event.pointerId) endPointer(); };
-  const windowBlur = () => { endPointer(); close(false); closeRename(false); };
+  // Switching apps closes a menu, but never throws away a half-typed name.
+  const windowBlur = () => { endPointer(); close(false); };
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {

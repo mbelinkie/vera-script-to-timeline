@@ -85,6 +85,9 @@ it("#2226 Rename changes only this placement, cancels without a save, reloads an
     expect(await saved(h)).toEqual(before);
     await action(page, rowId, "rename");
     await page.locator("[data-r20renin]").fill("Local placement alias");
+    // Switching to another app keeps the half-typed name.
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    expect(await page.locator("[data-r20renin]").inputValue()).toBe("Local placement alias");
     await page.locator("[data-r20rensave]").click();
     await expect.poll(current, poll).toMatchObject({ id: original.id, payload: { ...original.payload, displayName: "Local placement alias" } });
     await expect.poll(() => footage(page, rowId).innerText(), poll).toContain("Local placement alias");
