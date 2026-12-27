@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { caret, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
@@ -254,6 +255,42 @@ async function cutOff(page: Page) {
 const reconnect = (page: Page) => page.unroute("**/collaboration-ticket");
 const unsaved = "Couldn’t save the script. Your unsaved changes are still here.";
 const offered = (words: string) => "Input not applied; copy your pending text here: " + words;
+
+it.each([false, true])("offers a deleted section title only if the offline rename was unsaved (saved first: %s)", async savedFirst => {
+  await studio(["Before", "After"], async ({ h, open }) => {
+    const owner = h.actors.owner!;
+    const { document, revision } = await h.documents.getDocument(h.projectId, owner);
+    const sectionId = randomUUID();
+    document.activeDraft.blocks.splice(1, 0, { id: sectionId, orderKey: "middle", type: "section", title: "Middle", version: 1 });
+    await h.documents.putDocument(h.projectId, owner, { document, expectedRevision: revision, clientMutationId: randomUUID() });
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const heading = (page: Page) => page.locator(`[data-z20-block="${sectionId}"]`);
+    const action = async (page: Page, name: "Rename" | "Delete break") => {
+      await heading(page).hover();
+      await heading(page).getByRole("button", { name: /^Section actions for /u }).click();
+      await page.getByRole("menuitem", { name: new RegExp("^" + name, "u") }).click();
+    };
+    await cutOff(b);
+    await action(b, "Rename");
+    await b.locator("[data-secedit]").fill("Typed offline");
+    await b.locator("[data-secedit]").press("Enter");
+    await heading(b).getByRole("heading", { name: "Typed offline" }).waitFor();
+    await expect.poll(() => status(b)).toBe(unsaved);
+    if (savedFirst) {
+      await reconnect(b);
+      await heading(a).getByRole("heading", { name: "Typed offline" }).waitFor({ timeout: 45_000 });
+      await b.locator('#next-frame[data-save="saved"]').waitFor();
+    }
+    await action(a, "Delete break");
+    await heading(a).waitFor({ state: "detached" });
+    await expect.poll(() => savedTexts(h)).toEqual(["Before", "After"]);
+    if (!savedFirst) await reconnect(b);
+    await heading(b).waitFor({ state: "detached", timeout: 45_000 });
+    await expect.poll(() => status(b)).toBe(savedFirst ? "" : offered("Typed offline"));
+    expect(await status(a)).toBe("");
+  });
+}, 90_000);
+
 async function rowMenu(page: Page, rowId: string, item: "delete" | "stash") {
   await prose(page, rowId).hover();
   await page.locator(`[data-rowmenu="${rowId}"]`).click();

@@ -780,12 +780,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const now = onlyRow === undefined ? new Map(after.activeDraft.blocks.map(row => [row.id, row]))
       : new Map([[onlyRow, rowOf(after, onlyRow)]]);
     const change = binding.readState().changeCount;
-    for (const { id, text } of rows) {
+    for (const row of rows) {
+      const { id } = row, text = wordsOf(row);
       const held = unsentRows.get(id), next = now.get(id);
-      if (!next || !held && next.text === text) continue;
+      if (!next) continue;
+      const words = wordsOf(next);
+      if (!held && words === text) continue;
       held?.watch?.close();
-      unsentRows.set(id, { before: held ? held.before : text, watch: binding.watchRowText(id, next.text),
-        change: held && next.text === text ? held.change : change });
+      unsentRows.set(id, { before: held ? held.before : text,
+        watch: binding.watchRowText(id, words, next.type === "section" ? "title" : "text"),
+        change: held && words === text ? held.change : change });
     }
   }
   /** Forget the rows the host has stored: all of them, or up to one of this person's changes. */
@@ -806,9 +810,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (!watch?.gone) continue;
       watch.close();
       unsentRows.delete(id);
-      const words = allRows(known).find(row => row.id === id)?.text;
+      const row = allRows(known).find(row => row.id === id);
+      const words = row && wordsOf(row);
+      if (!words || words === before) continue;
       // The same line can stand in another row too: it arrived only if none of them went missing.
-      if (words && words !== before && times(next, words) < times(known, words)) lost.set(id, words);
+      // Section names have no join destination: only this break can retain its title.
+      const missing = row.type === "section" ? rowOf(next, id)?.title !== words :
+        times(next, words) < times(known, words);
+      if (missing) lost.set(id, words);
     }
     // In script order, as other held words are.
     if (lost.size) for (const { id } of allRows(known)) if (lost.has(id)) {

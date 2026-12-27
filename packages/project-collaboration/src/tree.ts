@@ -511,8 +511,8 @@ function findDraftRow(doc: Y.Doc, rowId: string): YMap | undefined {
   return node as YMap;
 }
 
-export function findDraftRowText(doc: Y.Doc, rowId: string): Y.Text | undefined {
-  const text = findDraftRow(doc, rowId)?.get("text");
+export function findDraftRowText(doc: Y.Doc, rowId: string, field: "text" | "title" = "text"): Y.Text | undefined {
+  const text = findDraftRow(doc, rowId)?.get(field);
   return text instanceof Y.Text ? text : undefined;
 }
 
