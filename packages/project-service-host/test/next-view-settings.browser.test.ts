@@ -246,8 +246,9 @@ it("#2228: selected Still Image and Web Capture show their existing tiles on hov
       const capture = rows[1]!.primaryVisualSequence!.slots[0]!;
       if (still.kind !== "content" || capture.kind !== "content") throw Error("Missing visual fixture");
       still.payload = photo(id, "Chosen still");
-      capture.payload = { ...photo(id, "Chosen page"), pictureKind: "capture",
-        source: { kind: "capture_revision", captureId: id(), revisionId: id() } };
+      capture.payload = { kind: "visual", payloadId: id(), pictureKind: "capture",
+        source: { kind: "url", url: "https://example.invalid/chosen-page" },
+        sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" };
       return rows;
     },
   });
