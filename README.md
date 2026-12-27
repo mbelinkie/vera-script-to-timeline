@@ -235,6 +235,12 @@ absolute paths to local assets. Optional matching `media-needs.json` and
 `media-needs.dependencies.json` may be included. The command **does not**
 interpret prose, download footage or call a paid narration provider.
 
+For a Wall of Text countdown, give Prep Media the frozen project
+`settings.json` alongside `compiler-dependencies.json`. Map the selected
+sequence manifest in `media-paths.json` as `countdown:manifest.json`. Prep Media
+looks for frames alongside it or at explicit `countdown:<frame filename>`
+paths and checks them against the frozen setting before publishing build inputs.
+
 To hide black bars already encoded in video, set `hideEncodedBars` to
 `true` in the saved project settings. For standalone CLI inputs, set it in
 `authoringDefaults` in `compiler-dependencies.json` instead. The default is
