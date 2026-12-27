@@ -76,6 +76,9 @@ test("+ Visual lists the eight types, Footage first; a wordless row can add the 
   ]);
   assert.deepEqual(addMenu({ wordless: true }).items.filter(item => item.action).map(item => item.action),
     ["add:capture", "add:placeholder", "add:needfind"]);
+  // Wall of Text (#610) is offered only where the script can hold it.
+  assert.equal(addMenu({ wordless: true, wallAllowed: true }).items.at(-1).action, "add:wall");
+  assert.ok(![narrated, addMenu({ wordless: true })].some(menu => menu.items.some(item => item.action === "add:wall")));
 });
 
 const row = { id: "r1", type: "narration", state: "active", text: "Fog rolls in.",

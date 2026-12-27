@@ -6,8 +6,12 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
+from email.message import Message
+from io import BytesIO
 from pathlib import Path
 from typing import Any, cast
+from urllib.request import Request
+from urllib.response import addinfourl
 
 import pytest
 from vera_timeline_agent.build_agent_service import (
@@ -35,6 +39,8 @@ from vera_timeline_agent.build_submission_inputs import (
     checked_compiler_dependencies,
     video_format_timeline,
 )
+from vera_timeline_agent.v2_package import _compiler_hash
+from vera_timeline_agent.wall_countdown import countdown_digest
 
 PROJECT = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -48,8 +54,6 @@ def digest(raw: str) -> str:
 
 
 def manifest(mode: str = "free") -> dict[str, Any]:
-    from vera_timeline_agent.v2_package import _compiler_hash
-
     document_data = {"projectId": PROJECT, "id": JOB}
     document = json.dumps(
         {**document_data, "liveContentHash": _compiler_hash(document_data)}
@@ -685,3 +689,94 @@ def test_loopback_bar_results_uses_scoped_route(
             report,
         )
     ]
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_agent_downloads_only_verified_countdown_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrupt: bool
+) -> None:
+    transport, port = FakeTransport(), FakePort()
+    document = json.loads(transport.data["documentJson"])
+    document.pop("liveContentHash")
+    document["activeDraft"] = {
+        "blocks": [{"type": "visual_only", "payload": {"pictureKind": "wall_of_text"}}]
+    }
+    document["liveContentHash"] = _compiler_hash(document)
+    filename = "0000000000000001.png"
+    frame = b"synthetic frame bytes"
+    descriptor = {"assetId": TARGET, "frameCount": 1, "width": 16, "height": 9}
+    sequence = json.dumps(
+        {
+            **descriptor,
+            "projectId": PROJECT,
+            "frames": [
+                {
+                    "file": filename,
+                    "length": len(frame),
+                    "hash": countdown_digest(frame),
+                }
+            ],
+        }
+    ).encode()
+    document_json = json.dumps(document)
+    settings_json = json.dumps(
+        {
+            **json.loads(transport.data["settingsJson"]),
+            "wallOfTextCountdown": {
+                **descriptor,
+                "contentHash": countdown_digest(sequence),
+            },
+        }
+    )
+    transport.data.update(
+        documentJson=document_json,
+        documentDigest=digest(document_json),
+        settingsJson=settings_json,
+        settingsDigest=digest(settings_json),
+    )
+
+    origin = "http://127.0.0.1:4500"
+    token = "sttag_" + "A" * 43
+    loopback = LoopbackBuildTransport(origin, AgentCredentials(PROJECT, token, 3))
+    calls: list[str] = []
+
+    def open_bytes(request: Request, *, timeout: float) -> addinfourl:
+        assert timeout == 8
+        assert request.get_method() == "GET"
+        assert request.get_header("Authorization") == f"Bearer {token}"
+        assert request.get_header("X-agent-credential-version") == "3"
+        calls.append(request.full_url)
+        first = len(calls) == 1
+        headers = Message()
+        headers["Cache-Control"] = "no-store"
+        headers["Content-Type"] = "application/json" if first else "image/png"
+        supplied = sequence if first else (b"X" + frame[1:] if corrupt else frame)
+        return addinfourl(BytesIO(supplied), headers, request.full_url, 200)
+
+    monkeypatch.setattr(loopback._opener, "open", open_bytes)
+    monkeypatch.setattr(
+        transport, "countdown_bytes", loopback.countdown_bytes, raising=False
+    )
+    agent = service(tmp_path, transport, port)
+    inputs = agent.root / "inputs" / JOB
+    downloaded = inputs / f"countdown-{filename}"
+    if corrupt:
+        with pytest.raises(
+            AgentTransportRefusal, match="could not be retrieved and verified"
+        ):
+            agent.run_one(JOB)
+        assert transport.reports[-1] == (
+            "transport",
+            "needs_action",
+            None,
+            "countdown_unavailable",
+        )
+        assert not downloaded.exists()
+        assert port.calls == 0
+    else:
+        assert agent.run_one(JOB) == "queued"
+        assert downloaded.read_bytes() == frame
+        assert port.calls == 1
+    assert (inputs / "countdown-manifest.json").read_bytes() == sequence
+    root = f"{origin}/v1/agent/projects/{PROJECT}/jobs/{JOB}/leases/1/countdown"
+    assert calls == [f"{root}/0", f"{root}/1"]

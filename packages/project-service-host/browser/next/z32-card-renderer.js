@@ -5,6 +5,7 @@ import * as capture from "./z32-capture.generated.js";
 import * as placeholder from "./z32-placeholder.generated.js";
 import * as need from "./z32-need-to-find.generated.js";
 import * as undefinedCard from "./z32-undefined.generated.js";
+import { createWallOfTextCard } from "./z32-wall-of-text.js";
 import { sameOriginImageURL } from "./z32-card-model.js";
 
 const labels = new Map([
@@ -18,6 +19,7 @@ const templates = new Map([
 ]);
 
 export function z32Template(card, role) {
+  if (card.kind === "wall-of-text") return null;
   if (card.kind !== "still") {
     const template = templates.get(card.kind);
     if (!template) throw Error("Unknown Z32 card kind");
@@ -152,7 +154,8 @@ function removeEditControls(document, root, card) {
   }
 }
 
-export function createZ32Card(document, card, viewport, role) {
+export function createZ32Card(document, card, viewport, role, edits) {
+  if (card.kind === "wall-of-text") return createWallOfTextCard(document, card, edits);
   const template = z32Template(card, role);
   const root = template.instantiate(document, viewport, z32Bindings(card, template, viewport));
   root.setAttribute("data-z32-row", card.rowId);

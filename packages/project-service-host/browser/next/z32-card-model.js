@@ -40,6 +40,7 @@ export function z32CardData(payload, pin) {
   );
   return {
     kind, pending, selected, detail, ...(kind === "still" && text(payload.displayName) && text(payload.researchStill?.title) ? {displayName: text(payload.displayName), sourceTitle: text(payload.researchStill.title)} : {}), payloadId: payload.payloadId,
+    ...(kind === "wall-of-text" ? { detail: "Wall of Text", copy: source.text } : {}),
     credit: kind === "still" && !pending ? text(payload.researchStill?.credit) : null,
     url: selected && source.kind === "url" ? source.url : null,
   };
