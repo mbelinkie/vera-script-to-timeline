@@ -123,18 +123,20 @@ it.each(["refused write", "lost receipt"])("adds and edits a Wall of Text while 
     expect(await copy.inputValue()).toBe("Bonus copy\n\nSecond paragraph.");
     expect(await save.isDisabled()).toBe(true);
     expect(writes).toHaveLength(2);
-  }, page => page.addInitScript(() => {
-    const fetchNormally = window.fetch;
-    window.fetch = async (input, init) => {
-      const response = await fetchNormally(input, init);
-      if (init?.method === "PUT" && response.url.endsWith("/document") &&
-          sessionStorage.getItem("loseWallReceipt") === "yes") {
-        sessionStorage.removeItem("loseWallReceipt");
-        throw new TypeError("Lost the document save response");
-      }
-      return response;
-    };
-  }));
+  }, async page => {
+    await page.addInitScript(() => {
+      const fetchNormally = window.fetch;
+      window.fetch = async (input, init) => {
+        const response = await fetchNormally(input, init);
+        if (init?.method === "PUT" && response.url.endsWith("/document") &&
+            sessionStorage.getItem("loseWallReceipt") === "yes") {
+          sessionStorage.removeItem("loseWallReceipt");
+          throw new TypeError("Lost the document save response");
+        }
+        return response;
+      };
+    });
+  });
 }, 60_000);
 
 it("keeps refused Wall of Text copy out of a later narration write after Cancel", async () => {

@@ -652,16 +652,16 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
+    /** Cancel the draft and read the writer's current copy before restoring focus. */
+    refreshWallCopy(rowId, focus) {
+      writer?.discardRefusedWallCopy(rowId);
+      return redraw({ ...focus, ifActive: document.activeElement });
+    },
     /**
      * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */
-    refreshWallCopy(rowId, focus) {
-      pendingBlur = null;
-      writer?.discardRefusedWallCopy(rowId);
-      return redraw({ ...focus, ifActive: document.activeElement });
-    },
     async visual(rowId, command, label, focus, expectedCopy) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
