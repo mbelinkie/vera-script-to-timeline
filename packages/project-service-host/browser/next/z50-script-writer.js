@@ -2106,7 +2106,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * source and destination against the latest queued model. Library sources
      * are copies; the host independently authorizes and pins the exact clip.
      */
-    drag(intent, focus = null) {
+    drag(intent, focus = null, current = () => true) {
       // The pending picker owns a single immutable choice. A host response
       // never changes the original range or the selected source identity.
       const picker = intent?.kind === "library-picker" ? structuredClone(intent) : null;
@@ -2122,7 +2122,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message };
         };
         if (failure === "conflict") return refuse(conflictSave);
-        if (picker && (!await acknowledged() || !read().writable || blocked()))
+        if (picker && (!current() || !await acknowledged() || !current() || !read().writable || blocked()))
           return refuse("Finish saving the script before choosing a visual.");
         if (picker && live && latest() !== document) throw scriptMoved;
         if (live && intent?.kind === "library-replace") return replaceFootage(intent, focus);
@@ -2138,7 +2138,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
               ...identity, placement,
             });
-            if (!read().writable || blocked() || picker.media === "clip" && !resolveLibraryCard(before, libraryCatalog(), picker.source))
+            if (!current() || !read().writable || blocked() || picker.media === "clip" && !resolveLibraryCard(before, libraryCatalog(), picker.source))
               return refuse("The source or script access changed before saving.");
             label = picker.media === "clip" ? "Add footage" : "Add still image";
           } else if (intent?.kind === "move") {

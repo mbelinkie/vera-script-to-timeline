@@ -247,17 +247,18 @@ test("#2226 Library picker sends exactly one authorized insert and one save; sta
     const catalog = { status: "available", projectId: clip.projectId, cards: [clip], stills: [still] };
     const source = media === "clip" ? captureLibraryCard(model, catalog, clip) :
       captureStillCard(model, catalog, { researchProjectId: catalog.projectId, ...still });
-    for (const scenario of ["success", "stale", "denied", "unchanged"]) {
+    for (const scenario of ["success", "stale", "denied", "unchanged", "cancelled", "cancelled-after-read"]) {
       const calls = [];
       const initial = structuredClone(model);
       if (scenario === "stale") row(initial, "b").version++;
       const next = structuredClone(initial); row(next, "b").primaryVisualSequence.version++;
-      let count = 0;
+      let count = 0, current = scenario !== "cancelled";
       const writer = createScriptWriter({ projectId: initial.projectId, head: { document: initial, revision: 1, digest: "digest" },
         headers: {}, newId: () => fresh(++count + 100), libraryCatalog: () => catalog,
         request: async (path, options) => {
           calls.push({ path, body: JSON.parse(options.body) });
           if (path === "/authoring/research-insert" || path === "/authoring/research-still-insert") {
+            if (scenario === "cancelled-after-read") current = false;
             return { ok: scenario !== "denied", status: scenario === "denied" ? 403 : 200,
               json: async () => scenario === "denied" ? { error: "action_not_allowed" } :
                 { ok: true, document: scenario === "unchanged" ? initial : next } };
@@ -265,10 +266,10 @@ test("#2226 Library picker sends exactly one authorized insert and one save; sta
           return { ok: true, status: 200, json: async () => ({ revision: 2, digest: "saved" }) };
         },
       });
-      const result = await writer.drag({ kind: "library-picker", media, destination, source, catalog });
+      const result = await writer.drag({ kind: "library-picker", media, destination, source, catalog }, null, () => current);
       await writer.settled();
       assert.equal(result.ok, scenario === "success", media + " " + scenario);
-      assert.equal(calls.length, scenario === "success" ? 2 : scenario === "stale" ? 0 : 1);
+      assert.equal(calls.length, scenario === "success" ? 2 : ["stale", "cancelled"].includes(scenario) ? 0 : 1);
       assert.equal(writer.read().undo.length, scenario === "success" ? 1 : 0);
       if (scenario === "success") {
         assert.equal(calls[0].path, media === "clip" ? "/authoring/research-insert" : "/authoring/research-still-insert");

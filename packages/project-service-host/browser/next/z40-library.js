@@ -1,4 +1,5 @@
 import { ownedQuoteCard } from "./z42-quotes.js";
+import { openLibraryImport } from "./library-import-entry.js";
 import { mountVisualPicker } from "./z51-library-picker.js";
 import * as shell from "./z40-library-shell.generated.js";
 import * as header from "./z40-library-header.generated.js";
@@ -185,8 +186,12 @@ export function mountLibrary(ctx) {
     }
     entryStatus.textContent = "";
     closeImport?.();
-    const cleanup = port.open({ opener, query, current: () => !disposed && ctx.slots.get("libraryFootage") === footageList });
+    const cleanup = openLibraryImport(ctx, port, { opener, query, current: () => !disposed && ctx.slots.get("libraryFootage") === footageList });
     closeImport = typeof cleanup === "function" ? cleanup : undefined;
+    if (!closeImport) {
+      entryStatus.textContent = "Import from other projects is not available here yet.";
+      toggle(entryRow, false);
+    }
   }
 
   function focusIn(selector) {

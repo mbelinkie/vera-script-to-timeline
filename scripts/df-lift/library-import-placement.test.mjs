@@ -1,0 +1,173 @@
+/* global structuredClone, Response */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { importedPlacementIdentity, createImportPlacement, importedPlacementSource } from "../../packages/project-service-host/browser/next/library-import-placement.js";
+import { readImportedTarget } from "../../packages/project-service-host/browser/next/library-import-target.js";
+import { captureQuoteTarget } from "../../packages/project-service-host/browser/next/z54-quote-placement-model.js";
+import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { capturePickerTarget } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
+import { openLibraryImport } from "../../packages/project-service-host/browser/next/library-import-entry.js";
+
+const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const request = { targetProjectId:id(2), originProjectId:id(3), operationId:id(4), itemId:id(5), version:7 };
+const mapping = { originItemId:id(5), originVersion:7, targetItemId:id(6), targetVersion:2, status:"skipped" };
+const receipt = { originProjectId:id(3), operationId:id(4), imported:0, skipped:1, items:[mapping] };
+const identity = { projectId:id(2), itemId:id(6), version:2 };
+const confirmed = { status:"confirmed", targetProjectId:id(2), receipt };
+const row = { id:id(8), type:"narration", state:"active", version:3, text:"One two.", primaryVisualSequence:{ id:id(9), version:5, slots:[] },
+  tokens:[{id:id(10),value:"One",startOffset:0,endOffset:3},{id:id(11),value:"two.",startOffset:4,endOffset:8}] };
+const doc = { id:id(12), projectId:id(1), activeDraft:{ blocks:[row] } };
+const raw = { rowId:row.id,text:row.text,selection:{start:0,end:8} };
+const quote = { projectId:id(2),itemId:id(6),itemVersion:2,sourceId:id(13) };
+const quoteCatalog = { status:"available",projectId:id(2),cards:[quote] };
+const selection = captureSelection(doc,raw);
+const input = { request, kind:"quote", destination:captureQuoteTarget(doc,raw) };
+
+function harness(overrides = {}) {
+  let model = structuredClone(doc), access = { timelineProjectId:id(1),targetProjectId:id(2),actorId:id(14),
+    role:"editor",membershipVersion:1,admissionGeneration:1,archived:false }, active = true;
+  const calls = [];
+  const edits = { writable:true,sessionIdentity:{},state:()=>({document:model}),placeQuote:async (...args)=>{calls.push(["quote",...args]);return {ok:true};},
+    placeAudio:async (...args)=>{calls.push(["audio",...args]);return {ok:true};},drag:async (...args)=>{calls.push(["drag",...args]);return {ok:true};} };
+  const ports = { edits, scope:()=>access,current:()=>active,readTarget:async (...args)=>{calls.push(["read",...args]);return quoteCatalog;},
+    refreshView:async ()=>{calls.push(["refresh"]);},...overrides };
+  const controller = createImportPlacement(ports);
+  return { controller, edits, calls, ports, changeDoc:f=>f(model), changeScope:f=>{access=f(access);}, close:()=>{active=false;} };
+}
+
+test("strict exact single receipt maps skipped and imported copies, never source identity", () => {
+  assert.deepEqual(importedPlacementIdentity(request,receipt),identity);
+  assert.deepEqual(importedPlacementIdentity(request,{...receipt, imported:1,skipped:0,items:[{...mapping,status:"imported"}]}),identity);
+  for (const invalid of [null,{...receipt,originProjectId:id(90)},{...receipt,operationId:id(90)},
+    {...receipt,items:[]},{...receipt,items:[mapping,mapping]},{...receipt,imported:1},
+    ...[{originVersion:8},{targetVersion:0},{targetItemId:id(5)},{status:"deleted"}].map(p=>({...receipt,items:[{...mapping,...p}]}))])
+    assert.equal(importedPlacementIdentity(request,invalid),null);
+  assert.equal(importedPlacementIdentity({...request,targetProjectId:id(3)},receipt),null);
+});
+
+test("confirmation, fresh exact target, then one quote placement; duplicate click cannot submit", async () => {
+  const h = harness(); let release;
+  const pending = h.controller.confirm(input, async value => {assert.deepEqual(value,request);return new Promise(r=>release=r);});
+  assert.deepEqual(h.calls,[]);
+  assert.equal((await h.controller.confirm(input,()=>{assert.fail("duplicate submit");})).status,"duplicate");
+  release(confirmed);
+  assert.equal((await pending).status,"placed");
+  assert.deepEqual(h.calls.map(c=>c[0]),["read","quote","refresh"]);
+  assert.deepEqual(h.calls[1][1],quote);
+  assert.equal((await h.controller.confirm(input,()=>assert.fail("duplicate"))).status,"duplicate");
+});
+
+test("unknown can only be explicitly checked with the same operation and destination; denial never places", async () => {
+  const h = harness();
+  assert.equal((await h.controller.confirm(input,async()=>{throw Error("timeout");})).status,"unknown");
+  assert.deepEqual(h.calls,[]);
+  assert.equal((await h.controller.confirm({...input,request:{...request,version:8}},()=>assert.fail("changed retry"),{checkAgain:true})).status,"duplicate");
+  assert.equal((await h.controller.confirm(input,async v=>{assert.deepEqual(v,request);return confirmed;},{checkAgain:true})).status,"placed");
+  const denied=harness();
+  assert.equal((await denied.controller.confirm(input,async()=>({status:"denied"}))).status,"denied");
+  assert.deepEqual(denied.calls,[]);
+  const wrong=harness();
+  assert.equal((await wrong.controller.confirm(input,async()=>({...confirmed,targetProjectId:id(99)}))).status,"unknown");
+  assert.deepEqual(wrong.calls,[]);
+});
+
+test("cancel, changed role/project/actor/row and unavailable target leave the confirmed copy unplaced", async () => {
+  for (const change of [h=>h.controller.cancel(),h=>h.close(),h=>h.changeScope(s=>({...s,role:"researcher"})),
+    h=>h.changeScope(s=>({...s,targetProjectId:id(90)})),h=>h.changeScope(s=>({...s,actorId:id(90)})),
+    h=>h.changeScope(s=>({...s,membershipVersion:2})),h=>h.changeDoc(m=>m.activeDraft.blocks[0].version++),h=>{h.edits.writable=false;},h=>{h.edits.sessionIdentity={};}]) {
+    const h=harness();
+    const result=await h.controller.confirm(input,async()=>{change(h);return confirmed;});
+    assert.equal(result.status,"imported-not-placed");
+    assert.ok(!h.calls.some(c=>c[0]==="quote"));
+  }
+  for(const catalog of [null,{...quoteCatalog,projectId:id(99)}, {...quoteCatalog,cards:[{...quote,itemVersion:3}]},{...quoteCatalog,cards:[quote,quote]}]){
+    const h=harness({readTarget:async()=>catalog});
+    assert.equal((await h.controller.confirm(input,async()=>confirmed)).status,"imported-not-placed");
+    assert.ok(!h.calls.some(c=>c[0]==="quote"));
+  }
+});
+
+test("read-only role or stale destination cannot submit; failed writer keeps import", async () => {
+  const h=harness(); h.edits.writable=false;
+  assert.equal((await h.controller.confirm(input,()=>assert.fail("readonly submit"))).status,"refused");
+  const fail=harness(); fail.edits.placeQuote=async()=>({ok:false});
+  assert.equal((await fail.controller.confirm(input,async()=>confirmed)).status,"imported-not-placed");
+  assert.equal((await fail.controller.confirm(input,()=>assert.fail("duplicate"))).status,"duplicate");
+});
+
+test("audio uses actual target file identity and existing audio writer",async()=>{
+  const audio={status:"candidate",selection:{researchProjectId:id(2),itemId:id(6),itemVersion:2,sourceVersion:4,role:"music",title:"Music"}};
+  const catalog={status:"available",projectId:id(2),audio:[audio]};
+  const h=harness({readTarget:async()=>catalog});
+  assert.equal((await h.controller.confirm({request,kind:"audio",destination:selection},async()=>confirmed)).status,"placed");
+  assert.equal(h.calls[0][0],"audio");
+  assert.deepEqual(h.calls[0][1],{kind:"file",researchProjectId:id(2),itemId:id(6),itemVersion:2,sourceVersion:4,role:"music",unassigned:false,title:"Music"});
+  assert.equal(importedPlacementSource(doc,"audio",identity,{...catalog,audio:[{...audio,selection:{...audio.selection,itemVersion:3}}]}),null);
+});
+
+test("fresh paged still catalog uses target route and rejects stale/malformed pages",async()=>{
+  const paths=[];
+  const get=async path=>{paths.push(path);return new Response(JSON.stringify({stills:[{itemId:id(6),itemVersion:2}],nextOffset:null}));};
+  const result=await readImportedTarget(get,doc,"still",identity,()=>true);
+  assert.deepEqual(paths,["/authoring/research/"+id(1)+"/projects/"+id(2)+"/stills?offset=0"]);
+  assert.deepEqual(importedPlacementSource(doc,"still",identity,result),{timelineProjectId:id(1),documentId:id(12),researchProjectId:id(2),itemId:id(6),itemVersion:2});
+  assert.equal(await readImportedTarget(get,doc,"still",identity,()=>false),null);
+  assert.equal(await readImportedTarget(async()=>new Response(JSON.stringify({stills:[],nextOffset:0})),doc,"still",identity,()=>true),null);
+});
+
+test("shared entry passes lifecycle-owned hooks and closes once, restores focus",()=>{
+  const h=harness(), opened=[], counts={close:0,focus:0};
+  const opener={isConnected:true,focus(){counts.focus++;}};
+  const ctx={edits:h.edits,savedProject:{libraryImport:h.ports}};
+  const close=openLibraryImport(ctx,{open(o){opened.push(o);return()=>counts.close++;}},{opener,query:"one",current:()=>true});
+  assert.equal(opened[0].query,"one");
+  assert.equal(opened[0].current(),true);
+  assert.equal(typeof opened[0].confirmPlacement,"function");
+  close();close();
+  assert.equal(opened[0].current(),false);
+  assert.deepEqual(counts,{close:1,focus:1});
+});
+
+test("clip and still use the exact fresh catalog and the existing visual picker writer", async () => {
+  const destination=capturePickerTarget(doc,row.id,selection);
+  assert.ok(destination);
+  for(const kind of ["clip","still"]){
+    const catalog={status:"available",projectId:id(2),cards:[{projectId:id(2),clipId:id(6),clipVersion:2}],
+      stills:[{itemId:id(6),itemVersion:2}]};
+    const h=harness({readTarget:async()=>catalog});
+    assert.equal((await h.controller.confirm({request,kind,destination},async()=>confirmed)).status,"placed");
+    assert.equal(h.calls[0][0],"drag");
+    const intent=h.calls[0][1];
+    assert.equal(intent.media,kind);
+    assert.deepEqual(intent.destination,destination);
+    assert.equal(intent.source.clipId??intent.source.itemId,id(6));
+    assert.equal(intent.source.clipVersion??intent.source.itemVersion,2);
+  }
+});
+
+test("a closed mount cannot resurrect an unknown placement through a later dialog",async()=>{
+  const operations=new Map();
+  const a=harness({operations});
+  assert.equal((await a.controller.confirm(input,async()=>({status:"unknown"}))).status,"unknown");
+  a.controller.cancel();
+  const b=harness({operations});
+  assert.equal((await b.controller.confirm(input,()=>assert.fail("old intent"),{checkAgain:true})).status,"duplicate");
+});
+
+test("entry uses only a captured destination and discards callbacks from a closed dialog", async () => {
+  const h=harness(), opened=[];
+  h.edits.captureQuoteTarget=async target=>captureQuoteTarget(h.edits.state().document,target);
+  const close=openLibraryImport({edits:h.edits,savedProject:{libraryImport:h.ports}},
+    {open(o){opened.push(o);return()=>{};}},{opener:{isConnected:false},query:"",current:()=>true});
+  const port=opened[0];
+  assert.equal((await port.confirmPlacement(input,()=>assert.fail("uncaptured target"))).status,"refused");
+  const destination=await port.capturePlacement("quote",raw);
+  assert.deepEqual(destination,input.destination);
+  let release;
+  const pending=port.confirmPlacement({...input,destination},()=>new Promise(r=>release=r));
+  port.onClose();
+  release(confirmed);
+  assert.equal((await pending).status,"imported-not-placed");
+  assert.ok(!h.calls.some(c=>c[0]==="quote"));
+  close();
+});
