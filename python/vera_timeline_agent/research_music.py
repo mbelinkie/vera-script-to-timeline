@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -19,6 +20,8 @@ from .music_input import (
     research_music_error,
 )
 from .prep_media_research import (
+    DEFAULT_CATALOG_ORIGIN,
+    DEFAULT_RESEARCH_ORIGIN,
     ResearchAcquisitionFailure,
     acquire_research_cut,
     prepare_logged_clip_audio,
@@ -170,11 +173,20 @@ def prepare_clip_audio(
     root: Path,
     export_root: Path,
     request: dict[str, Any],
-    **origins: str,
+    *,
+    catalog_origin: str = DEFAULT_CATALOG_ORIGIN,
+    research_origin: str = DEFAULT_RESEARCH_ORIGIN,
+    bearer: str | Callable[[], str] | None = None,
 ) -> dict[str, Any]:
     """Prepare the exact authorized cut as an immutable project PCM artifact."""
     snapshot = request["pin"]
-    cut = acquire_research_cut(snapshot, export_root, **origins)
+    cut = acquire_research_cut(
+        snapshot,
+        export_root,
+        catalog_origin=catalog_origin,
+        research_origin=research_origin,
+        bearer=bearer,
+    )
     if isinstance(cut, ResearchAcquisitionFailure):
         raise BuildJobError("Logged clip audio is unavailable")
     with tempfile.TemporaryDirectory(prefix="vera-research-clip-audio-") as directory:
