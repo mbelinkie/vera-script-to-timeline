@@ -1,3 +1,4 @@
+import { createViewPreferences } from "./view-preferences.js";
 const stylePattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.css$/u;
 
 // Mount order follows the generated index; cascade order is independent.
@@ -201,6 +202,7 @@ export function loadStateStyles(document, template) {
 
 export function createRegionRuntime({ document, frame, status, compact, params, edits, styleRoot = document }, regions) {
   const slots = new Map();
+  const viewPreferences = createViewPreferences({ params, storage: () => document?.defaultView?.localStorage });
   // Each mount owns its cleanup stack. On a script-only redraw the header
   // keeps its live DOM, listeners and resize subscription; other owners do not.
   const disposals = new Map();
@@ -218,7 +220,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     for (const { render } of [...resizes].sort((a, b) => a.at - b.at)) render();
   };
   const ctx = {
-    document, frame, compact, params, slots, edits, isolated: styleRoot !== document,
+    document, frame, compact, params, slots, edits, viewPreferences, isolated: styleRoot !== document,
     get scriptRemountToken() { return pendingRemount ?? null; },
     viewport: () => compact.matches ? "1024x768" : "1280x800",
     requireSlot(name) {
@@ -294,7 +296,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     compact.removeEventListener("change", resize);
     pendingRemount = undefined;
     mounted = false;
-    cleanOwners();
+    try { cleanOwners(); } finally { viewPreferences.clear(); }
   }
   function withProject(savedProject, action) {
     const previous = ctx.savedProject;
@@ -390,6 +392,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     mount(savedProject) {
       if (closed) throw new Error("Regions are closed");
       if (mounted) throw new Error("Regions already mounted");
+      viewPreferences.setActor(savedProject.actorId);
       compact.addEventListener("change", resize);
       return mountOwners(savedProject);
     },

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { defaultWordlessHoldV2, snapshotResearchCandidateV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { resolveAuthoringRecordGeometryV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import { findFootageReplacementTargetV2, replaceResearchClipV2,
@@ -80,7 +81,8 @@ export async function prepareResearchReplacement(
     const timing = target.visual.visualOnlyTiming;
     if (timing.placementDuration) duration = timing.placementDuration;
     else if (timing.selectedSourceRange) {
-      const oldPin = target.visual.researchClip!;
+      const oldPin = transcriptResearchClipV2(target.visual.researchClip);
+      if (!oldPin) return refuse("The original Footage card's exact duration is unavailable.");
       const old = await authorizedResearchClip(research, oldPin.researchProjectId, oldPin.clipId);
       if (!old || !isDeepStrictEqual(snapshotResearchCandidateV2(old), oldPin)) {
         return refuse("The original Footage card's exact duration is unavailable.");
