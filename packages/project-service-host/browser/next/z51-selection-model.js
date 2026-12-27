@@ -60,7 +60,6 @@ export function rowAddAction(kind, model, basis, newId) {
   if (!row || !["placeholder", "needfind", "capture"].includes(kind)) return null;
   const [visualType, short] = types[kind];
   const wordless = row.type === "visual_only" || !row.tokens.some(token => token.spoken !== false);
-  if (wordless && kind === "capture") return null;
   return { command: wordless
     ? { kind: "add_visual_to_wordless_row", rowId: row.id, payloadId: newId(), slotId: newId(), visualType }
     : { kind: "add_waiting_visual", blockId: row.id, slotId: newId(), payloadId: newId(), visualType },

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { addMenu, cardMenu, menuAction, mountVisualMenus, placeMenu, selectionMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
-import { captureSelection, resolveSelection, selectionHeading, selectionAction, selectionTypeAvailable } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { captureSelection, resolveSelection, selectionHeading, selectionAction, selectionTypeAvailable, rowAddAction } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { captureMoveRow, captureNarratedCard } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { createScriptWriter, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
@@ -76,6 +76,24 @@ const row = { id: "r1", type: "narration", state: "active", text: "Fog rolls in.
   ] } };
 const document = { projectId: "p", rowEditRevision: 3, activeDraft: { blocks: [row,
   { id: "v1", type: "visual_only", state: "active", payloads: [] }] } };
+
+test("wordless Web Capture menu dispatches the supported guarded row command", () => {
+  const model = { projectId: "project", id: "doc", rowEditRevision: 3, activeDraft: { blocks: [
+    { id: "v1", type: "visual_only", version: 1,
+      payload: { kind: "visual", payloadId: "existing", pictureKind: "intentional_placeholder" } },
+  ] } };
+  const basis = captureMoveRow(model, "v1");
+  assert.ok(basis);
+  assert.ok(addMenu({ wordless: true }).items.some(item => item.action === "add:capture"));
+  let id = 0;
+  assert.deepEqual(rowAddAction("capture", model, basis, () => "id-" + ++id), {
+    command: { kind: "add_visual_to_wordless_row", rowId: "v1", payloadId: "id-1", slotId: "id-2", visualType: "web_capture" },
+    label: "Add Web Capture",
+  });
+  const stale = structuredClone(model);
+  stale.activeDraft.blocks[0].version++;
+  assert.equal(rowAddAction("capture", stale, basis, () => assert.fail("stale basis allocated an identity")), null);
+});
 
 test("a card's ⋯ resolves to its saved row, slot and r36 kind", () => {
   assert.deepEqual(visualOf(document, "r1", "s1"), { rowId: "r1", slotId: "s1", kind: "placeholder", words: true, cutaway: false, pinned: false, placement: "placed" });
