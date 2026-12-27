@@ -375,6 +375,11 @@ it("#2229 direct original-gap Restore persists exact row identity and reverses o
     await shows(b, restored);
     const savedIds = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.map(block => block.id);
     await expect.poll(savedIds).toEqual(rows);
+    await b.reload({ waitUntil: "commit" });
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    await shows(b, restored);
+    expect(await b.locator("#z20-script [data-prose]").evaluateAll(nodes =>
+      nodes.map(node => node.getAttribute("data-prose")))).toEqual(rows);
     await a.locator("[data-undo]").click();
     await shows(b, ["alpha one kept", "gamma three"]);
     await restore.waitFor();
@@ -413,6 +418,10 @@ it("#2229 duplicates and deletes Extras durably, with peer-safe Undo and Viewer 
     await expect.poll(stashIds).toEqual([id]);
     await a.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(stashIds).toEqual(duplicateIds);
+    await b.goto(a.url());
+    await b.reload({ waitUntil: "commit" });
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    for (const duplicateId of duplicateIds) await b.locator(`[data-more="${duplicateId}"]`).waitFor();
     const beforeDelete = await saved();
     a.once("dialog", dialog => dialog.dismiss());
     await menu("delete");
@@ -420,6 +429,10 @@ it("#2229 duplicates and deletes Extras durably, with peer-safe Undo and Viewer 
     a.once("dialog", dialog => dialog.accept());
     await menu("delete");
     await expect.poll(stashIds).toEqual(duplicateIds.filter(row => row !== id));
+    await b.reload({ waitUntil: "commit" });
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    expect(await b.locator(`[data-more="${id}"]`).count()).toBe(0);
+    for (const duplicateId of duplicateIds.filter(row => row !== id)) await b.locator(`[data-more="${duplicateId}"]`).waitFor();
     await a.locator("[data-undo]").click();
     await expect.poll(stashIds).toEqual(duplicateIds);
     await a.reload();
@@ -448,8 +461,16 @@ it("#2229 elsewhere placement can be held, cancelled, discarded or accepted with
       return { active: document.activeDraft.blocks.map(row => row.id),
         stash: document.stash?.flatMap(bundle => bundle.rows.map(row => row.id)) ?? [] };
     }, { timeout: 10_000 }).toEqual({ active: [rows[0], rows[2]], stash: [id] });
-    const parked = await saved();
+    let parked = await saved();
     const more = a.locator(`[data-more="${id}"]`);
+    await more.click();
+    await a.locator('[data-sact="restore-extra"]').click();
+    await shows(b, ["alpha one", "beta two", "gamma three"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one", "beta two", "gamma three"]);
+    await a.locator("[data-undo]").click();
+    await shows(b, ["alpha one", "gamma three"]);
+    await expect.poll(async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows.map(row => row.id))).toEqual([id]);
+    parked = await saved();
     const elsewhere = async () => {
       await more.click();
       await a.locator('[data-sact="elsewhere"]').click();
@@ -486,6 +507,11 @@ it("#2229 elsewhere placement can be held, cancelled, discarded or accepted with
     await acceptSorting(a);
     await shows(b, ["alpha one peer", "gamma three", "beta two"]);
     await expect.poll(() => savedTexts(h)).toEqual(["alpha one peer", "gamma three", "beta two"]);
+    await b.reload({ waitUntil: "commit" });
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    await shows(b, ["alpha one peer", "gamma three", "beta two"]);
+    expect(await b.locator("#z20-script [data-prose]").evaluateAll(nodes =>
+      nodes.map(node => node.getAttribute("data-prose")))).toEqual([rows[0], rows[2], id]);
     await a.locator("[data-undo]").click();
     await shows(b, ["alpha one peer", "gamma three"]);
     await expect.poll(async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows.map(row => row.id))).toEqual([id]);
@@ -579,9 +605,15 @@ it("#2229 changed Research in Stash offers Use, Keep and Cancel before Restore, 
     await restore.click();
     await choice("update").click();
     await expect.poll(savedPin).toEqual([false, 4]);
-    const after = await f.head();
-    expect(after.document.activeDraft.blocks.find(block => block.id === f.otherId))
+    const restored = await f.head();
+    expect(restored.document.activeDraft.blocks.find(block => block.id === f.otherId))
       .toEqual(parked.document.activeDraft.blocks.find(block => block.id === f.otherId));
+    await a.locator("[data-undo]").click();
+    await expect.poll(savedPin).toEqual([true, 4]);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(savedPin).toEqual([false, 4]);
+    const after = await f.head();
+    expect(after.document).toEqual(restored.document);
     // The app's ready marker, not unrelated assets' load event, proves that
     // the restored document was read and rendered from the saved head.
     await a.reload({ waitUntil: "commit", timeout: 30_000 });

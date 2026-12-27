@@ -268,6 +268,17 @@ export default {
         await next.locator("#next-z11-row2 [data-undo]").click();
         return settle(revision);
       };
+      const reopened = async (expected, label) => {
+        const probe = await next.context().newPage();
+        try {
+          await probe.setViewportSize(next.viewportSize());
+          await probe.goto(journeyUrl.href);
+          await probe.reload({ waitUntil: "commit" });
+          await probe.locator(frame + '[data-state="ready"]').waitFor();
+          await assertReceipt(probe, journey.projectId, expected);
+          console.log("TL2229 reload PASS: " + label);
+        } finally { await probe.close(); }
+      };
       const group = journey.saved.document.stashGroups[0];
       const groupId = group.rowIds[0];
       const groupRestore = root.locator(`[data-sitem="${groupId}"] [data-xrestore]`);
@@ -278,6 +289,7 @@ export default {
       assert.ok(groupIndex >= 0);
       assert.deepEqual(restored.document.activeDraft.blocks.slice(groupIndex, groupIndex + group.rowIds.length).map(row => row.id), group.rowIds);
       assert.ok(!restored.document.stashGroups?.some(item => item.id === group.id));
+      await reopened(restored, "Restore group");
       const parked = await undo(restored.revision);
       assert.deepEqual(parked.document.stashGroups, journey.saved.document.stashGroups);
       assert.deepEqual(parked.document.activeDraft, journey.saved.document.activeDraft);
@@ -294,6 +306,7 @@ export default {
       const fallbackSaved = await settle(parked.revision);
       assert.equal(fallbackSaved.document.activeDraft.blocks.at(-1).id, deletedId);
       assert.equal(fallbackSaved.revision, parked.revision + 1);
+      await reopened(fallbackSaved, "Restore deleted gap");
       const fallbackUndone = await undo(fallbackSaved.revision);
       assert.deepEqual(fallbackUndone.document.activeDraft, parked.document.activeDraft);
       assert.deepEqual(fallbackUndone.document.stash, parked.document.stash);
@@ -332,9 +345,10 @@ export default {
       assert.equal(owner.primaryVisualSequence.slots[index + 1].boundaryBefore.anchor.tokenId, target.tokens[3].id);
       assert.ok(!attached.document.stash.flatMap(bundle => bundle.rows).some(row => row.id === clipId));
       assert.equal(attached.revision, fallbackUndone.revision + 1);
-      await next.reload();
-      await ready();
-      await assertReceipt(next, journey.projectId, attached);
+      await reopened(attached, "Attach to words");
+      const attachmentUndone = await undo(attached.revision);
+      assert.deepEqual(attachmentUndone.document, fallbackUndone.document);
+      console.log("TL2229 Undo PASS: Attach to words");
     } finally {
       await next.goto(url);
       await ready();

@@ -34,6 +34,20 @@ export async function savedAfter(next, from) {
   assert.equal(await next.evaluate(() => globalThis.z57Edits().message), "");
 }
 
+// Read the saved state in a reloaded second tab, leaving the original
+// writer's one-step Undo history intact.
+async function reopenedReceipt(next, expected, label) {
+  const probe = await next.context().newPage();
+  try {
+    await probe.setViewportSize(next.viewportSize());
+    await probe.goto(next.url());
+    await probe.reload({ waitUntil: "commit" });
+    await probe.locator(frame + '[data-state="ready"]').waitFor();
+    assert.deepEqual(await probe.evaluate(async () => (await import("/next/app.js")).currentProject().head), expected);
+    console.log("TL2229 reload PASS: " + label);
+  } finally { await probe.close(); }
+}
+
 // #1876: a redraw that restyles the page once per bracketed word (about 190 times
 // for this script) holds it for seconds, and the save receipt goes unread. A
 // count, not a time, so it does not depend on the runner's speed. A healthy Stash
@@ -454,6 +468,7 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const changedRow = edited.document.stash.flatMap(bundle => bundle.rows).find(saved => saved.id === row.id);
     assert.ok(changedRow.text.includes(" extra words"));
     assert.deepEqual(edited.document.activeDraft, head.document.activeDraft);
+    await reopenedReceipt(next, edited, "Edit row");
     await next.locator("#next-z11-row2 [data-undo]").click();
     await savedAfter(next, edited.revision);
     const editUndone = await fixture(page, "/authoring/projects/" + copyId + "/document");
@@ -720,6 +735,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.equal(rows(detached.document).get(parent.id).attachedFootage, undefined);
   assert.ok(rows(detached.document).has(parent.attachedFootage.clip.id));
   for (const id of [child.rowId, grandchild.rowId, clip.rowId]) assert.deepEqual(rows(detached.document).get(id), sourceRows.get(id));
+  await reopenedReceipt(next, detached, "Detach footage");
   let commandHead = await undo(detached.revision);
   const clipTitle = sourceRows.get(clip.rowId).payload?.displayName || sourceRows.get(clip.rowId).researchClip?.video?.title || sourceRows.get(clip.rowId).title;
   assert.ok(clipTitle, "independent saved clip has a title");
@@ -734,11 +750,13 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.equal(rows(added.document).get(grandchild.rowId).attachedFootage.clip.id, clip.rowId);
   assert.ok(!rows(added.document).has(clip.rowId));
   assert.deepEqual(added.document.activeDraft, original.document.activeDraft);
+  await reopenedReceipt(next, added, "Add footage");
   commandHead = await undo(added.revision);
   const replaced = await chooseClip(parent.id, "replace", "Replace");
   assert.equal(rows(replaced.document).get(parent.id).attachedFootage.clip.id, clip.rowId);
   assert.ok(rows(replaced.document).has(parent.attachedFootage.clip.id));
   assert.deepEqual(replaced.document.activeDraft, original.document.activeDraft);
+  await reopenedReceipt(next, replaced, "Replace footage");
   commandHead = await undo(replaced.revision);
   const savedClip = sourceRows.get(clip.rowId);
   const pin = savedClip.researchClip;
@@ -783,6 +801,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     assert.equal(entry.sectionId, newParent.sectionId);
     assert.equal(entry.parentRowId, outline.find(item => item.rowId === id).parentRowId);
   }
+  await reopenedReceipt(next, relocated, "Move to section");
   commandHead = await undo(relocated.revision);
   auxiliary = await menuAction(parent.id, "delete");
   await auxiliary.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -793,6 +812,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   const deleted = await fixture(page, path);
   for (const id of [parent.id, child.rowId, clip.rowId, grandchild.rowId]) assert.ok(!rows(deleted.document).has(id));
   assert.deepEqual(deleted.document.activeDraft, original.document.activeDraft);
+  await reopenedReceipt(next, deleted, "Delete");
   commandHead = await undo(deleted.revision);
   const group = original.document.stashGroups?.[0];
   if (group) {
@@ -807,6 +827,15 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     assert.equal(await members.count(), group.rowIds.length);
     assert.deepEqual(await fixture(page, path), commandHead);
   }
+  const sectionFold = next.locator('[data-z44-section-fold="' + outline.find(entry => entry.rowId === parent.id).sectionId + '"]');
+  await sectionFold.click();
+  assert.equal(await sectionFold.getAttribute("aria-expanded"), "false");
+  assert.equal(await next.locator('[data-cmt-stash] [data-more="' + parent.id + '"]').count(), 0);
+  await sectionFold.click();
+  assert.equal(await sectionFold.getAttribute("aria-expanded"), "true");
+  await next.locator('[data-cmt-stash] [data-more="' + parent.id + '"]').waitFor();
+  assert.deepEqual(await fixture(page, path), commandHead);
+  console.log("TL2229 section fold/unfold PASS");
   await open(parent.id);
   assert.ok(await dialog.locator("[data-incl]").isChecked());
   await dialog.locator("[data-incl]").uncheck();
@@ -841,6 +870,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.ok(afterBranch.get(grandchild.rowId).stashChecklist.completed);
   assert.deepEqual(afterBranch.get(child.rowId), sourceRows.get(child.rowId));
   assert.ok(!afterBranch.has(clip.rowId));
+  await reopenedReceipt(next, branch, "Place branch");
   const again = await undo(branch.revision);
   await open(clip.rowId);
   assert.equal(await dialog.locator("[data-incl]").count(), 0);
