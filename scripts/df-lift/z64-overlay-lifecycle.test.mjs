@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { URLSearchParams } from "node:url";
 import { claimOverlay, releaseOverlay, dismissOverlay } from "../../packages/project-service-host/browser/next/z64-overlays.js";
 import { mountUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
+import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { createViewSettings, viewValues } from "../../packages/project-service-host/browser/next/z64-view-settings.js";
 
 function fixture() {
@@ -87,10 +88,11 @@ test("overlay ownership is document-local, closes the prior owner without focus 
   assert.deepEqual(calls, [["a", false], ["b", false], ["a", false]]);
 });
 
-test("personal view opens from the real header trigger, remains inert, dismisses and restores focus", () => {
+test("personal view opens from the real header trigger, updates native ranges, dismisses and restores focus", () => {
   const { document, row, fire } = fixture();
   const { wrap, button, root, report } = row();
-  const controller = createViewSettings({ document, params: new URLSearchParams() });
+  const preferences = createViewPreferences();
+  const controller = createViewSettings({ document, params: new URLSearchParams(), preferences });
   controller.attach(wrap, "1280x800");
   assert.equal(button.getAttribute("aria-disabled"), null);
   assert.equal(button.getAttribute("aria-controls"), "r33-view");
@@ -103,15 +105,33 @@ test("personal view opens from the real header trigger, remains inert, dismisses
   assert.equal(document.activeElement, size);
   assert.deepEqual([size.value, thumb.value], ["100", "22"]);
   for (const input of [size, thumb]) {
-    assert.equal(input.getAttribute("aria-disabled"), "true");
-    assert.equal(fire(wrap, "pointerdown", input).prevented, true);
-    assert.equal(fire(wrap, "keydown", input, { key: "ArrowRight" }).prevented, true);
+    assert.equal(input.getAttribute("aria-disabled"), null);
+    assert.equal(input.hasAttribute("disabled"), false);
+    assert.equal(fire(wrap, "pointerdown", input).prevented, false);
+    assert.equal(fire(wrap, "mousedown", input).prevented, false);
+    assert.equal(fire(wrap, "keydown", input, { key: "ArrowRight" }).prevented, false);
     assert.equal(fire(wrap, "keydown", input, { key: "Tab" }).prevented, false);
-    input.value = "95";
-    fire(wrap, "input", input);
-    assert.equal(input.value, input.getAttribute("value"));
-    assert.ok(input.getAttribute("aria-describedby"));
   }
+  assert.equal(size.getAttribute("step"), "5");
+  assert.equal(thumb.getAttribute("step"), "1");
+  size.value = "150";
+  fire(wrap, "input", size);
+  assert.equal(preferences.get().size, 150);
+  assert.equal(size.getAttribute("aria-valuetext"), "150%");
+  thumb.value = "0";
+  fire(wrap, "change", thumb);
+  assert.equal(preferences.get().thumbs, 0);
+  assert.equal(thumb.getAttribute("aria-valuetext"), "off");
+  assert.equal(panel.querySelectorAll("[data-z64-tip]").length, 0);
+  assert.equal(panel.querySelectorAll("[data-df-node]").find(node => node.getAttribute("data-df-node") === "0.2.0.1.0").textContent, "off");
+  assert.equal(document.activeElement, size, "input does not replace focused DOM");
+  fire(wrap, "dblclick", size);
+  assert.equal(size.value, "100");
+  preferences.set("size", 125);
+  assert.equal(size.value, "125");
+  thumb.value = "101";
+  fire(wrap, "input", thumb);
+  assert.equal(thumb.value, "0", "invalid range value cannot corrupt preferences");
   const escape = fire(document, "keydown", thumb, { key: "Escape" }, true);
   assert.ok(escape.prevented && escape.stopped);
   assert.equal(document.activeElement, button);
@@ -210,7 +230,10 @@ test("view survives replacement with logical focus, no duplicate panel or listen
   const first = row(), second = row();
   controller.attach(first.wrap, "1280x800");
   fire(first.wrap, "click", first.button);
-  first.wrap.querySelector("[data-topthumb]").focus();
+  const firstThumb = first.wrap.querySelector("[data-topthumb]");
+  firstThumb.value = "33";
+  fire(first.wrap, "input", firstThumb);
+  firstThumb.focus();
   controller.detach();
   assert.equal(first.wrap.querySelector("[data-r33view-pop]"), null);
   assert.equal(document.listeners.size, 0);
@@ -219,6 +242,7 @@ test("view survives replacement with logical focus, no duplicate panel or listen
   controller.attach(second.wrap, "1024x768");
   assert.equal(second.wrap.querySelectorAll("[data-r33view-pop]").length, 1);
   assert.equal(document.activeElement, second.wrap.querySelector("[data-topthumb]"));
+  assert.equal(document.activeElement.value, "33");
   assert.deepEqual(viewValues(new URLSearchParams("text=small&thumbs=0")), { size: "80", thumbs: "0" });
   assert.equal(document.listeners.get("keydown:capture").size, 1);
   second.report.focus();

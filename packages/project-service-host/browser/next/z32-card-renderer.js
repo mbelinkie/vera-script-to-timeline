@@ -1,3 +1,4 @@
+import { markThumbnail } from "./view-thumbnails.js";
 import * as still from "./z32-still-default.generated.js";
 import * as viewer from "./z32-still-viewer.generated.js";
 import * as standalone from "./z32-still-standalone.generated.js";
@@ -202,6 +203,10 @@ export function createZ32Card(document, card, viewport, role, edits) {
     // its endpoint serves this image (or cannot redirect). No network or
     // dynamic CSS here. A future verified resolver can own that binding.
     root.setAttribute("data-z32-media", url ? "safe-url-unresolved" : card.selected ? "unavailable" : "none");
+    // The lifted title tile itself is safe preview art, even for selected
+    // media whose actual picture is unavailable. Keep the resolver state separate.
+    markThumbnail(root, root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]'), node,
+      "design");
   }
   return root;
 }

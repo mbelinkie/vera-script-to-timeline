@@ -11,7 +11,7 @@ import { orderedStyles } from "../../packages/project-service-host/browser/next/
 import { assertSeedOwners } from "./seed-dispatch.mjs";
 
 class Element {
-  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; }
+  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.style = {}; }
   get textContent() { return this.text + this.nodes.map(child => child.textContent).join(""); }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
@@ -62,7 +62,7 @@ test("both settled family variants expose full reusable control, tree, section a
   }
 });
 
-test("shell binds actual count or true empty state, not prototype data; controls are inert", () => {
+test("shell binds actual count or true empty state, not prototype data; only unrelated controls are inert", () => {
   for (const viewport of sizes) {
     const saved = receipt(rows);
     const original = JSON.stringify(saved);
@@ -83,7 +83,7 @@ test("shell binds actual count or true empty state, not prototype data; controls
     }
     for (const input of root.querySelectorAll("input")) {
       assert.equal(input.getAttribute("disabled"), null);
-      assert.ok(input.hasAttribute("data-z44-unwired"));
+      assert.equal(input.hasAttribute("data-z44-unwired"), !input.hasAttribute("data-strel"));
     }
     const slider = root.querySelectorAll("[data-strel]")[0];
     assert.equal(slider.getAttribute("type"), "range");
@@ -125,7 +125,7 @@ test("descriptor owns only its two mounted siblings; resize follows sidePanel an
   assert.equal(oldTitle.getAttribute("data-df-lift"), "z40-library-header");
   assert.match(oldTitle.textContent, /Stash/);
   const close = oldTitle.querySelectorAll("[data-cmt-side-close]")[0];
-  assert.equal(close.getAttribute("data-z40-unwired"), "");
+  assert.equal(close.getAttribute("data-z40-unwired"), null);
   assert.equal(close.getAttribute("data-z40-side-close"), "1");
   assert.equal(close.getAttribute("disabled"), null);
   assert.equal(close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");

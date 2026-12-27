@@ -1,15 +1,16 @@
+import { createViewPreferences, fixtureViewValues, viewRanges } from "./view-preferences.js";
 import * as template from "./z64-view-settings.generated.js";
 import { claimOverlay, releaseOverlay, dismissOverlay } from "./z64-overlays.js";
 
-// The renderer currently supports fixture endpoints, not live personal scaling.
-// Display the actual endpoint; do not pretend arbitrary values were applied.
+// Retained capture endpoint labels; ordinary mounts read personal preferences.
 export function viewValues(params) {
-  return { size: params.get("text") === "small" ? "80" : "100",
-    thumbs: params.get("thumbs") === "0" ? "0" : "22" };
+  const { size, thumbs } = fixtureViewValues(params);
+  return { size: String(size), thumbs: String(thumbs) };
 }
 
-export function renderViewSettings(document, viewport, params, recordingWarnings) {
-  const { size, thumbs } = viewValues(params);
+export function renderViewSettings(document, viewport, params, preferences, recordingWarnings) {
+  const values = preferences?.get();
+  const { size, thumbs } = values ? { size: String(values.size), thumbs: String(values.thumbs) } : viewValues(params);
   const panel = template.instantiate(document, viewport, {
     "0:id": "r33-view", "0:aria-label": "View settings", "0:data-r33view-pop": "1",
     "0.0.0:text": "Only changes your view. Others don’t see it.",
@@ -22,19 +23,11 @@ export function renderViewSettings(document, viewport, params, recordingWarnings
     "0.2.2.0:text": "At 0% only the words show; hover a visual to preview it.",
   });
   for (const input of panel.querySelectorAll("input")) {
-    // Keep the designed paint and allow keyboard focus to discover the reason.
-    // The controller prevents native range mutation, including AT/input events.
+    const key = input.hasAttribute("data-topaa") ? "size" : "thumbs";
     input.removeAttribute("disabled");
-    input.setAttribute("aria-disabled", "true");
-    input.setAttribute("data-z64-unwired", "");
-    const tip = document.createElement("span");
-    tip.id = input.hasAttribute("data-topaa") ? "z64-size-tip" : "z64-thumb-tip";
-    tip.setAttribute("role", "tooltip");
-    tip.setAttribute("data-z64-tip", "");
-    tip.textContent = "Not available yet";
-    input.setAttribute("aria-describedby", tip.id);
-    input.parentElement.append(tip);
+    input.setAttribute("step", String(viewRanges[key].step));
   }
+  syncRanges(panel, { size: Number(size), thumbs: Number(thumbs) });
   if (recordingWarnings?.personal) {
     const label = document.createElement("label");
     label.className = "recording-warning-setting";
@@ -50,11 +43,25 @@ export function renderViewSettings(document, viewport, params, recordingWarnings
   return panel;
 }
 
+function syncRanges(panel, values) {
+  for (const [key, marker, labelPath] of [
+    ["size", "[data-topaa]", "0.1.0.1.0"],
+    ["thumbs", "[data-topthumb]", "0.2.0.1.0"],
+  ]) {
+    const input = panel.querySelector(marker);
+    const value = String(values[key]), label = key === "thumbs" && value === "0" ? "off" : value + "%";
+    if (input.value !== value) input.value = value;
+    if (input.getAttribute("value") !== value) input.setAttribute("value", value);
+    if (input.getAttribute("aria-valuetext") !== label) input.setAttribute("aria-valuetext", label);
+    const leaf = [...panel.querySelectorAll("[data-df-node]")].find(node => node.getAttribute("data-df-node") === labelPath);
+    if (leaf && leaf.textContent !== label) leaf.textContent = label;
+  }
+}
+
 // A page's header can be replaced on a breakpoint or a writer remount. Retain
 // only the open state and logical focus target; never retain detached DOM.
-export function createViewSettings({ document, params, recordingWarnings, reportOpen = () => false }) {
-  let unsubscribe;
-  let wrap, row, button, panel, viewport, open = false, held = null;
+export function createViewSettings({ document, params, preferences = createViewPreferences({ params }), recordingWarnings, reportOpen = () => false }) {
+  let wrap, row, button, panel, viewport, unsubscribe, unsubscribeWarnings, open = false, held = null;
   const focusKey = node => node === button ? "button" :
     node?.hasAttribute?.("data-recording-warnings") ? "warnings" : node?.hasAttribute?.("data-topaa") ? "size" : node?.hasAttribute?.("data-topthumb") ? "thumbs" : null;
   const focus = key => (key === "button" ? button :
@@ -64,7 +71,7 @@ export function createViewSettings({ document, params, recordingWarnings, report
     button.setAttribute("aria-expanded", String(open));
     button.lastElementChild.textContent = open ? "▴" : "▾";
     if (open && !panel) {
-      panel = renderViewSettings(document, viewport, params, recordingWarnings);
+      panel = renderViewSettings(document, viewport, params, preferences, recordingWarnings);
       wrap.append(panel);
     } else if (!open && panel) { panel.remove(); panel = null; }
   }
@@ -83,29 +90,28 @@ export function createViewSettings({ document, params, recordingWarnings, report
     focus("size");
   }
   const inside = target => wrap?.contains(target);
-  const range = target => target?.hasAttribute?.("data-z64-unwired");
+  const rangeKey = target => panel?.contains(target) && (target?.hasAttribute?.("data-topaa") ? "size" :
+    target?.hasAttribute?.("data-topthumb") ? "thumbs" : null);
   const handlers = {
     click(event) {
       if (button.contains(event.target)) { if (open) close(true); else show(); }
-      else if (range(event.target)) event.preventDefault();
     },
     mousedown(event) {
       // A narration blur can replace the header before its click arrives.
-      if (button.contains(event.target) || range(event.target)) event.preventDefault();
-    },
-    pointerdown(event) {
-      if (range(event.target)) { event.preventDefault(); event.target.focus(); }
-    },
-    keydown(event) {
-      if (range(event.target) && event.key !== "Tab") event.preventDefault();
+      if (button.contains(event.target)) event.preventDefault();
     },
     input(event) {
-      if (!range(event.target)) return;
-      event.target.value = event.target.getAttribute("value");
+      const key = rangeKey(event.target);
+      if (!key) return;
+      if (!preferences.set(key, Number(event.target.value))) syncRanges(panel, preferences.get());
     },
     change(event) {
       if (event.target?.hasAttribute?.("data-recording-warnings")) recordingWarnings?.set(event.target.checked);
       else handlers.input(event);
+    },
+    dblclick(event) {
+      const key = rangeKey(event.target);
+      if (key) preferences.reset(key);
     },
   };
   // View is nonmodal: focus can leave the panel while it is still open.
@@ -140,7 +146,8 @@ export function createViewSettings({ document, params, recordingWarnings, report
       if (open && !reportOpen()) claimOverlay(document, close);
       else if (reportOpen()) { open = false; held = null; }
       draw();
-      unsubscribe = recordingWarnings?.subscribe(() => {
+      unsubscribe = preferences.subscribe(values => { if (panel) syncRanges(panel, values); });
+      unsubscribeWarnings = recordingWarnings?.subscribe(() => {
         const checkbox = panel?.querySelector("[data-recording-warnings]");
         if (checkbox) checkbox.checked = recordingWarnings.enabled;
       });
@@ -149,7 +156,10 @@ export function createViewSettings({ document, params, recordingWarnings, report
     },
     detach() {
       if (!wrap) return;
-      unsubscribe?.(); unsubscribe = null;
+      unsubscribe?.();
+      unsubscribe = undefined;
+      unsubscribeWarnings?.();
+      unsubscribeWarnings = undefined;
       held = inside(document.activeElement) ? focusKey(document.activeElement) : null;
       releaseOverlay(document, close);
       for (const [name, fn] of Object.entries(handlers)) wrap.removeEventListener(name, fn);

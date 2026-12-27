@@ -2,7 +2,7 @@ import { captureMoveRow, captureNarratedCard, captureWordlessCard, captureLibrar
   captureWordDrop, resolveUnattachedDrop, planCardMove, captureReplacement } from "./z53-card-drag-model.js";
 
 const cardSelector = "[data-next-card-slot][data-next-card-payload]";
-const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag]";
+const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag],[data-flabpop],[data-flabs]";
 const within = (r, x, y, margin = 0) =>
   x >= r.left - margin && x <= r.right + margin && y >= r.top - margin && y <= r.bottom + margin;
 const rect = node => node.getBoundingClientRect();
@@ -170,6 +170,10 @@ export function mountCardDrag(frame, saved, edits) {
     event.preventDefault();
     if (!drag.ghost) {
       const ghost = drag.card.cloneNode(true);
+      // At 0% the card shows only words, and so does its picture under the pointer (#2228).
+      if (drag.card.closest('[data-view-thumbnails="zero"]')) {
+        for (const node of ghost.querySelectorAll("[data-view-thumbnail]")) node.remove();
+      }
       for (const node of [ghost, ...ghost.querySelectorAll("*")]) {
         for (const attr of [...node.attributes]) {
           if (attr.name === "id" || /^(data-(?!df-)|aria-|role$|contenteditable|tabindex)/u.test(attr.name)) node.removeAttribute(attr.name);

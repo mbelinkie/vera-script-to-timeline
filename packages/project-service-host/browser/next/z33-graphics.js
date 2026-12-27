@@ -1,3 +1,4 @@
+import { markThumbnail } from "./view-thumbnails.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { createTableCard } from "./z73-table-card.js";
 import { insertCard } from "./z20-card-order.js";
@@ -31,6 +32,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
     "0.0.3.0:text": "⋯",
   });
   const card = template.instantiate(document, viewport, values);
+  markThumbnail(card, card.children[1], card.children[1].children[0], "design");
   card.setAttribute("data-z33-card", graphic.id);
   card.setAttribute("data-z33-payload", graphic.payloadId);
   card.setAttribute("data-z33-kind", graphic.kind);
