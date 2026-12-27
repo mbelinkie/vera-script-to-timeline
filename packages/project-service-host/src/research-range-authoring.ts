@@ -84,13 +84,18 @@ export function savedResearchUse(document: ScriptDocumentV2, occurrenceId: strin
   return null;
 }
 
-/**
- * #1962: a cut whose sound starts before its first picture prepares here but a
- * build refuses it. Say so now. Remove this check with that fix.
- */
-export function soundLeadsPicture(descriptor: Pick<OccurrenceMediaResolutionV2, "sourceFrameMap">): boolean {
-  return descriptor.sourceFrameMap.sourceAudioStreamMappings
-    .some(({ loggedTimeAtPackageOrigin }) => loggedTimeAtPackageOrigin.numerator < 0);
+/** Match the builder's signed-origin refusal: more than one source frame, not cut rounding. */
+export function soundStartsTooEarlyForBuild(descriptor: Pick<OccurrenceMediaResolutionV2, "sourceFrameMap">): boolean {
+  const { loggedTimeAtPackageFrameZero: video, decodedPackageFrameRate: rate,
+    sourceAudioStreamMappings } = descriptor.sourceFrameMap;
+  return sourceAudioStreamMappings.some(({ loggedTimeAtPackageOrigin: audio }) => {
+    if (audio.numerator >= 0) return false;
+    // The verified descriptor has positive denominators and rate. Compare exact rationals.
+    const leadNumerator = BigInt(video.numerator) * BigInt(audio.denominator) -
+      BigInt(audio.numerator) * BigInt(video.denominator);
+    const leadDenominator = BigInt(video.denominator) * BigInt(audio.denominator);
+    return leadNumerator * BigInt(rate.numerator) > leadDenominator * BigInt(rate.denominator);
+  });
 }
 
 export async function handleResearchRange(request: Request, path: string, ports: ResearchRangePorts): Promise<Response> {
@@ -244,7 +249,7 @@ export async function handleResearchRange(request: Request, path: string, ports:
     try {
       const cut = await (ports.resolveMedia ?? resolveResearchMedia)(media, assessment.pinned, randomUUID(), randomUUID(),
         true, false, request.signal);
-      return reply(200, { clipVersion, buildable: !soundLeadsPicture(cut.descriptor) });
+      return reply(200, { clipVersion, buildable: !soundStartsTooEarlyForBuild(cut.descriptor) });
     } catch (error) { return mediaRefusal(error); }
   }
 }
