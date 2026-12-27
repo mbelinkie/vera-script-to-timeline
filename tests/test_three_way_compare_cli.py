@@ -8,7 +8,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import pytest
 from issue177_package_fixture import make_package_case
@@ -25,8 +25,10 @@ from vera_timeline_agent import three_way_compare_cli as cli
 from vera_timeline_agent.build_compiler_bridge import BridgeOutput
 from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.readback_timeline_cli import _load_readback_package
+from vera_timeline_agent.review_memory import memory_path
 from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
+from vera_timeline_agent.timeline_baseline import Baseline
 from vera_timeline_agent.v2_package import _compiler_hash
 from vera_timeline_agent.workflow_v2 import load_verified_package_v2
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
@@ -468,7 +470,7 @@ def test_save_boundary_refuses_duplicate_owned_payload(
     )
     observation["differenceCount"] = 1
     case["observation_path"].write_text(json.dumps(observation))
-    memory = cli.memory_path(document, case["saved"])
+    memory = memory_path(document, case["saved"])
     memory.parent.mkdir(parents=True)
     previous = b'{"deferred": [], "corrections": [], "presenter": {}}\n'
     memory.write_bytes(previous)
@@ -602,16 +604,18 @@ def test_joined_row_save_transaction(
     monkeypatch.setattr(
         cli,
         "load_baseline",
-        lambda *a, **kw: cli.Baseline(output, manifest, view, saved, baseline, False),
+        lambda *a, **kw: Baseline(output, manifest, view, saved, baseline, False),
     )
     script, dependencies = freeze(current, "current")
     target = tmp_path / "saved.json"
-    memory = cli.memory_path(current, saved)
+    memory = memory_path(current, saved)
     memory.parent.mkdir(parents=True)
     previous = b'{"deferred": [], "corrections": [], "presenter": {}}\n'
     memory.write_bytes(previous)
 
-    def compile_native(kind: str, script_path: Path, deps_path: Path) -> BridgeOutput:
+    def compile_native(
+        kind: Literal["compile"], script_path: Path, deps_path: Path
+    ) -> BridgeOutput:
         assert kind == "compile"
         return BridgeOutput(
             kind,
@@ -620,14 +624,22 @@ def test_joined_row_save_transaction(
             {"result": compile_reconciliation_inputs(script_path, deps_path)},
         )
 
-    kwargs = dict(
-        baseline_output=output,
-        observation=observation_path,
-        script=script,
-        dependencies=dependencies,
-        inbound=True,
-        bridge=compile_native,
-    )
+    class CompareInputs(TypedDict):
+        baseline_output: Path
+        observation: Path
+        script: Path
+        dependencies: Path
+        inbound: bool
+        bridge: cli.Bridge
+
+    kwargs: CompareInputs = {
+        "baseline_output": output,
+        "observation": observation_path,
+        "script": script,
+        "dependencies": dependencies,
+        "inbound": True,
+        "bridge": compile_native,
+    }
     result = cli.compare_offline(**kwargs)
     card = next(
         c for c in result["inboundReview"]["cards"] if c["rows"][0] == uid("r8")
