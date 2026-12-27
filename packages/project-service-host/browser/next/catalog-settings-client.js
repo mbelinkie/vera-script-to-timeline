@@ -11,8 +11,9 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
   const path = "/api/projects/" + projectId;
   async function ask(url, signal, method = "GET", body) {
     if (!uuid(actorId) || !uuid(projectId)) throw new Error("No verified catalog session");
+    const timeout = AbortSignal.timeout(12_000);
     const shared = { credentials: "same-origin", cache: "no-store", redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) };
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
     const session = await request("/api/session", shared);
     const identity = session.ok ? await session.json() : null;
     if (identity?.authenticated !== true || identity.user?.id !== actorId ||
@@ -30,6 +31,9 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
     return project;
   }
   return {
+    settings(suffix, signal, method, body) {
+      return ask(path + suffix, signal, method, body);
+    },
     async project(signal, archived) {
       const projects = await ask("/api/projects" + (archived ? "?state=archived" : ""), signal);
       return checkProject(projects.find(project => project?.id === projectId));
