@@ -1091,8 +1091,9 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const discussion = view.threads.find(thread => thread.id === threadId);
     expect(discussion).toMatchObject({
       messages: [{ body: "Better words", authorLabel: "Synthetic researcher", versions: [{ body: "First words" }] }],
-      history: [{ kind: "create" }, { kind: "resolve", authorLabel: "Synthetic editor", actedAt: expect.any(String) }],
+      history: [{ kind: "create" }, { kind: "resolve", authorLabel: "Synthetic editor" }],
     });
+    expect(discussion?.history[1]?.actedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
     expect(JSON.stringify(discussion)).not.toContain("Synthetic owner");
     await apply("editor", { kind: "reopen", threadId });
     const remove = { kind: "delete", threadId, messageId };
