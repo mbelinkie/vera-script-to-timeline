@@ -186,12 +186,12 @@ async function readMountedHistory(page: Page, h: Fixture, role: Actor, evidence:
   try {
     const responses = paths.map(path => page.waitForResponse(response =>
       plain(response.url()) === base + path && response.request().method() === "GET"));
-    const [first, last, cuts] = await Promise.all([...responses.map(async response => {
+    const [[first, last, cuts]] = await Promise.all([Promise.all(responses.map(async response => {
       const received = await response;
       expect(received.status()).toBe(200);
       expect(received.headers()["cache-control"]).toBe("no-store");
       return await received.json() as { authorLabelsVersion: string };
-    }), navigate()]);
+    })), navigate()]);
     await root.waitFor({ state: "visible" });
     await expect.poll(() => root.getAttribute("data-z62-history")).toBe("available");
     expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(h.projectId);
