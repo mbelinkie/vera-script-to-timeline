@@ -247,11 +247,16 @@ test("#2226 Library picker sends exactly one authorized insert and one save; sta
     const catalog = { status: "available", projectId: clip.projectId, cards: [clip], stills: [still] };
     const source = media === "clip" ? captureLibraryCard(model, catalog, clip) :
       captureStillCard(model, catalog, { researchProjectId: catalog.projectId, ...still });
-    for (const scenario of ["success", "stale", "denied", "unchanged", "cancelled", "cancelled-after-read"]) {
+    // A prepared clip must be exactly the chosen one, waiting in the chosen row (#2227's placement check).
+    for (const scenario of ["success", "stale", "denied", "unchanged", "cancelled", "cancelled-after-read", ...(media === "clip" ? ["misplaced"] : [])]) {
       const calls = [];
       const initial = structuredClone(model);
       if (scenario === "stale") row(initial, "b").version++;
       const next = structuredClone(initial); row(next, "b").primaryVisualSequence.version++;
+      next.rowEditRevision = 1;
+      if (media === "clip") row(next, scenario === "misplaced" ? "a" : "b").unattachedVisuals = [{ slotId: fresh(5), version: 1, payload: {
+        ...picture(fresh(6)), pictureKind: "clip",
+        researchClip: { researchProjectId: clip.projectId, clipId: clip.clipId, clipVersion: clip.clipVersion } } }];
       let count = 0, current = scenario !== "cancelled";
       const writer = createScriptWriter({ projectId: initial.projectId, head: { document: initial, revision: 1, digest: "digest" },
         headers: {}, newId: () => fresh(++count + 100), libraryCatalog: () => catalog,
@@ -266,7 +271,7 @@ test("#2226 Library picker sends exactly one authorized insert and one save; sta
           return { ok: true, status: 200, json: async () => ({ revision: 2, digest: "saved" }) };
         },
       });
-      const result = await writer.drag({ kind: "library-picker", media, destination, source, catalog }, null, () => current);
+      const result = await writer.drag({ kind: "library-picker", media, destination, source, catalog }, null, { current: () => current });
       await writer.settled();
       assert.equal(result.ok, scenario === "success", media + " " + scenario);
       assert.equal(calls.length, scenario === "success" ? 2 : ["stale", "cancelled"].includes(scenario) ? 0 : 1);

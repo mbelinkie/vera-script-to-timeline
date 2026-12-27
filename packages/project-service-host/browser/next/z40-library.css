@@ -34,8 +34,7 @@
 }
 
 /* r30 sizes Logged by and Label to their longest sample option (105 and 144px
-   at both sizes). The real catalog has no loggers or labels yet, so they hold
-   only "Any ..." and would shrink. Keep the designed widths as a floor; real
+   at both sizes). Keep the designed widths as a floor; real
    names longer than that still widen the select as r30 does. */
 #next-side-panel [data-fpanel] [data-fp-logger] {
   min-width: 105px;
@@ -44,22 +43,17 @@
   min-width: 144px;
 }
 
-/* A control that is not wired yet looks exactly as designed. Only on hover or
-   keyboard focus does it say so: then, and only then, the control (or the
-   wrapper of an input or select, which draw no ::after) becomes the note's
-   positioned anchor. Position alone never moves it. */
-#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible),
-#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within),
-#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible)) {
+/* The empty Library's Open in VERA Research button (Z43) is not wired yet. It
+   looks exactly as designed and says so only on hover or keyboard focus. */
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within) {
   position: relative;
 }
-#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after,
-#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
-#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible))::after {
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after {
   content: "Not available yet";
   position: absolute;
   z-index: 90;
   top: calc(100% + 4px);
+  left: 0;
   padding: 4px 8px;
   border: 1px solid #3a4048;
   border-radius: 6px;
@@ -68,13 +62,6 @@
   font: 500 11.5px/1.3 Inter, sans-serif;
   white-space: nowrap;
   pointer-events: none;
-}
-#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after {
-  right: 0;
-}
-#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
-#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible))::after {
-  left: 0;
 }
 
 /* Library owns its close affordance even when Comments CSS is not loaded. */
@@ -117,6 +104,14 @@
 #next-side-panel [data-fpanel] [data-fp-clear]:focus-visible {
   outline: 2px solid #c49b50;
   outline-offset: 1px;
+}
+
+#next-side-panel [data-fpanel][data-z40-thumb="0"] :is([data-fthumb], [data-q30cardpic]) {
+  display: none !important;
+}
+#next-side-panel [data-fpanel][data-z40-thumb]:not([data-z40-thumb="40"]) [data-q30cardpic] {
+  width: var(--z40-quote-width);
+  height: var(--z40-quote-height);
 }
 
 [data-z51-library-picker] {
