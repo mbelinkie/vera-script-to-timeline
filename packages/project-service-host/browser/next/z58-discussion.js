@@ -228,13 +228,19 @@ function contextPart(document, template, viewport, values, view) {
   return root;
 }
 
-// Navigation uses the exact saved destination. Reattach is a separate action.
-function locationPart(document, view, actions) {
-  const {location} = view;
+// Shared read-only location summary for authoring and Review.
+export function renderCommentLocation(document, location) {
   const root = element(document, "div", {"data-cmt-loc": location.key});
   root.append(element(document, "span", {"data-z58-location-title": ""}, location.title),
     element(document, "span", {}, location.explanation),
     element(document, "span", {"data-cmt-locrow": "1"}, location.row));
+  return root;
+}
+
+// Navigation uses the exact saved destination. Reattach is a separate action.
+function locationPart(document, view, actions) {
+  const {location} = view;
+  const root = renderCommentLocation(document, location);
   const action = (key, label, extra = {}) => element(document, "button", {
     type: "button", "data-cmt-act": key, ...extra,
   }, label);
