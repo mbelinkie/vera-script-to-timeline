@@ -63,10 +63,13 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
             if block.get("resolveCut"):
                 continue  # The compiler uses the accepted cut, not these visuals.
             if block["type"] == "visual_only":
-                owner = {"kind": "visual_only_block", "blockId": block["id"]}
-                yield block["payload"], owner
-                for extra in block.get("additionalVisuals", []):
-                    yield extra["payload"], owner
+                for item in (block, *block.get("additionalVisuals", [])):
+                    payload = item["payload"]
+                    if payload.get("pictureKind") == "capture":
+                        yield (
+                            payload,
+                            {"kind": "visual_only_block", "blockId": block["id"]},
+                        )
             elif block["type"] == "narration" and block["state"] == "active":
                 sequence = block.get("primaryVisualSequence") or {}
                 for slot in sequence.get("slots", []):
@@ -334,6 +337,8 @@ def prepare_page_captures(
 
 
 def cued_page_occurrences(document: Json) -> list[tuple[Json, Json]]:
+    if not document.get("activeDraft", {}).get("blocks"):
+        return []
     return [
         (payload, owner)
         for payload, owner in page_occurrences(document)
