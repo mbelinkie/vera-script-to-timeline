@@ -783,6 +783,13 @@ def plan_rows(
     """
     if changes is None:
         changes = row_changes(baseline_document, current_document)
+    if hand_music_ends is None and can_retime:
+        hand_music_ends = {
+            uid: end
+            for uid, (_, end) in hand_trimmed_music(
+                baseline_view, saved_map, observation, {}
+            ).items()
+        }
     hand_music_ends = hand_music_ends or {}
     edited_music_cues = (
         _edited_music_cues(

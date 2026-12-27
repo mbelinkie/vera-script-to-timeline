@@ -118,7 +118,7 @@ def write_baseline(
     items: Mapping[str, tuple[str, int, Any]],
     archive_name: str,
     swapped: bool = False,
-    hand_music_ends: Mapping[str, int],
+    hand_music_ends: Mapping[str, int] | None = None,
     kept_note_markers: Sequence[Mapping[str, Any]] | None = None,
     retained_media_paths: Sequence[str] = (),
 ) -> None:
@@ -130,6 +130,7 @@ def write_baseline(
     clip keeps the record it had, at its new frame. For a preserved music trim,
     record the script length and separately keep the hand-set timeline frame.
     """
+    hand_music_ends = hand_music_ends or {}
     saved = baseline.saved
     earlier = {
         item["resolveItemId"]: item for row in saved["rows"] for item in row["items"]
