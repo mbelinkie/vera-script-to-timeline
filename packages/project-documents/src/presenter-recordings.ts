@@ -445,7 +445,7 @@ export class PresenterRecordingsService {
 
   /** The host prepares exports from a saved head. Creating a shared baseline
    * is an authoring action beside the script, including while it is locked. */
-  prompterExports(principal: () => Promise<PrincipalRef>): PrompterExportStore {
+  prompterExports(principal: () => PrincipalRef | Promise<PrincipalRef>): PrompterExportStore {
     return {
       replay: async (projectId, creationId) => this.authorized(projectId, await principal(), "work_beside_script",
         (db, actor) => findPrompterExport(db, projectId, actor, creationId)),

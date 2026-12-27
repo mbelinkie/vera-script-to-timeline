@@ -578,7 +578,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       const catalog = await accountResearchCatalog?.(principal);
       return { authorizeTimelineProject,
         readReplacementReceipt: request => documents.readFootageReplacementReceipt(principal, request),
-        prompterExports: recordings.prompterExports(async () => principal),
+        prompterExports: recordings.prompterExports(() => principal),
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
