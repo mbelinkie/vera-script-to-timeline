@@ -1,5 +1,5 @@
 import { keepFocus } from "./settings-dom.js";
-import { readConflictAttribution } from "./setting-controller.js";
+import { conflictAttribution, readConflictAttribution, settingsReadbackPath } from "./setting-controller.js";
 // Project-scoped countdown intake and per-key revision CAS. Never use a
 // client folder path as a host locator; the server owns the immutable asset.
 const uuid = v => typeof v === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(v);
@@ -81,8 +81,8 @@ export function createCountdownSettings(access) {
       headers: { ...access.headers, ...extra }, signal: AbortSignal.any([lifetime.signal, signal, AbortSignal.timeout(120_000)]) });
   };
   const json = (path, method, value) => send(path, method, JSON.stringify(value), { "Content-Type": "application/json" });
-  async function read() {
-    const response = await send("/settings", "GET");
+  async function read(patch) {
+    const response = await send(settingsReadbackPath("/settings", patch), "GET");
     if (!response.ok) throw new Error("Read failed");
     const v = await response.json();
     const stored = v?.settings && Object.hasOwn(v.settings, "wallOfTextCountdown") ? v.settings.wallOfTextCountdown : null;
@@ -92,7 +92,9 @@ export function createCountdownSettings(access) {
           !v.settings || typeof v.settings !== "object" || Array.isArray(v.settings)) ||
         (stored !== null && (!valid(stored) || !valid(v.effective?.wallOfTextCountdown))) || !same(stored, v.effective?.wallOfTextCountdown) ||
         !format || !Object.hasOwn(rates, format.frameRate) || !Object.hasOwn(resolutions, format.resolution)) throw new Error("Invalid settings receipt");
-    return { revision: v.settingsRevision, digest: v.digest, value: stored, format };
+    const current = { revision: v.settingsRevision, digest: v.digest, value: stored, format };
+    const attribution = patch && conflictAttribution(v.settingChange, { ...current, stored }, patch.setting, same);
+    return attribution ? { ...current, attribution } : current;
   }
   const busy = () => ["loading", "checking", "saving"].includes(data.phase);
   const editable = () => !lifetime.signal.aborted && canWrite() && ["ready", "refused"].includes(data.phase) && !!data.current;
@@ -104,11 +106,23 @@ export function createCountdownSettings(access) {
     catch { emit({ phase: "unavailable", message: "Could not read project settings. Read current settings before editing." }); }
   }
   async function deliver(patch) {
+    const showConflict = (current, attribution = current.attribution) =>
+      emit({ phase: "conflict", current, message: (attribution ? `The current countdown was ${attribution.saved}.` :
+        "Settings changed elsewhere.") + " Review the current countdown before making another change." });
     emit({ phase: "saving", message: "Saving…", refusal: null });
     let response;
     try { response = await json("/settings", "PATCH", patch); }
-    catch {
+    catch (error) {
       if (lifetime.signal.aborted) return;
+      if (error instanceof TypeError) {
+        const current = await read(patch).catch(() => null);
+        if (lifetime.signal.aborted) return;
+        if (current?.attribution && !same(current.value, patch.value)) {
+          pending = null;
+          showConflict(current);
+          return;
+        }
+      }
       pending = patch;
       emit({ phase: "uncertain", message: "Connection lost. Retry the same save or read current settings." });
       return;
@@ -117,10 +131,9 @@ export function createCountdownSettings(access) {
     pending = null;
     try {
       if (response.status === 409) {
-        const current = await read();
-        const attribution = await readConflictAttribution(response, { ...current, stored: current.value }, patch.setting, same);
-        emit({ phase: "conflict", current, message: (attribution ? `The current countdown was ${attribution.saved}.` :
-          "Settings changed elsewhere.") + " Review the current countdown before making another change." });
+        const current = await read(patch);
+        showConflict(current, current.attribution ??
+          await readConflictAttribution(response, { ...current, stored: current.value }, patch.setting, same));
         return;
       }
       if (!response.ok) throw new Error("Save rejected");

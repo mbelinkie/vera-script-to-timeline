@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
@@ -91,6 +91,38 @@ it.each(sizes)("shows the signed-in account and only its available email at $wid
   }
 }, 60_000);
 
+it.each(sizes)("shows Research rename attribution against the readback at $width x $height (#2325)", async size => {
+  const path = `/authoring/projects/${h.projectId}`;
+  let renamed = false;
+  const { context, page } = await open("owner", size, async page => {
+    await mockResearchSession(page, "owner", { user: { id: h.actors.owner!.principalId, displayName: "Alex Rivera" } });
+    await page.route("**" + path, async route => {
+      const response = await h.request(path);
+      const { project } = await response.json() as { project: Record<string, unknown> };
+      await route.fulfill({ json: { project: { ...project, title: renamed ? "Their new name" : "Original name",
+        projectVersion: renamed ? 5 : 4 } } });
+    });
+    await page.route(`**/api/projects/${h.projectId}`, async route => {
+      expect(route.request().method()).toBe("PATCH");
+      expect(route.request().postDataJSON()).toMatchObject({ expectedVersion: 4, name: "My new name" });
+      renamed = true;
+      await route.fulfill({ status: 409, json: { error: { code: "stale_change", message: "The project version is stale.",
+        current: { name: "Their new name", version: 5, changedBy: "Sam Lee", changedAt: "2026-12-27T15:04:00.000Z" } } } });
+    });
+  });
+  try {
+    await page.locator("[data-gear]").click();
+    const name = card(page, "name");
+    const input = name.locator("input");
+    await expect.poll(() => input.inputValue()).toBe("Original name");
+    await input.fill("My new name");
+    await name.locator("[data-ps-name-save]").click();
+    const conflict = name.locator("[data-ps-conflict]");
+    await conflict.waitFor();
+    expect(await conflict.innerText()).toContain("Now in effect: “Their new name”, saved by Sam Lee at 3:04 pm.");
+  } finally { await context.close(); }
+}, 60_000);
+
 it.each(sizes)("shows who saved the current setting until they leave, at $width x $height (#2325)", async size => {
   const currentRevision = async () => (await (await h.request(settingsPath())).json() as { settingsRevision: number }).settingsRevision;
   const patch = (who: string, baseSettingsRevision: number, setting: string, value: unknown) =>
@@ -121,10 +153,30 @@ it.each(sizes)("shows who saved the current setting until they leave, at $width 
     expect(await refused.json()).toMatchObject({ currentValue: 6000, currentChangedBy: "Sam Lee",
       currentChangedAt: "2026-12-27T15:04:00.000Z" });
 
+    let delivered = false;
+    const duringReadback = async (route: Route) => {
+      if (route.request().method() !== "PATCH") { await route.fallback(); return; }
+      const response = await h.request(settingsPath(), "owner", { method: "PATCH",
+        headers: { "Content-Type": "application/json" }, body: route.request().postData() });
+      expect(response.status).toBe(409);
+      // Advance the whole settings revision after the refusal, without changing the still setting.
+      expect((await patch("owner", await currentRevision(), "hideEncodedBars", false)).status).toBe(200);
+      delivered = true;
+      if (size.width === 1280) await route.fulfill({ status: response.status, json: await response.json() as unknown });
+      else await route.abort("failed");
+    };
+    const writePath = "**" + settingsPath();
+    await page.route(writePath, duringReadback);
     await input.fill("8"); await input.press("Enter");
     await conflict.waitFor();
+    expect(delivered).toBe(true);
+    await page.unroute(writePath, duringReadback);
     expect(await conflict.innerText()).toContain("Sam Lee changed this while you had settings open");
     expect(await conflict.innerText()).toContain("Now in effect: 6 s, saved by Sam Lee at 3:04 pm.");
+    const attributedRead = settingsPath() + `?setting=${stillKey}&baseSettingsRevision=${base}`;
+    const deniedRead = await h.request(attributedRead, "outsider");
+    expect(deniedRead.status).toBe(403);
+    expect(Object.keys(await deniedRead.json() as object)).toEqual(["error"]);
     await conflict.scrollIntoViewIfNeeded();
     const bounds = (await conflict.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);

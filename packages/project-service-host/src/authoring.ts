@@ -161,6 +161,8 @@ export function isDictionaryBrowserRoute(path: string, method: string): boolean 
 }
 
 const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
+export const isSettingsBrowserRead = (path: string, method: string): boolean =>
+  method === "GET" && PROJECT.exec(path)?.[1] === "/settings";
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
 const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/status|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
@@ -1255,7 +1257,8 @@ export function createAuthoringHandler(
         !isScriptPreview && !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
-        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
+        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null :
+          url.search && !historyRoute && !isSettingsBrowserRead(path, request.method))) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -3049,7 +3052,8 @@ export function createAuthoringHandler(
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);
     }
-    return await projects(new Request(`${origin}/v1${path}${historyRoute || isPageAuthoring ? url.search : ""}`, {
+    const query = historyRoute || isPageAuthoring || isSettingsBrowserRead(path, request.method) ? url.search : "";
+    return await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,

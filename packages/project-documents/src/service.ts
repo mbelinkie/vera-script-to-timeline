@@ -470,6 +470,13 @@ export interface SettingsView {
   digest: string | null;
   settings: AuthoringProjectSettingsV2 | null;
   effective: EffectiveProjectSettings;
+  settingChange?: {
+    setting: ProjectSettingKey;
+    currentValue: ProjectSettingValue;
+    currentSettingsRevision: number;
+    currentChangedBy: string | null;
+    currentChangedAt: string;
+  };
 }
 export interface MutationReceipt {
   projectId: string;
@@ -2215,7 +2222,8 @@ export class ProjectDocumentService {
     }, sessionId);
   }
 
-  async getSettings(projectIdInput: string, principal: PrincipalRef): Promise<SettingsView> {
+  async getSettings(projectIdInput: string, principal: PrincipalRef,
+    readback?: { setting: ProjectSettingKey; baseSettingsRevision: number }): Promise<SettingsView> {
     const projectId = requireUuid(projectIdInput);
     return await this.authorized(projectId, principal, "view_document", async (db) => {
       await this.selectProject(db, projectId);
@@ -2224,7 +2232,19 @@ export class ProjectDocumentService {
           "FROM stt_project_settings WHERE project_id=$1",
         [projectId],
       );
-      return viewSettings(projectId, head.rows[0]);
+      const row = head.rows[0];
+      const view = viewSettings(projectId, row);
+      if (readback && row && readback.baseSettingsRevision < view.settingsRevision) {
+        const key = requireSettingKey(readback.setting);
+        const base = requireRevision(readback.baseSettingsRevision);
+        const previous = await this.settingsAtRevision(db, projectId, row, base);
+        if (!sameSettingValue(previous, view.settings, key)) {
+          view.settingChange = { setting: key, currentValue: settingValue(view.settings, key),
+            currentSettingsRevision: view.settingsRevision,
+            ...await this.settingAttribution(db, projectId, key, view.settings, base, view.settingsRevision) };
+        }
+      }
+      return view;
     });
   }
 
@@ -2901,6 +2921,17 @@ export class ProjectDocumentService {
     return prior.rows[0];
   }
 
+  private async settingsAtRevision(db: SqlClient, projectId: string, head: SettingsRow | undefined, revision: number) {
+    if (revision === 0) return null;
+    if (!head) throw unavailable();
+    if (revision === int(head.settings_revision)) return verifiedSettingsRow(projectId, head);
+    const { rows: [row] } = await db.query<SettingsRow>(
+      "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+        "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=$2", [projectId, revision]);
+    if (!row || row.settings_id !== head.settings_id) throw unavailable();
+    return verifiedSettingsRow(projectId, row);
+  }
+
   private async settingAttribution(db: SqlClient, projectId: string, key: ProjectSettingKey,
     head: ProjectSettings | null, base: number, headRevision: number) {
     type Revision = SettingsRow & { actor_id: string; created_at: Date | string };
@@ -3030,20 +3061,7 @@ export class ProjectDocumentService {
       const headRevision = current ? int(current.settings_revision) : 0;
       if (base > headRevision) throw new ProjectDocumentInputError("Base settings revision exceeds head.");
       const headDoc = current ? verifiedSettingsRow(projectId, current) : null;
-      let baseDoc: ProjectSettings | null = null;
-      if (base > 0) {
-        if (base === headRevision) baseDoc = headDoc;
-        else {
-          const old = await db.query<SettingsRow>(
-            "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
-              "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=$2",
-            [projectId, base],
-          );
-          const row = old.rows[0];
-          if (!row || !current || row.settings_id !== current.settings_id) throw unavailable();
-          baseDoc = verifiedSettingsRow(projectId, row);
-        }
-      }
+      const baseDoc = base === headRevision ? headDoc : await this.settingsAtRevision(db, projectId, current, base);
       if (!sameSettingValue(baseDoc, headDoc, key)) {
         const attribution = await this.settingAttribution(db, projectId, key, headDoc, base, headRevision);
         throw new SettingConflictError(key, settingValue(headDoc, key), headRevision, attribution);

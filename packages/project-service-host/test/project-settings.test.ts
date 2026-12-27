@@ -100,7 +100,10 @@ it("drops conflict attribution when the verified value has moved on", async () =
     .mockResolvedValueOnce(Response.json(view(1, { [key]: 5000 })))
     .mockResolvedValueOnce(Response.json({ setting: key, currentValue: 6000, currentSettingsRevision: 2,
       currentChangedBy: "Sam Lee", currentChangedAt: "2026-12-27T15:04:00.000Z" }, { status: 409 }))
-    .mockResolvedValueOnce(Response.json(view(3, { [key]: 7000 })));
+    .mockResolvedValueOnce(Response.json({ ...view(3, { [key]: 7000 }), settingChange: {
+      setting: key, currentValue: 6000, currentSettingsRevision: 3,
+      currentChangedBy: "Sam Lee", currentChangedAt: "2026-12-27T15:04:00.000Z",
+    } }));
   const controller = createSettingController(stillKind, { projectId, headers: {}, role: "producer", request, mutationId: randomUUID });
   await controller.open();
   controller.edit(8000);
@@ -152,6 +155,23 @@ describe("project name", () => {
     expect([sent.method, sent.headers]).toEqual(["PATCH", { "Content-Type": "application/json", "X-VERA-CSRF": "research" }]);
     expect(JSON.parse(sent.body as string)).toEqual({ name: "New", expectedVersion: 4, idempotencyKey: id });
     expect(settings.title.state()).toMatchObject({ phase: "ready", current: { value: "New", revision: 5 } });
+    settings.dispose();
+  });
+  it("reads the shared name after Research's plain stale-version refusal", async () => {
+    const request = vi.fn<typeof fetch>(), actorId = randomUUID();
+    const settings = createProjectSettings({ projectId, headers: {}, role: "producer", request, sharedCatalog: true, actorId });
+    request.mockResolvedValueOnce(Response.json(project(4, "Old")));
+    await settings.title.open();
+    settings.title.edit("Mine");
+    request.mockResolvedValueOnce(Response.json({ authenticated: true, user: { id: actorId }, csrfToken: "research" }))
+      .mockResolvedValueOnce(Response.json({
+        error: { code: "conflict", message: "The project version is stale.", retryable: false },
+      }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(project(5, "Theirs")));
+    await settings.title.save();
+    expect(settings.title.state()).toMatchObject({ phase: "conflict", current: { value: "Theirs" } });
+    expect(settings.title.state().message).toContain("Now in effect: “Theirs”.");
+    expect(settings.title.state().conflictName).toBeUndefined();
     settings.dispose();
   });
   it.each([["another person", { user: { id: randomUUID() }, csrfToken: "research" }], ["nobody", { authenticated: false }]])(
