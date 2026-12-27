@@ -98,10 +98,14 @@ it("forwards the frozen project's explicit Spotlight settings to the leased buil
   try {
     const { projectId } = h;
     const owner = h.actors.owner!;
-    const row = h.document.activeDraft.blocks[0];
+    const draft = structuredClone(h.document);
+    const row = draft.activeDraft.blocks[0];
     const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
     if (row?.type !== "narration" || slot?.kind !== "content" || slot.payload.kind !== "visual")
       throw new Error("Expected a narrated visual");
+    slot.payload = { ...slot.payload, pictureKind: "capture", sourceUsage: null,
+      source: { kind: "url", url: "https://example.com/spotlight" } };
+    await h.documents.putDocument(projectId, owner, { expectedRevision: 0, clientMutationId: randomUUID(), document: draft });
     const occurrenceId = slot.payload.payloadId;
     const word = row.tokens[0]!;
     const sessionId = await h.auth.openWriteSession(projectId, owner);
