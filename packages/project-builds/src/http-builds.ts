@@ -63,6 +63,8 @@ export interface BuildHttpDependencies {
   readonly authorization: ProjectAuthorizationService;
   readonly submissions: ProjectBuildSubmissionService;
   readonly requests?: ProjectBuildRequestService;
+  readonly withEditorsSettled?: <T>(projectId: string, principal: Parameters<ProjectBuildRequestService["send"]>[1],
+    send: () => Promise<T>) => Promise<T>;
   readonly status: ProjectBuildStatusService;
   readonly agents?: ProjectAgentAuthenticationService;
   readonly resolveInventory: ProjectResolveInventoryService;
@@ -85,7 +87,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
       const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
       const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume)?$/u.exec(path);
-      const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review))?)?$/u.exec(path);
+      const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review|edit))?)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
       const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results)$/u.exec(path);
@@ -98,14 +100,20 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
           return reply(200, { request: await deps.requests.read(projectId!, principal, id) });
         }
         if (request.method === "POST") {
-          if (!id) return reply(201, await deps.requests.send(projectId!, principal, object(await body(request),
-            ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest"])));
+          if (!id) {
+            const raw = await body(request);
+            const input = object(raw, ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest",
+              ...(raw && typeof raw === "object" && Object.hasOwn(raw, "lockScript") ? ["lockScript"] : [])]);
+            const send = () => deps.requests!.send(projectId!, principal, input);
+            return reply(201, input.lockScript === true && deps.withEditorsSettled ?
+              await deps.withEditorsSettled(projectId!, principal, send) : await send());
+          }
           if (command === "start" || command === "start-new") {
             return reply(202, await deps.submissions.submit(projectId!, principal, await body(request),
               { id, buildNewTimeline: command === "start-new" }));
           }
-          if (command === "deliver" || command === "review") {
-            const field = command === "deliver" ? "videoUrl" : "outcome";
+          if (command === "deliver" || command === "review" || command === "edit") {
+            const field = command === "deliver" ? "videoUrl" : command === "review" ? "outcome" : "stage";
             return reply(200, await deps.requests.change(projectId!, principal, id, command,
               object(await body(request), [field])[field]));
           }
