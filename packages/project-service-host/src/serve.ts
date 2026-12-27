@@ -38,6 +38,8 @@ import { createSharedResearchAccess } from "./shared-research.js";
 import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
+import { libraryItemIsUsed } from "./library-item-use.js";
+import { lastChangesFor } from "./last-changes.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
 import { createLocalFileAuthoring, localFilesFromEnvironment, type LocalFilesConfig } from "./local-file-authoring.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
@@ -421,6 +423,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const live = hub = new CollaborationHub(collaboration);
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
+      countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
       requests: new ProjectBuildRequestService(auth, documents,
         (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
       withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
@@ -589,7 +592,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
           researchProjects: () => research.catalog.projects() }), speech, undefined,
-        async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request));
+        async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request),
+        async () => (await enrolledPrincipal()).principalId);
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
@@ -627,6 +631,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           accountAuthoring?.endSession(ended);
           return new Response(null, { status: 204 });
         }
+        const item = frontDoor?.askedItem(request);
+        if (item !== undefined) return Response.json({ used: await libraryItemIsUsed(sizePool, item) });
+        const person = frontDoor?.askedLastChanges(request);
+        if (person !== undefined) return Response.json({ projects: await lastChangesFor(sizePool, person) });
         return await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
           (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request));
       },

@@ -78,7 +78,7 @@
 
 /* Stash actions are not wired yet (DF-57). A control looks exactly as designed;
    only on hover or keyboard focus does it say so. The note is a pseudo-element on
-   the control (or, for a checkbox or slider, on its row or label) and is placed
+   the control (or, for a checkbox, on its row or label) and is placed
    against it with anchor positioning, so no element's own layout or style changes. */
 [data-df-family="z44-stash"] button[data-z44-unwired]:is(:hover, :focus-visible),
 [data-df-family="z44-stash"] [data-sitem]:has(> [data-done][data-z44-unwired]:is(:hover, :focus-visible)),
@@ -107,8 +107,7 @@
   pointer-events: none;
 }
 /* Controls at the panel's right edge keep that edge. */
-[data-df-family="z44-stash"] :is([data-more], [data-secmorest], [data-addnotemenu])[data-z44-unwired]::after,
-[data-df-family="z44-stash"] label:has(> [data-strel])::after {
+[data-df-family="z44-stash"] :is([data-more], [data-secmorest], [data-addnotemenu])[data-z44-unwired]::after {
   left: auto;
   right: anchor(right);
 }

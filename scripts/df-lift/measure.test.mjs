@@ -103,23 +103,37 @@ test("all current manifest states resolve through discovered region owners", asy
       const hovered = [];
       await plan.setup({ page: { locator: selector => ({ hover: async () => { hovered.push(selector); } }) } });
       assert.deepEqual(hovered, [r.app.selector + " " + z11Hover], r.id);
-    } else if (r.id.startsWith("s03.dfz-z40-filters.") && ["s03.library-quotes", "s03.library-footage"].includes(r.state)) {
-      // Z40 Quotes and Footage are reached by clicking the Show kind, as the state book does.
-      const clicked = [];
+    } else if (r.id.startsWith("s03.dfz-z40-filters.")) {
+      // #2227 fills Logged by and Label, and the lock is of them offering only "Any": every filter
+      // state answers the two catalogs without people and labels, reloads, and puts both back
+      // (what each answer keeps is in z40-library.test.mjs). Quotes and Footage are then reached
+      // by clicking the Show kind, as the state book does.
+      const clicked = [], routes = new Set();
+      let reloads = 0, changed = false;
       const settled = '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])';
       const page = { locator: selector => ({
-        waitFor: async () => assert.equal(selector, settled),
+        waitFor: async () => {},
         getAttribute: async key => {
           assert.equal(selector, settled);
           assert.equal(key, "data-z42-state");
           return "available";
         },
+        count: async () => routes.size ? 2 : 12,
         click: async () => { clicked.push(selector); },
-      }) };
+        screenshot: async () => { assert.equal(selector, r.app.selector); return Buffer.from(changed && routes.size ? "other" : "same"); },
+      }),
+      evaluate: async () => {},
+      route: async match => { routes.add(match); },
+      unroute: async match => { assert.ok(routes.delete(match), r.id); },
+      reload: async () => { reloads++; } };
       await plan.setup({ page });
+      assert.deepEqual([routes.size, reloads], [2, 1], r.id);
       await plan.restore({ page });
-      const kind = r.state.slice("s03.library-".length);
-      assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'], r.id);
+      assert.deepEqual([routes.size, reloads], [0, 2], r.id);
+      const kind = { "s03.library-quotes": "quotes", "s03.library-footage": "footage" }[r.state];
+      assert.deepEqual(clicked, kind ? [kind, "all", kind, "all"].map(name => '#next-side-panel [data-q30kind="' + name + '"]') : [], r.id);
+      changed = true;
+      await assert.rejects(plan.setup({ page }), /must not change the locked filter picture/, r.id);
     } else if (r.id.startsWith("s03.dfz-z42-") && r.id.endsWith(".library-quotes")) {
       const clicked = [];
       const page = { locator: selector => ({ waitFor: async () => {}, click: async () => clicked.push(selector) }) };
@@ -234,7 +248,7 @@ test("all current manifest states resolve through discovered region owners", asy
     }
     if (plan.verify) {
       const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? { role: "producer", mode: "local" } : { head: { document: { rowAudioSpans: [] } } },
-        locator: selector => ({ count: async () => 1, getAttribute: async key =>
+        locator: selector => ({ count: async () => selector.includes("[data-fp-logger] > option") ? 2 : 1, getAttribute: async key =>
           r.id.startsWith("s03.dfz-z40-filters.") &&
           selector === '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])' &&
           key === "data-z42-state" ? "available" : "wrong", textContent: async () => "wrong", allTextContents: async () => ["wrong"],

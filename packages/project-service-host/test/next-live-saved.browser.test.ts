@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { SectionBlock } from "@vera/contracts/v2";
+import { ProjectDocumentError, ProjectDocumentService } from "@vera/project-documents";
 import type { Page } from "playwright";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 import { researchRangeFixture } from "./research-range-fixture.js";
 
@@ -111,6 +112,31 @@ it("refuses to undo a Return once the other person has written in the row", asyn
     await a.locator("[data-undo]").click();
     await expect.poll(async () => (await texts(b)).includes("alpha one")).toBe(true);
     expect((await texts(b)).includes("beta two kept")).toBe(true);
+  });
+}, 90_000);
+
+it("#2274 recovers from a refused live Undo and saves later typing without reloading", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(a, rows[0]!, 9);
+    await a.keyboard.type("!");
+    await shows(b, ["alpha one!", "beta two"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one!", "beta two"]);
+    // Refuse exactly the next live update at the actual host's Page-write
+    // integrity check, after the first edit is durably saved.
+    const guard = vi.spyOn(ProjectDocumentService.prototype, "assertLivePageWrites")
+      .mockRejectedValueOnce(new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" }));
+    try {
+      await a.locator("[data-undo]").click();
+      await expect.poll(() => guard.mock.calls.length).toBeGreaterThan(0);
+      await expect.poll(() => status(a)).toMatch(/change (?:couldn’t be|wasn’t) saved/i);
+      await expect.poll(() => texts(a), { timeout: 15_000 }).toEqual(["alpha one!", "beta two"]);
+      expect(await texts(b)).toEqual(["alpha one!", "beta two"]);
+      await caret(a, rows[1]!, 8);
+      await a.keyboard.type(" next");
+      await shows(b, ["alpha one!", "beta two next"]);
+      await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one!", "beta two next"]);
+    } finally { guard.mockRestore(); }
   });
 }, 90_000);
 

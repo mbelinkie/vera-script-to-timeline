@@ -17,6 +17,7 @@
     "./research-clip-browser-insert": "./src/research-clip-browser-insert.ts",
     "./research-still-browser-insert": "./src/research-still-browser-insert.ts",
     "./research-quote-citations": "./src/research-quote-citations.ts",
+    "./research-plain-clip": "./src/research-plain-clip.ts",
     "./research-revision-choice": "./src/research-revision-choice.ts",
     "./subtitle-copy": "./src/subtitle-copy.ts",
     "./subtitle-captions": "./src/subtitle-captions.ts",

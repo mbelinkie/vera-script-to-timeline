@@ -98,6 +98,7 @@ export function renderPlacementDialog(document, viewport, chooser) {
   dialog.setAttribute("role", "dialog");
   dialog.setAttribute("aria-modal", "true");
   dialog.setAttribute("aria-label", title);
+  if (chooser.kind === "library-footage") dialog.setAttribute("data-library-footage-place", "");
   count.setAttribute("role", "status");
   search.disabled = false;
   search.setAttribute("type", "search");
@@ -114,7 +115,8 @@ export function renderPlacementDialog(document, viewport, chooser) {
     const intent = placementIntent(chooser, query, selectedKey, includeChildren);
     go.setAttribute("aria-disabled", String(busy || !intent));
     go.disabled = busy || !intent;
-    const label = (includeChildren ? chooser.withChildren : chooser.withoutChildren).label;
+    const label = chooser.choices.find(choice => choice.key === selectedKey)?.previewLabel ??
+      (includeChildren ? chooser.withChildren : chooser.withoutChildren).label;
     count.querySelector("span").textContent = label;
   };
   function renderChoices() {
@@ -243,7 +245,10 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       ui.setBusy(true);
       try {
         const label = (copy ? "Copy " : "Place ") + "“" + chooser.source + "”";
-        const result = await edits.placement(intent, label, placementFocus(chooser));
+        const result = intent.kind === "stash_insert_intent"
+          ? await edits.visual(intent.destination.rowId, intent, label,
+            { selector: '[data-rowid=' + JSON.stringify(intent.destination.rowId) + '] [data-addvisual]' })
+          : await edits.placement(intent, label, placementFocus(chooser));
         if (!result?.ok && !disposed) closeModal();
       } finally {
         pending = false;

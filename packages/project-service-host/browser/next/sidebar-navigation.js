@@ -5,7 +5,7 @@ import { isAuthoringRole, isAuthoringReadOnly } from "./authoring-role.js";
 // Never use this state as an authorization role.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
-  return value === "viewer-stash" || value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
+  return value === "viewer-closed" || value === "viewer-stash" || value === "viewer-comments" || value === "recording" || value === "viewer-recording" || value === "closed" || row2States.includes(value) ? value : "default";
 }
 
 /** What an address asks for. VERA's own address names the project in its path (Research #287); /next/ keeps the query. */
@@ -32,7 +32,7 @@ export function sidebarPanel(params) {
 // receipts render the conservative Library chrome, without granting a tab.
 export function row2Selected(role, requested) {
   if (isAuthoringReadOnly(role)) {
-    return isAuthoringRole(role) && (["stash", "comments", "recording"].includes(requested)) ? "viewer-" + requested : "role-viewer";
+    return isAuthoringRole(role) && (["stash", "comments", "recording", "closed"].includes(requested)) ? "viewer-" + requested : "role-viewer";
   }
   if (["stash", "comments", "recording", "closed"].includes(requested)) return requested;
   return role === "producer" ? "role-producer" : "default";
@@ -53,7 +53,7 @@ export function prompterAddress(href) {
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
 export function row2Tab(state) {
-  if (state === "closed") return null;
+  if (state === "closed" || state === "viewer-closed") return null;
   if (["viewer-stash", "viewer-comments", "viewer-recording"].includes(state)) return state.slice("viewer-".length);
   return state === "stash" || state === "comments" || state === "recording" ? state : "library";
 }
@@ -67,16 +67,41 @@ export function tabAddress(href, tab) {
   return url.href;
 }
 
-// Only Extras wires this close action. Keep its picker selection in the address
-// so opening Stash again returns to the same view, not to Notes.
+// Keep the Stash picker selection in the address when closing any sidebar.
 export function closeExtrasAddress(href) {
   const url = new URL(href);
   url.searchParams.set("panel", "closed");
   return url.href;
 }
 
+// A control in the script can open a panel too: a card's comment marker, or + Visual's footage picker.
+// Closing that panel goes back to it. A toolbar tab forgets it, because then the tab is what opened it.
+let opener = null;
+export function rememberOpener(tab, ...selectors) { opener = tab ? { tab, selectors } : null; }
+
+export function closeSidebar(ctx, tab) {
+  const view = ctx.document.defaultView;
+  if (!view) return;
+  const from = opener?.tab === tab ? opener.selectors : null;
+  opener = null;
+  const destination = closeExtrasAddress(view.location.href);
+  // The toolbar's own button takes focus if the script's control is gone by then.
+  rememberArrival(view, tab, destination);
+  const shown = openAddress(ctx.savedProject, view, destination);
+  if (from) void Promise.resolve(shown).then(ok => {
+    const active = view.document.activeElement;
+    // Never take focus from where the person has gone since.
+    if (!ok || active && active !== view.document.body && !active.closest?.("#next-z11-row2")) return;
+    for (const selector of from) {
+      const control = view.document.querySelector(selector);
+      control?.focus({ preventScroll: true });
+      if (control && view.document.activeElement === control) return;
+    }
+  });
+}
+
 export function sidebarClosed(role, params) {
-  return row2Selected(role, sidebarPanel(params)) === "closed";
+  return row2Tab(row2Selected(role, sidebarPanel(params))) === null;
 }
 
 export function shouldMountLibrary(ctx) {
@@ -86,8 +111,9 @@ export function shouldMountLibrary(ctx) {
 
 /** Show another view of this project: in place (#1982) when the page can, else by loading it. */
 export function openAddress(saved, view, destination) {
-  if (saved?.openView) void saved.openView(destination);
-  else view.location.assign(destination);
+  if (saved?.openView) return saved.openView(destination);
+  view.location.assign(destination);
+  return undefined;
 }
 
 // Opening a tab or History from the keyboard changes the address. The arriving

@@ -1,6 +1,8 @@
+import { syncStashSize } from "./view-preferences.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
-import { openAddress } from "./sidebar-navigation.js";
+import { closeSidebar, openAddress } from "./sidebar-navigation.js";
+import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { viewAddress } from "./z68-extras.js";
 import { sidebarPanel } from "./z11-row2-data.js";
 import { projectZ44, stashPictureRequest } from "./z44-stash-model.js";
@@ -48,15 +50,18 @@ export default {
       toggle: id => toggle(foldState.folded, "data-z44-group-fold", id),
       toggleSection: id => toggle(foldState.foldedSections, "data-z44-section-fold", id) };
     let title, root, viewport, disposed = false;
+    const preferences = ctx.viewPreferences;
+    const unsubscribe = preferences?.subscribe(values => { if (root) syncStashSize(root, values); });
     ctx.defer(() => {
       disposed = true;
+      unsubscribe?.();
       title?.remove();
       root?.remove();
     });
     const render = () => {
       if (disposed) return;
       viewport = ctx.viewport();
-      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures, folding);
+      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures, preferences, folding);
       if (["viewer", "researcher"].includes(saved.headerContext?.role)) {
         const picker = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
         picker.setAttribute("type", "button");
@@ -66,13 +71,21 @@ export default {
           viewAddress(ctx.document.defaultView.location.href, "script")));
         next.querySelectorAll("[data-stashctl]")[0].append(picker);
       }
+      const sliderFocused = Boolean(root) && root.querySelectorAll("[data-strel]")[0] === ctx.document.activeElement;
+      const scrollTop = root?.scrollTop;
       const nextTitle = renderSidePanelHeader(ctx.document, viewport, header, "Stash");
-      nextTitle.querySelectorAll("button")[0].setAttribute("data-z40-unwired", "");
+      nextTitle.querySelectorAll("button")[0].addEventListener("click", () => {
+        const go = () => closeSidebar(ctx, "stash");
+        if (sortingRequested(ctx.params)) requestSortExit(ctx.document.defaultView, saved, go);
+        else go();
+      });
       ctx.requireSlot("sidePanel").append(nextTitle, next);
       title?.remove();
       root?.remove();
       title = nextTitle;
       root = next;
+      if (scrollTop !== undefined) root.scrollTop = scrollTop;
+      if (sliderFocused) root.querySelectorAll("[data-strel]")[0].focus({ preventScroll: true });
     };
     render();
     ctx.onResize(render);

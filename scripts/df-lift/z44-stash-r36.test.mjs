@@ -6,6 +6,7 @@ import * as populated from "../../packages/project-service-host/browser/next/z44
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
 import { projectZ44, stashBreakdown, stashName, clipPresentation } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
+import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { renderZ44Shell, z44Elements } from "../../packages/project-service-host/browser/next/z44-stash.js";
 
 class Element {
@@ -156,24 +157,43 @@ test("items reuse the captured r36 shape for their depth, children and kind", ()
   assert.equal(node(root.one("[data-foot]")), "0.1.1.1.2.1");
 });
 
-test("controls look as designed, are not wired yet, and do nothing", () => {
+test("only the Stash size is live; unrelated controls retain their inert behavior", () => {
   for (const [template, saved] of [[populated, sample()], [empty, { headerContext: { role: "producer" },
     head: { document: { schemaVersion: "script-document/v2" } } }]]) {
-    const root = renderZ44Shell(dom, "1280x800", saved, template);
+    const preferences = createViewPreferences();
+    const before = structuredClone(saved);
+    const root = renderZ44Shell(dom, "1280x800", saved, template, false, new Map(), preferences);
     const controls = [...root.querySelectorAll("button"), ...root.querySelectorAll("input")];
     assert.ok(controls.length > 4);
     for (const control of controls) {
       for (const name of ["aria-disabled", "disabled", "tabindex"]) assert.equal(control.getAttribute(name), null, name);
-      assert.ok(control.hasAttribute("data-z44-unwired"));
-      assert.equal(control.fire("click").defaultPrevented, true);
+      const inert = !control.hasAttribute("data-strel");
+      assert.equal(control.hasAttribute("data-z44-unwired"), inert);
+      assert.equal(control.fire("click").defaultPrevented, inert);
     }
     assert.equal(root.one("[data-addnotemenu]").getAttribute("aria-haspopup"), "menu");
     for (const more of root.querySelectorAll("[data-more]")) assert.equal(more.getAttribute("aria-haspopup"), "menu");
     const slider = root.one("[data-strel]");
     assert.equal(slider.getAttribute("aria-label"), "Stash text size, 100 percent on top of the Authoring size");
-    assert.equal(slider.fire("keydown", { key: "ArrowRight" }).defaultPrevented, true);
+    assert.equal(slider.getAttribute("aria-valuetext"), null);
+    assert.equal(slider.fire("keydown", { key: "ArrowRight" }).defaultPrevented, false);
     assert.equal(slider.fire("keydown", { key: "Tab" }).defaultPrevented, false);
-    assert.equal(slider.fire("pointerdown").defaultPrevented, true);
+    assert.equal(slider.fire("pointerdown").defaultPrevented, false);
+    slider.value = "160";
+    slider.fire("input");
+    assert.equal(preferences.get().stash, 160);
+    assert.equal(slider.getAttribute("aria-valuetext"), "160% of the Authoring size");
+    assert.equal(root.one("[data-tree]").style.zoom, "1.6");
+    assert.equal(root.style.zoom, undefined);
+    assert.equal(root.one("[data-stashctl]").style.zoom, undefined);
+    slider.value = "201";
+    slider.fire("change");
+    assert.equal(slider.value, "160");
+    slider.fire("dblclick");
+    assert.equal(slider.value, "100");
+    assert.equal(slider.getAttribute("aria-valuetext"), null);
+    assert.equal(root.one("[data-tree]").style.zoom, "");
+    assert.deepEqual(saved, before);
     assert.equal(root.one("[data-hidedone]").checked, false);
   }
 });
@@ -348,7 +368,7 @@ function mountedBody(slot) {
   const [title, body] = slot.nodes;
   assert.equal(title.getAttribute("data-df-lift"), "z40-library-header");
   assert.match(title.textContent, /Stash/);
-  assert.equal(title.one("[data-cmt-side-close]").getAttribute("data-z40-unwired"), "");
+  assert.equal(title.one("[data-cmt-side-close]").getAttribute("data-z40-unwired"), null);
   assert.equal(body.getAttribute("data-df-lift"), "z44-stash-populated");
   return body;
 }
@@ -488,4 +508,26 @@ test("read-only Stash uses only authorized pinned picture capability, never an e
     assert.ok(root.one("[data-footthumb]").style.backgroundImage.includes(picture));
     h.dispose();
   }
+});
+
+test("mounted Stash reflects actor preferences without replacing its slider or tree, and unsubscribes on disposal", async () => {
+  const h = mountContext(sample());
+  const prefs = createViewPreferences();
+  h.ctx.viewPreferences = prefs;
+  await region.mount(h.ctx);
+  const root = mountedBody(h.slot), slider = root.one("[data-strel]"), tree = root.one("[data-tree]");
+  prefs.set("stash", 175);
+  assert.equal(slider.value, "175");
+  assert.equal(tree.style.zoom, "1.75");
+  assert.equal(mountedBody(h.slot), root);
+  h.resize(sizes[1]);
+  const current = mountedBody(h.slot);
+  assert.equal(current.one("[data-strel]").value, "175");
+  assert.equal(current.one("[data-tree]").style.zoom, "1.75");
+  prefs.set("stash", 90);
+  assert.equal(current.one("[data-strel]").value, "90");
+  assert.equal(slider.value, "175", "detached slider is not updated");
+  h.dispose();
+  prefs.set("stash", 150);
+  assert.equal(current.one("[data-strel]").value, "90", "disposed owner unsubscribed");
 });

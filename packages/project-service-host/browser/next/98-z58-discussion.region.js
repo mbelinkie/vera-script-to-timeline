@@ -1,3 +1,4 @@
+import { cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";
 import { sameCommentAnchor } from "../comment-model.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
@@ -253,7 +254,7 @@ function mountDiscussion(ctx) {
     const capture = event.detail;
     if (!alive || work.sending || refreshRequired || statusRetry || !saved.commentAccount?.canComment ||
         capture?.projectId !== saved.head.projectId || capture.documentRevision !== saved.head.revision ||
-        capture.anchor?.kind !== "text" || !capture.liveText) return;
+        !(capture.anchor?.kind === "text" && capture.liveText || capture.anchor?.kind === "card" && !capture.liveText)) return;
     if (createCapture && (createRetry || drafts.get(newId)?.text.trim()) &&
         !sameCommentAnchor(createCapture.anchor,capture.anchor)) {
       createNotice = "Finish or discard this draft before starting another discussion.";
@@ -277,13 +278,14 @@ function mountDiscussion(ctx) {
     open(newId);
   };
   const openThread = event => {
-    const { threadId: id, keepCaret } = event.detail;
+    const { threadId: id, keepCaret, cardAnchor } = event.detail;
+    if (cardAnchor && !cardCommentThreads(cardCommentEvidence(saved.commentDiscussions.view, saved.head), saved.head, cardAnchor).includes(id)) return;
     if (!alive || !saved.commentDiscussions.openable.has(id) || openId === newId && (work.sending || createRetry || refreshRequired)) return;
     // While a message here is being edited, a click in words that can be edited only places the caret.
     if (keepCaret && openId && work.editing?.threadId === openId) return;
     // A second click on the open thread's words closes it (r2), unless it is moving the caret.
     if (openId !== id) open(id, keepCaret);
-    else if (!keepCaret) back();
+    else if (!keepCaret && !cardAnchor) back();
   };
   ctx.frame.addEventListener("vera-open-thread",openThread);
   ctx.defer(() => ctx.frame.removeEventListener("vera-open-thread",openThread));
@@ -323,7 +325,7 @@ function mountDiscussion(ctx) {
       createNotice = result.denied ? "Comment access changed. Reload before trying again." :
         result.stale && result.refreshRequired ? "The script changed. Copy your draft, reload and select the words again." :
         result.refreshRequired ? (result.posted ? "Comment saved. Reload to see it." : "Couldn’t refresh comments. Reload before trying again.") :
-        result.stale ? "These words changed. Copy your draft and select the words again." :
+        result.stale ? (createCapture.anchor.kind === "card" ? "This visual changed. Copy your draft and select the visual again." : "These words changed. Copy your draft and select the words again.") :
         createRetry ? "Couldn’t confirm your comment. Try the same Post again." :
         result.keepsChanging ? "The script kept changing while this was posted. Post it again." :
         result.posted ? "" : "Comments changed. Review the latest discussion before trying again.";

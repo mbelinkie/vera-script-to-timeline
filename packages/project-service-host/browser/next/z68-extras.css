@@ -30,7 +30,7 @@
   accent-color: #c49b50;
 }
 
-/* Restore, ⋯ and the text size are not wired yet. Each looks exactly as designed;
+/* Restore and ⋯ are not wired yet. Each looks exactly as designed;
    only on hover or keyboard focus does it say so. The note is a pseudo-element
    placed against the control with anchor positioning, so no element's own layout
    or style changes. */
@@ -59,8 +59,7 @@
   pointer-events: none;
 }
 /* Controls at the panel's right edge keep that edge. */
-[data-df-family="z68-extras"] [data-more][data-z68-unwired]::after,
-[data-df-family="z68-extras"] label:has(> [data-strel])::after {
+[data-df-family="z68-extras"] [data-more][data-z68-unwired]::after {
   left: auto;
   right: anchor(right);
 }

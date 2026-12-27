@@ -39,7 +39,7 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   const uses = savedLibraryUses(doc);
   const cards = footageCatalogCards(a,[clip,{...clip,id:d}],uses);
   assert.deepEqual(cards[0], {projectId:a,clipId:c,clipVersion:2,title:"Actual source",transcript:"<saved text>",startMs:100,endMs:2300,
-    loggedAt:null,labels:[],scriptCount:2,stashCount:1,approximateTimes:false,mediaUnavailable:true});
+    loggedAt:null,loggerId:null,loggerName:null,labels:[],scriptCount:2,stashCount:1,approximateTimes:false,mediaUnavailable:true});
   assert.equal(cards[1].scriptCount,0);
   assert.equal(cards[1].stashCount,0);
   assert.deepEqual(footageCatalogCards(a,[clip,{...clip,id:d,createdAt:"2026-01-01T12:00:00Z"}]).map(c=>c.clipId),[d,c]);
@@ -93,9 +93,16 @@ test("optional logger name leaves existing Library cards and availability unchan
   const named = {...baseline,createdByName:"Dana Pell"};
   const result = await read(named);
   assert.equal(result.status,"available");
-  assert.deepEqual(result,await read(baseline));
-  assert.deepEqual(footageCatalogCards(a,[named],savedLibraryUses(doc)),
-    footageCatalogCards(a,[baseline],savedLibraryUses(doc)));
+  const unnamed = await read(baseline);
+  assert.equal(result.cards[0].loggerName, "Dana Pell");
+  assert.equal(result.cards[0].loggerId, d);
+  assert.deepEqual({...result.cards[0], loggerName: null}, unnamed.cards[0]);
+  for (const invalid of [d, "Bad\nName", "x".repeat(81), " ", 7]) {
+    assert.equal(footageCatalogCards(a,[{...named,createdByName:invalid}])[0].loggerName,null);
+  }
+  assert.equal(footageCatalogCards(a,[{...named,createdBy:"invalid"}])[0].loggerName,null);
+  assert.deepEqual(footageCatalogCards(a,[{...named,tags:["Harbor","Harbor","Fog"]}])[0].labels,["Harbor","Fog"]);
+  assert.deepEqual(footageCatalogCards(a,[{...named,tags:["x".repeat(81)]}])[0].labels,[]);
 });
 
 test("attachment mirror counts once; independent attachment and audio count separately", () => {
@@ -214,9 +221,10 @@ test("core reader and app expose only core options, not region imports or projec
     }
     // DF-50's page-level write controller (including the History blur hold)
     // and writer are not read projections.
-    // Permit only these two exact static imports in app.js, never in the reader.
+    // Permit only these exact page-owned controllers/model imports in app.js, never in the reader.
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
+      .replace('import { cardPayloadIdentity, cardAnchorPayload, cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";', "")
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
       .replace('import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
     // The DF-53 writer receives a read-only catalog callback; it neither owns
@@ -344,8 +352,8 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
     for(const n of walk(root)){
       if(n.tag==="button"){
         assert.equal(n.attrs.disabled,undefined);
-        // Only the one-use pill does something now: it goes to the use in the script.
-        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(count===1&&Object.hasOwn(n.attrs,"data-fpill")));
+        // Place and every used pill are live; other nested controls remain unwired.
+        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(Object.hasOwn(n.attrs,"data-fpill") || Object.hasOwn(n.attrs,"data-fplace") || Object.hasOwn(n.attrs,"data-flabfilter") || Object.hasOwn(n.attrs,"data-flabadd") || Object.hasOwn(n.attrs,"data-flabrm")));
       }
       assert.ok(!["img","video","audio","a"].includes(n.tag));
       assert.ok(Object.keys(n.attrs??{}).every(k=>!/^on|src|href|draggable/u.test(k)));
@@ -423,14 +431,17 @@ test("mounted footage tooltips reflect preview availability in writable and View
     const list = new Node("div"), cleanup = [], resizes = [];
     let viewport = "1280x800";
     mountLibraryFootage({ document, viewport: () => viewport, slots: new Map([["libraryFootage", list]]),
-      savedProject: { actorId: "synthetic", requestHeaders: {}, libraryFootage: { status: "available", cards } },
+      savedProject: { actorId: "synthetic", requestHeaders: {}, headerContext: { role: writable ? "editor" : "viewer" }, libraryFootage: { status: "available", cards } },
       edits: { writable }, defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) });
     const check = () => {
       const available = list.children.find(node => node.attrs["data-z41-card"] === c);
       const unavailable = list.children.find(node => node.attrs["data-z41-card"] === d);
       assert.equal(available.title, "Preview at its logged range");
       assert.equal(unavailable.title, writable ? "Preview is not available yet." : "Preview and dragging are not available yet.");
-      for (const node of [available, unavailable]) assert.equal(Object.hasOwn(node.attrs, "data-z53-library"), writable);
+      for (const node of [available, unavailable]) {
+        assert.equal(Object.hasOwn(node.attrs, "data-z53-library"), writable);
+        assert.equal(Boolean(node.querySelector("[data-fplace]")), writable);
+      }
       assert.equal(Object.hasOwn(available.attrs, "data-z55-preview"), true);
       assert.equal(Object.hasOwn(unavailable.attrs, "data-z55-preview"), false);
     };
@@ -480,7 +491,7 @@ test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-
   assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
   assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
   assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
-    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after"].sort(),
+    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after", "[data-fuselist] button:focus", prefix + "[data-fexp]:focus-visible", "#next-side-panel [data-flabpop] :is(button,input):focus-visible"].sort(),
   "no unconditional keyboard ring or unavailable tooltip");
 });
 
@@ -536,7 +547,7 @@ test("preview wiring binds only actual card and leaves nested actions unwired", 
   assert.equal(ownedLibraryCard(new Node("div")), undefined);
   assert.equal(root.attrs.tabindex, "0");
   for (const node of walk(root).filter(n => n.tag === "button")) {
-    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle");
+    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle") || Object.hasOwn(node.attrs, "data-fplace") || Object.hasOwn(node.attrs, "data-flabadd") || Object.hasOwn(node.attrs, "data-flabrm");
     assert.equal(Object.hasOwn(node.attrs, "data-z41-unwired"), !enabled);
   }
 });

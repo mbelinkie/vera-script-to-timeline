@@ -1,3 +1,4 @@
+import { wireStashSize } from "./view-preferences.js";
 // DF-68 (#1171): the Extras view, Stash's "From the script" (TL1107 r4).
 // Lifted shapes from the locked design, bound only to the saved project.
 import * as few from "./z68-extras-few.generated.js";
@@ -186,27 +187,14 @@ function renderItem(document, viewport, item, parentWhere, writable, restore, me
   return node;
 }
 
-// Controls without a writable owner, and the out-of-scope text-size slider,
-// keep the inert design state.
-const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
-const stop = event => event.preventDefault();
+// Controls without a writable owner keep the inert design state.
 function inert(control) {
   control.removeAttribute("disabled");
   control.setAttribute("data-z68-unwired", "");
-  control.addEventListener("click", stop);
-  if (control.localName === "input") {
-    control.setAttribute("type", "range");
-    control.setAttribute("min", "80");
-    control.setAttribute("max", "200");
-    control.setAttribute("step", "5");
-    control.value = "100";
-    control.addEventListener("keydown", keep);
-    control.addEventListener("pointerdown", stop);
-    control.addEventListener("mousedown", stop);
-  }
+  control.addEventListener("click", event => event.preventDefault());
 }
 
-export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {}, writable, restore, menu, trial } = {}) {
+export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {}, writable, restore, menu, trial, preferences } = {}) {
   if (!["producer", "editor"].includes(savedProject.headerContext?.role)) writable = false;
   // One immutable display basis, not a full Draft/Stash snapshot for every row.
   // Capture the command from that basis, never from a later writer head.
@@ -274,7 +262,6 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
       next.focus?.();
     });
   });
-  for (const control of root.querySelectorAll("[data-strel]")) inert(control);
   // The view picker is wired: TL1107's radio group, arrow keys included.
   const views = ["notes", "script", "all"];
   for (const option of root.querySelectorAll("[data-xshow-opt]")) {
@@ -289,6 +276,7 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     pick(views[(views.indexOf("script") + step) % 3]);
   });
   root.setAttribute("data-z68-extras", "");
+  wireStashSize(root, preferences);
   return root;
 }
 
