@@ -40,7 +40,7 @@ class CompileStagePort:
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> BridgeOutput:
         result = invoke_bridge(
-            "compile", snapshot.file("document"), self.dependencies(context, snapshot)
+            "compile", snapshot.build_document, self.dependencies(context, snapshot)
         )
         previous = (
             snapshot.write_root
@@ -122,7 +122,7 @@ class CompileStagePort:
                 adapter_id="compiler-v2",
                 adapter_version="compiler/v2",
                 inputs={
-                    "document": snapshot.file("document"),
+                    "document": snapshot.build_document,
                     "preparedDependencies": self.dependencies(context, snapshot),
                     "mediaNeeds": snapshot.write_root
                     / context.job_id

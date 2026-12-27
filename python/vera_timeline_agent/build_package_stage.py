@@ -33,7 +33,7 @@ def package_inputs(
     return {
         "manifest": root / "compiling" / "timeline-manifest.json",
         "report": root / "compiling" / "build-report.json",
-        "document": snapshot.file("document"),
+        "document": snapshot.build_document,
         "dependencies": root / "resolving_media" / "compiler-dependencies.json",
         "preparationPaths": root / "resolving_media" / "preparation-paths.json",
     }

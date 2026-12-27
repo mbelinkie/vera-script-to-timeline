@@ -38,6 +38,7 @@ from .build_jobs import (
     BuildJobError,
     BuildJobStore,
     BuildRequest,
+    NeedsAction,
 )
 from .build_media_stage import MediaStagePort
 from .build_narration_stage import NarrationStagePort
@@ -54,11 +55,15 @@ from .build_submission_inputs import (
     checked_compiler_dependencies,
     frozen_source_file,
 )
+from .media_preparation import MediaTools
+from .narration.models import canonical_json_bytes
 from .ordinary_pdf_build import (
     OrdinaryPdfBuild,
     authorize_ordinary_pdf,
     freeze_ordinary_pdf,
 )
+from .prep_media_pages import bind_page_captures, cued_page_occurrences
+from .v2_package import _compiler_hash
 from .workflow_v2 import load_verified_package_v2
 
 _SHA = re.compile(r"sha256:[a-f0-9]{64}\Z")
@@ -66,8 +71,8 @@ _AGENT = re.compile(r"sttag_[A-Za-z0-9_-]{43}\Z")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 _MAX_RESPONSE = 2 * 1024 * 1024
 _MAX_INPUT = 512 * 1024
-# Only dependencies that list verified PDF frames may exceed the usual limit.
-_MAX_PDF_DEPENDENCIES = 32 * 1024 * 1024
+# Dependencies with verified PDF frames or Spotlight geometry can exceed the usual limit.
+_MAX_MEDIA_DEPENDENCIES = 32 * 1024 * 1024
 
 
 class AgentTransportRefusal(RuntimeError):
@@ -489,6 +494,55 @@ def _checked_frozen(
     return value
 
 
+def _freeze_page_inputs(
+    manifest: dict[str, Any], dependencies: bytes, inputs: Path
+) -> tuple[bytes, dict[str, Path]]:
+    document = json.loads(manifest["documentJson"])
+    delivered = {
+        item["payloadId"]
+        for item in json.loads(dependencies).get("ordinaryPdfDeliveries", [])
+    }
+    if not any(
+        payload["payloadId"] not in delivered
+        for payload, _ in cued_page_occurrences(document)
+    ):
+        return dependencies, {}
+    page_inputs = manifest.get("pageInputs")
+    if (
+        not isinstance(page_inputs, dict)
+        or not isinstance(page_inputs.get("projectRoot"), str)
+        or not isinstance(page_inputs.get("handoff"), dict)
+    ):
+        raise AgentTransportRefusal("prepared page inputs unavailable")
+    raster_root = Path(page_inputs["projectRoot"])
+    if not raster_root.is_absolute() or ".." in raster_root.parts:
+        raise AgentTransportRefusal("invalid page capture root")
+    prepared = json.loads(dependencies)
+    media_paths: dict[str, str] = {}
+    try:
+        bind_page_captures(
+            document,
+            prepared,
+            media_paths,
+            inputs / "Media",
+            page_inputs["handoff"],
+            raster_root=raster_root,
+            tools=MediaTools(),
+            spotlight_only=True,
+        )
+    except (OSError, ValueError, NeedsAction) as error:
+        raise AgentTransportRefusal("prepared page inputs refused") from error
+    del document["liveContentHash"]
+    document["liveContentHash"] = _compiler_hash(document)
+    prepared["document"]["contentHash"] = document["liveContentHash"]
+    projected = inputs / "build-document.json"
+    _immutable(projected, canonical_json_bytes(document))
+    return canonical_json_bytes(prepared), {
+        "build-document": projected,
+        **{name: Path(path) for name, path in media_paths.items()},
+    }
+
+
 def project_bar_results(evidence: dict[str, Any], build_id: str) -> dict[str, Any]:
     """Only the bounded, path-free projection of already verified evidence."""
     rows = evidence.get("events")
@@ -740,6 +794,7 @@ class LocalBuildAgentService:
             )
         except FrozenInputRefusal as error:
             raise AgentTransportRefusal(str(error)) from None
+        dependencies, page_inputs = _freeze_page_inputs(manifest, dependencies, inputs)
         submission = json.dumps(
             {
                 key: manifest[key]
@@ -771,8 +826,8 @@ class LocalBuildAgentService:
             _immutable(
                 inputs / f"{name}.json",
                 raw,
-                _MAX_PDF_DEPENDENCIES
-                if name == "dependencies" and pdf_inputs
+                _MAX_MEDIA_DEPENDENCIES
+                if name == "dependencies" and (pdf_inputs or page_inputs)
                 else _MAX_INPUT,
             )
         source_inputs: dict[str, Path] = {}
@@ -800,7 +855,7 @@ class LocalBuildAgentService:
             live = _checked_frozen(
                 self.transport.frozen(job_id, epoch), self.project_id, job_id, expected
             )
-            if not _same_frozen_authority(manifest, live):
+            if not _same_frozen_authority(manifest, live) or manifest.get("pageInputs") != live.get("pageInputs"):
                 raise AgentTransportRefusal("frozen authority changed")
             try:
                 if (
@@ -854,6 +909,7 @@ class LocalBuildAgentService:
                 },
                 **source_inputs,
                 **pdf_inputs,
+                **page_inputs,
             },
             adapter_versions=self.adapter_versions,
         )

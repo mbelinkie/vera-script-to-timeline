@@ -1,3 +1,7 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { PrepareFrozenPageInputs } from "@vera/project-builds";
+import type { DocumentView } from "@vera/project-documents";
 import type { PrincipalRef, CaptureJobView } from "@vera/contracts";
 import { pageSource, ResearchReadError, type createResearchClient } from "@vera/contracts/research-clip-client";
 import { SavedPageMismatchError } from "@vera/contracts/saved-page";
@@ -6,7 +10,7 @@ import type { HighlightAppearance } from "@vera/contracts/highlight-appearance";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
   acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture, SavedPagePicture, savedPageSource,
-  withdrawPageCaptureHandoff, writePageCaptureHandoff,
+  PAGE_CAPTURE_HANDOFF_FILE, withdrawPageCaptureHandoff, writePageCaptureHandoff,
   type AuthoringReferencePort, type CaptureService } from "@vera/public-page-capture";
 
 type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster"> &
@@ -151,10 +155,12 @@ const NO_CAPTURE = { createCapture: noCapture, getCapture: noCapture, requestCap
 /** Verify the saved script's page captures for Prep Media (#319). The caller names
  * the exact saved revision it is building; a newer save refuses. */
 export async function preparePageBuildInputs(
-  documents: Pick<ProjectDocumentService, "getDocument">, infra: PageAuthoringInfrastructure,
+  documents: { getDocument(projectId: string, principal: PrincipalRef): Promise<Pick<DocumentView, "document" | "digest" | "revision">> },
+  infra: PageAuthoringInfrastructure,
   input: { projectId: string; principal: PrincipalRef; expectedRevision: number; expectedDigest: string;
     /** From the project's settings. A page with word cues can't be prepared without it. */
     highlightAppearance?: HighlightAppearance;
+    only?: ReadonlySet<string>;
     /** Trusted host paths, never request fields. */ projectRoot: string; inputDirectory: string },
 ) {
   return await checked(async () => {
@@ -171,9 +177,43 @@ export async function preparePageBuildInputs(
       reference: { kind: "draft_occurrence", projectId, resourceId: document.id,
         resourceVersionDigest: document.liveContentHash, occurrenceId: document.id },
       service: infra.capture ?? NO_CAPTURE,
+      ...(input.only && { only: input.only }),
       ...(input.highlightAppearance && { highlightAppearance: input.highlightAppearance }),
       ...(infra.capture && { pinnedLocal: infra.capture }),
       ...(infra.researchFor && { researchPages: await infra.researchFor(principal) }),
     }, input.inputDirectory);
   });
+}
+
+/** Materialize the raster Spotlight inputs for the authorized, immutable build.
+ * The loopback worker copies the verified cache bytes into its own snapshot. */
+export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root: () => Promise<string>): PrepareFrozenPageInputs {
+  return async ({ projectId, principal, document, revision, digest, settings }) => {
+    const only = new Set<string>();
+    for (const block of document.activeDraft.blocks) {
+      if ("resolveCut" in block && block.resolveCut) continue;
+      const payloads = block.type === "visual_only" ? [block.payload, ...(block.additionalVisuals ?? []).map(item => item.payload)]
+        : block.type === "narration" && block.state === "active" ? [
+          ...(block.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.payload.kind === "visual" ? [slot.payload] : []),
+          ...block.overlayEvents.filter(item => !item.quoteBox && !item.lowerThird && !item.table).map(item => item.payload),
+        ] : [];
+      for (const payload of payloads) {
+        if (payload.source.kind === "research_page_revision" && payload.pageCues?.length) only.add(payload.payloadId);
+      }
+    }
+    if (!only.size) return undefined;
+    const appearance = "highlightAppearance" in settings ? settings.highlightAppearance : undefined;
+    if (!appearance) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "highlight_settings_unavailable" });
+    const projectRoot = await root();
+    const inputDirectory = await mkdtemp(join(projectRoot, "handoff-"));
+    try {
+      await preparePageBuildInputs({ getDocument: () => Promise.resolve({ document, revision, digest }) }, infra, {
+        projectId, principal, expectedRevision: revision, expectedDigest: digest, projectRoot, inputDirectory,
+        highlightAppearance: appearance, only,
+      });
+      return { projectRoot, handoff: JSON.parse(await readFile(join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE), "utf8")) as unknown };
+    } finally {
+      await rm(inputDirectory, { recursive: true, force: true });
+    }
+  };
 }

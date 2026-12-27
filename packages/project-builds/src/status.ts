@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+
 import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, sha256, type ProjectSettings } from "@vera/project-documents";
@@ -201,6 +203,15 @@ async function checkLease(db: SqlClient, projectId: string, jobId: string,
   return row;
 }
 
+export type PrepareFrozenPageInputs = (input: {
+  projectId: string;
+  principal: UserPrincipal;
+  revision: number;
+  digest: string;
+  document: ScriptDocumentV2;
+  settings: ProjectSettings;
+}) => Promise<{ projectRoot: string; handoff: unknown } | undefined>;
+
 export class ProjectBuildStatusService {
   constructor(
     private readonly pool: SqlPool,
@@ -209,6 +220,7 @@ export class ProjectBuildStatusService {
     private readonly sources?: AcceptedSourceAuthority,
     private readonly clock: BuildClock = () => new Date(),
     private readonly evidenceInspector?: IndependentEvidenceInspector,
+    private readonly preparePageInputs?: PrepareFrozenPageInputs,
   ) {}
 
   /** Store only the music-warning projection of a local successful build report. */
@@ -506,7 +518,14 @@ export class ProjectBuildStatusService {
         const effect = transitionMenuDescriptorV2(item_id)?.effect;
         return effect ? [effect] : [];
       });
+      const pageInputs = await this.preparePageInputs?.({
+        projectId, principal: { principalKind: "user", principalId: frozen.row.submitted_by },
+        revision: safeNumber(frozen.row.expected_revision), digest: frozen.row.document_digest,
+        document: JSON.parse(frozen.row.document_json) as ScriptDocumentV2,
+        settings: JSON.parse(frozen.row.settings_json) as ProjectSettings,
+      });
       return {
+        ...(pageInputs && { pageInputs }),
         ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
         jobId, targetId: frozen.row.target_id, projectId,
         documentJson: frozen.row.document_json, documentDigest: frozen.row.document_digest,

@@ -146,7 +146,7 @@ class MediaStagePort:
         self, context: StageContext, snapshot: FrozenBuildSnapshot
     ) -> dict[str, Any]:
         result = copy.deepcopy(self._frozen_deps(snapshot))
-        document = json.loads(snapshot.file("document").read_bytes())
+        document = json.loads(snapshot.build_document.read_bytes())
         freeze_quote_box_inputs(document, result)
         freeze_lower_third_inputs(document, result)
         freeze_still_credit_inputs(document, result)
@@ -175,7 +175,7 @@ class MediaStagePort:
     def _requirements(
         self, context: StageContext, snapshot: FrozenBuildSnapshot, *, needs_input: Path
     ) -> dict[str, Any]:
-        response = invoke_bridge("needs", snapshot.file("document"), needs_input)
+        response = invoke_bridge("needs", snapshot.build_document, needs_input)
         return response.needs
 
     @staticmethod
@@ -391,7 +391,7 @@ class MediaStagePort:
                 adapter_id="prepare-media-v2",
                 adapter_version="authoring-media-preparation/v1",
                 inputs={
-                    "document": snapshot.file("document"),
+                    "document": snapshot.build_document,
                     "dependencies": snapshot.file("dependencies"),
                     "narrationTiming": snapshot.write_root
                     / context.job_id
