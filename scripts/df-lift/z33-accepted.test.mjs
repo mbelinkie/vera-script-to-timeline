@@ -26,20 +26,7 @@ const all = inputs.exceptions.exceptions.filter((exception) => exception.region.
 // The card's name is a separate approval (#138, 2026-12-22): Graphic cards are named by their saved text.
 const NAME_APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319";
 const named = all.filter((exception) => exception.id.startsWith("z33-saved-graphic-name-"));
-const actionNames = all.filter((exception) => exception.id.startsWith("z33-action-name-graphic-"));
-const z33 = all.filter((exception) => !named.includes(exception) && !actionNames.includes(exception));
-
-test("the Graphic action name exception covers just the button label at both sizes", () => {
-  assert.deepEqual(actionNames.map(({ id, region, viewport }) => [id, region, viewport]),
-    ["1280x800", "1024x768"].map(viewport => [`z33-action-name-graphic-${viewport}`, GRAPHIC, viewport]));
-  for (const exception of actionNames) {
-    assert.deepEqual(exception.structure, { ignoreProperties: ["div>div:0>button:3 aria.aria-label"] });
-    assert.equal(exception.pixels, undefined);
-    assert.equal(exception.size, undefined);
-    assert.deepEqual(exception.approval, { by: "Producer",
-      link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-8113606749" });
-  }
-});
+const z33 = all.filter((exception) => !named.includes(exception));
 
 test("the approved name changes the card's words and nothing else", () => {
   assert.deepEqual(named.map((exception) => [exception.region.split(".").at(-1), exception.viewport]).sort(),
