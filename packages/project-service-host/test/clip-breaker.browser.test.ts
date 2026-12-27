@@ -6,121 +6,120 @@ import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
 
 const asset = (name: string) => readFile(new URL(`../browser/${name}`, import.meta.url), "utf8");
 
-it("Chromium: rebuilt Authoring observes builds and plays Clip Breaker at both sizes", async () => {
-  const h = await accountFixture();
-  const browser = await chromium.launch();
-  try {
-    const { short } = await seedClipBreakerFixtures(h.documents, h.actors.owner!);
-    const path = `/?project=${short!.projectId}`;
-    await h.auth.changeMembership(short!.projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
-    const saved = await h.documents.getDocument(short!.projectId, h.actors.owner!);
-    const narration = saved.document.activeDraft.blocks.find(row => row.type === "narration")!;
-    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+  "Chromium: rebuilt Authoring observes builds and plays Clip Breaker at $width x $height", async viewport => {
+    const h = await accountFixture();
+    const browser = await chromium.launch();
+    try {
+      const { short } = await seedClipBreakerFixtures(h.documents, h.actors.owner!);
+      const { projectId } = short!;
+      const path = `/?project=${projectId}`;
+      await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
+      const saved = await h.documents.getDocument(projectId, h.actors.owner!);
+      const narration = saved.document.activeDraft.blocks.find(row => row.type === "narration")!;
       const context = await browser.newContext({ viewport, reducedMotion: "reduce" });
-      try {
-        await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin,
-          httpOnly: true, sameSite: "Strict" }]);
-        const page = await context.newPage();
-        page.setDefaultTimeout(10_000);
-        const errors: string[] = [], writes: string[] = [];
-        page.on("pageerror", error => errors.push(error.message));
-        page.on("request", request => {
-          const { pathname } = new URL(request.url());
-          if (pathname.startsWith("/authoring/") && !pathname.endsWith("/collaboration-ticket") && request.method() !== "GET") {
-            writes.push(pathname);
-          }
-        });
-        const build = { projectId: short!.projectId, jobId: "synthetic-job", targetId: null as string | null,
-          revision: saved.revision, documentDigest: saved.digest, mode: "studio", status: "running",
-          stageKey: "compiling", leaseEpoch: 1, buildElapsedMs: 134_000, superseded: false };
-        let noBuild = true, revoked = false, reads = 0;
-        await page.route("**/builds/latest-display", async route => {
-          reads += 1;
-          if (revoked) await route.fulfill({ status: 403, json: { error: "action_not_allowed" } });
-          else await route.fulfill({ json: { build: noBuild ? null : build } });
-        });
-        await page.goto(h.origin + path);
-        const status = page.locator("#clip-breaker-status");
-        const offer = status.getByRole("button", { name: /Play while you wait/u });
-        const game = page.getByRole("dialog", { name: "Clip Breaker" });
-        await expect.poll(() => reads).toBeGreaterThan(0);
-        expect(await status.isVisible()).toBe(false);
-        expect(await game.isVisible()).toBe(false);
+      await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin,
+        httpOnly: true, sameSite: "Strict" }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      const errors: string[] = [], writes: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("request", request => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/authoring/") && !pathname.endsWith("/collaboration-ticket") && request.method() !== "GET") {
+          writes.push(pathname);
+        }
+      });
+      const build = { projectId, jobId: "synthetic-job", targetId: null as string | null,
+        revision: saved.revision, documentDigest: saved.digest, mode: "studio", status: "running",
+        stageKey: "compiling", leaseEpoch: 1, buildElapsedMs: 134_000, superseded: false };
+      let noBuild = true, revoked = false, reads = 0;
+      await page.route("**/builds/latest-display", async route => {
+        reads += 1;
+        if (revoked) await route.fulfill({ status: 403, json: { error: "action_not_allowed" } });
+        else await route.fulfill({ json: { build: noBuild ? null : build } });
+      });
+      await page.goto(h.origin + path);
+      const status = page.locator("#clip-breaker-status");
+      const offer = status.getByRole("button", { name: /Play while you wait/u });
+      const game = page.getByRole("dialog", { name: "Clip Breaker" });
+      await expect.poll(() => reads).toBeGreaterThan(0);
+      expect(await status.isVisible()).toBe(false);
+      expect(await game.isVisible()).toBe(false);
 
-        noBuild = false;
-        await status.getByRole("progressbar").waitFor();
-        expect(await status.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("28");
-        expect(await offer.isVisible()).toBe(false);
-        await offer.waitFor();
-        expect(await game.isVisible()).toBe(false);
-        await offer.press("Enter");
-        await game.waitFor();
-        const field = game.getByRole("group", { name: "Playfield" });
-        const paddle = game.locator(".cb-paddle");
-        const ball = game.locator(".cb-ball");
-        expect(await game.locator(".cb-brick").allTextContents()).toContain(narration.text.split(/\s+/u)[0]);
-        expect(await game.getByRole("button", { name: "Step ball" }).isVisible()).toBe(true);
-        const paddleBefore = await paddle.getAttribute("style"), ballBefore = await ball.getAttribute("style");
-        const seen = reads;
-        await expect.poll(() => reads).toBeGreaterThan(seen);
-        expect(await ball.getAttribute("style")).toBe(ballBefore);
-        await field.press("ArrowRight");
-        expect(await paddle.getAttribute("style")).not.toBe(paddleBefore);
-        await field.press("Space");
-        expect(await ball.getAttribute("style")).not.toBe(ballBefore);
-        await field.press("Escape");
-        await game.waitFor({ state: "hidden" });
-        expect(await offer.evaluate(node => node === document.activeElement)).toBe(true);
+      noBuild = false;
+      await status.getByRole("progressbar").waitFor();
+      expect(await status.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("28");
+      expect(await offer.isVisible()).toBe(false);
+      await offer.waitFor();
+      expect(await game.isVisible()).toBe(false);
+      await offer.press("Enter");
+      await game.waitFor();
+      const field = game.getByRole("group", { name: "Playfield" });
+      const paddle = game.locator(".cb-paddle");
+      const ball = game.locator(".cb-ball");
+      expect(await game.locator(".cb-brick").allTextContents()).toContain(narration.text.split(/\s+/u)[0]);
+      expect(await game.getByRole("button", { name: "Step ball" }).isVisible()).toBe(true);
+      const paddleBefore = await paddle.getAttribute("style"), ballBefore = await ball.getAttribute("style");
+      const seen = reads;
+      await expect.poll(() => reads).toBeGreaterThan(seen);
+      expect(await ball.getAttribute("style")).toBe(ballBefore);
+      await field.press("ArrowRight");
+      expect(await paddle.getAttribute("style")).not.toBe(paddleBefore);
+      await field.press("Space");
+      expect(await ball.getAttribute("style")).not.toBe(ballBefore);
+      await field.press("Escape");
+      await game.waitFor({ state: "hidden" });
+      expect(await offer.evaluate(node => node === document.activeElement)).toBe(true);
 
-        await offer.click();
-        await game.waitFor();
-        build.status = "verified_native";
-        build.targetId = "verified-target";
-        await game.getByRole("heading", { name: "Timeline ready" }).waitFor();
-        expect(await game.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
-        await game.getByRole("button", { name: "Open timeline" }).press("Enter");
-        await status.getByText(/verified-target/u).waitFor();
-        expect(await offer.isVisible()).toBe(false);
+      await offer.click();
+      await game.waitFor();
+      build.status = "verified_native";
+      build.targetId = "verified-target";
+      await game.getByRole("heading", { name: "Timeline ready" }).waitFor();
+      expect(await game.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
+      await game.getByRole("button", { name: "Open timeline" }).press("Enter");
+      await status.getByText(/verified-target/u).waitFor();
+      expect(await offer.isVisible()).toBe(false);
 
-        build.status = "running"; build.leaseEpoch++;
-        await offer.waitFor();
-        await offer.click();
-        await game.waitFor();
-        build.status = "failed";
-        await game.waitFor({ state: "hidden" });
-        expect(await status.isVisible()).toBe(false);
+      build.status = "running"; build.leaseEpoch++;
+      await offer.waitFor();
+      await offer.click();
+      await game.waitFor();
+      build.status = "failed";
+      await game.waitFor({ state: "hidden" });
+      expect(await status.isVisible()).toBe(false);
 
-        build.status = "running"; build.leaseEpoch++;
-        await offer.waitFor();
-        await offer.click();
-        await game.waitFor();
-        await page.goto(h.origin + "/");
-        expect(await game.isVisible()).toBe(false);
-        const leftAt = reads;
-        await page.goBack();
-        await offer.waitFor();
-        expect(reads).toBeGreaterThan(leftAt);
-        expect(await game.isVisible()).toBe(false);
-        await offer.click();
-        await game.waitFor();
-        build.superseded = true;
-        await game.waitFor({ state: "hidden" });
-        expect(await status.isVisible()).toBe(false);
+      build.status = "running"; build.leaseEpoch++;
+      await offer.waitFor();
+      await offer.click();
+      await game.waitFor();
+      await page.goto(h.origin + "/");
+      expect(await game.isVisible()).toBe(false);
+      const leftAt = reads;
+      await page.goBack();
+      await offer.waitFor();
+      expect(reads).toBeGreaterThan(leftAt);
+      expect(await game.isVisible()).toBe(false);
+      await offer.click();
+      await game.waitFor();
+      build.superseded = true;
+      await game.waitFor({ state: "hidden" });
+      expect(await status.isVisible()).toBe(false);
 
-        build.superseded = false; build.leaseEpoch++;
-        await offer.waitFor();
-        await offer.click();
-        await game.waitFor();
-        revoked = true;
-        await game.waitFor({ state: "hidden" });
-        expect(await status.isVisible()).toBe(false);
-        expect(writes).toEqual([]);
-        expect(errors).toEqual([]);
-      } finally { await context.close(); }
-    }
-    expect(await h.documents.getDocument(short!.projectId, h.actors.owner!)).toEqual(saved);
-  } finally { await browser.close(); await h.stop(); }
-}, 120_000);
+      build.superseded = false; build.leaseEpoch++;
+      await offer.waitFor();
+      await offer.click();
+      await game.waitFor();
+      revoked = true;
+      await game.waitFor({ state: "hidden" });
+      expect(await status.isVisible()).toBe(false);
+      expect(writes).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(saved);
+    } finally { await browser.close(); await h.stop(); }
+  }, 120_000,
+);
 
 it("Chromium: real authoring app observes the exact saved build, opens only on click and presents verified result", async () => {
   const h = await accountFixture();
