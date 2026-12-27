@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rename, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  type AcceptedSourceAuthority, AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService, ProjectBuildStatusService,
+  AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService, ProjectBuildStatusService,
 } from "@vera/project-builds";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { sha256 } from "@vera/project-documents";
 import type { Locator, Page } from "playwright";
+import { PNG } from "pngjs";
 import { expect, it } from "vitest";
+import { CountdownStore } from "../src/countdown-store.js";
 import { accountFixture } from "./account-fixture.js";
-import { caret, savedTexts, studio, type Fixture } from "./next-live-studio.js";
+import { caret, narration, opened, savedTexts, studio, type Fixture } from "./next-live-studio.js";
 
 const note = "Please check the ending.";
 const videoUrl = "https://example.invalid/synthetic-video";
@@ -28,19 +33,41 @@ const noOverflow = async (page: Page) => {
 };
 
 async function press(control: Locator, key = "Enter") {
+  await expect.poll(() => control.isEnabled()).toBe(true);
   await control.focus();
   await control.press(key);
 }
 
-function buildFixture(acceptedSources?: Parameters<typeof accountFixture>[11]) {
-  return accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
-    { owner: "Dana", editor: "Alex" }, undefined, undefined, undefined, acceptedSources);
+function buildFixture(countdownRoot?: string) {
+  return accountFixture(false, undefined, undefined, undefined, undefined, undefined, countdownRoot,
+    { owner: "Dana", editor: "Alex" });
 }
 
 async function settings(h: Fixture) {
   await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
     settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(), projectId: h.projectId, version: 1,
       settingsHash: sha256("handoff settings") } });
+}
+
+async function seedCountdown(h: Fixture, root: string) {
+  const store = new CountdownStore(root), actor = h.actors.owner!;
+  const frameBytes = PNG.sync.write(new PNG({ width: 16, height: 9 }));
+  const { assetId } = store.begin(h.projectId, actor.principalId, "countdown", 1);
+  store.append(h.projectId, actor.principalId, assetId, 1, "frame1.png", frameBytes.length, 0, frameBytes);
+  const descriptor = store.finish(h.projectId, actor.principalId, assetId, { width: 16, height: 9 });
+  const wall: VisualOnlyBlockV2 = { type: "visual_only", id: randomUUID(), orderKey: "wall", version: 1,
+    payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "wall_of_text",
+      source: { kind: "wall_of_text", text: "Read this." }, audioPolicy: "mute" },
+    visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 2000 } };
+  const saved = await h.documents.getDocument(h.projectId, actor);
+  const document = { ...saved.document, activeDraft: { ...saved.document.activeDraft, blocks: [narration("First line."), wall] } };
+  await h.documents.putDocument(h.projectId, actor, { expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+  const savedSetting = await h.request(`/authoring/projects/${h.projectId}/settings`, "owner", {
+    method: "PATCH", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ baseSettingsRevision: 0, setting: "wallOfTextCountdown", value: descriptor, clientMutationId: randomUUID() }),
+  });
+  expect(savedSetting.status).toBe(200);
+  return { frameBytes, frame: join(root, h.projectId, descriptor.projectRelativeLocator, "0000000000000001.png") };
 }
 
 async function readRequest(h: Fixture) {
@@ -57,31 +84,42 @@ async function unreadRequests(h: Fixture, actor: string) {
 }
 
 /** The host's fake evidence port exercises the real agent lease and verification gates. */
-async function startFakeAgent(h: Fixture, sources?: AcceptedSourceAuthority) {
-  const job = (await readRequest(h))!;
+async function fakeAgent(h: Fixture, jobId: string) {
   const pairing = new ProjectAgentPairingService(h.pool, h.auth);
   const offer = await pairing.createOffer(h.projectId, h.actors.owner!,
     { agentLabel: "Fake local agent", protocolVersion: AGENT_PROTOCOL_VERSION });
   const agent = await pairing.consumeOffer({ projectId: h.projectId, offerToken: offer.offerToken,
     protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["studio_readback_v1"] });
   const status = new ProjectBuildStatusService(h.pool, h.auth, new ProjectAgentAuthenticationService(h.pool, h.auth),
-    sources, undefined, { inspect: (_db, _project, _job, stageKey, receiptDigest) => Promise.resolve({
+    undefined, undefined, { inspect: (_db, _project, _job, stageKey, receiptDigest) => Promise.resolve({
       kind: "native_readback", stageKey, receiptDigest,
       outputDigest: sha256("synthetic output"), verificationDigest: sha256("synthetic inspector"),
     }) });
-  const jobId = job.jobId!;
-  const { leaseEpoch } = await status.claim(agent, jobId);
-  await status.appendProgress(agent, jobId, { leaseEpoch, status: "running",
-    stageKey: "compiling", receiptDigest: null, reasonCode: null });
-  return {
-    job,
-    frozen: () => status.frozenForAgent(agent, jobId, leaseEpoch),
-    verify: async () => {
-      const stageKey = "verifying_timeline", receiptDigest = sha256("synthetic timeline readback");
-      await status.appendProgress(agent, jobId, { leaseEpoch, status: "running",
-        stageKey, receiptDigest, reasonCode: null });
-      await status.inspectEvidence(agent, jobId, leaseEpoch, stageKey, receiptDigest);
-    },
+  return async () => {
+    const { leaseEpoch } = await status.claim(agent, jobId);
+    const lease = `${h.origin}/v1/agent/projects/${h.projectId}/jobs/${jobId}/leases/${leaseEpoch}`;
+    const headers = { authorization: `Bearer ${agent.agentToken}`, "x-agent-credential-version": String(agent.credentialVersion) };
+    return {
+      frozen: () => status.frozenForAgent(agent, jobId, leaseEpoch),
+      frame: async () => {
+        const response = await fetch(lease + "/countdown/1", { headers });
+        if (response.ok) return Buffer.from(await response.arrayBuffer());
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: "countdown_unavailable" });
+        const reported = await fetch(lease + "/progress", { method: "POST", headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ status: "needs_action", stageKey: "transport", receiptDigest: null, reasonCode: "countdown_unavailable" }) });
+        expect(reported.status).toBe(202);
+        return null;
+      },
+      start: () => status.appendProgress(agent, jobId, { leaseEpoch, status: "running",
+        stageKey: "compiling", receiptDigest: null, reasonCode: null }),
+      verify: async () => {
+        const stageKey = "verifying_timeline", receiptDigest = sha256("synthetic timeline readback");
+        await status.appendProgress(agent, jobId, { leaseEpoch, status: "running",
+          stageKey, receiptDigest, reasonCode: null });
+        await status.inspectEvidence(agent, jobId, leaseEpoch, stageKey, receiptDigest);
+      },
+    };
   };
 }
 
@@ -129,8 +167,11 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await says(dialog(alex), note);
     await press(button(alex, "Build in Resolve"));
     await says(phase(dana), "Building");
-    const { job: first, verify } = await startFakeAgent(h);
-    await verify();
+    const first = (await readRequest(h))!;
+    const claim = await fakeAgent(h, first.jobId!);
+    const build = await claim();
+    await build.start();
+    await build.verify();
     await says(phase(dana), "Exporting");
     await says(dialog(alex), "Export the rough cut.");
     await says(dialog(alex), note);
@@ -168,15 +209,83 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
   }, h);
 }, 90_000);
 
-it("takes back a finished video, reports a source block, and lets Dana edit after Alex starts", async () => {
-  let fileAvailable = false;
-  const missingFile = { sourceId: randomUUID(), revision: "v1", sha256: sha256("synthetic source") };
-  const acceptedSources: AcceptedSourceAuthority = {
-    verifySelected: (_db, _project, pins) => Promise.resolve(fileAvailable ? pins : null),
-  };
-  const h = await buildFixture({ acceptedSources });
-  await studio(["First line."], async ({ open, rows }) => {
+it("opens an unread request from the same project after collaboration reconnects", async () => {
+  const h = await buildFixture();
+  await studio(["First line."], async ({ open }) => {
     await settings(h);
+    const dana = await open("owner");
+    await press(button(dana, "Build"));
+    await press(button(dana, "Ask someone to build"));
+    await send(dana, "Finished video", true);
+
+    const client = "**/collaboration-client.js";
+    const alex = await open("editor");
+    await alex.route(client, route => route.abort());
+    await alex.goto(h.origin + "/?project=" + h.projectId);
+    await alex.locator('#next-frame[data-state="ready"]').waitFor();
+    expect(await alex.locator("#r32-build").count()).toBe(0);
+    await says(message(alex), "Dana asked you for a finished video");
+    expect(await unreadRequests(h, "editor")).toHaveLength(1);
+    await alex.unroute(client);
+    await press(button(alex, "Open request"));
+    await dialog(alex).waitFor();
+    await says(dialog(alex), note);
+    await expect.poll(() => unreadRequests(h, "editor")).toEqual([]);
+  }, h);
+}, 60_000);
+
+it("enables the first keyboard Build after the notice acknowledgement settles", async () => {
+  const h = await buildFixture();
+  await studio(["First line."], async ({ open }) => {
+    await settings(h);
+    const dana = await open("owner");
+    const { promise: release, resolve } = Promise.withResolvers<void>();
+    const alex = await open("editor", "", page => page.route("**/build-requests/*/seen", async route => {
+      await release;
+      await route.continue();
+    }));
+    try {
+      await press(button(dana, "Build"));
+      await press(button(dana, "Ask someone to build"));
+      await send(dana, "Finished video", true);
+
+      const acknowledging = alex.waitForRequest("**/build-requests/*/seen");
+      await press(button(alex, "Open request"));
+      await acknowledging;
+      await says(dialog(alex), note);
+      const build = button(alex, "Build in Resolve");
+      expect(await build.isDisabled()).toBe(true);
+      expect(await button(alex, "Close").isEnabled()).toBe(true);
+      expect(await readRequest(h)).toMatchObject({ status: "sent", jobId: null });
+      resolve();
+
+      await expect.poll(() => build.isEnabled()).toBe(true);
+      const started = alex.waitForResponse("**/build-requests/*/start");
+      await press(build);
+      expect((await started).status()).toBe(202);
+      await expect.poll(() => readRequest(h)).toMatchObject({ status: "building", jobStatus: "queued" });
+    } finally {
+      resolve();
+    }
+  }, h);
+}, 45_000);
+
+it("takes back a finished video, reports a source block, and lets Dana edit after Alex starts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-handoff-countdown-"));
+  try {
+    const h = await buildFixture(root);
+    const { frameBytes, frame } = await seedCountdown(h, root).catch(async (error: unknown) => {
+      await h.stop();
+      throw error;
+    });
+    await finishedVideo(h, frameBytes, frame);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+async function finishedVideo(h: Fixture, frameBytes: Buffer, frame: string) {
+  await opened(h, async ({ open, rows }) => {
     const dana = await open("owner", "", at1024), alex = await open("editor", "", at1024);
     await press(button(dana, "Build"));
     await press(button(dana, "Ask someone to build"));
@@ -209,24 +318,24 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     for (const who of ["viewer", "outsider"]) {
       expect(await unreadRequests(h, who)).toEqual([]);
     }
-    // Inject a synthetic source selection, which the real server refuses before
-    // a fake agent can claim the job. This does not emulate a Mac inventory.
-    await alex.route(/\/build-requests\/[^/]+\/start$/u, async route => {
-      const request = JSON.parse(route.request().postData()!) as Record<string, unknown>;
-      await route.continue({ postData: JSON.stringify({ ...request, selectedSources: [missingFile] }) });
-    });
     await press(button(alex, "Open request"));
     await expect.poll(() => new URL(alex.url()).searchParams.get("project")).toBe(h.projectId);
     await says(dialog(alex), note);
     await expect.poll(() => message(alex).isVisible()).toBe(false);
     await expect.poll(() => unreadRequests(h, "editor")).toEqual([]);
+    await rename(frame, frame + ".missing");
+    const starting = alex.waitForResponse("**/build-requests/*/start");
     await press(button(alex, "Build in Resolve"));
+    expect((await starting).status()).toBe(202);
+    const submitted = (await readRequest(h))!;
+    expect(submitted).toMatchObject({ status: "building", jobStatus: "queued" });
+    const claim = await fakeAgent(h, submitted.jobId!);
+    expect(await (await claim()).frame()).toBeNull();
     await says(dialog(alex), "A required file is unavailable.");
     await says(dialog(alex), note);
     const blocked = await readRequest(h);
-    expect(blocked).toMatchObject({ status: "building", jobStatus: "blocked", reasonCode: "source_unverified" });
-    expect(blocked?.jobId).toBeTruthy();
-    fileAvailable = true;
+    expect(blocked).toMatchObject({ jobId: submitted.jobId, status: "building", jobStatus: "blocked", reasonCode: "countdown_unavailable" });
+    await rename(frame + ".missing", frame);
     await press(button(alex, "Try build again"));
     await expect.poll(() => readRequest(h)).toMatchObject({
       jobId: blocked!.jobId, status: "building", jobStatus: "queued", reasonCode: null,
@@ -234,8 +343,9 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     await expect.poll(async () => await button(alex, "Try build again").count()).toBe(0);
     await says(phase(dana), "Building");
 
-    // The same source check runs when the fake agent claims the retried build.
-    const agent = await startFakeAgent(h, acceptedSources);
+    const agent = await claim();
+    expect(await agent.frame()).toEqual(frameBytes);
+    await agent.start();
     await dana.keyboard.press("Escape");
     await press(button(dana, "Edit script"));
     await says(dialog(dana), "Alex keeps working from the version you sent.");
@@ -243,7 +353,7 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     await says(alex.locator("#next-script-lock"), "You can edit this script.");
     await caret(dana, rows[0]!, 11);
     await dana.keyboard.type(" Changed.");
-    await expect.poll(() => savedTexts(h)).toEqual(["First line. Changed."]);
+    await expect.poll(() => savedTexts(h)).toEqual(["First line. Changed.", "visual_only"]);
     expect(await readRequest(h)).toMatchObject({
       jobId: blocked!.jobId, sourceRevision: blocked!.sourceRevision, sourceDigest: blocked!.sourceDigest,
       status: "building", jobStatus: "running",
@@ -252,8 +362,7 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     await says(alex.locator("#next-script-lock"), "Locked by Dana");
 
     const frozen = await agent.frozen();
-    expect(frozen).toMatchObject({ documentRevision: blocked!.sourceRevision, documentDigest: blocked!.sourceDigest,
-      selectedSources: [missingFile] });
+    expect(frozen).toMatchObject({ documentRevision: blocked!.sourceRevision, documentDigest: blocked!.sourceDigest });
     expect((JSON.parse(frozen.documentJson) as ScriptDocumentV2).activeDraft.blocks[0]).toMatchObject({ text: "First line." });
     await agent.verify();
     await says(dialog(alex), "Polish it in Resolve");
@@ -264,5 +373,5 @@ it("takes back a finished video, reports a source block, and lets Dana edit afte
     await press(button(dana, "Looks good"));
     await says(alex.locator("#next-script-lock"), "You can edit this script.");
     expect(await readRequest(h)).toBeNull();
-  }, h);
-}, 120_000);
+  });
+}

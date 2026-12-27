@@ -384,7 +384,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       const caption = request.reusesTimeline ? "Continue in Resolve" : request.updateFromJobId ? "Build new timeline" : "Build in Resolve";
       actions(button(caption, () => request.updateFromJobId ? show("new-timeline") : void start(request), { primary: true }));
     } else if (request.status === "building") {
-      if (request.reasonCode === "source_unverified" && request.jobStatus === "blocked") {
+      if (request.jobStatus === "blocked" && ["source_unverified", "countdown_unavailable"].includes(request.reasonCode)) {
         describe("A required file is unavailable. Get a copy, then try the build again.");
         actions(button("Try build again", () => void act(() => api("/builds/" + request.jobId + "/resume", "POST")), { primary: true }));
       } else describe("Building");

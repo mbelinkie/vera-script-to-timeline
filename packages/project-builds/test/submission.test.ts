@@ -1925,4 +1925,21 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
     expect((await h.status().get(h.projectId, h.viewer, uncertain.jobId)).status)
       .toBe("needs_action");
   });
+
+  it("does not make a missing countdown retryable after a build stage has started", async () => {
+    const h = await buildHarness();
+    const job = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    const agent = await h.pair();
+    const status = h.status();
+    const { leaseEpoch } = await status.claim(agent, job.jobId);
+    await status.appendProgress(agent, job.jobId, { leaseEpoch, status: "running",
+      stageKey: "compiling", receiptDigest: null, reasonCode: null });
+    await status.appendProgress(agent, job.jobId, { leaseEpoch, status: "needs_action",
+      stageKey: "transport", receiptDigest: null, reasonCode: "countdown_unavailable" });
+    expect(await status.get(h.projectId, h.viewer, job.jobId)).toMatchObject({
+      status: "needs_action", reasonCode: "countdown_unavailable",
+    });
+    await expect(h.submissions.resume(h.projectId, h.producer, job.jobId))
+      .rejects.toMatchObject({ code: "invalid_transition", status: 409 });
+  });
 });
