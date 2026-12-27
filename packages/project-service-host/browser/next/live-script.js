@@ -6,6 +6,7 @@
 // over the result. This module's own job is the screen: showing a collaborator's
 // change without disturbing what the person here is in the middle of doing.
 import { textEdit } from "./z50-script-writer.js";
+import { wallControl } from "./z50-typing.js";
 import { overlayOpen } from "./z64-overlays.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentPanelView } from "./z45-comments-model.js";
@@ -37,6 +38,8 @@ const keptDraft = "A checkpoint was restored while you were offline. Your edits 
 // #2046. In the person's own words where it can be: "saved" is only ever said of what was.
 const lockedFirst = "The script was locked before your last change was saved.";
 const lockedKept = "The script was locked before this was saved. Copy it here: ";
+const updateRefused = "The last change couldn’t be saved. The script will continue from the saved version.";
+const updateKept = "This change wasn’t saved. Copy it here: ";
 const lockedRefusal = "The script is locked, so that change was not made.";
 const unsettled = "Finish saving the script, then try again.";
 const stillMoving = "The script kept changing while that was being saved. Try again.";
@@ -273,9 +276,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // A renewed connection reads the same script as a new object; that is not a change.
   let sameAsDrawn = null;
   let movedTo = null, behind = false, restoring = false, drawnWritable = false;
-  // `drawnLocked`: the page shows the locked script. `takenRefusals` and `takenWords`: how much
-  // of what a lock refused has been offered to copy; `lockedOutOf` stays true once anything was.
-  let drawnLocked = false, takenRefusals = 0, takenWords = 0, lockedOutOf = false;
+  // `drawnLocked`: the page shows the locked script. Keep separate copy-only
+  // receipts for lock refusals and permanently refused updates.
+  let drawnLocked = false, takenRefusals = 0, takenWords = 0, lastRefusal;
+  let takenUpdateRefusals = 0, takenUpdateWords = 0;
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
   const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unproven = new Map();
   // Rows changed here that the host has not stored yet: what each read before, its shared text,
@@ -382,6 +386,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     connected = true;
     forgetUnsent();
     takenRefusals = takenWords = 0;
+    takenUpdateRefusals = takenUpdateWords = 0;
     known = binding.readDocument() ?? known;
     if (shown === mounted()?.head.document && JSON.stringify(shown) === JSON.stringify(known)) shown = sameAsDrawn = known;
     behind = true;
@@ -574,15 +579,24 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     } catch { /* Asked again when the page is next looked at. */ } finally { checkingAccount = false; }
   }
 
-  // A lock got there first (#2046). The client starts again from the shared script, so
+  // A lock got there first (#2046), or the host refused an update (#2274).
+  // The client starts again from the shared script, so
   // what it could not store is held here before the page is redrawn without it.
   function takeRefusedWords() {
-    const { lockRefusals, refusedWords } = binding.readState();
-    if (lockRefusals === takenRefusals) return;
-    takenRefusals = lockRefusals;
-    lockedOutOf = true;
-    for (const { rowId, text } of refusedWords.slice(takenWords)) { unproven.set(rowId, text); unprovenByLock = true; }
-    takenWords = refusedWords.length;
+    const { lockRefusals, refusedWords, updateRefusals = 0, updateRefusedWords = [] } = binding.readState();
+    if (lockRefusals === takenRefusals && updateRefusals === takenUpdateRefusals) return;
+    if (lockRefusals !== takenRefusals) {
+      takenRefusals = lockRefusals;
+      lastRefusal = "script_locked";
+      for (const { rowId, text } of refusedWords.slice(takenWords)) { unproven.set(rowId, text); unprovenByLock = true; }
+      takenWords = refusedWords.length;
+    }
+    if (updateRefusals !== takenUpdateRefusals) {
+      takenUpdateRefusals = updateRefusals;
+      lastRefusal = "update_refused";
+      for (const { rowId, text } of updateRefusedWords.slice(takenUpdateWords)) unproven.set(rowId, text);
+      takenUpdateWords = updateRefusedWords.length;
+    }
     releaseFollows();
     forgetUnsent();
     movedTo = null;
@@ -639,7 +653,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // ---- the writer's side ---------------------------------------------------------
 
   const ready = () => !!binding?.readState().ready;
-  const writable = () => ready() && !ended && !demoted && !binding.readState().held && editors.has(access.role) && !binding.readState().lockedOut;
+  let handoffGuarded = false, drawnHandoffGuarded = false;
+  const writable = () => !handoffGuarded && ready() && !ended && !demoted && !binding.readState().held && editors.has(access.role) && !binding.readState().lockedOut;
   /** The script is locked and this person may not change it. False while a lock is only on its way. */
   const locked = () => { const { scriptLock, lockedOut } = binding.readState(); return !!scriptLock && lockedOut; };
   /** What the strip above the script shows (z59-script-lock.js), or null while it isn't known. */
@@ -664,11 +679,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       draftReadWarning: live.restoreDraftReadState === "failed" ? draftReadMessage : "",
       draftReadRetry: false };
     if (live.keptOfflineRestoreDraft) status.message = keptDraft;
-    if (lockedOutOf) Object.assign(status, { message: lockedFirst, kept: { instead: lockedFirst, label: lockedKept }, refused: locked() });
+    if (lastRefusal === "script_locked") Object.assign(status, { message: lockedFirst, kept: { instead: lockedFirst, label: lockedKept }, refused: locked() });
+    if (lastRefusal === "update_refused") Object.assign(status, { message: updateRefused, kept: { instead: updateRefused, label: updateKept } });
     // These edits are kept for the next time this page opens, which is now.
     if (handedOver) return status;
     if (lostAccess?.items.length) return { ...status, save: "failed", message: accessHeld };
-    if (unproven.size) return { ...status, save: "failed", message: unprovenByLock ? lockedFirst : accessHeld };
+    if (unproven.size) return { ...status, save: "failed", message: unprovenByLock ? lockedFirst :
+      lastRefusal === "update_refused" ? updateRefused : accessHeld };
     if (ended || demoted || live.held && !renewing) return { ...status, save: live.hasUnsyncedChanges ? "failed" : "saved", message: accessEnded };
     if (live.failure !== undefined || live.hasUnsyncedChanges && ["offline", "sync failed"].includes(live.state))
       return { ...status, save: "failed", message: unsent };
@@ -1084,6 +1101,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (pointer || composing || drawing || opening() || edits.redrawing || edits.pendingWriting() || edits.footage ||
         !drawn() || overlayOpen(document)) return true;
     const active = document.activeElement;
+    if (wallControl(active)) return true;
     if (active?.matches?.("input, textarea, select") && frame.contains(active) && !active.closest(staysOpen)) return true;
     if (document.querySelector("[data-cmt-selbar], [data-z54-dragging]")) return true;
     return [...frame.querySelectorAll('[role="dialog"], [role="menu"], dialog[open]')]
@@ -1102,7 +1120,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   }
   async function redraw() {
     drawing = true;
-    const wasWritable = writable();
+    const wasWritable = writable(), wasGuarded = handoffGuarded;
     if (movedTo && movedTo.from !== selectionIn(document)?.rowId) movedTo = null;
     const place = selectionIn(document), holdPlace = place && follows.get(place.rowId);
     const basis = place && proseOf(document, place.rowId)?.textContent;
@@ -1145,13 +1163,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (signal.aborted) return;
     // Access that came back while the page was being drawn may have missed its rows.
     drawnWritable = wasWritable && writable();
+    drawnHandoffGuarded = wasGuarded;
     drawnLocked = mounted()?.scriptLocked === true;
     restoreScroll();
     paint();
   }
   // Someone who may now write needs editable rows. Someone who no longer may keeps
   // the page as it is, and the writer refuses their keys. A lock is drawn both ways.
-  const drawnFor = () => drawnLocked === locked() && (drawnWritable || !writable());
+  const drawnFor = () => drawnHandoffGuarded === handoffGuarded && drawnLocked === locked() && (drawnWritable || !writable());
   const upToDate = () => [mounted()?.head.document, sameAsDrawn].includes(binding.readDocument()) && drawnFor();
   // The earliest request stands: steady typing must not keep putting a redraw off.
   function later(ms) {
@@ -1273,7 +1292,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   await earlierRead;
   takeEarlier();
   const page = {
-    writer, reading, withComments, keepComments,
+    writer, reading, withComments, keepComments, shownHead,
+    guardHandoff(on) {
+      if (handoffGuarded === on) return;
+      handoffGuarded = on;
+      writer.refresh();
+      port.redrawSoon();
+    },
     showsRevision: revision => savedAs(revision, mounted()?.head.document),
     /** The same chosen words in the script as it is saved now, or null if they have changed. */
     async freshComment(capture, account) {

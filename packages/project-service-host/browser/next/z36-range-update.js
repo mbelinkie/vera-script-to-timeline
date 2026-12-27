@@ -178,7 +178,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     opening = null;
     if (disposed || !mounted) return;
     const use = savedRangeUse(script(), id);
-    if (failure === "denied") { lose(id, messages.unconfirmed); return; }
+    if (failure === "denied") { lose(id, messages.compareDenied); return; }
     if (failure === "current" && !view) { await read(); focusCard(id); return; }
     if (!view || use?.pin.clipVersion !== view.saved.clipVersion) {
       finish(id, "deny", view || failure === "stale" ? messages.stale : messages.unconfirmed);
