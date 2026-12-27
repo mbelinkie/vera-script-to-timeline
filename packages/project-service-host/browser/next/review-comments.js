@@ -27,4 +27,3 @@ export function reviewCommentLocations(change, sides) {
       "No longer in the script" : "Not attached to the script", explanation, row }];
   });
 }
-
