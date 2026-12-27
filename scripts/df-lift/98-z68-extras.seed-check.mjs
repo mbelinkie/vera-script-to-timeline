@@ -303,6 +303,7 @@ export default {
       assert.deepEqual(await journey.readSaved(), parked);
       await next.locator("[data-oback]").click();
       await next.locator("[data-oaccept]").click();
+      await next.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
       const fallbackSaved = await settle(parked.revision);
       assert.equal(fallbackSaved.document.activeDraft.blocks.at(-1).id, deletedId);
       assert.equal(fallbackSaved.revision, parked.revision + 1);
