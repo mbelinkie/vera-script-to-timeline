@@ -7,7 +7,7 @@ export default {
   styleStates: ctx => cameraTemplates(cameraViewer(ctx.savedProject)),
   mount(ctx) {
     const mounted = mountCamera(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,
-      ctx.viewport(), cameraViewer(ctx.savedProject));
+      ctx.viewport(), cameraViewer(ctx.savedProject), ctx.edits);
     ctx.defer(mounted.dispose);
     ctx.onResize(() => mounted.resize(ctx.viewport()));
   },

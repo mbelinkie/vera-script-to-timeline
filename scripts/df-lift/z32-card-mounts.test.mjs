@@ -164,7 +164,7 @@ test("Reselect range shows on exact word-anchored Still cards, never waiting or 
   assert.equal(s1.children[1], button);
   assert.equal(button.getAttribute("data-reselect"), parent.id);
   assert.equal(button.getAttribute("aria-pressed"), "false");
-  assert.equal(button.getAttribute("aria-label"), "Reselect the words this still image covers");
+  assert.equal(button.getAttribute("aria-label"), "Reselect the words this still image covers in “alpha beta gamma”");
   assert.equal(button.getAttribute("data-z32-unwired"), null);
   assert.equal(button.getAttribute("data-df-lift"), "z32-reselect");
   fire("pointerover", s1);
