@@ -190,7 +190,7 @@ async function readMountedHistory(page: Page, h: Fixture, role: Actor, evidence:
       const received = await response;
       expect(received.status()).toBe(200);
       expect(received.headers()["cache-control"]).toBe("no-store");
-      return await received.json() as unknown;
+      return await received.json() as { authorLabelsVersion: string };
     }), navigate()]);
     await root.waitFor({ state: "visible" });
     await expect.poll(() => root.getAttribute("data-z62-history")).toBe("available");
@@ -204,13 +204,15 @@ async function readMountedHistory(page: Page, h: Fixture, role: Actor, evidence:
       changeSummary: attribution.revision === 0 ? "Created script" : "Updated script title",
       actorDisplayName: labels.get(attribution.actorId),
     }));
-    expect(first).toEqual({ projectId: h.projectId, revisions: expectedRows.slice(0, 20), nextBeforeRevision: 2 });
-    expect(last).toEqual({ projectId: h.projectId, revisions: expectedRows.slice(20), nextBeforeRevision: null });
+    const authorLabelsVersion = first?.authorLabelsVersion;
+    expect(authorLabelsVersion).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    expect(first).toEqual({ projectId: h.projectId, revisions: expectedRows.slice(0, 20), nextBeforeRevision: 2, authorLabelsVersion });
+    expect(last).toEqual({ projectId: h.projectId, revisions: expectedRows.slice(20), nextBeforeRevision: null, authorLabelsVersion });
     const { document, projectId, ...summary } = evidence.checkpoint;
     expect(document).toEqual(evidence.details[summary.sourceRevision]!.document);
     expect(cuts).toEqual({ projectId, checkpoints: [{
       ...summary, createdByDisplayName: actorLabels.editor, approvedByDisplayName: actorLabels.owner,
-    }], nextBeforeCheckpointId: null });
+    }], nextBeforeCheckpointId: null, authorLabelsVersion });
     const rows = root.locator("[data-z62-revision]");
     expect(await rows.evaluateAll(items => items.map(item => item.getAttribute("data-z62-revision"))))
       .toEqual(descending.map(row => String(row.revision)));
