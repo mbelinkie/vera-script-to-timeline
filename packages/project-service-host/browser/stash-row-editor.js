@@ -287,8 +287,7 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       if (!sessionAtInput || session !== sessionAtInput) return false;
       const current = getDocument();
       if (current?.projectId !== sessionAtInput.projectId || current?.id !== sessionAtInput.documentId ||
-          documentStashSnapshot(current) !== sessionAtInput.stashSnapshot ||
-          (current?.rowEditRevision ?? 0) !== sessionAtInput.expectedRevision) {
+          documentStashSnapshot(current) !== sessionAtInput.stashSnapshot) {
         status.textContent = "The saved rows changed while you were editing. Reopen them before continuing.";
         return false;
       }
@@ -500,7 +499,6 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       return true;
     }
     const current = getDocument();
-    const actualRevision = current?.rowEditRevision ?? 0;
     const members = clone(currentMembers());
     const expectedRowIds = [...session.expectedRowIds];
     const expected = new Set(expectedRowIds);
@@ -511,7 +509,7 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       ? currentGroup && JSON.stringify(currentGroup.rowIds) === JSON.stringify(expectedRowIds)
       : members.length === 1 && currentStashRows.has(expectedRowIds[0]);
     if (current?.projectId !== session.projectId || current?.id !== session.documentId ||
-        documentStashSnapshot(current) !== session.stashSnapshot || actualRevision !== session.expectedRevision || !membershipCurrent ||
+        documentStashSnapshot(current) !== session.stashSnapshot || !membershipCurrent ||
         [...expected].some((id) => !currentStashRows.has(id))) {
       status.textContent = "The saved rows changed while you were editing. Reopen them before saving.";
       return false;
@@ -528,6 +526,9 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       const result = await saveHandler(members, {
         groupId: session.groupId ?? null,
         expectedRevision: session.expectedRevision,
+        // The exact saved Stash this edit began from. A change to the script itself
+        // (someone else typing) moves the row revision but not these rows.
+        stashSnapshot: session.stashSnapshot,
         expectedRowIds,
       });
       if (session) {

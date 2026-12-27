@@ -866,6 +866,27 @@ test("classic staged editor captures exact ordered members without changing the 
   assert.throws(() => createStashRowEditorDocument(model, basis.members.slice(0, 1)), /as a group/);
 });
 
+test("a staged Stash edit saves over someone else's script change, never over a changed Stash", async () => {
+  const { createStashActions, documentStashSnapshot } = await import("../../packages/project-service-host/browser/stash-actions.js");
+  const model = savedFixture();
+  for (const id of ["note", "g2"]) {
+    const basis = placementModel.stashActionBasis(model, id);
+    const current = structuredClone(model), commands = [];
+    const actions = createStashActions(async resolve => { commands.push(resolve(current)); return true; }, () => basis.model, () => "id");
+    const save = () => actions.saveMembers(basis.members, { groupId: basis.groupId, expectedRevision: model.rowEditRevision ?? 0,
+      expectedRowIds: basis.members.map(row => row.id), stashSnapshot: documentStashSnapshot(basis.model) });
+    // A peer's words advance the row revision and leave the saved rows alone.
+    current.activeDraft.blocks.find(block => block.type !== "section").text += " peer";
+    current.rowEditRevision = (model.rowEditRevision ?? 0) + 3;
+    assert.equal(await save(), true);
+    if (basis.groupId) assert.equal(commands[0].expectedRevision, current.rowEditRevision, "the group save names the current revision");
+    else assert.deepEqual(commands[0], { kind: "edit_row", rowId: id, row: basis.members[0] });
+    current.stash[0].rows[0].text = "Changed elsewhere";
+    await assert.rejects(save(), /Stash group changed/);
+    assert.equal(commands.length, 1);
+  }
+});
+
 test("Stash section dialog cancels without writes and confirms only the selected destination", async () => {
   const document = fakeDOM(), model = savedFixture(), frame = node(document, "main");
   const stash = node(document, "div", { "data-cmt-stash": "1" });

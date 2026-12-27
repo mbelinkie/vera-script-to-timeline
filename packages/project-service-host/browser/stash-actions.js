@@ -564,7 +564,9 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
     saveMembers: (members, metadata) => {
       const model = getDocument();
       if (!model || !Array.isArray(members) || !metadata ||
-        metadata.expectedRevision !== (model.rowEditRevision ?? 0) || !Array.isArray(metadata.expectedRowIds)) {
+        !Array.isArray(metadata.expectedRowIds) || (metadata.stashSnapshot === undefined
+          ? metadata.expectedRevision !== (model.rowEditRevision ?? 0)
+          : metadata.stashSnapshot !== documentStashSnapshot(model))) {
         return Promise.resolve(false);
       }
       const snapshot = documentStashSnapshot(model);
@@ -572,7 +574,8 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
       const documentId = model.id;
       return queueCommand((current) => {
         if (current.projectId !== projectId || current.id !== documentId ||
-          documentStashSnapshot(current) !== snapshot || (current.rowEditRevision ?? 0) !== metadata.expectedRevision) {
+          documentStashSnapshot(current) !== snapshot || metadata.stashSnapshot === undefined &&
+          (current.rowEditRevision ?? 0) !== metadata.expectedRevision) {
           throw new Error("The Stash group changed. Reopen the editor and review it again.");
         }
         if (metadata.groupId === null) {
@@ -584,7 +587,7 @@ export function createStashActions(queueCommand, getDocument, makeId = uuid, que
           throw new Error("Review the saved group members and try again.");
         }
         return { kind: "save_stash_group", groupId: metadata.groupId,
-          expectedRevision: metadata.expectedRevision, expectedRowIds: [...metadata.expectedRowIds],
+          expectedRevision: current.rowEditRevision ?? 0, expectedRowIds: [...metadata.expectedRowIds],
           members: structuredClone(members) };
       }, metadata.groupId === null ? "Edit saved row" : "Save Stash group", { structural: true });
     },
