@@ -125,7 +125,7 @@ test("descriptor owns only its two mounted siblings; resize follows sidePanel an
   assert.equal(oldTitle.getAttribute("data-df-lift"), "z40-library-header");
   assert.match(oldTitle.textContent, /Stash/);
   const close = oldTitle.querySelectorAll("[data-cmt-side-close]")[0];
-  assert.equal(close.getAttribute("data-z40-unwired"), "");
+  assert.equal(close.getAttribute("data-z40-unwired"), null);
   assert.equal(close.getAttribute("data-z40-side-close"), "1");
   assert.equal(close.getAttribute("disabled"), null);
   assert.equal(close.getAttribute("aria-label"), "Close the sidebar. Drafts are kept.");

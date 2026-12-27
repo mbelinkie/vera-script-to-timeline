@@ -117,6 +117,36 @@ it("closes the side panel and opens it again in place, giving the script its roo
   });
 }, 90_000);
 
+it("closes Library, regular Stash and Comments in place by keyboard and pointer (#2227)", async () => {
+  await studio(many, async ({ open }) => {
+    const page = await open("owner"), seen = navigations(page);
+    const panel = page.locator("#next-side-panel");
+    const close = panel.locator("[data-cmt-side-close]");
+    await scrollTo(page, 900);
+    const at = await top(page);
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      const start = await top(page);
+      expect(start).toBeGreaterThan(0);
+      for (const view of ["library", "stash", "comments"] as const) {
+        await go(page, view);
+        const narrow = (await page.locator("#next-page-scroller").boundingBox())!.width;
+        if (viewport.width === 1280) await close.press("Enter"); else await close.click();
+        await expect.poll(() => panel.isVisible()).toBe(false);
+        await ready(page);
+        expect(query(page)).toEqual({ panel: "closed" });
+        expect(await focused(page)).toContain(buttons[view].slice(1, -1));
+        expect((await page.locator("#next-page-scroller").boundingBox())!.width).toBeGreaterThan(narrow);
+        expect(await top(page)).toBe(start);
+        await go(page, view);
+        expect(await top(page)).toBe(start);
+      }
+    }
+    expect(at).toBeGreaterThan(0);
+    expect(seen).toEqual([]);
+  });
+}, 90_000);
+
 it("opens History in place, and Back, Forward and reload show the view the address names", async () => {
   await studio(many, async ({ open }) => {
     const page = await open("owner"), seen = navigations(page);
