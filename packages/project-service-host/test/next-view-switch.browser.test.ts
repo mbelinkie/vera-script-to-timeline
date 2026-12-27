@@ -112,6 +112,27 @@ it("opens and saves the script while Research startup requests never answer", as
   });
 }, 90_000);
 
+it("keeps the writer’s selection when the held Library reads finish", async () => {
+  await studio(["Opening words"], async ({ rows, open }) => {
+    let release!: () => void, sawResearch!: (page: Page) => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
+    const opening = open("owner", "", page => page.route("**/authoring/research/**", async route => {
+      sawResearch(page);
+      await held;
+      await route.fulfill({ status: 403 });
+    }));
+    const page = await Promise.race([requested, opening.then(() => { throw Error("No Research request was held"); })]);
+    const row = rows[0]!;
+    await caret(page, row, 0, 7);
+    expect(await place(page)).toEqual([row, 0, 7]);
+    release();
+    await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor();
+    await opening;
+    await expect.poll(() => place(page)).toEqual([row, 0, 7]);
+  });
+}, 30_000);
+
 it("closes the side panel and opens it again in place, giving the script its room (#2061)", async () => {
   await studio(many, async ({ open }) => {
     const page = await open("owner", "&panel=stash&stash-view=script"), seen = navigations(page);
