@@ -51,12 +51,14 @@ it.each(sizes)("shows the signed-in account and only its available email at $wid
   ] as const) {
     const { context, page } = await open(who, size, async page => {
       await page.route("**/authoring/account", async route => {
-        const response = await route.fetch();
-        await route.fulfill({ response, json: { ...await response.json(), membershipManagedByCatalog: true, scriptPresence: false } });
+        const response = await h.request("/authoring/account", who);
+        await route.fulfill({ status: response.status,
+          json: { ...await response.json(), membershipManagedByCatalog: true, scriptPresence: false } });
       });
-      await page.route("**/authoring/projects/*/access", async route => {
-        const response = await route.fetch();
-        await route.fulfill({ response, json: { ...await response.json(), admissionGeneration: "1" } });
+      const accessPath = `/authoring/projects/${h.projectId}/access`;
+      await page.route("**" + accessPath, async route => {
+        const response = await h.request(accessPath, who);
+        await route.fulfill({ status: response.status, json: { ...await response.json(), admissionGeneration: "1" } });
       });
       await page.route("**/api/session", route => route.fulfill({ json: {
         authenticated: true, user: { id: h.actors[who]!.principalId, displayName, email },
@@ -77,6 +79,7 @@ it.each(sizes)("shows the signed-in account and only its available email at $wid
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(size.height);
     } finally { await context.close(); }
+      await capture(page, `account-${who}`);
   }
 }, 60_000);
 
