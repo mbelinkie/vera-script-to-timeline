@@ -132,6 +132,123 @@ it("#1963 frames a run of words over both command routes and refuses anything bu
   }
 });
 
+it("#2226 placement rename requires exact payload identity and row edit revision", async () => {
+  const { document, source } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+  const command = { kind: "rename_visual_placement", rowId: source.id, payloadId: slot.payload.payloadId, name: "  My placement  " };
+  const revision = document.rowEditRevision ?? 0;
+  const body = { document, command, expectedRowEditRevision: revision };
+  const { authorized } = await authoringRequests();
+  const result = await (await authorized("command", body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(result.ok).toBe(true);
+  const changed = result.document.activeDraft.blocks[0];
+  if (changed?.type !== "narration") throw new Error("missing renamed row");
+  expect(changed.primaryVisualSequence!.slots[0]).toMatchObject({ payload: { ...slot.payload, displayName: "My placement" } });
+  expect(result.document.activeDraft.blocks.slice(1)).toEqual(document.activeDraft.blocks.slice(1));
+  expect(result.document.rowEditRevision).toBe(revision + 1);
+  expect((await authorized("command", { document, command })).status).toBe(400);
+  for (const bad of [{ name: 12 }, { extra: true }, { payloadId: "" }]) {
+    expect((await authorized("command", { ...body, command: { ...command, ...bad } })).status).toBe(400);
+  }
+  for (const rejected of [
+    { ...body, expectedRowEditRevision: revision + 1 },
+    { ...body, command: { ...command, payloadId: slot.id } },
+    { ...body, document: result.document, expectedRowEditRevision: revision + 1 },
+  ]) {
+    expect(await (await authorized("command", rejected)).json()).toMatchObject({ ok: false });
+  }
+  const cleared = await (await authorized("command", {
+    document: result.document, expectedRowEditRevision: revision + 1, command: { ...command, name: "" },
+  })).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(cleared.ok).toBe(true);
+  const clearedRow = cleared.document.activeDraft.blocks[0];
+  if (clearedRow?.type !== "narration") throw new Error("missing cleared row");
+  const clearedSlot = clearedRow.primaryVisualSequence!.slots[0]!;
+  if (clearedSlot.kind !== "content") throw new Error("missing cleared slot");
+  expect(clearedSlot.payload).toEqual(slot.payload);
+});
+
+it("#2226 card Stash transfer and return preserve the exact payload, trim and neighboring row", async () => {
+  const { document, source, narrated } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.pictureKind !== "clip") throw new Error("missing clip");
+  slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
+  slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+  slot.payload.displayName = "This occurrence";
+  const revision = document.rowEditRevision ?? 0;
+  const command = { kind: "stash_visual", rowId: source.id, slotId: slot.id, bundleId: randomUUID(),
+    stashRowId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedRowEditRevision: revision };
+  expect(await (await authorized("command", { ...body, expectedRowEditRevision: revision + 1 })).json()).toMatchObject({ ok: false });
+  expect((await authorized("command", { ...body, command: { ...command, extra: true } })).status).toBe(400);
+  expect(await (await authorized("command", { ...body, command: { ...command, slotId: slot.payload.payloadId } })).json()).toMatchObject({ ok: false });
+  const moved = await (await authorized("command", body)).json() as CommandResult;
+  expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+  expect(moved.document.activeDraft.blocks.slice(1)).toEqual(document.activeDraft.blocks.slice(1));
+  const parked = moved.document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === command.stashRowId);
+  expect(parked).toMatchObject({ type: "visual_only", payload: {
+    payloadId: slot.payload.payloadId, displayName: slot.payload.displayName, source: slot.payload.source,
+    pictureKind: "clip", audioPolicy: slot.payload.audioPolicy,
+  }, visualOnlyTiming: { selectedSourceRange: slot.payload.selectedSourceRange } });
+  const insertion = { kind: "insert_stash_visual", stashRowId: command.stashRowId,
+    destinationRowId: narrated.id, destinationSlotId: randomUUID() };
+  const returnedBody = { document: moved.document, expectedRowEditRevision: revision + 1, command: insertion };
+  expect(await (await authorized("command", { ...returnedBody, expectedRowEditRevision: revision })).json()).toMatchObject({ ok: false });
+  const returned = await (await authorized("command", returnedBody)).json() as CommandResult;
+  expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+  expect(returned.document.stash?.flatMap(bundle => bundle.rows).some(row => row.id === command.stashRowId)).not.toBe(true);
+  expect(returned.document.activeDraft.blocks.find(row => row.id === narrated.id)).toMatchObject({
+    text: narrated.text, unattachedVisuals: [{ slotId: insertion.destinationSlotId, version: 1, payload: slot.payload }],
+  });
+  expect(returned.document.activeDraft.blocks[0]).toEqual(moved.document.activeDraft.blocks[0]);
+});
+
+it("#2226 camera framing applies only the named passage and refuses stale or repeated edits", async () => {
+  const { document, narrated, blank } = pictureMoveFixture();
+  const sequence = narrated.primaryVisualSequence!;
+  const command = { kind: "set_on_camera_framing", blockId: narrated.id, slotId: sequence.slots[0]!.id, framing: "tight" };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedSequenceVersion: sequence.version };
+  expect(await (await authorized("command", { ...body, expectedSequenceVersion: sequence.version + 1 })).json()).toMatchObject({ ok: false });
+  expect(await (await authorized("command", { ...body, command: { ...command, slotId: blank.primaryVisualSequence!.slots[0]!.id } })).json()).toMatchObject({ ok: false });
+  const framed = await (await authorized("command", body)).json() as CommandResult;
+  expect(framed.ok, JSON.stringify(framed.diagnostics)).toBe(true);
+  expect(framed.document.activeDraft.blocks.find(row => row.id === narrated.id)).toMatchObject({
+    primaryVisualSequence: { slots: [{ payload: { kind: "on_camera", framing: "tight" } }] },
+  });
+  expect(framed.document.activeDraft.blocks.filter(row => row.id !== narrated.id)).toEqual(document.activeDraft.blocks.filter(row => row.id !== narrated.id));
+  const current = framed.document.activeDraft.blocks.find(row => row.id === narrated.id);
+  if (current?.type !== "narration") throw new Error("missing framed row");
+  expect(await (await authorized("command", { ...body, document: framed.document,
+    expectedSequenceVersion: current.primaryVisualSequence!.version })).json()).toMatchObject({ ok: false });
+  const blankResult = await (await authorized("command", { document, expectedSequenceVersion: blank.primaryVisualSequence!.version,
+    command: { ...command, blockId: blank.id, slotId: blank.primaryVisualSequence!.slots[0]!.id } })).json() as CommandResult;
+  expect(blankResult.ok, JSON.stringify(blankResult.diagnostics)).toBe(true);
+  expect(blankResult.document.activeDraft.blocks.find(row => row.id === blank.id)).toMatchObject({
+    primaryVisualSequence: { slots: [{ payload: { framing: "tight" } }] },
+  });
+});
+
+it("#2226 placement rename checks edit authorization before preparing the command", async () => {
+  const { document, source } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+  const command = { kind: "rename_visual_placement", rowId: source.id, payloadId: slot.payload.payloadId, name: "Denied" };
+  const authorize = vi.fn(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  const origin = "http://127.0.0.1:38429";
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, authorize);
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await host.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
+  expect((await post("command", { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 },
+    { "X-VERA-Session": sessionProof })).status).toBe(403);
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
+});
+
 it("#1965 saves take choices through the command route, for editors only", async () => {
   const { document, narrated } = pictureMoveFixture();
   const token = narrated.tokens[0]!.id;
@@ -660,10 +777,12 @@ describe("saved prompter export HTTP boundary", () => {
     const response = await authorized(path, asked);
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    const script = await response.json() as { text: string; canCreate: boolean; passages: { id: string; entries: { kind: string }[] }[] };
+    const script = await response.json() as { text: string; canCreate: boolean; needed: unknown[]; passages: { id: string; entries: { kind: string }[] }[] };
     expect(script).toMatchObject({ projectId, revision: 7, digest: view.digest, canCreate: true });
     expect(script.passages).toHaveLength(status.entries.length);
     expect(script.passages[0]!.entries[0]!.kind).toBe("never_recorded");
+    // The page compares these with its own read, so they are that read's, unchanged.
+    expect(JSON.stringify(script.needed)).toBe(JSON.stringify(status.entries));
     expect(script.text).toContain("hello");
     expect(projects.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
       `/v1/projects/${projectId}/document`, `/v1/projects/${projectId}/presenter-recordings/status`]);
@@ -1448,7 +1567,7 @@ function fakeResearchCatalog() {
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
-    clipStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
+    clipStatus: 0, labelStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1607,7 +1726,17 @@ function fakeResearchCatalog() {
       return Promise.resolve(Response.json({ projectId: RESEARCH_PROJECT, clips: rows.slice(offset, offset + 50),
         nextCursor: offset + 50 < rows.length ? "pageoffset" + (offset + 50) : null, syncCursor: "123" }));
     }
-    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
+    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) {
+      if (init?.method === "PATCH") {
+        if (state.labelStatus) return Promise.resolve(new Response(null, { status: state.labelStatus }));
+        if (typeof init.body !== "string") throw new Error("Expected a JSON request body");
+        const edit = JSON.parse(init.body) as { expectedVersion: number; notes: string; tags: string[] };
+        if (edit.expectedVersion !== clip.version) return Promise.resolve(new Response(null, { status: 409 }));
+        state.clipExtras = { ...state.clipExtras, notes: edit.notes, tags: edit.tags, version: clip.version + 1 };
+        return Promise.resolve(Response.json({ ...clip, ...state.clipExtras }));
+      }
+      return Promise.resolve(Response.json(clip));
+    }
     if (state.playerDetail && pathname === `${project}/clips/${state.playerDetail.id}`) {
       return Promise.resolve(Response.json(state.playerDetail));
     }
@@ -1654,6 +1783,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
     headers: {
       "X-VERA-Authoring": opts.marker ?? "1", "Sec-Fetch-Site": opts.site ?? "same-origin",
       Origin: opts.origin ?? origin,
+      ...(path === "research-clip-label" ? { "Content-Type": "application/json" } : {}),
       ...(opts.session ? { "X-VERA-Session": opts.session } : {}),
       ...(opts.launch ? { "X-VERA-Launch": opts.launch } : {}),
     },
@@ -1719,7 +1849,7 @@ describe("Library badge counts", () => {
       h.fake.state.extraClipsFirst = playerFirst;
       const list = await h.read(`${catalog}/clips`);
       expect(list.status).toBe(200);
-      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [] });
+      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [], labelWrites: true });
       const badge = await h.read(path);
       expect(badge.status).toBe(200);
       expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 1 : 0 });
@@ -2032,7 +2162,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const list = await h.read(clipList);
     expect(list.status).toBe(200);
     expect(list.headers.get("cache-control")).toBe("no-store");
-    expect(await list.json()).toEqual({ clips: [
+    expect(await list.json()).toEqual({ labelWrites: true, clips: [
       { ...candidate, createdByName: "Dana Pell" }, { ...matched, createdByName: "Dana Pell" },
       former, invalid, missing,
     ] });
@@ -2082,7 +2212,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const check = async () => {
       const list = await h.read(clipList);
       expect(list.status).toBe(200);
-      expect(await list.json()).toEqual({ clips: [candidate, extra] });
+      expect(await list.json()).toEqual({ labelWrites: true, clips: [candidate, extra] });
       const one = await h.read(detail);
       expect(one.status).toBe(200);
       expect(await one.json()).toEqual({ clip: candidate });
@@ -2113,7 +2243,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const candidate = researchCandidate();
     const list = await absent.read(clipList);
     expect(list.status).toBe(200);
-    expect(await list.json()).toEqual({ clips: [candidate] });
+    expect(await list.json()).toEqual({ labelWrites: true, clips: [candidate] });
     const detailWithoutAdapter = await absent.read(detail);
     expect(detailWithoutAdapter.status).toBe(200);
     expect(await detailWithoutAdapter.json()).toEqual({ clip: candidate });
@@ -2165,7 +2295,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect(listed).toEqual({ ...researchCandidate(), notes: "Harbor mouth, tide running out", tags: ["Tide change", "Wide"] });
     expect((await (await h.read(detail)).json() as { clip: unknown }).clip).toEqual(listed);
     for (const clipExtras of [{ notes: 7, tags: "Tide change" }, { notes: "", tags: [] },
-      { notes: "x".repeat(501), tags: ["ok", 3] }, { notes: "\u0000", tags: Array.from({ length: 41 }, (_, i) => `t${i}`) },
+      { notes: "x".repeat(501), tags: ["ok", 3] }, { notes: "\u0000", tags: Array.from({ length: 51 }, (_, i) => `t${i}`) },
       { tags: ["x".repeat(81)] }]) {
       h.fake.state.clipExtras = clipExtras;
       const [clip] = (await (await h.read(clipList)).json() as { clips: unknown[] }).clips;
@@ -5126,4 +5256,47 @@ it("fences saved YouTube gestures by role, exact request and current saved head"
   const saved = await reply!.json() as { document: ScriptDocumentV2 };
   expect(saved.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
     ...row.payload.youtubePresentation, enabled: false } } });
+});
+
+describe("versioned Library Research label edits (#2227)", () => {
+  it("requires exact input, Timeline edit permission and current Research scope; preserves canonical metadata and reverses only its label", async () => {
+    const h = await researchBrowserRequests();
+    const body = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT, clipId: RESEARCH_CLIP,
+      expectedVersion: researchCandidate().version, action: "add", label: "Harbor" };
+    const post = (edit: unknown) => h.read("research-clip-label", { method: "POST", body: edit });
+    const notes = "Full canonical note ".repeat(100).trim();
+    const tags = Array.from({ length: 45 }, (_, i) => "Tag " + i);
+    h.fake.state.clipExtras = { notes, tags };
+    for (const bad of [{ ...body, notes: "forged" }, { ...body, tags: [] }, { ...body, label: " " },
+      { ...body, expectedVersion: 0 }, { ...body, action: "replace" }, { ...body, clipId: "bad" }]) {
+      expect((await post(bad)).status).toBe(400);
+    }
+    expect(h.fake.calls).toHaveLength(0);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await post(body)).status).toBe(403);
+    expect(h.fake.calls).toHaveLength(0);
+    h.fake.state.visible = false;
+    expect((await post(body)).status).toBe(403);
+    expect(h.fake.calls.filter(call => call.method === "PATCH")).toHaveLength(0);
+    h.fake.state.visible = true;
+    h.authorizeTimelineProject.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await post(body)).status).toBe(403);
+    expect(h.fake.calls.filter(call => call.method === "PATCH")).toHaveLength(0);
+    h.fake.state.labelStatus = 403;
+    expect((await post(body)).status).toBe(403);
+    h.fake.state.labelStatus = 0;
+    const accepted = await post(body);
+    expect(accepted.status).toBe(200);
+    expect(accepted.headers.get("cache-control")).toBe("no-store");
+    expect(await accepted.json()).toEqual({ researchProjectId: RESEARCH_PROJECT, clipId: RESEARCH_CLIP,
+      version: body.expectedVersion + 1, label: "Harbor" });
+    expect(h.fake.state.clipExtras).toMatchObject({ notes, tags: [...tags, "Harbor"] });
+    const writes = h.fake.calls.filter(call => call.method === "PATCH").length;
+    expect((await post(body)).status).toBe(409);
+    expect(h.fake.calls.filter(call => call.method === "PATCH")).toHaveLength(writes);
+    expect((await post({ ...body, expectedVersion: body.expectedVersion + 1, action: "remove" })).status).toBe(200);
+    expect(h.fake.state.clipExtras).toMatchObject({ notes, tags, version: body.expectedVersion + 2 });
+    expect(h.fake.calls.filter(call => call.method === "PATCH").every(call => call.bearer === "Bearer " + RESEARCH_SECRET)).toBe(true);
+  });
 });

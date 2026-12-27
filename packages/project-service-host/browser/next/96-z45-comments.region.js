@@ -1,4 +1,6 @@
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
+import { closeSidebar } from "./sidebar-navigation.js";
+import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { renderComments } from "./z45-comments.js";
 import { refreshComments } from "./comment-refresh.js";
 
@@ -19,7 +21,7 @@ export default {
     let refresh, reading = () => ({});
     const kept = ctx.carry?.(() => ({ ...reading(), due: refresh?.due() }));
     // A redraw can come just before the comments of its revision do: that must not end the refresh.
-    if (ctx.savedProject.commentAccount?.active && (ctx.savedProject.commentPanelView || kept?.due !== undefined)) {
+    if (ctx.savedProject.commentAccount?.active && (ctx.savedProject.commentPanelView || kept?.due !== undefined || ctx.savedProject.observeBuild)) {
       refresh = refreshComments(ctx, undefined, kept?.due);
       ctx.defer(refresh);
     }
@@ -75,6 +77,12 @@ export default {
       });
     };
     const click = event => {
+      if (event.target.closest?.("[data-cmt-side-close]")) {
+        const go = () => closeSidebar(ctx, "comments");
+        if (sortingRequested(ctx.params)) requestSortExit(ctx.document.defaultView, ctx.savedProject, go);
+        else go();
+        return;
+      }
       const button = event.target.closest?.("[data-cmt-grp]");
       if (!button) return;
       const key = button.getAttribute("data-cmt-grp");

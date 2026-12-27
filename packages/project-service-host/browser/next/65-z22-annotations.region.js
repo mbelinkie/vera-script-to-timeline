@@ -69,5 +69,7 @@ export default {
       mounted.dispose();
     });
     ctx.onResize(() => mounted.resize(ctx.viewport()));
+    // Text size rewraps the words, as a resize does.
+    if (ctx.viewPreferences) ctx.defer(ctx.viewPreferences.subscribe(() => mounted.resize(ctx.viewport())));
   },
 };

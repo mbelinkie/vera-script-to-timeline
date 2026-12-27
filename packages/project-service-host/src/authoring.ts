@@ -20,11 +20,12 @@ import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, 
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import { pickupSettings, prepareSavedPickups } from "./pickup-authoring.js";
 import {
-  boundedResearchMemberName, publicResearchQuote, ResearchReadError, type createResearchClient, type ResearchQuoteRecord,
+  boundedResearchMemberName, publicResearchQuote, ResearchReadError, validResearchLabel, type createResearchClient, type ResearchQuoteRecord,
 } from "@vera/contracts/research-clip-client";
 import {
   insertResearchClipBrowserV2, type ResearchClipBrowserInsertV2,
@@ -64,6 +65,7 @@ let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 // Do not retire these with the classic view. Generated schema/collaboration
 // modules are handled by their existing dedicated routes.
 const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+  ["/member-controls.js", ["member-controls.js", "text/javascript; charset=utf-8"]],
   ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
   ["/live-authoring.js", ["live-authoring.js", "text/javascript; charset=utf-8"]],
@@ -534,13 +536,14 @@ function researchStashRequest(value: unknown) {
 }
 
 const VISUAL_KINDS = new Set([
-  "add_visual_on_selection", "change_visual_type", "delete_visual",
+  "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual",
   "set_visual_range", "swap_ranges", "set_on_camera_framing", "set_on_camera_framing_range", "set_research_still_credit", "move_visual_to_row", "attach_visual_to_words",
 ]);
+const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_visual"]);
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights", "edit_presenter_choices",
+  "edit_table_highlights", "edit_presenter_choices", "rename_visual_placement",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -571,7 +574,12 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
     case "add_visual_on_selection":
       if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "startTokenId", "endTokenId", "visualType"]) ||
           !id(value.payloadId) || !id(value.startTokenId) || !id(value.endTokenId) ||
-          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"].includes(String(value.visualType))) return null;
+          !["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture", "on_camera"].includes(String(value.visualType))) return null;
+      break;
+    case "add_waiting_visual":
+      if (!exact(value, ["kind", "blockId", "slotId", "payloadId", "visualType"]) ||
+          !uuid(value.blockId) || !uuid(value.slotId) || !uuid(value.payloadId) ||
+          !["onscreen_placeholder", "need_to_find", "web_capture"].includes(String(value.visualType))) return null;
       break;
     case "set_visual_range":
       if (!exact(value, ["kind", "blockId", "slotId", "startTokenId", "endTokenId"]) ||
@@ -607,7 +615,7 @@ function visualCommand(value: unknown): VisualSequenceEditCommandV2 | null {
         const optional = to.type === "onscreen_placeholder" ? "text" : "description";
         if (!exact(to, Object.hasOwn(to, optional) ? ["type", optional] : ["type"]) ||
             (Object.hasOwn(to, optional) && (typeof to[optional] !== "string" || to[optional].length > 4096))) return null;
-      } else if (to.type === "still_image" || to.type === "web_capture") {
+      } else if (to.type === "still_image" || to.type === "web_capture" || to.type === "on_camera") {
         // A Still Image with no picture chosen yet (#1131): the model keeps it as an unresolved
         // visual that wants an image. Picking the image waits for the media-picker issues.
         if (!exact(to, ["type"])) return null;
@@ -627,8 +635,25 @@ function usesProjectVisualHold(row: ScriptDocumentV2["activeDraft"]["blocks"][nu
 
 /** Strictly bounded revisioned Draft operations; the model still owns all state changes/refusals. */
 function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
-  if (!record(value) || !REVISIONED_ROW_KINDS.has(String(value.kind))) return null;
+  if (!record(value) || (!REVISIONED_ROW_KINDS.has(String(value.kind)) && !CARD_STASH_KINDS.has(String(value.kind)))) return null;
   switch (value.kind) {
+    case "stash_visual":
+      if (!exact(value, ["kind", "rowId", "slotId", "bundleId", "stashRowId", "sectionId", "parentRowId", "afterRowId"]) ||
+          ![value.rowId, value.slotId, value.bundleId, value.stashRowId].every(uuid) ||
+          ![value.sectionId, value.parentRowId, value.afterRowId].every(item => item === null || uuid(item))) return null;
+      break;
+    case "stash_rows":
+      if (!exact(value, ["kind", "rowIds", "bundleId"]) || !Array.isArray(value.rowIds) ||
+          value.rowIds.length !== 1 || !value.rowIds.every(uuid) || !uuid(value.bundleId)) return null;
+      break;
+    case "insert_stash_visual":
+      if (!exact(value, ["kind", "stashRowId", "destinationRowId", "destinationSlotId"]) ||
+          ![value.stashRowId, value.destinationRowId, value.destinationSlotId].every(uuid)) return null;
+      break;
+    case "rename_visual_placement":
+      if (!exact(value, ["kind", "rowId", "payloadId", "name"]) ||
+          !uuid(value.rowId) || !uuid(value.payloadId) || typeof value.name !== "string") return null;
+      break;
     case "edit_presenter_choices":
       if (!isPresenterChoicesCommandV2(value)) return null;
       break;
@@ -739,7 +764,7 @@ interface QuoteDefaultUndo {
 /** Host-only Research authority. No request transport or bearer reaches the browser. */
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
-  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
+  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "setClipLabel" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
@@ -846,7 +871,7 @@ const plainLabel = (value: unknown, max: number) => typeof value === "string" &&
 function clipNotesAndTags(candidate: object) {
   const { notes, tags } = candidate as { notes?: unknown; tags?: unknown };
   const note = plainLabel(notes, 500);
-  const labels = Array.isArray(tags) && tags.length > 0 && tags.length <= 40 ? tags.map((tag) => plainLabel(tag, 80)) : [];
+  const labels = Array.isArray(tags) && tags.length > 0 && tags.length <= 50 ? tags.map((tag) => plainLabel(tag, 80)) : [];
   return { ...(note === undefined ? {} : { notes: note }),
     ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels } : {}) };
 }
@@ -913,6 +938,7 @@ export function createAuthoringHandler(
   playsMedia = Boolean(defaultResearchMedia),
   readReplacementReceipt?: (request: FootageReplacementRequest) =>
     ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
+  localActorId?: () => Promise<string>,
 ) {
   const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
@@ -1154,6 +1180,11 @@ export function createAuthoringHandler(
     }
     const path = reportsProblem ? "/problem-reports" : url.pathname.slice("/authoring".length);
     if (path === "/account" && request.method === "GET" && !trustedAccountBrowser) {
+      // Keep the default account probe consistent for callers that already send proof.
+      if (localActorId && url.search === "?memberCode=1" && sameOriginBrowser(request) &&
+          matchesProof(request.headers.get("x-vera-session"), browserProof)) {
+        return Response.json({ mode: "local", actorId: await localActorId() }, { headers: { "Cache-Control": "no-store" } });
+      }
       return Response.json({ mode: "local" }, { status: 404 });
     }
     const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|open|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
@@ -1207,6 +1238,7 @@ export function createAuthoringHandler(
     const isResearchStashAudioPrepare = path === "/research-stash-audio-prepare" && request.method === "POST";
     const isResearchStash = (path === "/research-stash" || isResearchStashAudioPrepare) && request.method === "POST";
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
+    const isResearchLabel = path === "/research-clip-label" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const localFileRoute = !trustedAccountBrowser && isLocalFileRoute(path, request.method);
     const isProblemReport = reportsProblem && request.method === "POST";
@@ -1222,7 +1254,7 @@ export function createAuthoringHandler(
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
         !isScriptPreview && !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
-        !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
+        !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
@@ -1258,7 +1290,7 @@ export function createAuthoringHandler(
       const mutates = request.method !== "GET" && !isProjection && !isPrompterExport && !isVisualPreview;
       if (startsSession) return Response.json({ error: "not_found" }, { status: 404 });
       if (mutates && (isCommand || isVisualCommand || isExtrasOperation || isSortingTrial ||
-          isYouTubePresentation || isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
+          isYouTubePresentation || isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault || isResearchLabel)) {
         const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
         const projectId = sortingRoute?.[1] ?? /\/projects\/([^/]+)/u.exec(path)?.[1] ??
           body?.document?.projectId ?? body?.timelineProjectId;
@@ -1504,7 +1536,8 @@ export function createAuthoringHandler(
           return researchResponse(200, result);
         }
         if (!research?.catalog.matchedClipCues) return researchResponse(200, { cues: null });
-        const pin = clip.researchClip;
+        const pin = transcriptResearchClipV2(clip.researchClip);
+        if (!pin) return researchResponse(200, { cues: null });
         const visible = await research.catalog.projects();
         if (!visible.some(p => p.id === pin.researchProjectId)) return researchResponse(403, { error: "research_project_forbidden" });
         const cues = await research.catalog.matchedClipCues(pin);
@@ -1835,7 +1868,8 @@ export function createAuthoringHandler(
         }
         await research.authorizeTimelineProject(timelineProjectId);
         request.signal.throwIfAborted();
-        return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)) });
+        return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)),
+          ...(research.catalog.setClipLabel ? { labelWrites: true } : {}) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
@@ -1848,6 +1882,51 @@ export function createAuthoringHandler(
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         return researchResponse(503, { error: "research_unavailable" });
+      }
+    }
+    if (isResearchLabel) {
+      if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+        return researchResponse(400, { error: "invalid_research_label" });
+      const body: unknown = await request.json().catch(() => null);
+      if (!record(body) || !exact(body, ["timelineProjectId", "researchProjectId", "clipId", "expectedVersion", "action", "label"]) ||
+          !uuid(body.timelineProjectId) || !uuid(body.researchProjectId) || !uuid(body.clipId) ||
+          typeof body.expectedVersion !== "number" || !Number.isSafeInteger(body.expectedVersion) ||
+          body.expectedVersion < 1 || body.expectedVersion >= Number.MAX_SAFE_INTEGER ||
+          (body.action !== "add" && body.action !== "remove") || !validResearchLabel(body.label)) {
+        return researchResponse(400, { error: "invalid_research_label" });
+      }
+      if (!research?.catalog.setClipLabel) return researchResponse(503, { error: "research_label_unavailable" });
+      const { timelineProjectId, researchProjectId, clipId, expectedVersion, action, label } = body;
+      const visible = async () => (await research.catalog.projects(request.signal))
+        .some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase());
+      try {
+        await research.authorizeTimelineProject(timelineProjectId, "edit_document");
+        if (!await visible()) return researchResponse(403, { error: "research_project_forbidden" });
+        request.signal.throwIfAborted();
+        await research.authorizeTimelineProject(timelineProjectId, "edit_document");
+        const receipt = await research.catalog.setClipLabel(researchProjectId, clipId, expectedVersion, action, label, async () => {
+          if (!await visible()) throw new ResearchReadError(403, "Research project forbidden.");
+          await research.authorizeTimelineProject(timelineProjectId, "edit_document");
+          request.signal.throwIfAborted();
+        });
+        // The client read back the exact version and full metadata using the
+        // same credential. Never disclose its receipt after access is lost.
+        await research.authorizeTimelineProject(timelineProjectId, "edit_document");
+        if (!await visible()) return researchResponse(403, { error: "research_project_forbidden" });
+        request.signal.throwIfAborted();
+        if (receipt.version !== expectedVersion + 1 || !validResearchLabel(receipt.label) ||
+            (action === "remove" ? receipt.label !== label :
+              receipt.label.normalize("NFKC").toLocaleLowerCase("en-US") !== label.normalize("NFKC").toLocaleLowerCase("en-US")))
+          return researchResponse(409, { error: "research_label_changed" });
+        return researchResponse(200, { researchProjectId, clipId, version: receipt.version, label: receipt.label });
+      } catch (error) {
+        if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+        if (error instanceof ResearchReadError) {
+          if ([401, 403].includes(error.status)) return researchResponse(403, { error: "research_project_forbidden" });
+          if ([404, 409].includes(error.status)) return researchResponse(409, { error: "research_label_changed" });
+          if (error.status === 422) return researchResponse(422, { error: "research_label_uneditable" });
+        }
+        return researchResponse(503, { error: "research_label_unconfirmed" });
       }
     }
     if (isResearchStash) {
@@ -2641,6 +2720,12 @@ export function createAuthoringHandler(
               !validateScriptDocumentV2(document).valid) {
             return Response.json({ error: "invalid_command" }, { status: 400 });
           }
+          // A Viewer is refused the change itself, not only its saving.
+          try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+          catch (error) {
+            if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+            throw error;
+          }
           const projectHoldMs = visual.kind === "move_visual_to_row" &&
             usesProjectVisualHold(document.activeDraft.blocks.find((block) => block.id === visual.destinationBlockId))
             ? await projectVisualHoldMs(document.projectId) : undefined;
@@ -2648,7 +2733,8 @@ export function createAuthoringHandler(
           if (result.ok) lastSplit = null; // Any successful visual edit breaks immediate split restoration.
           return Response.json(result);
         }
-        if (record(command) && REVISIONED_ROW_KINDS.has(String(command.kind))) {
+        if (record(command) && (REVISIONED_ROW_KINDS.has(String(command.kind)) ||
+            CARD_STASH_KINDS.has(String(command.kind)) && Object.hasOwn(body, "expectedRowEditRevision"))) {
           const rowCommand = revisionedRowCommand(command);
           if (!rowCommand || !record(body) || !exact(body, ["document", "command", "expectedRowEditRevision"]) ||
               !Number.isSafeInteger(body.expectedRowEditRevision) || (body.expectedRowEditRevision as number) < 0) {
@@ -2686,8 +2772,8 @@ export function createAuthoringHandler(
               return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
             }
           }
-          if (rowCommand.kind === "edit_presenter_choices") {
-            // Saving is refused to a Viewer anyway; refuse the choice itself, before the page shows it.
+          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
+            // Refuse preparation as well as persistence for a Viewer.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
             catch (error) {
               if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
@@ -2907,6 +2993,13 @@ export function createAuthoringHandler(
           };
           return Response.json({ ...result, splitProof: proof });
         }
+        if (CARD_STASH_KINDS.has(command.kind)) {
+          try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+          catch (error) {
+            if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+            throw error;
+          }
+        }
         const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
         if (result.ok) lastSplit = null;
         return Response.json(result);
@@ -2925,9 +3018,16 @@ export function createAuthoringHandler(
         if (!record(body) || !exact(body, ["document", "command", "expectedSequenceVersion"]) ||
             !document || !validateScriptDocumentV2(document).valid || !record(command) ||
             !AUTHORING_VISUAL_KINDS.has(command.kind) ||
-            ((command.kind === "set_research_still_credit" || command.kind === "set_on_camera_framing_range") && !visualCommand(command)) ||
+            ((command.kind === "set_research_still_credit" || command.kind === "set_on_camera_framing" || command.kind === "set_on_camera_framing_range") && !visualCommand(command)) ||
             !Number.isSafeInteger(expectedSequenceVersion) || expectedSequenceVersion! < 0) {
           return Response.json({ error: "invalid_visual_command" }, { status: 400 });
+        }
+        if (isVisualCommand) {
+          try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
+          catch (error) {
+            if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
+            throw error;
+          }
         }
         const result = applyVisualSequenceEditV2(document, expectedSequenceVersion!, command);
         // Read-only Reselect previews must not consume the one-time proof for
