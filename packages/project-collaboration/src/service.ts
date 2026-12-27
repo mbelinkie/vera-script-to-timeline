@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import type { PrincipalRef } from "@vera/contracts";
 import { validateScriptDocumentV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   canPerformProjectAction,
   ProjectAuthError,
@@ -154,6 +155,16 @@ const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base6
 const fromBase64 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, "base64"));
 
 /** The collaboration-owned bookkeeping fields are not script content. */
+/** A reversible return can remove its copy without changing the source
+ * checklist. Save it before the head loses the copy's live character IDs. */
+function removesPlacedNoteCopy(previous: unknown, next: unknown): boolean {
+  const before = (previous as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
+  const after = (next as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
+  if (!Array.isArray(before) || !Array.isArray(after)) return false;
+  return before.some(block => block?.type === "narration" && block.stashOrigin?.sourceNoteRowId &&
+    block.stashOrigin.returnEligible === true && !after.some(candidate => candidate?.id === block.id));
+}
+
 function withoutLiveFields(document: unknown): JsonObject {
   const copy = { ...(document as JsonObject) };
   for (const field of LIVE_FIELDS) delete copy[field];
@@ -619,9 +630,9 @@ export class ProjectCollaborationService {
     // A cue delta advances its pin once. Persist each accepted delta so a
     // delayed batch cannot collapse multiple distinct pin advances into one
     // unverifiable saved transition (or lose the exact Undo basis).
-    if (cueChange) {
+    if (cueChange || removesPlacedNoteCopy(previousDocument, nextDocument)) {
       await this.materialize(db, projectId, room);
-      if (this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
+      if (cueChange && this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
     }
     return true;
   }

@@ -386,6 +386,8 @@ export interface StashWordPlacementV2 {
   noteRowId: string;
   sourceStamp: string;
   tokenIds: string[];
+  /** Stash removed this exact placed copy and reused its source note. */
+  reversibleCopyId?: string;
 }
 
 export interface RowEditResultV2 {
@@ -2909,6 +2911,9 @@ export function applyRowEditV2(
         }
         blocks.splice(from, 1);
         reversibleStashCopyId = onlyCopy.id;
+        if (onlyCopy.tokens.length) stashWordPlacements.push({ noteRowId: source.id,
+          sourceStamp: stashNoteContentStampV2(source), tokenIds: onlyCopy.tokens.map(({ id }) => id),
+          reversibleCopyId: onlyCopy.id });
         const checklist = stashChecklistV2(source);
         if (onlyCopy.stashOrigin?.completionCaused && checklist.completed &&
           checklist.automaticCopyId === onlyCopy.id &&

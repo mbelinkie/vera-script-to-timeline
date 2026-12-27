@@ -341,13 +341,18 @@ async function consumeStashWordPlacements(
   const tokens = (document: ScriptDocumentV2) => document.activeDraft.blocks.flatMap(row =>
     row.type === "narration" ? row.tokens.map(({ id }) => id) : []);
   const previous = new Set(tokens(before));
-  const introduced = tokens(after).filter(id => !previous.has(id));
-  if (!introduced.length) return [];
+  const current = new Set(tokens(after));
+  const introduced = [...current].filter(id => !previous.has(id));
+  const removed = [...previous].filter(id => !current.has(id));
+  if (!introduced.length && !removed.length) return [];
   const { rows } = await db.query<{ placement_json: string }>(
     "DELETE FROM stt_stash_word_placements WHERE project_id=$1 AND first_token_id=ANY($2::uuid[])" +
-    " RETURNING placement_json", [projectId, introduced],
+    " RETURNING placement_json", [projectId, [...introduced, ...removed]],
   );
   return rows.map(({ placement_json }) => JSON.parse(placement_json) as StashWordPlacementV2)
+    .filter(proof => proof.reversibleCopyId
+      ? proof.tokenIds.every(id => previous.has(id) && !current.has(id))
+      : proof.tokenIds.every(id => current.has(id) && !previous.has(id)))
     .sort((a, b) => a.tokenIds[0]!.localeCompare(b.tokenIds[0]!));
 }
 
@@ -370,13 +375,19 @@ export async function reconcileCommentsForDocumentRevision(
   if (!row) return false;
   if (fingerprint(oldDocument) !== fingerprint(newDocument)) {
     const operation = { id: `document-revision:${nextRevision}`, actorId, document: newDocument };
+    const receipts = await consumeStashWordPlacements(db, projectId, oldDocument, newDocument);
+    const placements = receipts.flatMap(({ reversibleCopyId, ...proof }) => reversibleCopyId ? [] : [proof]);
+    const reversibleCopies = new Set(context.reversibleStashCopyId ? [context.reversibleStashCopyId] : []);
+    for (const receipt of receipts) {
+      if (receipt.reversibleCopyId) reversibleCopies.add(receipt.reversibleCopyId);
+    }
     const liveStashParkThreadsV1: string[] = [];
     if (context.live && context.live.documentRevision === previousRevision &&
         (context.live.materialized || context.live.matchesLockedRange)) {
       for (const thread of state.threads) {
         const capture = thread.attachment.anchorCapture;
         const anchor = thread.attachment.anchor;
-        const reversibleReturn = anchor.kind === "text" && anchor.blockId === context.reversibleStashCopyId;
+        const reversibleReturn = anchor.kind === "text" && reversibleCopies.has(anchor.blockId);
         if (!capture || (!reversibleReturn && !containsStashedAnchorRange(newDocument, thread.attachment))) continue;
         try {
           const matches = !context.live.materialized && context.live.matchesLockedRange
@@ -388,17 +399,16 @@ export async function reconcileCommentsForDocumentRevision(
         }
       }
     }
-    const placements = await consumeStashWordPlacements(db, projectId, oldDocument, newDocument);
     const lastEdit = state.history.findLast((item) => item.kind === "replace_document" || item.kind === "undo_document");
     // Only the contract can verify the latest edit's exact preimage and next
     // row-edit revision. Every other new save opts in to exact Stash return.
-    const undo = !context.reversibleStashCopyId && lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
+    const undo = reversibleCopies.size === 0 && lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
       ...operation, kind: "undo_document", undoOfOperationId: lastEdit.id,
     }) : undefined;
     const result = undo?.ok ? undo : applyCommentOperationV2(state, state.revision, {
       ...operation, kind: "replace_document", stashReturnV1: true,
       ...(placements.length ? { stashWordPlacementsV2: placements } : {}),
-      ...(context.reversibleStashCopyId ? { reversibleStashCopyId: context.reversibleStashCopyId } : {}),
+      ...(reversibleCopies.size ? { reversibleStashCopyIdsV2: [...reversibleCopies].sort() } : {}),
       ...(context.stashNoteReturnsV1?.length ? { stashNoteReturnsV1: [...context.stashNoteReturnsV1] } : {}),
       ...(liveStashParkThreadsV1.length ? { liveStashParkThreadsV1: liveStashParkThreadsV1.sort() } : {}),
     });

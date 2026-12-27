@@ -447,7 +447,11 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
       finalDocument = structuredClone(document);
       const activeTokens = new Set(document.activeDraft.blocks.flatMap((row) =>
         row.type === "narration" ? row.tokens.map(({ id }) => id) : []));
-      const stashWordPlacements = placementHistory.flat().filter(({ tokenIds }) => tokenIds.every(id => activeTokens.has(id)));
+      const originalRows = new Set(baseline.activeDraft.blocks.map(({ id }) => id));
+      const acceptedRows = new Set(document.activeDraft.blocks.map(({ id }) => id));
+      const stashWordPlacements = placementHistory.flat().filter(({ tokenIds, reversibleCopyId }) => reversibleCopyId
+        ? originalRows.has(reversibleCopyId) && !acceptedRows.has(reversibleCopyId) && tokenIds.every(id => !activeTokens.has(id))
+        : tokenIds.every(id => activeTokens.has(id)));
       return { ok: true, document, diagnostics: [], changed, ...(discussion?.ok ? { comments: discussion.state } : {}),
         ...(stashWordPlacements.length ? { stashWordPlacements } : {}) };
     },

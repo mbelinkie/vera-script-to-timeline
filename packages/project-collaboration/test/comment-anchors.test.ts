@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, commentOperationCountV2, compactCommentStateV2, deserializeCommentStateV2, serializeCommentStateV2, type CommentThreadOperationV2, type CommentAnchorCaptureV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, commentOperationCountV2, compactCommentStateV2, deserializeCommentStateV2, serializeCommentStateV2, type CommentAnchorCaptureV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { ProjectCommentService, sha256 } from "@vera/project-documents";
 import { afterEach, expect, it, vi } from "vitest";
@@ -256,7 +256,7 @@ it("captures a restored row while an unrelated edit still needs saving", async (
 });
 
 it.each([
-  "immediate", "delayed", "typing", "50k", "citation", "restash", "later-no-op", "later-title", "full-history",
+  "immediate", "delayed", "typing", "50k", "citation", "restash", "live-restash", "later-no-op", "later-title", "full-history",
 ])("returns a real cut-word live comment through compact note placement (%s)", async (mode) => {
   const delay = mode === "immediate" ? 0 : 60_000;
   const h = await harness(["hello blue world"], { materializeDelayMs: delay });
@@ -298,8 +298,8 @@ it.each([
       { revision: 1, digest: created.digest, operation: createOperation },
     ];
     for (let revision = 2; revision <= 5_000; revision++) {
-      const operation: CommentThreadOperationV2 = { id: randomUUID(), actorId: h.viewer.principalId,
-        kind: revision % 2 === 0 ? "resolve" : "reopen", threadId: original.threadId };
+      const operation = { id: randomUUID(), actorId: h.viewer.principalId,
+        kind: revision % 2 === 0 ? "resolve" : "reopen", threadId: original.threadId } as const;
       operations.push({ revision, digest: sha256(String(revision)), operation });
     }
     state.threads[0]!.resolved = true;
@@ -340,7 +340,22 @@ it.each([
     operation: { kind: "place_stash_rows", rowIds: [noteRowId], includeDescendants: false,
       destination: { sectionId, afterRowId: row.id, beforeRowId: null } },
   });
-  const placed = await place(parked.documentRevision);
+  let placeRevision = parked.documentRevision;
+  const read = () => h.documents.getDocument(h.projectId, h.owner);
+  if (mode === "live-restash") {
+    // A manually checked source stays checked when a placed copy is removed,
+    // so this Stash action changes Draft without a change to Stash itself.
+    const current = await read();
+    const note = current.document.stash?.flatMap(bundle => bundle.rows).find(item => item.id === noteRowId);
+    if (note?.type !== "narration") throw new Error("Missing original note");
+    note.stashChecklist = { completed: true, manualRevision: 1 };
+    const checked = await h.documents.putDocument(h.projectId, h.owner, {
+      expectedRevision: current.revision, document: current.document, clientMutationId: randomUUID(),
+    });
+    placeRevision = checked.revision;
+    await h.collaboration.flush(h.projectId);
+  }
+  const placed = await place(placeRevision);
   if (mode === "later-no-op" || mode === "later-title") {
     const saved = await h.documents.getDocument(h.projectId, h.editor);
     expect(saved.revision).toBe(placed.revision);
@@ -364,14 +379,26 @@ it.each([
   const currentCapture = await capture(client, fresh);
   expect(state.threads[0]?.attachment.anchorCapture).toMatchObject({ documentRevision: placed.revision,
     anchor: fresh, liveText: currentCapture.liveText });
-  if (mode === "restash") {
-    const restashed = await h.documents.applyExtrasOperation(h.projectId, h.owner, {
-      expectedRevision: placed.revision, clientMutationId: randomUUID(),
-      operation: { kind: "stash_rows", rowIds: [returned.id], bundleId: randomUUID() },
-    });
+  if (mode === "restash" || mode === "live-restash") {
+    const operation = { kind: "stash_rows" as const, rowIds: [returned.id], bundleId: randomUUID() };
+    if (mode === "live-restash") {
+      const saved = await read();
+      const result = applyRowEditV2(saved.document, saved.document.rowEditRevision ?? 0, operation);
+      expect(result.ok).toBe(true);
+      expect(result.document.stash).toEqual(saved.document.stash);
+      await h.documents.prepareStashWordPlacements(h.projectId, h.owner, undefined, result.stashWordPlacements ?? []);
+      client.change(root => { (root as unknown as { document: typeof basis }).document = result.document; });
+      await settle(connection);
+      // The pre-removal live proof must be captured before a later flush.
+      expect((await read()).revision).toBe(placed.revision + 1);
+    } else {
+      await h.documents.applyExtrasOperation(h.projectId, h.owner, {
+        expectedRevision: placed.revision, clientMutationId: randomUUID(), operation,
+      });
+    }
     await h.collaboration.flush(h.projectId);
     expect((await comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment.status).toBe("stale");
-    await place(restashed.revision);
+    await place((await read()).revision);
     await h.collaboration.flush(h.projectId);
     await settle(connection);
     const second = commentDocument(client.doc).activeDraft.blocks.find((item) =>

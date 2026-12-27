@@ -2,7 +2,7 @@ import type { NarrationBlockV2, ScriptDocumentV2 } from "./generated/contracts-v
 import { deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, type StashWordPlacementV2 } from "./authoring-v2-rows.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { commentQuoteV2 } from "./authoring-v2-stage-directions.js";
-import { stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
+import { stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 
 export type CommentAnchorV2 =
   | { kind: "text"; blockId: string; startTokenId: string; endTokenId: string }
@@ -104,7 +104,7 @@ export type CommentOperationV2 = Attribution & (
   | { kind: "complete_stash_return"; threadId: string; anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 }
   | { kind: "replace_document"; document: ScriptDocumentV2; stashReturnV1?: true;
       stashNoteReturnsV1?: string[]; liveStashParkThreadsV1?: string[];
-      stashWordPlacementsV2?: StashWordPlacementV2[]; reversibleStashCopyId?: string }
+      stashWordPlacementsV2?: StashWordPlacementV2[]; reversibleStashCopyIdsV2?: string[] }
   | { kind: "undo_document"; document: ScriptDocumentV2; undoOfOperationId: string }
 );
 type Written = Extract<CommentOperationV2, { kind: "create" | "reply" | "edit" }>;
@@ -237,12 +237,14 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
           new Set(entry.tokenIds).size !== entry.tokenIds.length) throw new Error("Invalid Stash word placement.");
     }
   }
-  const reversibleCopy = op.kind === "replace_document" && Object.hasOwn(op, "reversibleStashCopyId");
-  if (reversibleCopy && (op.stashReturnV1 !== true || !nonempty(op.reversibleStashCopyId) ||
-      !uuid.test(op.reversibleStashCopyId))) throw new Error("Invalid reversible Stash copy.");
+  const reversibleCopies = op.kind === "replace_document" && Object.hasOwn(op, "reversibleStashCopyIdsV2");
+  if (reversibleCopies && (op.stashReturnV1 !== true || !Array.isArray(op.reversibleStashCopyIdsV2) ||
+      !op.reversibleStashCopyIdsV2.length ||
+      !op.reversibleStashCopyIdsV2.every(id => typeof id === "string" && uuid.test(id)) ||
+      new Set(op.reversibleStashCopyIdsV2).size !== op.reversibleStashCopyIdsV2.length)) throw new Error("Invalid reversible Stash copies.");
   fields(op, names + (capture ? " anchorCapture" : "") + (stashReturn ? " stashReturnV1" : "") +
     (stashNoteReturns ? " stashNoteReturnsV1" : "") + (liveStashParks ? " liveStashParkThreadsV1" : "") +
-    (placements ? " stashWordPlacementsV2" : "") + (reversibleCopy ? " reversibleStashCopyId" : "") + (typed ? " type" : ""));
+    (placements ? " stashWordPlacementsV2" : "") + (reversibleCopies ? " reversibleStashCopyIdsV2" : "") + (typed ? " type" : ""));
   for (const key of ["id", "actorId", "threadId", "messageId", "body", "undoOfOperationId"]) {
     if (key in op && !nonempty(op[key])) throw new Error(`${key} must be nonempty.`);
   }
@@ -423,7 +425,8 @@ function followWordPlacement(before: ScriptDocumentV2, after: ScriptDocumentV2, 
 /** A reversible Stash row removes the copy and leaves its original note in
  * Stash. Translate the verified selection by position in that exact copy. */
 function reparkStashCopy(before: ScriptDocumentV2, after: ScriptDocumentV2, saved: CommentAttachmentV2, copyId: string) {
-  if (saved.anchor.kind !== "text" || saved.anchor.blockId !== copyId || saved.status !== "attached") return;
+  if (saved.anchor.kind !== "text" || saved.anchor.blockId !== copyId ||
+      saved.status !== "attached" && !saved.anchorCapture) return;
   const copy = before.activeDraft.blocks.find(row => row.id === copyId);
   if (copy?.type !== "narration" || !copy.stashOrigin?.sourceNoteRowId ||
       copy.stashOrigin.returnEligible !== true || after.activeDraft.blocks.some(row => row.id === copyId) ||
@@ -432,6 +435,11 @@ function reparkStashCopy(before: ScriptDocumentV2, after: ScriptDocumentV2, save
   const original = stashNote(before, copy.stashOrigin.sourceNoteRowId);
   if (!note || !original || stashNoteContentStampV2(note) !== stashNoteContentStampV2(original) ||
       copy.stashOrigin.sourceContentStamp !== stashNoteContentStampV2(note) || !sameNoteCopyContent(note, copy)) return;
+  const checklist = stashChecklistV2(original);
+  const unchecked = copy.stashOrigin.completionCaused && checklist.completed &&
+    checklist.automaticCopyId === copy.id && checklist.manualRevision === copy.stashOrigin.completionManualRevision;
+  const expected = unchecked ? { completed: false, manualRevision: checklist.manualRevision } : checklist;
+  if (!sameAuthoringJsonV2(stashChecklistV2(note), expected)) return;
   const evidence = exactWordEvidence(copy, saved);
   if (!evidence) return;
   const start = copy.tokens.findIndex(({ id }) => id === saved.tokens[0]?.id);
@@ -695,8 +703,10 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           continue;
         }
         if (op.kind === "replace_document") {
-          if (op.reversibleStashCopyId && (!saved.anchorCapture || op.liveStashParkThreadsV1?.includes(thread.id)) &&
-              reparkStashCopy(state.document, document, saved, op.reversibleStashCopyId)) continue;
+          const copyId = saved.anchor.kind === "text" ? saved.anchor.blockId : undefined;
+          if (copyId && op.reversibleStashCopyIdsV2?.includes(copyId) &&
+              (!saved.anchorCapture || op.liveStashParkThreadsV1?.includes(thread.id)) &&
+              reparkStashCopy(state.document, document, saved, copyId)) continue;
           if (op.stashWordPlacementsV2 && saved.parkedStashRangeV1) {
             const returned = followWordPlacement(state.document, document, saved, op.stashWordPlacementsV2, op.id);
             if (returned) {
