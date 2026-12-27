@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from .review_gap_row import GAP_ROW_CONFLICT, _wordless, gap_row_state
 from .review_narration import (
     UNVERIFIED_AUDIO,
     narration_changes,
@@ -1313,6 +1314,18 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             card.update(state="resolve_changed", blocked=False, choices=DECIDE)
         if not card["blocked"] and fixture["observation"].get("enabledUnread"):
             card.update(choices=KEEP_OR_DEFER, cannotAccept=ENABLED_UNREAD)
+        elif not card["blocked"] and set(card["kinds"]) == {"new-row"}:
+            entries = [e for e in resolve["added"] if e["owner"] == rows[0]]
+            proposed = _wordless(fixture, entries)
+            if (
+                gap_row_state(_blocks(fixture["currentDocument"]), proposed)
+                == "conflict"
+            ):
+                card.update(
+                    state="both_conflict",
+                    choices=KEEP_OR_DEFER,
+                    cannotAccept=GAP_ROW_CONFLICT,
+                )
         # The writer handles a native removal by deleting, not restoring. A
         # merge takes precedence over that route and can restore covered rows.
         # Check every covered row before reducing a merge to its decision key.

@@ -117,7 +117,7 @@ export type NarratedVisualPayloadV2 = {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   researchStill?: ResearchStillSnapshotV2;
   /**
    * Per-occurrence on-screen credit; absent is off.
@@ -242,7 +242,7 @@ export type VisualOnlyBlockV2 = {
   stashChecklist?: StashChecklistV2;
   stashOrigin?: StashOriginV2;
   version: number;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 };
 export type StandaloneVisualPayloadV2 = {
@@ -326,12 +326,12 @@ export type VisualOnlyAdditionalV2 = {
 } & {
   payload: StandaloneVisualPayloadV2;
   visualOnlyTiming: VisualOnlyTimingV2;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 } & {
   payload: StandaloneVisualPayloadV2;
   visualOnlyTiming: VisualOnlyTimingV2;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 };
 export type SupportingItemV2 = {
@@ -1427,6 +1427,44 @@ export interface ResearchClipSnapshotV2 {
   originalText?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+/**
+ * A Research clip placed without transcript evidence. It names no track, segment or word timing, and its own words are never timed.
+ */
+export interface ResearchPlainClipSnapshotV2 {
+  /**
+   * library_item is stored only in the Library; player_range was marked by hand on the player. Each has its own exact-version read in Research.
+   */
+  form: "library_item" | "player_range";
+  /**
+   * This record carries none, even if Research has a transcript of the source.
+   */
+  transcriptEvidence: "none";
+  researchProjectId: string;
+  clipId: string;
+  clipVersion: number;
+  sourceId: string;
+  source: {
+    /**
+     * Absent when nobody has named the source.
+     */
+    title?: string;
+    url?: string;
+    youtubeVideoId?: string;
+    /**
+     * The original's media identity when it is a file on someone's Mac. Never a path.
+     */
+    localFile?: {
+      sha256: string;
+      byteSize: number;
+    };
+  };
+  startMs: number;
+  endMs: number;
+  title?: string;
+  text?: string;
+  originalText?: string;
+  speaker?: string;
 }
 /**
  * Immutable Research kept-still identity and original asset pin for this image occurrence. Display and thumbnail assets are acquired later and are never persisted here.

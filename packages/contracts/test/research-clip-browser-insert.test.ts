@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "../src/research-plain-clip.js";
 import { describe, expect, it } from "vitest";
 
 import { insertResearchClipBrowserV2, type ResearchClipBrowserInsertV2 } from "../src/research-clip-browser-insert.js";
@@ -74,7 +75,7 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     expect(doc).toEqual(before);
     expect(candidate).toEqual(savedCandidate);
     candidate.video.title = "updated upstream";
-    expect(row.researchClip?.video.title).toBe(savedCandidate.video.title);
+    expect(transcriptResearchClipV2(row.researchClip)?.video.title).toBe(savedCandidate.video.title);
   });
 
   it("creates an authorized Stash clip and replaces an attached clip without changing Draft", () => {
@@ -115,7 +116,7 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     const clipSlot = clipSlots[0]!;
     if (clipSlot.kind !== "content" || clipSlot.payload.kind !== "visual") return;
     expect(clipSlot.id).toBe(researchId(900203));
-    expect(clipSlot.payload.researchClip?.loggedSelection.text).toBe("Research transcript");
+    expect(transcriptResearchClipV2(clipSlot.payload.researchClip)?.loggedSelection.text).toBe("Research transcript");
     expect(clipSlot.payload.sourceUsage).toBeNull();
     expect(clipSlot.payload.selectedSourceRange).toBeUndefined();
     expect(clipSlot.payload.frameBinding).toBeUndefined();
