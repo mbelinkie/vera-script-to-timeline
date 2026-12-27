@@ -569,3 +569,38 @@ test("#1979: a script redraw measures again after every owner has mounted, befor
   }
   runtime.close();
 });
+
+test("view preferences follow verified mount receipts and clear on teardown", async () => {
+  const env = fixture(), persisted = new Map(), observed = [];
+  env.document.defaultView = { localStorage: {
+    getItem: key => persisted.get(key),
+    setItem: (key, value) => persisted.set(key, value),
+  } };
+  let preferences;
+  const region = descriptor("personal-view", 10, ctx => {
+    preferences = ctx.viewPreferences;
+    observed.push(preferences.get().size);
+    ctx.defer(preferences.subscribe(values => observed.push(values.size)));
+  });
+  const runtime = createRegionRuntime(env, [region]);
+  runtime.prepare();
+  await runtime.mount({ actorId: "one" });
+  preferences.set("size", 145);
+  assert.deepEqual(observed, [100, 145]);
+  runtime.dispose();
+  assert.equal(preferences.get().size, 100);
+  assert.deepEqual(observed, [100, 145], "owner unsubscribes before actor clears");
+  await runtime.mount({ actorId: "two" });
+  assert.equal(preferences.get().size, 100);
+  preferences.set("size", 85);
+  runtime.dispose();
+  await runtime.mount({ actorId: "one" });
+  assert.equal(preferences.get().size, 145);
+  runtime.dispose();
+  await runtime.mount({ actorId: null });
+  assert.equal(preferences.get().size, 100);
+  preferences.set("size", 150);
+  runtime.close();
+  assert.equal(preferences.get().size, 100);
+  assert.equal(persisted.size, 2, "anonymous state never writes to storage");
+});

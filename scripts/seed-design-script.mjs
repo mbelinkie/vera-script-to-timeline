@@ -1015,17 +1015,6 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false, editor
       }
       if (work) {
         placements.footage = await bindFootage(writer, library, standinDirectory, mediaEnv.VERA_RESEARCH_EXPORT_ROOT);
-        // Binding turns a Research placeholder into a renamable clip. Save
-        // the placement's design title separately from its source filename.
-        for (const row of seed.script.rows) {
-          const visual = row.visuals[0];
-          if (row.words || visual?.kind !== "clip" || !visual.title) continue;
-          const added = writer.row(placements.rows[row.id]);
-          if (added.payload.displayName !== visual.title) {
-            await writer.command({ kind: "rename_visual_placement", rowId: added.id,
-              payloadId: added.payload.payloadId, name: visual.title });
-          }
-        }
         // Real Research imports music only from a public URL; the stand-in serves its own files.
         if (research) placements.music = await writeMusicLayer(writer, seed, new ResearchApi(researchUrl), library.projectId, placements.rows, musicOptions);
       }

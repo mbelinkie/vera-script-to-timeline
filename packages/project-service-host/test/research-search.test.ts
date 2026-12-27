@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { describe, expect, it } from "vitest";
 import { indexResearchClipUsageV2 } from "../../contracts/src/research-clip-usage-v2.js";
 import { validateScriptDocumentV2 } from "../../contracts/src/authoring-v2-validation.js";
@@ -78,7 +79,7 @@ describe("Research footage usage mirrors", () => {
     if (slot.kind !== "content" || slot.payload.kind !== "visual" || !slot.payload.researchClip) {
       throw new Error("Expected a Research mirror");
     }
-    const snapshot = slot.payload.researchClip;
+    const snapshot = transcriptResearchClipV2(slot.payload.researchClip)!;
     const reversed = <T extends object>(value: T): T =>
       Object.fromEntries(Object.entries(value).reverse()) as T;
     slot.payload.researchClip = reversed({

@@ -4,7 +4,8 @@
   --preview-height: calc(var(--preview-width) * 9 / 16 + 60.5px);
 }
 #next-frame[data-preview="docked"] > #next-body-row > #next-side-panel {
-  margin-bottom: var(--preview-height);
+  /* The preview is unzoomed; reserve its physical height inside the zoomed sidebar. */
+  margin-bottom: calc(var(--preview-height) / var(--view-authoring-scale, 1));
 }
 #next-preview {
   position: relative;

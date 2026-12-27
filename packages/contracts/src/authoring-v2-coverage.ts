@@ -202,6 +202,36 @@ export function attachVisualV2(
   return outcome(sequence.slots, slots, displaced, unattached);
 }
 
+/** Choose camera coverage without manufacturing a saved source or duplicating a visual. */
+export function replaceRangeWithCameraV2(
+  row: NarrationBlockV2, slotId: string, startTokenId: string, endTokenId: string,
+): CoverageEditOutcomeV2 | CoverageRefusalV2 {
+  const sequence = row.primaryVisualSequence;
+  if (!sequence) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no primary visual sequence.");
+  const tokens = spokenTokensV2(row);
+  const start = tokens.findIndex(token => token.id === startTokenId);
+  const last = tokens.findIndex(token => token.id === endTokenId);
+  if (start < 0 || last < start) return refusal("RANGE_OUTSIDE_ROW", "Choose current spoken words.", slotId);
+  const end = last + 1;
+  const layout = readLayout(row);
+  if (isCoverageRefusalV2(layout)) return layout;
+  const overlaps = layout.visuals.filter(visual => visual.start < end && start < visual.end);
+  if (!overlaps.length) return refusal("RANGE_UNCHANGED", "These words are already On Camera.", slotId);
+  // A single primary picture cannot occupy two independent intervals in this
+  // model. Refuse an interior gap rather than erase the unselected tail.
+  if (overlaps.some(visual => visual.start < start && end < visual.end))
+    return refusal("CAMERA_INTERIOR_RANGE_UNSUPPORTED", "Choose a range reaching an edge of the existing visual.", slotId);
+  const exemplar = overlaps[0]!.slot;
+  const arriving: PlacedVisual = { slot: { ...exemplar, id: slotId }, start: -1, end: -1, parentId: null, cameraCutaway: false };
+  const moved = moveRange({ ...layout, visuals: [...layout.visuals, arriving] }, slotId, start, end);
+  if (isCoverageRefusalV2(moved)) return moved;
+  const slots = buildSlots(row, layout, moved.visuals.filter(visual => visual.slot.id !== slotId));
+  if (isCoverageRefusalV2(slots)) return slots;
+  const unattached = moved.unattached.flatMap((visual): UnattachedVisualV2[] =>
+    visual.slot.payload.kind === "visual" ? [{ slotId: visual.slot.id, payload: visual.slot.payload, version: 1 }] : []);
+  return outcome(sequence.slots, slots, moved.unattached, unattached);
+}
+
 /**
  * Take one placed visual off its words (move to another row, Stash, Delete).
  * On Camera fills the words it leaves (D193); a cutaway inside it stands on
