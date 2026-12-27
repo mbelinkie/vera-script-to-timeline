@@ -9,13 +9,17 @@ import { readAll, recordedScript } from "./presenter-recording-fixture.js";
 // #2012: Pickups only, on really saved scripts, recordings and pickup marks.
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
 type Host = Awaited<ReturnType<typeof recordedScript>>;
-let chosen: Host, undecided: Host, done: Host, unshot: Host, browser: Browser;
+let chosen: Host, undecided: Host, done: Host, unshot: Host, live: Host, browser: Browser;
 beforeAll(async () => {
   [chosen, undecided, done, unshot, browser] = await Promise.all([pickupScript(), pickupScript({ undecided: true }), recordedScript("done"),
     // Grey text edges and no hinting, as the design's pictures were drawn.
     recordedScript("unshot"), chromium.launch({ args: ["--disable-gpu", "--disable-lcd-text", "--force-color-profile=srgb", "--font-render-hinting=none"] })]);
 });
-afterAll(async () => { await browser?.close(); await Promise.all([chosen, undecided, done, unshot].map(h => h?.stop())); });
+afterAll(async () => {
+  // Close live browser connections before stopping the hosts, even after a failed assertion.
+  await browser?.close();
+  await Promise.all([chosen, undecided, done, unshot, live].map(h => h?.stop()));
+});
 
 async function open(h: Host, { width = 1400, who = "owner", query = "&float=prompter" } = {}) {
   const context = await browser.newContext({ viewport: { width, height: width === 1024 ? 768 : 1000 }, reducedMotion: "reduce",
@@ -305,38 +309,37 @@ it("opens on the full script before the first shoot, and lists every row in Pick
 });
 
 it("follows someone else's change and a new shoot, and takes the older script away", async () => {
-  const h = await pickupScript();
-  try {
-    const page = await open(h, { who: "viewer", query: "" });
-    await page.locator("[data-prompter-btn]").click();
-    await passages(page).nth(11).waitFor();
-    await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
-    await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 11 of 12 passages");
-    await create(page).click();
-    await copy(page).waitFor();
-    // Looking away and back asks what is recorded again. The same answer takes nothing away.
-    const asked = page.waitForResponse(/presenter-recordings\/status$/u);
-    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
-    await asked;
-    await page.waitForTimeout(300);
-    expect(await copy(page).count()).toBe(1);
+  live = await pickupScript();
+  const page = await open(live, { who: "viewer", query: "" });
+  await page.locator("[data-prompter-btn]").click();
+  await passages(page).nth(11).waitFor();
+  await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).uncheck();
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 11 of 12 passages");
+  await create(page).click();
+  await copy(page).waitFor();
+  // Looking away and back asks what is recorded again. The same answer takes nothing away.
+  const asked = page.waitForResponse(/presenter-recordings\/status$/u);
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await asked;
+  await page.waitForTimeout(300);
+  expect(await copy(page).count()).toBe(1);
 
-    const editor = await open(h, { who: "editor", query: "" });
-    const row = editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]');
-    await row.click();
-    await editor.keyboard.press("Control+End");
-    await editor.keyboard.type(" Again.");
-    await expect.poll(() => count(page), { timeout: 15_000 }).toBe("Pickups · 12 of 13 passages");
-    expect(await copy(page).count()).toBe(0);
-    expect(await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).isChecked()).toBe(false);
-    await create(page).click();
-    await copy(page).waitFor();
+  const editor = await open(live, { who: "editor", query: "" });
+  const row = editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]');
+  await row.click();
+  await editor.keyboard.press("Control+End");
+  await editor.keyboard.type(" Again.");
+  await expect.poll(() => count(page), { timeout: 15_000 }).toBe("Pickups · 12 of 13 passages");
+  expect(await copy(page).count()).toBe(0);
+  expect(await page.getByRole("checkbox", { name: "Read “" + MAINTENANCE }).isChecked()).toBe(false);
+  await create(page).click();
+  await copy(page).waitFor();
 
-    // A shoot of everything: nothing is left but the line marked for pickup.
-    await h.publish(document => readAll(document));
-    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
-    await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 1 of 1 passage");
-    expect(await copy(page).count()).toBe(0);
-    await Promise.all([page.context().close(), editor.context().close()]);
-  } finally { await h.stop(); }
+  // A shoot of everything: nothing is left but the line marked for pickup.
+  await live.publish(document => readAll(document));
+  await page.bringToFront();
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 1 of 1 passage");
+  expect(await copy(page).count()).toBe(0);
+  await Promise.all([page.context().close(), editor.context().close()]);
 });
