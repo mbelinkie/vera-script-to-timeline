@@ -46,7 +46,12 @@ export function mountBuildMessages(frame, currentProject = () => undefined) {
         drawBuildMessage(banner, request, request.ready, () => {
           const projectId = encodeURIComponent(request.projectId);
           const project = sharedCatalog ? "/p/" + projectId + "/authoring" : "/?project=" + projectId;
-          location.assign(project + "#build-request=" + encodeURIComponent(request.id));
+          const destination = new URL(project + "#build-request=" + encodeURIComponent(request.id), location.origin);
+          if (destination.pathname === location.pathname && destination.search === location.search) {
+            // This page did not mount a Build panel. A fragment change alone cannot retry it.
+            history.replaceState(history.state, "", destination);
+            location.reload();
+          } else location.assign(destination);
         });
         return banner;
       }));

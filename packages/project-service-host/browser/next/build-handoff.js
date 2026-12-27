@@ -44,7 +44,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   const alert = node("div", "", { role: "status", class: "handoff-notice" });
   const dialog = node("dialog", "", { class: "handoff-dialog", id: "r32-build", "aria-labelledby": "handoff-title" });
   const heading = node("h2", "", { id: "handoff-title", tabindex: "-1" });
-  const body = node("div", "", { class: "handoff-body" });
+  const body = node("fieldset", "", { class: "handoff-body" });
   const problem = node("p", "", { role: "alert", class: "handoff-problem" });
   const close = button("Close", () => dialog.close());
   dialog.append(row(heading, close), body, problem);
@@ -185,6 +185,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     busy = true;
     mutation++;
     problem.textContent = "";
+    body.disabled = true;
     dialog.setAttribute("aria-busy", "true");
     try {
       await work();
@@ -201,6 +202,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
         : "VERA couldn’t complete that action. Try again.";
     } finally {
       busy = false;
+      body.disabled = false;
       dialog.removeAttribute("aria-busy");
       void refresh();
     }
