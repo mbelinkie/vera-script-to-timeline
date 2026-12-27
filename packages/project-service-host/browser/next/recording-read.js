@@ -47,6 +47,18 @@ export function startRecordingRead(get, projectId) {
       return !!row && row === checked && !status.unreadableRowIds?.includes(rowId) &&
         status.sentences.filter(sentence => sentence.rowId === rowId).every(sentence => sentence.state === "never_recorded");
     },
+    // Decorations are only drawn for a receipt bound to the current model,
+    // or a row that is still the exact same object in that checked model.
+    sentencesFor(state) {
+      if (!status || failures || status.projectId !== projectId ||
+          status.script.documentId !== state.document?.id || !Array.isArray(status.sentences)) return [];
+      if (state.settled && status.script.revision === state.revision && status.script.digest === state.digest)
+        checkedDocument = state.document;
+      if (!checkedDocument) return [];
+      const prior = new Set(checkedDocument.activeDraft.blocks);
+      const unchanged = new Set(state.document.activeDraft.blocks.filter(row => prior.has(row)).map(row => row.id));
+      return status.sentences.filter(sentence => unchanged.has(sentence.rowId));
+    },
     get failed() { return failures > 0; },
     /** How long to wait before asking again by itself: longer after each failure, and never (null) once refused. */
     get wait() { return failures === 0 ? AFTER_SAVE_MS : refused ? null : Math.min(60_000, 2_000 * 2 ** (failures - 1)); },

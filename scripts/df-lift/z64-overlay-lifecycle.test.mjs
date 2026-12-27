@@ -295,3 +295,31 @@ test("the real Undo owner and View owner replace each other without dispatching 
   view.dispose();
   assert.equal(document.listeners.size, 0);
 });
+
+test("recording warning preference is a real checkbox and survives header remount with focus", () => {
+  const { document, row, fire } = fixture();
+  let enabled = true, subscriber;
+  const recordingWarnings = { personal: true, get enabled() { return enabled; },
+    set(value) { enabled = value; subscriber?.(); }, subscribe(fn) { subscriber = fn; return () => { subscriber = undefined; }; } };
+  const first = row();
+  const controller = createViewSettings({ document, params: new URLSearchParams(), recordingWarnings });
+  controller.attach(first.wrap, "1280x800");
+  fire(first.wrap, "click", first.button);
+  const checkbox = first.wrap.querySelector("[data-recording-warnings]");
+  assert.equal(checkbox.checked, true);
+  assert.equal(checkbox.getAttribute("aria-disabled"), null);
+  checkbox.checked = false;
+  fire(first.wrap, "change", checkbox);
+  assert.equal(enabled, false);
+  checkbox.focus();
+  controller.detach();
+  const second = row();
+  controller.attach(second.wrap, "1024x768");
+  const next = second.wrap.querySelector("[data-recording-warnings]");
+  assert.equal(next.checked, false);
+  assert.equal(document.activeElement, next);
+  recordingWarnings.set(true);
+  assert.equal(next.checked, true);
+  controller.dispose();
+  assert.equal(subscriber, undefined);
+});

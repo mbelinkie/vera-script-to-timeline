@@ -216,7 +216,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id),
   // #1979: a signed-in session's shared script (live-script.js). Commands, typing
   // groups and labels stay here; it owns the document, the saves and the history.
-  live = null, recording = null, onRecordingResult = () => {} }) {
+  live = null, recording = null, recordingWarnings = null, onRecordingResult = () => {} }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
@@ -514,7 +514,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (answer.retainedDigest !== await recordingFingerprint(next)) throw new Error("The recorded removal evidence changed.");
     return { base: exact, next, touched: answer.touched, focus, label, draftEdit };
   }
-  const recordingHold = createRecordingHold({ basis: recordingBasis, prepare: prepareRecording, changed,
+  const recordingHold = createRecordingHold({ basis: recordingBasis, prepare: prepareRecording, changed, warningsEnabled: () => recordingWarnings?.enabled !== false,
     commit(preview, item, automatic) {
       if (!sameBasis(preview.base, recordingBasis())) return { ok: false, message: "The script or your access changed." };
       const prior = latest(), focus = preview.focus;

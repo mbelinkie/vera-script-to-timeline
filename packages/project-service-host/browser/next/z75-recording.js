@@ -291,7 +291,12 @@ export function entryRange(document, script, entry) {
   const prose = document.querySelector(`#z20-script [data-prose="${CSS.escape(entry.rowId)}"]`);
   const from = row?.tokens?.find(({ id }) => id === entry.startTokenId), to = row?.tokens?.find(({ id }) => id === entry.endTokenId);
   if (!prose || !from || !to || prose.textContent !== row.text) return null;
-  const start = textPoint(document, prose, from.startOffset, false), end = textPoint(document, prose, to.endOffset, true);
+  return proseRange(document, prose, from.startOffset, to.endOffset);
+}
+
+export function proseRange(document, prose, from, to) {
+  if (from >= to) return null;
+  const start = textPoint(document, prose, from, false), end = textPoint(document, prose, to, true);
   if (!start || !end) return null;
   const range = document.createRange();
   range.setStart(...start);

@@ -8,7 +8,7 @@ export function viewValues(params) {
     thumbs: params.get("thumbs") === "0" ? "0" : "22" };
 }
 
-export function renderViewSettings(document, viewport, params) {
+export function renderViewSettings(document, viewport, params, recordingWarnings) {
   const { size, thumbs } = viewValues(params);
   const panel = template.instantiate(document, viewport, {
     "0:id": "r33-view", "0:aria-label": "View settings", "0:data-r33view-pop": "1",
@@ -35,23 +35,36 @@ export function renderViewSettings(document, viewport, params) {
     input.setAttribute("aria-describedby", tip.id);
     input.parentElement.append(tip);
   }
+  if (recordingWarnings?.personal) {
+    const label = document.createElement("label");
+    label.className = "recording-warning-setting";
+    const checkbox = document.createElement("input");
+    checkbox.setAttribute("type", "checkbox");
+    checkbox.setAttribute("data-recording-warnings", "");
+    checkbox.checked = recordingWarnings.enabled;
+    const words = document.createElement("span");
+    words.textContent = "Warn before changing a recorded sentence";
+    label.append(checkbox, words);
+    panel.append(label);
+  }
   return panel;
 }
 
 // A page's header can be replaced on a breakpoint or a writer remount. Retain
 // only the open state and logical focus target; never retain detached DOM.
-export function createViewSettings({ document, params, reportOpen = () => false }) {
+export function createViewSettings({ document, params, recordingWarnings, reportOpen = () => false }) {
+  let unsubscribe;
   let wrap, row, button, panel, viewport, open = false, held = null;
   const focusKey = node => node === button ? "button" :
-    node?.hasAttribute?.("data-topaa") ? "size" : node?.hasAttribute?.("data-topthumb") ? "thumbs" : null;
+    node?.hasAttribute?.("data-recording-warnings") ? "warnings" : node?.hasAttribute?.("data-topaa") ? "size" : node?.hasAttribute?.("data-topthumb") ? "thumbs" : null;
   const focus = key => (key === "button" ? button :
-    panel?.querySelector(key === "thumbs" ? "[data-topthumb]" : "[data-topaa]"))?.focus();
+    panel?.querySelector(key === "warnings" ? "[data-recording-warnings]" : key === "thumbs" ? "[data-topthumb]" : "[data-topaa]"))?.focus();
   function draw() {
     if (!button) return;
     button.setAttribute("aria-expanded", String(open));
     button.lastElementChild.textContent = open ? "▴" : "▾";
     if (open && !panel) {
-      panel = renderViewSettings(document, viewport, params);
+      panel = renderViewSettings(document, viewport, params, recordingWarnings);
       wrap.append(panel);
     } else if (!open && panel) { panel.remove(); panel = null; }
   }
@@ -90,7 +103,10 @@ export function createViewSettings({ document, params, reportOpen = () => false 
       if (!range(event.target)) return;
       event.target.value = event.target.getAttribute("value");
     },
-    change(event) { handlers.input(event); },
+    change(event) {
+      if (event.target?.hasAttribute?.("data-recording-warnings")) recordingWarnings?.set(event.target.checked);
+      else handlers.input(event);
+    },
   };
   // View is nonmodal: focus can leave the panel while it is still open.
   // Capture Escape before the focused control handles it.
@@ -124,11 +140,16 @@ export function createViewSettings({ document, params, reportOpen = () => false 
       if (open && !reportOpen()) claimOverlay(document, close);
       else if (reportOpen()) { open = false; held = null; }
       draw();
+      unsubscribe = recordingWarnings?.subscribe(() => {
+        const checkbox = panel?.querySelector("[data-recording-warnings]");
+        if (checkbox) checkbox.checked = recordingWarnings.enabled;
+      });
       if (held) focus(held);
       held = null;
     },
     detach() {
       if (!wrap) return;
+      unsubscribe?.(); unsubscribe = null;
       held = inside(document.activeElement) ? focusKey(document.activeElement) : null;
       releaseOverlay(document, close);
       for (const [name, fn] of Object.entries(handlers)) wrap.removeEventListener(name, fn);

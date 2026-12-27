@@ -30,7 +30,7 @@ export function carrySplitOffsets(markers, splice, after, added = []) {
     .sort((a, b) => a - b);
 }
 
-export function createRecordingHold({ basis, prepare, commit, changed, schedule = fn => setTimeout(fn, 60), cancelSchedule = clearTimeout }) {
+export function createRecordingHold({ basis, prepare, commit, changed, warningsEnabled = () => true, schedule = fn => setTimeout(fn, 60), cancelSchedule = clearTimeout }) {
   let serial = 0, current = null, abort, timer, composing = false;
   const publish = () => changed();
   const stop = () => { abort?.abort(); abort = undefined; if (timer !== undefined) cancelSchedule(timer); timer = undefined; };
@@ -80,8 +80,8 @@ export function createRecordingHold({ basis, prepare, commit, changed, schedule 
       if (!sameOpening(item.base, basis()) || !sameBasis(preview.base, basis())) {
         invalidate(); publish(); return;
       }
-      current = { ...item, preview, phase: "held" };
-      if (preview.touched.length === 0) accept(item.id, item.version, true);
+      current = { ...item, preview, lastTouched: preview.touched, phase: "held" };
+      if (preview.touched.length === 0 || !warningsEnabled()) accept(item.id, item.version, true);
       else publish();
     }).catch(error => {
       if (request.signal.aborted || current !== item) return;

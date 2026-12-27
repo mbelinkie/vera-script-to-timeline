@@ -16,6 +16,7 @@ import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
+import { createRecordingWarnings } from "./recording-warning-preference.js";
 import { keepRecordingRead, startRecordingRead } from "./recording-read.js";
 import { veraLogo } from "./vera-logo.js";
 
@@ -40,6 +41,7 @@ let pictures;
 // The verified read's request headers, for regions that call the host (Report a problem).
 let requestHeaders;
 let actorId;
+let recordingWarnings;
 let membershipVersion;
 let admissionGeneration;
 let commentAccount;
@@ -170,7 +172,7 @@ async function explainEnd() {
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
+    projectSettings, sortTrial, commentAccount, recordingWarnings, openComment, openView: views.open,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     accessEnded: () => void explainEnd(),
     refreshPresenceAccess(fresh) {
@@ -320,11 +322,13 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
     sessionGet = badgeGet = get;
+    recordingWarnings?.dispose();
+    recordingWarnings = createRecordingWarnings(window, verifiedActor, projectId);
     const recording = startRecordingRead(get, projectId);
     keepRecordingRead(project, recording);
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
       libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
-      recording: () => recording,
+      recording: () => recording, recordingWarnings,
       onRecordingResult: result => edits.recordingApplied(result),
       onChange: state => {
         activeLoad?.badge?.checkDocument(state.document);
@@ -332,7 +336,7 @@ async function start() {
         frame.dataset.save = state.save;
         edits.changed();
       } });
-    addEventListener("pagehide", event => { if (!event.persisted) scriptWriter?.dispose(); });
+    addEventListener("pagehide", event => { if (!event.persisted) { scriptWriter?.dispose(); recordingWarnings?.dispose(); } });
     if (accountAccess && verifiedMembershipVersion) {
       liveScript = await openLiveScript({ document, frame, edits, project, get, params, headers: { ...pictureHeaders },
         access: { projectId, ...accountAccess, csrfToken: pictureHeaders["X-VERA-CSRF"] },
@@ -446,6 +450,8 @@ function failProject(reason) {
   pictures?.dispose();
   pictures = undefined;
   requestHeaders = undefined;
+  recordingWarnings?.dispose();
+  recordingWarnings = undefined;
   actorId = undefined;
   membershipVersion = undefined;
   admissionGeneration = undefined;
