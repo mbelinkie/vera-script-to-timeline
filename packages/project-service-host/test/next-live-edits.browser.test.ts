@@ -886,6 +886,27 @@ it("offers both rows of an offline split after access changes", async () => {
   });
 }, 90_000);
 
+it("offers no words from an offline split undone before access changes", async () => {
+  await studio(["one alpha beta", "two"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const release = await heldThroughTwoChanges(h, b, async () => {
+      await caret(b, rows[0]!, 10);
+      await b.keyboard.press("Tab");
+      await shows(b, ["one alpha", "beta", "two"]);
+      await b.keyboard.press("ControlOrMeta+z");
+      await shows(b, ["one alpha beta", "two"]);
+    }, async () => {
+      await caret(a, rows[0]!, 0);
+      await a.keyboard.type("Peer: ");
+      await expect.poll(() => savedTexts(h)).toEqual(["Peer: one alpha beta", "two"]);
+    });
+    release();
+    await shows(b, ["Peer: one alpha beta", "two"]);
+    expect(await status(b)).toBe("Your access to this script changed. Copy anything you want to keep, then reload the page.");
+    expect(await savedTexts(h)).toEqual(["Peer: one alpha beta", "two"]);
+  });
+}, 90_000);
+
 it("offers held words unless the shared row is exactly the same, even when a longer row has them", async () => {
   await studio(["Meet", "Bring"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);

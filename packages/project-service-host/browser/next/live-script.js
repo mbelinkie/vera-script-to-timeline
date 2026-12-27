@@ -379,8 +379,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     connected = false;
     // Held before the new connection takes over: it knows nothing of these words and reads as saved.
     if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks) {
-      const words = wordsOf(row);
-      if (unsentRows.has(row.id) && words) unproven.set(row.id, words);
+      const held = unsentRows.get(row.id), words = wordsOf(row);
+      if (held && words && words !== held.before) unproven.set(row.id, words);
     }
     await connect();
     previous.close();
@@ -609,7 +609,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // offered to copy unless the shared row is exactly the same: a longer row that already
   // has them still offers a copy nobody needed, which loses nothing.
   function keepUnproven() {
-    if (!unproven.size) return;
+    if (!unproven.size && !unprovenIds.length) return;
     const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, wordsOf(row)]));
     const held = [...unproven];
     unproven.clear();
