@@ -443,7 +443,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         });
         markCommitted(response.status);
         await heldResponse;
-        await route.fulfill({ status: response.status, json: await response.json() });
+        await route.fulfill({ status: response.status, contentType: "application/json", body: await response.text() });
       });
       try {
         await pick(page, photo(150));
