@@ -610,6 +610,9 @@ it("stops an Editor who becomes a Viewer, and leaves their words on screen to co
     await expect.poll(() => status(b), { timeout: 15_000 })
       .toBe("Your access to this script changed. Copy anything you want to keep, then reload the page.");
     await b.keyboard.type(" four");
+    // The notice about their role (#1184) takes them out of the row, which redraws the page.
+    await shows(b, ["one two three"]);
+    await b.waitForTimeout(500);
     expect(await texts(b)).toEqual(["one two three"]);
     await a.waitForTimeout(500);
     expect(await texts(a)).toEqual(["one two three"]);

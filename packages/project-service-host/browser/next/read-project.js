@@ -4,6 +4,9 @@ const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 const validAdmission = (value) => typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/u.test(value) && BigInt(value) <= 9223372036854775807n;
 const admissionReceipt = (member) => member.admissionGeneration === undefined ? {} : { admissionGeneration: member.admissionGeneration };
+// The person's own name and who changed their role, for the page's notices (#1184). Never an authority.
+const noticeNames = (member) => Object.fromEntries(["displayName", "roleChangedBy"]
+  .filter((key) => typeof member[key] === "string" && member[key]).map((key) => [key, member[key]]));
 const validMember = (member) => typeof member?.actorId === "string" &&
   projectIdPattern.test(member.actorId) && isAuthoringRole(member.role) &&
   Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0 &&
@@ -67,7 +70,7 @@ export async function readScriptPresenceAccess(projectId, expectedActorId, reque
       if (!validMember(member) || member.actorId !== expectedActorId ||
           (identity.membershipManagedByCatalog === true && !validAdmission(member.admissionGeneration))) return null;
       return { projectId, actorId: member.actorId, role: member.role,
-        membershipVersion: member.membershipVersion, ...admissionReceipt(member), csrfToken: identity.csrfToken,
+        membershipVersion: member.membershipVersion, ...admissionReceipt(member), csrfToken: identity.csrfToken, ...noticeNames(member),
         ...(member.archived === true && { archived: true }) };
     } catch (error) {
       signal?.throwIfAborted();
@@ -162,7 +165,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
         if (identity.mode === "account" && identity.scriptPresence !== false) membershipVersion = access.membershipVersion;
         headerContext.role = access.role;
         if (access.archived === true) headerContext.archived = true;
-        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion, ...admissionReceipt(access), ...(access.archived === true && {archived: true})};
+        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion, ...admissionReceipt(access), ...noticeNames(access), ...(access.archived === true && {archived: true})};
         if (access.role === "producer") {
           const rosterResponse = await get(path + "/members");
           if (rosterResponse.ok) {

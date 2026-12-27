@@ -1591,6 +1591,121 @@ it("#870 backs off refused tickets and reconnects with buffered narration exactl
   }
 }, 60_000);
 
+it.each(["search and retry", "late insert refusal", "Research denial", "account denial"] as const)(
+  "#953 handles %s through the collaborator's classic Library", async scenario => {
+    const h = await accountFixture();
+    let browser: Browser | undefined;
+    let release = () => {};
+    try {
+      const seed = structuredClone(h.document);
+      const row = seed.activeDraft.blocks[0];
+      if (row?.type !== "narration") throw new Error("Expected a narration row");
+      row.text = "hello world";
+      const nextToken = { id: randomUUID(), value: "world", startOffset: 6, endOffset: 11 };
+      row.tokens.push(nextToken);
+      await h.documents.putDocument(h.projectId, h.actors.owner!, {
+        expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
+      });
+      const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+      const before = await saved();
+      browser = await chromium.launch();
+      await editorPage(browser, h, "owner");
+      const researchId = randomUUID(), clipId = randomUUID();
+      const root = `**/authoring/research/${h.projectId}/projects`;
+      const prepare = "research-clip-audio-prepare";
+      const insert = "research-clip-audio-insert";
+      const cutDenied = { code: "denied", error: "Research cut authorization was refused." };
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const editor = await editorPage(browser, h, "editor", async page => {
+        await page.route(root, route => route.fulfill({ json: { projects: [{ id: researchId, name: "Synthetic Research" }] } }));
+        await page.route(`${root}/${researchId}/**`, route => {
+          const path = new URL(route.request().url()).pathname;
+          return route.fulfill({ json: path.endsWith("/clips")
+            ? { clips: [{ id: clipId, projectId: researchId, version: 1, video: { title: "Synthetic clip" } }] }
+            : { quotes: [], stills: [], audio: [], nextOffset: null } });
+        });
+        await page.route(`**/authoring/${prepare}`, route => {
+          if (scenario === "late insert refusal") return route.fulfill({ json: { ok: true, preparedReceipt: "synthetic-receipt" } });
+          if (scenario === "search and retry") return route.fulfill({ status: 422, json: { error: "Synthetic audio unavailable." } });
+          return route.fulfill({ status: 403, json: scenario === "Research denial" ? cutDenied : { error: "action_not_allowed" } });
+        });
+        await page.route(`**/authoring/${insert}`, async route => {
+          await held;
+          await route.fulfill({ status: 403, json: cutDenied });
+        });
+      });
+      editor.setDefaultTimeout(5_000);
+      const library = editor.locator("#footage-panel");
+      const search = library.locator("[data-footage-search]");
+      const place = library.getByRole("button", { name: "Place audio only: Synthetic clip" });
+      const status = editor.locator("#save-status");
+      const notice = editor.locator("#account-notice");
+      const clickPlace = async () => {
+        editor.once("dialog", dialog => void dialog.accept());
+        await place.click();
+      };
+      const preparation = () => editor.waitForResponse(response => response.url().endsWith(`/${prepare}`), { timeout: 5_000 });
+      await setOffsets(editor, 0, 5);
+      await editor.keyboard.press("Control+Shift+F");
+      if (scenario === "search and retry") {
+        await search.waitFor();
+        for (const [index, tokenId] of [row.tokens[0]!.id, row.tokens[0]!.id, nextToken.id].entries()) {
+          if (index === 2) await setOffsets(editor, 6, 11);
+          await search.click();
+          await search.fill(index % 2 ? "clip" : "Synthetic");
+          const [response] = await Promise.all([preparation(), clickPlace()]);
+          expect(response.request().postDataJSON()).toMatchObject({
+            placement: { startTokenId: tokenId, endTokenId: tokenId },
+          });
+          await expect.poll(() => status.innerText()).toBe("Synthetic audio unavailable.");
+          expect(await library.isVisible()).toBe(true);
+        }
+      } else if (scenario === "late insert refusal") {
+        await Promise.all([editor.waitForRequest(request => request.url().endsWith(`/${insert}`)), clickPlace()]);
+        await library.locator("[data-footage-close]").click();
+        await editor.locator("#open-footage").click();
+        await place.waitFor();
+        const reported = await status.evaluateHandle(node => {
+          const values: string[] = [];
+          new MutationObserver(records => {
+            for (const record of records) {
+              for (const added of record.addedNodes) values.push(added.textContent ?? "");
+            }
+          }).observe(node, { childList: true });
+          return values;
+        });
+        const response = editor.waitForResponse(response => response.url().endsWith(`/${insert}`));
+        release();
+        expect((await response).status()).toBe(403);
+        await expect.poll(() => place.isEnabled()).toBe(true);
+        expect(await status.innerText()).toBe("Saved");
+        const messages = await reported.jsonValue();
+        expect(messages).not.toContain(cutDenied.error);
+        expect(messages).not.toContain("Permission to acquire logged clip audio was denied.");
+        expect(await notice.isHidden()).toBe(true);
+      } else {
+        const [response] = await Promise.all([preparation(), clickPlace()]);
+        expect(response.status()).toBe(403);
+        if (scenario === "Research denial") {
+          await expect.poll(() => status.innerText()).toBe("Permission to acquire logged clip audio was denied.");
+          expect(await library.isVisible()).toBe(true);
+          expect(await notice.isHidden()).toBe(true);
+          expect(await firstNarration(editor).isEditable()).toBe(true);
+        } else {
+          await notice.waitFor();
+          expect(await notice.locator("#account-notice-title").innerText()).toBe("Access could not be verified");
+          expect(await library.isHidden()).toBe(true);
+          expect(await editor.locator("#open-footage").isHidden()).toBe(true);
+        }
+      }
+      expect(await saved()).toEqual(before);
+    } finally {
+      release();
+      await browser?.close();
+      await h.stop();
+    }
+  }, 35_000);
+
 it.each([false, true])("#961 leaves live edits and Undo free during acquisition (stale=%s)", async (stale) => {
   const h = await accountFixture();
   let browser: Browser | undefined;
@@ -1673,12 +1788,11 @@ it.each([false, true])("#961 leaves live edits and Undo free during acquisition 
       app.queueResearchClipAudioInsert(${JSON.stringify({ researchProjectId, clipId, clipVersion: 1, placement })}))`);
     if (!stale) {
       editor.once("dialog", dialog => void dialog.dismiss());
-      expect(await insert()).toEqual({ ok: false, reason: "denied" });
+      expect(await insert()).toEqual({ ok: false, reason: "cancelled" });
       expect(initial).toBeUndefined();
       unavailable = true;
       editor.once("dialog", dialog => void dialog.accept());
-      expect(await insert()).toEqual({ ok: false, reason: "unavailable-audio" });
-      expect(await editor.locator("#save-status").innerText()).toContain("Synthetic audio preparation unavailable.");
+      expect(await insert()).toEqual({ ok: false, reason: "unavailable-audio", detail: "Synthetic audio preparation unavailable." });
       expect(placements).toHaveLength(0);
       expect((await saved()).document.rowAudioSpans ?? []).toHaveLength(0);
       unavailable = false;
