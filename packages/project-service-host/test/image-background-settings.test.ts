@@ -100,6 +100,34 @@ describe("project image background controller", () => {
     expect(request.mock.calls.map(([path, init]) => [path, init?.method])).toEqual(
       ["GET", "PATCH", "GET", "PATCH", "GET"].map(method => ["/authoring/projects/" + projectId + "/settings", method]));
   });
+  it("remembers the custom color through a failed reset and clears it only after verified retry", async () => {
+    const { controller, request, ids } = setup();
+    request.mockResolvedValueOnce(view(1, solid));
+    await controller.open();
+    controller.edit(blur);
+    request.mockResolvedValueOnce(receipt(2, blur, ids[0]!)).mockResolvedValueOnce(view(2, blur));
+    await controller.save();
+
+    const failure = deferred<Response>();
+    request.mockReturnValueOnce(failure.promise).mockResolvedValueOnce(view(2, blur));
+    const resetting = controller.save(true);
+    const whileSaving = controller.solidColor();
+    failure.resolve(Response.json({}, { status: 503 }));
+    await resetting;
+    expect(controller.state()).toMatchObject({ phase: "failed", current: { value: blur } });
+    expect(controller.solidColor()).toBe(solid.color);
+    expect(whileSaving).toBe(solid.color);
+
+    const readback = deferred<Response>();
+    request.mockResolvedValueOnce(receipt(3, null, ids[1]!)).mockReturnValueOnce(readback.promise);
+    const retrying = controller.retry();
+    expect(controller.solidColor()).toBe(solid.color);
+    expect(body(request, 5)).toEqual(body(request, 3));
+    readback.resolve(view(3));
+    await retrying;
+    expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: null } });
+    expect(controller.solidColor()).toBe("#2f353e");
+  });
   it.each(["editor", "researcher", "viewer", "unknown", "Producer"])("denies all mutation methods for %s", async role => {
     const { controller, request, mutationId } = setup(role);
     request.mockResolvedValueOnce(view(1, solid));
