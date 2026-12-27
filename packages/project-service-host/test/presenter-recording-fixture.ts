@@ -52,7 +52,7 @@ const saves = (): [at: string, document: () => ScriptDocumentV2][] => {
   ];
 };
 
-interface Shoot { recording: "camera" | "sound" | "offline"; row: string; sentences: number[]; said?: number }
+export interface Shoot { recording: "camera" | "sound" | "offline"; row: string; sentences: number[]; said?: number }
 const sha = (name: string) => "sha256:" + createHash("sha256").update(name).digest("hex");
 
 /** An analysis of the saved script in which each take reads the named sentences of a row, or only the first `said` words of them. */
