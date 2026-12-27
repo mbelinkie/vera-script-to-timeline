@@ -153,6 +153,10 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   const rosterListeners = new Set();
   const memberFeedbackListeners = new Set();
   let memberAddFeedback = "";
+  let memberAddPending = false;
+  const emitMemberAdd = () => {
+    for (const listener of memberFeedbackListeners) listener(memberAddFeedback, memberAddPending);
+  };
   async function members() {
     const roster = await get("/members");
     if (roster?.projectId !== access.projectId || !Array.isArray(roster.members)) throw new Error("Invalid roster");
@@ -210,13 +214,23 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     onRosterChange(listener) { rosterListeners.add(listener); return () => rosterListeners.delete(listener); },
     onMemberAddFeedback(listener) {
       memberFeedbackListeners.add(listener);
-      listener(memberAddFeedback);
+      listener(memberAddFeedback, memberAddPending);
       return () => memberFeedbackListeners.delete(listener);
+    },
+    async runMemberAdd(submit) {
+      if (memberAddPending || lifetime.signal.aborted || !canManageMembers()) return;
+      memberAddPending = true;
+      emitMemberAdd();
+      try { await submit(); }
+      finally {
+        memberAddPending = false;
+        emitMemberAdd();
+      }
     },
     reportMemberAdd(message) {
       if (lifetime.signal.aborted || !canManageMembers()) return;
       memberAddFeedback = message;
-      for (const listener of memberFeedbackListeners) listener(message);
+      emitMemberAdd();
     },
     async changeMember(id, role) {
       if (!canManageMembers()) throw new Error("Member management unavailable");

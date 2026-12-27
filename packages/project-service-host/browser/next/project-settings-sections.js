@@ -412,7 +412,7 @@ function members({ h, add, settings, actorId, readOnly }) {
   const list = h("div", "ps-roster");
   const feedback = h("span", "ps-note", { role: "status" });
   const management = settings.canManageMembers ? createMemberControls({
-    feedback, changeMember: settings.changeMember, reportAdd: settings.reportMemberAdd,
+    feedback, changeMember: settings.changeMember, reportAdd: settings.reportMemberAdd, runAdd: settings.runMemberAdd,
     classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
   }) : null;
   if (management) {
@@ -457,7 +457,10 @@ function members({ h, add, settings, actorId, readOnly }) {
     }
   }
   const stop = management && settings.onRosterChange(loadRoster);
-  const stopFeedback = management && settings.onMemberAddFeedback(message => { feedback.textContent = message; });
+  const stopFeedback = management && settings.onMemberAddFeedback((message, pending) => {
+    if (feedback.textContent !== message) feedback.textContent = message;
+    management.setAddPending(pending);
+  });
   if (!readOnly) void loadRoster();
   add(list);
   const releaseOwnership = management ? undefined :

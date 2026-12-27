@@ -8,7 +8,7 @@ const outcomeFeedback = new Map([
   ["different", "The current roster doesn’t show this access change."],
 ]);
 
-export function createMemberControls({ feedback, changeMember, refresh, classes = {},
+export function createMemberControls({ feedback, changeMember, refresh, classes = {}, runAdd,
   reportAdd = message => { feedback.textContent = message; } }) {
   const form = node("form", "");
   const label = node("label", "Member code");
@@ -59,9 +59,8 @@ export function createMemberControls({ feedback, changeMember, refresh, classes 
     return [select, save, remove];
   }
 
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    add.disabled = true;
+  const setAddPending = pending => { add.disabled = pending; };
+  async function submitAdd() {
     try {
       const message = outcomeFeedback.get(await changeMember(code.value.trim(), selected.value));
       if (message) {
@@ -70,7 +69,14 @@ export function createMemberControls({ feedback, changeMember, refresh, classes 
       }
       code.value = ""; reportAdd("Member added."); await refresh?.("add");
     } catch { reportAdd("Couldn’t add this member. Ask them for their signed-in member code."); }
-    finally { add.disabled = false; }
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (add.disabled) return;
+    if (runAdd) return runAdd(submitAdd);
+    setAddPending(true);
+    try { await submitAdd(); }
+    finally { setAddPending(false); }
   };
-  return { form, code, roleControls };
+  return { form, code, roleControls, setAddPending };
 }

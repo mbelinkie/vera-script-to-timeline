@@ -111,24 +111,44 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
       redirect: "error", signal: AbortSignal.timeout(timeoutMs),
     });
   };
-  const account = await get("/authoring/account");
-  const identity = await account.json();
-  if (account.status === 404 && identity?.mode === "local") {
-    if (typeof sessionProof !== "string" || !/^[0-9a-f]{64}$/u.test(sessionProof)) {
-      throw refusal("not-connected", "Open the project in an enrolled browser.");
+  async function readAccount() {
+    delete headers["X-VERA-CSRF"];
+    const account = await get("/authoring/account");
+    const identity = await account.json();
+    if (account.status === 404 && identity?.mode === "local") {
+      if (typeof sessionProof !== "string" || !/^[0-9a-f]{64}$/u.test(sessionProof)) {
+        throw refusal("not-connected", "Open the project in an enrolled browser.");
+      }
+      headers["X-VERA-Session"] = sessionProof;
+    } else if (account.ok && identity?.mode === "account" &&
+        typeof identity.csrfToken === "string" && identity.csrfToken.length > 0) {
+      headers["X-VERA-CSRF"] = identity.csrfToken;
+    } else {
+      throw refusal(account.status === 401 ? "signed-out" : undefined, "Project access unavailable.");
     }
-    headers["X-VERA-Session"] = sessionProof;
-  } else if (account.ok && identity?.mode === "account" &&
-      typeof identity.csrfToken === "string" && identity.csrfToken.length > 0) {
-    headers["X-VERA-CSRF"] = identity.csrfToken;
-  } else {
-    throw refusal(account.status === 401 ? "signed-out" : undefined, "Project access unavailable.");
+    return identity;
   }
+  let identity = await readAccount();
   const path = `/authoring/projects/${projectId}`;
   const refuse = status => refusal(status === 401 ? (identity.mode === "local" ? "not-connected" : "signed-out") :
     [403, 404].includes(status) ? "no-access" : undefined, "Project access unavailable.");
-  const read = () => Promise.all([get(path), get(path + "/document")]);
-  let [metadata, saved] = await read();
+  let retriedAccount = false;
+  async function read() {
+    for (;;) {
+      const responses = await Promise.all([get(path), get(path + "/document")]);
+      const denials = identity.mode === "account" ? await Promise.all(responses
+        .filter(response => [403, 404].includes(response.status))
+        .map(async response => (await response.json().catch(() => null))?.error)) : [];
+      if (!denials.includes("csrf_required") || responses.some(response => response.status === 401)) {
+        return [...responses, denials];
+      }
+      // A changed session can reject the old token before checking project access.
+      if (retriedAccount) throw refusal(undefined, "Project access unavailable.");
+      retriedAccount = true;
+      identity = await readAccount();
+    }
+  }
+  let [metadata, saved, denials] = await read();
   // Either one: another tab may make the script between these two reads.
   if ([metadata.status, saved.status].includes(404) && identity.membershipManagedByCatalog === true) {
     const opened = await request(path + "/open", {
@@ -137,13 +157,14 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     });
     // Its first open is refused only while it is archived (Research #286).
     if (!opened.ok) throw opened.status === 409 ? refusal("archived", "Project access unavailable.") : refuse(opened.status);
-    [metadata, saved] = await read();
+    [metadata, saved, denials] = await read();
   }
   if (!metadata.ok || !saved.ok) {
     // If either read lost its account session, never include the earlier identity.
     const status = [metadata.status, saved.status].includes(401) ? 401 : (metadata.ok ? saved : metadata).status;
     const error = refuse(status);
     if (error.reason === "no-access" && identity.mode === "account" && identity.membershipManagedByCatalog !== true &&
+        (denials.includes("action_not_allowed") || denials.includes("not_found")) &&
         typeof identity.actorId === "string" && projectIdPattern.test(identity.actorId)) {
       error.memberCode = identity.actorId;
     } else if (error.reason === "no-access" && identity.mode === "local") {
