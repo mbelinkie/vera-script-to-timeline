@@ -190,6 +190,26 @@ async function dispatchForUpdate(db: SqlClient, projectId: string, jobId: string
   if (!row) throw new BuildServiceError("not_found", 404);
   return row;
 }
+/** Lock the dispatch and record lease expiry once, without re-queuing uncertain work. */
+export async function reconcileBuildLease(db: SqlClient, projectId: string, jobId: string, now: string) {
+  const dispatch = await dispatchForUpdate(db, projectId, jobId);
+  if ((dispatch.status === "leased" || dispatch.status === "running") &&
+      dispatch.lease_expires_at !== null &&
+      new Date(dispatch.lease_expires_at).getTime() <= new Date(now).getTime()) {
+    await db.query(
+      "UPDATE stt_build_dispatches SET status='waiting_reconcile'," +
+        "reason_code='lease_expired',lease_expires_at=NULL,updated_at=$3 " +
+        "WHERE project_id=$1 AND job_id=$2",
+      [projectId, jobId, now],
+    );
+    await appendEvent(db, projectId, jobId, "waiting_reconcile",
+      safeNumber(dispatch.lease_epoch), now, "lease_expired", dispatch.assigned_agent_id);
+    dispatch.status = "waiting_reconcile";
+    dispatch.reason_code = "lease_expired";
+  }
+  return dispatch;
+}
+
 async function checkLease(db: SqlClient, projectId: string, jobId: string,
   agentId: string, epoch: number, now: string): Promise<DispatchRow> {
   const row = await dispatchForUpdate(db, projectId, jobId);
@@ -304,13 +324,15 @@ export class ProjectBuildStatusService {
 
   /** Scoped discovery only; discovering a job never assigns or authorizes an effect. */
   async pollQueued(input: AgentCredentialInput): Promise<readonly string[]> {
-    return await this.agents.withAuthenticatedAgent(input, async (db) => {
+    return await this.agents.withAuthenticatedAgent(input, async (db, agentId) => {
       const rows = await db.query<{ job_id: string }>(
         // An old Release without a recorded approval can never be claimed.
         "SELECT d.job_id FROM stt_build_dispatches d " +
           "JOIN stt_build_submissions s ON s.project_id=d.project_id AND s.id=d.job_id " +
           "WHERE d.project_id=$1 AND (s.build_class='preview' OR s.source_kind='approved_checkpoint') " +
           "AND d.status='queued' AND d.assigned_agent_id IS NULL AND d.lease_expires_at IS NULL " +
+          "AND (s.designated_agent_id=$2 OR (s.designated_agent_id IS NULL AND NOT EXISTS (" +
+          "SELECT 1 FROM stt_build_requests r WHERE r.project_id=d.project_id AND r.job_id=d.job_id))) " +
           // Nor can a build whose submitter's membership has changed. Listing one
           // would hide newer work behind it.
           (this.auth.sharedCatalog
@@ -323,7 +345,7 @@ export class ProjectBuildStatusService {
               "AND a.disabled_at IS NULL " +
               "AND (s.submitter_membership_version IS NULL OR m.version=s.submitter_membership_version)) ") +
           "ORDER BY d.updated_at,d.job_id LIMIT 50",
-        [input.projectId],
+        [input.projectId, agentId],
       );
       return rows.rows.map(({ job_id }) => job_id);
     });
@@ -342,25 +364,7 @@ export class ProjectBuildStatusService {
           throw new BuildServiceError("tampered_snapshot", 409);
         }
       })();
-      const dispatch = await dispatchForUpdate(db, projectId, jobId);
-      // A crashed/offline worker must not appear indefinitely "running" after
-      // its transport lease expires. Reconcile once on authorized readback;
-      // never re-queue an uncertain stage or discard its earlier receipts.
-      const now = checkedNow(this.clock);
-      if ((dispatch.status === "leased" || dispatch.status === "running") &&
-          dispatch.lease_expires_at !== null &&
-          new Date(dispatch.lease_expires_at).getTime() <= new Date(now).getTime()) {
-        await db.query(
-          "UPDATE stt_build_dispatches SET status='waiting_reconcile'," +
-            "reason_code='lease_expired',lease_expires_at=NULL,updated_at=$3 " +
-            "WHERE project_id=$1 AND job_id=$2",
-          [projectId, jobId, now],
-        );
-        await appendEvent(db, projectId, jobId, "waiting_reconcile",
-          safeNumber(dispatch.lease_epoch), now, "lease_expired", dispatch.assigned_agent_id);
-        dispatch.status = "waiting_reconcile";
-        dispatch.reason_code = "lease_expired";
-      }
+      const dispatch = await reconcileBuildLease(db, projectId, jobId, checkedNow(this.clock));
       const events = (await db.query<{
         id: string; lease_epoch: string | number; status: BuildStatus;
         stage_key: string | null; evidence_kind: string; receipt_digest: string | null;
@@ -435,7 +439,13 @@ export class ProjectBuildStatusService {
           dispatch.lease_expires_at !== null) {
         throw new BuildServiceError("invalid_transition", 409);
       }
-      await assertSubmitter(db, this.auth, frozen.row);
+      if (frozen.row.designated_agent_id !== null && frozen.row.designated_agent_id !== agentId) {
+        throw new ProjectAuthError("action_not_allowed", 403);
+      }
+      const decision = await assertSubmitter(db, this.auth, frozen.row);
+      if (frozen.row.designated_agent_id === null && frozen.row.build_class === "release" && decision.role === "editor") {
+        throw new BuildServiceError("build_agent_required", 409);
+      }
       const available = await stillCurrent(db, frozen.row);
       const sourcesVerified = available && await verifiedPins(db, projectId, frozen.pins, this.sources);
       if (!available || !sourcesVerified) {
@@ -673,7 +683,7 @@ export class ProjectBuildStatusService {
         const frozen = await loadFrozen(db, projectId, jobId);
         if (role !== "producer") {
           if (user.principalId !== frozen.row.submitted_by &&
-              !(frozen.row.build_class === "preview" && frozen.row.mode === "free")) {
+              frozen.row.build_class !== "preview") {
             throw new ProjectAuthError("action_not_allowed", 403);
           }
           await authorizeSubmitter(db, this.auth, frozen.row);

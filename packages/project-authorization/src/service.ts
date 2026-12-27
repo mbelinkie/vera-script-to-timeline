@@ -159,29 +159,45 @@ export class ProjectAuthorizationService {
     if (!validUuid(subject) || subject !== subject.toLowerCase()) {
       throw new ProjectAuthError("authentication_required", 401);
     }
-    return await this.transaction(async (db) => await this.guard(async () => {
+    return await this.transaction(db => this.guard(async () => {
       const user = await db.query<{ id: string }>(
         "SELECT id FROM public.users WHERE id=$1 AND admission_disabled=false", [subject],
       );
       if (!user.rows[0]) throw denied();
-      // No UPDATE, no bare-subject matching, and no adoption of even an exact
-      // triple that existed before cutover.
-      await db.query(
-        "INSERT INTO vera_identity_actors(id,issuer,subject) VALUES($1,'vera-catalog',$1::uuid::text) " +
-        "ON CONFLICT DO NOTHING", [subject],
-      );
-      const row = await db.query<{ id: string }>(
-        "SELECT a.id FROM vera_identity_actors a WHERE a.id=$1 AND a.issuer='vera-catalog' " +
-        "AND a.subject=a.id::text AND a.disabled_at IS NULL " +
-        "AND NOT EXISTS (SELECT 1 FROM vera_archived_actors x WHERE x.actor_id=a.id)", [subject],
-      );
-      if (!row.rows[0]) throw denied();
-      return { principalKind: "user", principalId: subject };
+      return await this.insertCatalogActor(db, subject);
     }));
   }
 
+  private async insertCatalogActor(db: SqlClient, subject: string): Promise<PrincipalRef> {
+    // No UPDATE, no bare-subject matching, and no adoption of even an exact
+    // triple that existed before cutover.
+    await db.query(
+      "INSERT INTO vera_identity_actors(id,issuer,subject) VALUES($1,'vera-catalog',$1::uuid::text) " +
+      "ON CONFLICT DO NOTHING", [subject],
+    );
+    const row = await db.query<{ id: string }>(
+      "SELECT a.id FROM vera_identity_actors a WHERE a.id=$1 AND a.issuer='vera-catalog' " +
+      "AND a.subject=a.id::text AND a.disabled_at IS NULL " +
+      "AND NOT EXISTS (SELECT 1 FROM vera_archived_actors x WHERE x.actor_id=a.id)", [subject],
+    );
+    if (!row.rows[0]) throw denied();
+    return { principalKind: "user", principalId: subject };
+  }
+
+  /** Called by an authorized build-request send holding both roster entries. */
+  async resolveBuildRequestEditor(db: SqlClient, projectId: string, actorId: string): Promise<void> {
+    let principal: PrincipalRef = { principalKind: "user", principalId: actorId };
+    if (this.sharedCatalog) {
+      const [member] = await this.activeMemberProjection(db, projectId, [actorId]);
+      if (member?.role !== "editor") throw denied();
+      principal = await this.insertCatalogActor(db, member.actorId);
+    }
+    const decision = await this.authorizeInTransaction(db, projectId, principal, "preview_build");
+    if (decision.role !== "editor") throw denied();
+  }
+
   private async catalogMembership(db: SqlClient, projectId: string, actorId: string,
-    lock: boolean, mentionIds: readonly string[]): Promise<CatalogMembershipRow> {
+    lock: boolean, participantIds: readonly string[], allowMissingParticipants: boolean): Promise<CatalogMembershipRow> {
     // Old actors and projects are never implicitly admitted on UUID equality.
     const eligible = await db.query<{ id: string }>(
       "SELECT a.id FROM vera_identity_actors a WHERE a.id=$1 AND a.issuer='vera-catalog' " +
@@ -191,15 +207,15 @@ export class ProjectAuthorizationService {
       [actorId, projectId],
     );
     if (!eligible.rows[0]) throw denied();
-    if (mentionIds.length > 0) {
-      if (!lock || mentionIds.length > 100 || mentionIds.some(id => !validUuid(id))) throw denied();
-      const ids = [...new Set([actorId, ...mentionIds])];
+    if (participantIds.length > 0) {
+      if (!lock || participantIds.length > 100 || participantIds.some(id => !validUuid(id))) throw denied();
+      const ids = [...new Set([actorId, ...participantIds])];
       const result = await db.query<CatalogMembershipRow & { user_id: string }>(
         "SELECT user_id,stored_role,generation,admission_generation::text FROM public.lock_authoring_memberships($1,$2::uuid[])",
         [projectId, ids],
       );
       const member = result.rows.find(row => row.user_id === actorId);
-      if (!member || result.rows.length !== ids.length) throw denied();
+      if (!member || (!allowMissingParticipants && result.rows.length !== ids.length)) throw denied();
       return member;
     }
     const result = lock ? await db.query<CatalogMembershipRow>(
@@ -356,7 +372,8 @@ export class ProjectAuthorizationService {
     action: string,
     sessionId?: string,
     lock = false,
-    mentionIds: readonly string[] = [],
+    participantIds: readonly string[] = [],
+    allowMissingParticipants = false,
   ): Promise<ProjectDecision> {
     if (!validUuid(projectId)) throw denied();
     const actorId = userId(principal);
@@ -364,7 +381,7 @@ export class ProjectAuthorizationService {
     let admissionGeneration: string | undefined;
     let archived = false;
     if (this.sharedCatalog) {
-      const current = await this.catalogMembership(db, projectId, actorId, lock, mentionIds);
+      const current = await this.catalogMembership(db, projectId, actorId, lock, participantIds, allowMissingParticipants);
       const role = catalogProjectRole(current.stored_role);
       if (!role || !Number.isSafeInteger(current.generation) || current.generation < 1 ||
           !validAdmissionGeneration(current.admission_generation)) throw denied();
@@ -499,7 +516,10 @@ export class ProjectAuthorizationService {
     action: string,
     operation: (db: SqlClient, actorId: string, decision: AuthorizationDecisionRef) => Promise<T>,
     sessionId?: string,
-    mentionIds: readonly string[] = [],
+    participantIds: readonly string[] = [],
+    // Used when an exact receipt may be replayed after a participant leaves.
+    // The callback must authorize that participant before doing new work.
+    options?: { allowMissingParticipants: boolean },
   ): Promise<T> {
     return await this.transaction(async (db) => {
       // #2046: this must be the transaction's first statement. Every Editor's save holds this table
@@ -507,7 +527,8 @@ export class ProjectAuthorizationService {
       // transaction see the script. Any later, and a steady stream of saves makes it stale every time.
       if (action === "lock_script") await this.guard(() => db.query("LOCK TABLE vera_script_locks IN EXCLUSIVE MODE"));
       const decision = await this.guard(() =>
-        this.check(db, projectId, principal, action, sessionId, true, mentionIds));
+        this.check(db, projectId, principal, action, sessionId, true, participantIds,
+          options?.allowMissingParticipants));
       return await operation(db, userId(principal), decision);
     });
   }

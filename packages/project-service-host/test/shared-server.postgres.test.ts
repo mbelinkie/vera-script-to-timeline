@@ -968,6 +968,35 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(await inOrder(() => status.cancel(projectId, person("owner"), unwanted.jobId))).toBe("cancelled");
   });
 
+  it("lets a Producer assign a catalog Editor before their first Authoring visit", async () => {
+    const editor = await seedPerson(admin, "FirstHandoffEditor");
+    const viewer = await seedPerson(admin, "FirstHandoffViewer");
+    await admin.query("INSERT INTO public.project_members VALUES($1,$2,'editor',$4),($1,$3,'viewer',$5)",
+      [rolesId, editor, viewer, generation++, generation++]);
+    const enrolled = async () => (await admin.query(
+      "SELECT id,issuer,subject FROM stt_authoring.vera_identity_actors WHERE id IN ($1,$2)", [editor, viewer],
+    )).rows as unknown[];
+    expect(await enrolled()).toEqual([]);
+    expect((await call("owner", `/projects/${rolesId}/access`)).status).toBe(200);
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const documents = new ProjectDocumentService(runtime, shared);
+    const head = await documents.getDocument(rolesId, { principalKind: "user", principalId: ids.owner });
+    const request = { requestId: randomUUID(), editorId: editor, kind: "rough_cut", note: "First assignment",
+      sourceRevision: head.revision, sourceDigest: head.digest };
+    const path = `/projects/${rolesId}/build-requests`;
+    expect((await call("owner", path, "POST", { ...request, editorId: viewer })).status).toBe(403);
+    expect(await enrolled()).toEqual([]);
+    const sent = await call("owner", path, "POST", request);
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toMatchObject({ editorId: editor, status: "sent" });
+    expect(await enrolled()).toEqual([{ id: editor, issuer: "vera-catalog", subject: editor }]);
+    expect((await call("owner", path + "/" + request.requestId + "/take-back", "POST")).status).toBe(200);
+    await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [rolesId, editor]);
+    const replay = await call("owner", path, "POST", request);
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toMatchObject({ id: request.requestId, status: "taken_back" });
+  });
+
   it("starts builds through the front door only for the roles that may, and stores nothing for anyone else", async () => {
     const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
     const documents = new ProjectDocumentService(runtime, shared);
@@ -1010,6 +1039,11 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     expect(await read.json()).toMatchObject({ buildClass: "release",
       source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId, digest: head.digest } });
 
+    const pairing = new ProjectAgentPairingService(runtime, shared);
+    const offer = await pairing.createOffer(rolesId, owner,
+      { agentLabel: "Handoff Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+    const { agentId } = await pairing.consumeOffer({ projectId: rolesId, offerToken: offer.offerToken,
+      protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["studio_readback_v1"] });
     const requestId = randomUUID();
     const requests = `/projects/${rolesId}/build-requests`;
     const opened = await call("owner", requests, "POST", { requestId, editorId: ids.editor,
@@ -1018,7 +1052,7 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const path = requests + "/" + requestId;
     const [takenBack, started] = await Promise.all([
       call("owner", path + "/take-back", "POST"),
-      call("editor", path + "/start", "POST", { ...release(), checkpointId: requestId, mode: "studio" }),
+      call("editor", path + "/start", "POST", { ...release(), checkpointId: requestId, mode: "studio", agentId }),
     ]);
     const current = await (await call("owner", path)).json() as {
       request: { status: string; jobId: string | null };

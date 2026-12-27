@@ -22,7 +22,7 @@ export class BuildServiceError extends Error {
   override readonly name = "BuildServiceError";
   constructor(
     readonly code: "invalid_build_request" | "not_found" | "idempotency_conflict" |
-      "build_request_open" | "timeline_update_unavailable" |
+      "build_request_open" | "timeline_update_unavailable" | "build_agent_required" | "build_agent_unavailable" |
       "stale_snapshot" | "tampered_snapshot" | "settings_unavailable" |
       "saved_head_pending" | "saved_head_unstorable" | "checkpoint_not_found" |
       "checkpoint_unapproved" | "checkpoint_mismatch" | "release_unapproved" |
@@ -69,6 +69,7 @@ export interface FrozenRow {
   project_id: string;
   target_id: string;
   submitted_by: string;
+  designated_agent_id: string | null;
   request_digest: string;
   build_class: BuildIntent["buildClass"];
   mode: BuildIntent["mode"];
@@ -195,7 +196,7 @@ export async function loadFrozen(db: SqlClient, projectId: string, jobId: string
   row: FrozenRow; pins: SourcePin[];
 }> {
   const result = await db.query<FrozenRow>(
-    "SELECT id,project_id,target_id,submitted_by,request_digest,build_class,mode," +
+    "SELECT id,project_id,target_id,submitted_by,designated_agent_id,request_digest,build_class,mode," +
       "expected_revision,document_id,document_json,document_digest,settings_revision," +
       "settings_json,settings_digest,snapshot_digest,source_kind,checkpoint_id,production_notes_json," +
       "submitter_membership_version,submitter_admission_generation::text FROM stt_build_submissions " +
@@ -235,7 +236,10 @@ export async function authorizeSubmitter(
 ): Promise<Decision> {
   const decision = await auth.authorizeInTransaction(db, row.project_id,
     { principalKind: "user", principalId: row.submitted_by }, "preview_build");
-  if (decision.role === "producer" || (row.build_class === "preview" && row.mode === "free")) return decision;
+  // Existing Studio Previews retain the same authority as Free Previews.
+  if (row.build_class === "preview") return decision;
+  if (decision.role === "producer") return await auth.authorizeInTransaction(db, row.project_id,
+    decision.principal, "release_build");
   if (row.build_class === "release" && row.mode === "studio") {
     const request = (await db.query<{ outcome: string | null }>(
       "SELECT outcome FROM stt_build_requests WHERE project_id=$1 AND job_id=$2 AND editor_id=$3 AND id=$4",
@@ -250,8 +254,10 @@ export async function authorizeSubmitter(
 /** Required before a build may have any effect: same permission, same membership. */
 export async function assertSubmitter(
   db: SqlClient, auth: ProjectAuthorizationService, row: FrozenRow,
-): Promise<void> {
-  assertSameAccess(auth, row, await authorizeSubmitter(db, auth, row));
+): Promise<Decision> {
+  const decision = await authorizeSubmitter(db, auth, row);
+  assertSameAccess(auth, row, decision);
+  return decision;
 }
 
 /** Act on an existing build as `principal`, holding its submitter's membership too.
@@ -435,7 +441,7 @@ export class ProjectBuildSubmissionService {
   }
 
   async submit(projectInput: string, principal: UserPrincipal, raw: unknown,
-    handoff?: { id: string; buildNewTimeline: boolean },
+    handoff?: { id: string; buildNewTimeline: boolean; agentId?: unknown },
   ): Promise<BuildReceipt> {
     if (!validProjectUuid(projectInput)) throw new BuildServiceError("invalid_build_request", 400);
     const projectId = projectInput.toLowerCase();
@@ -445,25 +451,17 @@ export class ProjectBuildSubmissionService {
         intent.mode !== "studio" || intent.checkpointId !== requestId)) {
       throw new BuildServiceError("invalid_build_request", 400);
     }
+    if (handoff?.agentId !== undefined && !validProjectUuid(handoff.agentId)) {
+      throw new BuildServiceError("invalid_build_request", 400);
+    }
+    const agentId = handoff?.agentId?.toLowerCase();
     const requestDigest = handoff === undefined ? buildIntentFingerprint(intent) :
-      fingerprint({ requestId, buildNewTimeline: handoff.buildNewTimeline, intent });
+      fingerprint({ requestId, buildNewTimeline: handoff.buildNewTimeline, ...(agentId && { agentId }), intent });
     const action = intent.buildClass === "release" && requestId === undefined ? "release_build" : "preview_build";
     const attempt = () => retrySerializable(async () =>
       await this.authorization.withAuthorizedMutation(projectId, principal, action, async (db, actorId, decision) => {
         if (requestId !== undefined && decision.role !== "editor") {
           throw new ProjectAuthError("action_not_allowed", 403);
-        }
-        const request = requestId === undefined ? undefined : (await db.query<{
-          started_at: Date | null; update_from_job_id: string | null;
-        }>(
-          "SELECT started_at,update_from_job_id FROM stt_build_requests WHERE project_id=$1 AND id=$2 AND editor_id=$3 " +
-            "AND outcome IS NULL AND reuse_job_id IS NULL FOR UPDATE", [projectId, requestId, actorId],
-        )).rows[0];
-        if (requestId !== undefined && !request) throw new BuildServiceError("not_found", 404);
-        // The frozen Studio job only creates a timeline. Preserve the prior
-        // working timeline unless the Editor explicitly asks for a new one.
-        if (request?.update_from_job_id && !handoff?.buildNewTimeline) {
-          throw new BuildServiceError("timeline_update_unavailable", 409);
         }
         // An explicit key is exclusive across accepted jobs and preflight refusals.
         // Lock *before* checking either table; retry the whole SERIALIZABLE
@@ -483,9 +481,6 @@ export class ProjectBuildSubmissionService {
         if (prior && prior.request_digest !== requestDigest) {
           throw new BuildServiceError("idempotency_conflict", 409);
         }
-        if (requestId === undefined && decision.role !== "producer" && intent.mode === "studio") {
-          throw new ProjectAuthError("action_not_allowed", 403);
-        }
         if (prior) {
           const frozen = await loadFrozen(db, projectId, prior.id);
           assertSameAccess(this.authorization, frozen.row, decision);
@@ -503,6 +498,18 @@ export class ProjectBuildSubmissionService {
             snapshotDigest: frozen.row.snapshot_digest,
           };
         }
+        const request = requestId === undefined ? undefined : (await db.query<{
+          started_at: Date | null; update_from_job_id: string | null;
+        }>(
+          "SELECT started_at,update_from_job_id FROM stt_build_requests WHERE project_id=$1 AND id=$2 AND editor_id=$3 " +
+            "AND outcome IS NULL AND reuse_job_id IS NULL FOR UPDATE", [projectId, requestId, actorId],
+        )).rows[0];
+        if (requestId !== undefined && !request) throw new BuildServiceError("not_found", 404);
+        // The frozen Studio job only creates a timeline. Preserve the prior
+        // working timeline unless the Editor explicitly asks for a new one.
+        if (request?.update_from_job_id && !handoff?.buildNewTimeline) {
+          throw new BuildServiceError("timeline_update_unavailable", 409);
+        }
         const refusal = (await db.query<{ request_digest: string; reason_code: string }>(
           "SELECT request_digest,reason_code FROM stt_build_preflight_refusals " +
             "WHERE project_id=$1 AND submitted_by=$2 AND idempotency_key=$3",
@@ -514,7 +521,18 @@ export class ProjectBuildSubmissionService {
           }
           return { refused: "settings_unavailable" } as const;
         }
+        if (requestId === undefined && decision.role !== "producer" && intent.mode === "studio") {
+          throw new ProjectAuthError("action_not_allowed", 403);
+        }
         if (request?.started_at) throw new BuildServiceError("invalid_transition", 409);
+        if (request) {
+          if (!agentId) throw new BuildServiceError("build_agent_required", 409);
+          const agent = (await db.query(
+            "SELECT id FROM stt_project_build_agents WHERE project_id=$1 AND id=$2 AND revoked_at IS NULL " +
+              "AND capabilities->'supported' ? 'studio_readback_v1'", [projectId, agentId],
+          )).rows[0];
+          if (!agent) throw new BuildServiceError("build_agent_unavailable", 409);
+        }
         const source = await this.source(db, projectId, intent);
         const settings = (await db.query<SettingsRow>(
           "SELECT settings_revision,settings_json,content_digest " +
@@ -553,14 +571,14 @@ export class ProjectBuildSubmissionService {
           "INSERT INTO stt_build_submissions(id,project_id,target_id,submitted_by,idempotency_key," +
             "request_digest,build_class,mode,expected_revision,document_id,document_json," +
             "document_digest,settings_revision,settings_json,settings_digest,snapshot_digest,submitted_at,source_kind,checkpoint_id," +
-            "production_notes_json,submitter_membership_version,submitter_admission_generation) " +
-            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)",
+            "production_notes_json,submitter_membership_version,submitter_admission_generation,designated_agent_id) " +
+            "VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)",
           [jobId, projectId, targetId, actorId, intent.idempotencyKey, requestDigest,
             row.build_class, row.mode, row.expected_revision, row.document_id, row.document_json,
             row.document_digest, row.settings_revision, row.settings_json,
             row.settings_digest, snapshotDigest, now, row.source_kind, row.checkpoint_id, row.production_notes_json,
             // The column refuses 0, so an unversioned decision can never be stored.
-            decision.membershipVersion ?? 0, decision.admissionGeneration ?? null],
+            decision.membershipVersion ?? 0, decision.admissionGeneration ?? null, agentId ?? null],
         );
         for (const pin of intent.selectedSources) {
           await db.query(
@@ -608,7 +626,7 @@ export class ProjectBuildSubmissionService {
           const { role } = await this.authorization.authorizeInTransaction(db, projectId, principal, "preview_build");
           const frozen = await loadFrozen(db, projectId, jobId);
           if (role !== "producer" && principal.principalId !== frozen.row.submitted_by &&
-              !(frozen.row.build_class === "preview" && frozen.row.mode === "free")) {
+              frozen.row.build_class !== "preview") {
             throw new ProjectAuthError("action_not_allowed", 403);
           }
           await assertSubmitter(db, this.authorization, frozen.row);

@@ -36,6 +36,7 @@ const migrationSql = [
   "project-builds/migrations/004_build_bar_results.sql",
   "project-builds/migrations/008_resolve_inventory.sql",
   "project-builds/migrations/010_build_requests.sql",
+  "project-builds/migrations/011_build_request_agent.sql",
   "project-collaboration/migrations/001_stt_live_collaboration.sql",
   "project-collaboration/migrations/002_document_basis.sql",
 ].map((file) => readFileSync(join(root, "packages", file), "utf8")).join("\n");

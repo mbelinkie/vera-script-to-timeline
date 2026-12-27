@@ -1,8 +1,9 @@
 import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { ProjectDocumentError, type ProjectDocumentService } from "@vera/project-documents";
 
-import { validProjectUuid } from "./pairing.js";
-import { BuildServiceError, retrySerializable, safeNumber, type BuildStatus, type SavedHeadBuildGuard } from "./submission.js";
+import { type BuildClock, validProjectUuid } from "./pairing.js";
+import { reconcileBuildLease } from "./status.js";
+import { BuildServiceError, checkedNow, retrySerializable, safeNumber, type BuildStatus, type SavedHeadBuildGuard } from "./submission.js";
 
 type User = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
 type Kind = "rough_cut" | "finished_video";
@@ -53,8 +54,8 @@ function view(row: RequestRow, actor: string, role: string) {
     checkpointId: row.id, sourceRevision: safeNumber(row.source_revision), sourceDigest: row.source_digest,
     status, jobId: row.job_id ?? row.reuse_job_id, jobStatus: row.status, reasonCode: row.reason_code,
     reusesTimeline: row.reuse_job_id !== null, updateFromJobId: row.update_from_job_id, videoUrl: row.video_url,
-    unread: row.outcome === null && (role === "editor" && actor === row.editor_id && row.editor_seen_at === null ||
-      role === "producer" && actor === row.producer_id && row.video_url !== null && row.producer_seen_at === null),
+    unread: (role === "editor" && actor === row.editor_id && row.outcome === null && row.editor_seen_at === null) ||
+      (role === "producer" && actor === row.producer_id && row.video_url !== null && row.producer_seen_at === null),
   };
 }
 
@@ -76,6 +77,7 @@ export class ProjectBuildRequestService {
     private readonly auth: ProjectAuthorizationService,
     private readonly documents: ProjectDocumentService,
     private readonly savedHead: SavedHeadBuildGuard,
+    private readonly clock: BuildClock = () => new Date(),
   ) {}
 
   async send(projectId: string, user: User, input: Record<string, unknown>) {
@@ -96,9 +98,7 @@ export class ProjectBuildRequestService {
               prior.source_digest !== sourceDigest) throw new BuildServiceError("idempotency_conflict", 409);
           return view(prior, actor, role);
         }
-        const assignee = await this.auth.authorizeInTransaction(db, projectId,
-          { principalKind: "user", principalId: editor }, "preview_build");
-        if (assignee.role !== "editor") return forbidden();
+        await this.auth.resolveBuildRequestEditor(db, projectId, editor);
         try {
           await this.savedHead(db, projectId);
           await this.documents.approveBuildRequestHead(db, projectId, user, id, sourceRevision, sourceDigest);
@@ -112,32 +112,47 @@ export class ProjectBuildRequestService {
         if ((await db.query("SELECT id FROM stt_build_requests WHERE project_id=$1 AND outcome IS NULL", [projectId])).rows[0]) {
           throw new BuildServiceError("build_request_open", 409);
         }
-        // The last delivered timeline for this Editor can be worked on again
-        // without a second job when the approved script bytes are identical.
+        // The approved bytes stay pinned. For timeline reuse, compare only
+        // the content of those checkpoints, ignoring collaboration bookkeeping.
         const previous = (await db.query<RequestRow>(REQUEST +
           " AND r.editor_id=$2 AND r.outcome IN ('approved','needs_changes')" +
           " ORDER BY r.sent_at DESC,r.id DESC LIMIT 1", [projectId, editor])).rows[0];
         const priorJobId = previous && verified(previous) ? previous.job_id ?? previous.reuse_job_id : null;
-        const sameScript = previous?.source_digest === sourceDigest;
+        const sameScript = previous && priorJobId !== null && (previous.source_digest === sourceDigest ||
+          (await db.query<{ matches: boolean }>(
+            "SELECT (old.document_json::jsonb - $4::text[]) = (fresh.document_json::jsonb - $4::text[]) AS matches " +
+            "FROM stt_document_checkpoints old JOIN stt_document_checkpoints fresh USING (project_id) " +
+            "WHERE old.project_id=$1 AND old.checkpoint_id=$2 AND fresh.checkpoint_id=$3",
+            [projectId, previous.id, id, ["liveHeadSequence", "liveStateVector", "liveContentHash", "rowEditRevision"]],
+          )).rows[0]?.matches === true);
         await db.query("INSERT INTO stt_build_requests(project_id,id,producer_id,editor_id,kind,note," +
           "source_revision,source_digest,reuse_job_id,update_from_job_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         [projectId, id, actor, editor, kind, note, sourceRevision, sourceDigest,
           sameScript ? priorJobId : null, sameScript ? null : priorJobId]);
         const row = (await db.query<RequestRow>(REQUEST + " AND r.id=$2", [projectId, id])).rows[0]!;
         return view(row, actor, role);
-      }));
+      }, undefined, [editor], { allowMissingParticipants: true }));
   }
 
   async read(projectId: string, user: User, requestId?: string) {
     if (!validProjectUuid(projectId) || (requestId !== undefined && !validProjectUuid(requestId))) return invalid();
-    return await this.auth.withAuthorizedMutation(projectId, user, "view_build_results", async (db, actor, { role }) => {
-      if (role !== "producer" && role !== "editor") return forbidden();
-      const row = (await db.query<RequestRow>(REQUEST +
-        " AND ($2::uuid IS NULL AND r.outcome IS NULL OR r.id=$2)" +
-        " AND ($3 OR r.editor_id=$4)", [projectId, requestId ?? null, role === "producer", actor])).rows[0];
-      if (!row && requestId !== undefined) throw new BuildServiceError("not_found", 404);
-      return row ? view(row, actor, role) : null;
-    });
+    return await retrySerializable(() =>
+      this.auth.withAuthorizedMutation(projectId, user, "view_build_results", async (db, actor, { role }) => {
+        if (role !== "producer" && role !== "editor") return forbidden();
+        const unreadDelivery = "(r.producer_id=$4 AND r.video_url IS NOT NULL AND r.producer_seen_at IS NULL)";
+        const row = (await db.query<RequestRow>(REQUEST +
+          " AND ($2::uuid IS NULL AND (r.outcome IS NULL OR ($3 AND " + unreadDelivery + ")) OR r.id=$2)" +
+          " AND ($3 OR r.editor_id=$4) ORDER BY " + unreadDelivery + " DESC, r.sent_at DESC, r.id DESC LIMIT 1",
+          [projectId, requestId ?? null, role === "producer", actor])).rows[0];
+        if (!row && requestId !== undefined) throw new BuildServiceError("not_found", 404);
+        if (!row) return null;
+        if (row.job_id && (row.status === "leased" || row.status === "running")) {
+          const job = await reconcileBuildLease(db, projectId, row.job_id, checkedNow(this.clock));
+          row.status = job.status;
+          row.reason_code = job.reason_code;
+        }
+        return view(row, actor, role);
+      }));
   }
 
   async change(projectId: string, user: User, requestId: string, command: Command, input?: unknown) {
@@ -155,7 +170,8 @@ export class ProjectBuildRequestService {
         if ((command === "take-back" && row.outcome === "taken_back") ||
             (command === "review" && row.outcome === value) ||
             (command === "deliver" && row.video_url === value)) return view(row, actor, role);
-        if (row.outcome !== null) return transition();
+        if (row.outcome !== null && !(command === "seen" && role === "producer" &&
+          actor === row.producer_id && row.video_url !== null)) return transition();
 
         if (command === "seen") {
           if (role === "producer" && (row.video_url === null || actor !== row.producer_id)) return transition();
@@ -164,12 +180,8 @@ export class ProjectBuildRequestService {
             "WHERE project_id=$1 AND id=$2 AND " + field + " IS NULL", args);
         } else if (command === "take-back") {
           if (row.job_id !== null) {
-            // Lock the dispatch so take-back cannot race a lease or status change.
-            // An interrupted job keeps its reconciliation state after the request closes.
-            const job = (await db.query<{ status: BuildStatus }>(
-              "SELECT status FROM stt_build_dispatches WHERE project_id=$1 AND job_id=$2 FOR UPDATE",
-              [projectId, row.job_id])).rows[0];
-            if (!job || !["cancelled", "verified_native", "waiting_reconcile"].includes(job.status)) return transition();
+            const job = await reconcileBuildLease(db, projectId, row.job_id, checkedNow(this.clock));
+            if (!["cancelled", "verified_native", "waiting_reconcile"].includes(job.status)) return transition();
           }
           await db.query("UPDATE stt_build_requests SET outcome='taken_back',resolved_by=$3 " +
             "WHERE project_id=$1 AND id=$2", [...args, actor]);

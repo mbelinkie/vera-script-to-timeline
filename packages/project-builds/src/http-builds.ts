@@ -101,8 +101,11 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
           if (!id) return reply(201, await deps.requests.send(projectId!, principal, object(await body(request),
             ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest"])));
           if (command === "start" || command === "start-new") {
-            return reply(202, await deps.submissions.submit(projectId!, principal, await body(request),
-              { id, buildNewTimeline: command === "start-new" }));
+            const data = await body(request);
+            if (!data || typeof data !== "object" || Array.isArray(data)) return invalid();
+            const { agentId, ...intent } = data as Record<string, unknown>;
+            return reply(202, await deps.submissions.submit(projectId!, principal, intent,
+              { id, buildNewTimeline: command === "start-new", agentId }));
           }
           if (command === "deliver" || command === "review") {
             const field = command === "deliver" ? "videoUrl" : "outcome";

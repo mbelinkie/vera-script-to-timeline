@@ -190,17 +190,19 @@ it("#2027 leaves typed words alone for reads that do not show the script and for
   expect(await h.send("viewer", "/presenter-recordings/status")).toMatchObject({ status: 200, body: { script: { revision: typed.revision + 1 } } });
 });
 
-it("takes back a handoff at the Producer's accepted live edit and remembers it after restart", async () => {
+it("takes back a handoff at the Producer's accepted live edit and persists requests and seen state across restart", async () => {
   const client = new CollaborationClient();
   const socket = await connectCollaborationSocket(client,
     `${h.origin.replace("http", "ws")}/v1/projects/${h.projectId}/collaboration`, { Authorization: h.bearers.owner! });
+  const requestId = randomUUID();
+  const requests = "/build-requests";
+  const path = requests + "/" + requestId;
+  const input = { requestId, editorId: h.actors.editor!.principalId, kind: "finished_video", note: "Synthetic handoff" };
+  let withdrawn: Awaited<ReturnType<typeof h.send>>;
   try {
     await client.whenSynced();
     const head = await h.head();
-    const requestId = randomUUID();
-    const requests = "/build-requests";
-    expect(await h.send("owner", requests, { requestId, editorId: h.actors.editor!.principalId,
-      kind: "finished_video", note: "Synthetic handoff", sourceRevision: head.revision, sourceDigest: head.digest }))
+    expect(await h.send("owner", requests, { ...input, sourceRevision: head.revision, sourceDigest: head.digest }))
       .toMatchObject({ status: 201, body: { status: "sent" } });
 
     await h.type("Editor can still make changes at this point");
@@ -208,13 +210,26 @@ it("takes back a handoff at the Producer's accepted live edit and remembers it a
     const row = h.document.activeDraft.blocks.find(block => block.type === "narration")!;
     editRow(client, row.id, () => "Producer change takes back the request");
     await client.whenSynced();
-    expect(await h.send("owner", requests + "/" + requestId))
-      .toMatchObject({ status: 200, body: { request: { status: "taken_back" } } });
+    withdrawn = await h.send("owner", path);
+    expect(withdrawn).toMatchObject({ status: 200, body: { request: { id: requestId, status: "taken_back" } } });
     expect(await h.head()).toEqual(head);
   } finally {
     socket.close();
     await socket.closed;
   }
+  expect(await h.send("owner", requests)).toMatchObject({ status: 200, body: { request: null } });
+
+  expect((await h.send("owner", "/document")).status).toBe(200);
+  const nextHead = await h.head();
+  const nextId = randomUUID();
+  const sent = await h.send("owner", requests, { ...input, requestId: nextId,
+    sourceRevision: nextHead.revision, sourceDigest: nextHead.digest });
+  expect(sent).toMatchObject({ status: 201, body: { id: nextId, status: "sent" } });
+  expect(await h.send("editor", requests)).toMatchObject({ status: 200, body: { request: { id: nextId, unread: true } } });
+  expect(await h.send("editor", requests + "/" + nextId + "/seen", undefined, "POST"))
+    .toMatchObject({ status: 200, body: { unread: false } });
+
   await h.restart();
-  expect(await h.send("owner", "/build-requests")).toMatchObject({ status: 200, body: { request: null } });
+  expect(await h.send("editor", requests)).toEqual({ status: 200, body: { request: sent.body } });
+  expect(await h.send("owner", path)).toEqual(withdrawn);
 });
