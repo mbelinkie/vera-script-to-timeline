@@ -500,7 +500,7 @@ const unavailable = (): ProjectDocumentError =>
   new ProjectDocumentError("service_unavailable", 503);
 const missing = (): ProjectDocumentError =>
   new ProjectDocumentError("not_found", 404);
-const conflict = (metadata?: Readonly<Record<string, string | number>>): ProjectDocumentError =>
+const conflict = (metadata?: Readonly<Record<string, string | number | null>>): ProjectDocumentError =>
   new ProjectDocumentError("version_conflict", 409, metadata);
 const reused = (): ProjectDocumentError =>
   new ProjectDocumentError("idempotency_conflict", 409);

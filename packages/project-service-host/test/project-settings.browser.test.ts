@@ -53,13 +53,15 @@ it.each(sizes)("shows the signed-in account and only its available email at $wid
     const { context, page } = await open(who, size, async page => {
       await page.route("**/authoring/account", async route => {
         const response = await h.request("/authoring/account", who);
+        const account = await response.json() as Record<string, unknown>;
         await route.fulfill({ status: response.status,
-          json: { ...await response.json(), membershipManagedByCatalog: true, scriptPresence: false } });
+          json: { ...account, membershipManagedByCatalog: true, scriptPresence: false } });
       });
       const accessPath = `/authoring/projects/${h.projectId}/access`;
       await page.route("**" + accessPath, async route => {
         const response = await h.request(accessPath, who);
-        await route.fulfill({ status: response.status, json: { ...await response.json(), admissionGeneration: "1" } });
+        const access = await response.json() as Record<string, unknown>;
+        await route.fulfill({ status: response.status, json: { ...access, admissionGeneration: "1" } });
       });
       await page.route("**/api/session", route => route.fulfill({ json: {
         authenticated: true, user: { id: h.actors[who]!.principalId, displayName, email },
