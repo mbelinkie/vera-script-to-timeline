@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { PrincipalRef } from "@vera/contracts";
-import { CaptureServiceError } from "@vera/public-page-capture";
 import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
@@ -49,6 +48,7 @@ import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
+import { createYouTubePresentationCapturePorts } from "./youtube-presentation-capture.js";
 
 export class QaStartupRefusal extends Error {
   override readonly name = "QaStartupRefusal";
@@ -567,23 +567,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     };
     const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) =>
       savePresentationAs(await enrolledPrincipal(), projectId, input);
-    const presentationPorts = {
+    const captureService = pageInfrastructure?.capture;
+    const presentationPortsFor = (principal: () => Promise<PrincipalRef>) => ({
+      ...(captureService && createYouTubePresentationCapturePorts(captureService, principal)),
       ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
-    };
-    const captureService = pageInfrastructure?.capture;
-    const readMeasurementsAs = async (principal: PrincipalRef,
-      ...[document, payloadId, pin]: Parameters<NonNullable<YouTubePresentationHostPort["readMeasurements"]>>) => {
-      try {
-        return await captureService?.readYouTubeWatchMeasurements(pin, { kind: "draft_occurrence",
-          projectId: document.projectId, resourceId: document.id, resourceVersionDigest: document.liveContentHash,
-          occurrenceId: payloadId }, principal);
-      } catch (error) {
-        // An older reference may have no watch capture in this service.
-        if (error instanceof CaptureServiceError && error.code === "resource_not_found") return undefined;
-        throw error;
-      }
-    };
+    });
     const accountAuthoringFor = async (principal: PrincipalRef): Promise<AccountAuthoring> => {
       const authorizeTimelineProject = async (projectId: string, action = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
@@ -595,14 +584,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
-        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts,
-          ...(captureService && { readMeasurements: (...args) => readMeasurementsAs(principal, ...args) }) } };
+        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input),
+          ...presentationPortsFor(() => Promise.resolve(principal)) } };
     };
     const speech = previewNarration && { narration: previewNarration, readSaved: readSavedHead };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts,
-          ...(captureService && { readMeasurements: async (...args) => readMeasurementsAs(await enrolledPrincipal(), ...args) }) },
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead,
+        { save: saveYouTubePresentation, ...presentationPortsFor(enrolledPrincipal) },
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
