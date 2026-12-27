@@ -183,7 +183,9 @@ it("#2226 Wide and Tight update the saved camera passage, survive reload and Und
     await expect.poll(() => camera.getAttribute("data-z30-framing"), poll).toBe("tight");
     await reload(page);
     await expect.poll(() => camera.getAttribute("data-z30-framing"), poll).toBe("tight");
-    await camera.getByRole("button", { name: "Wide", exact: true }).click();
+    // The selected framing is the sole tab stop in the locked r36 group.
+    // Reach Wide from Tight with the keyboard, using the same saved edit path.
+    await camera.getByRole("button", { name: "Tight", exact: true }).press("ArrowLeft");
     await expect.poll(framing, poll).toBe("wide");
     await expect.poll(() => camera.getAttribute("data-z30-framing"), poll).toBe("wide");
     await capture(page, "07-camera-wide");

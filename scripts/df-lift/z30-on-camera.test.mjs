@@ -323,3 +323,34 @@ test("#2226 mounted framing controls dispatch the saved occurrence once and neve
   await button.listeners.click();
   assert.equal(calls.length, 1);
 });
+
+test("#2226 selected framing's arrow keys use the guarded save and exact next focus", async () => {
+  const f = fixture();
+  Object.assign(f.saved, { id: "doc", projectId: "project" });
+  for (const r of f.saved.activeDraft.blocks) {
+    r.version = 2;
+    Object.assign(r.primaryVisualSequence, { id: r.id + "-seq", version: 5 });
+  }
+  const calls = [];
+  const edits = { writable: true, holdBlurRefresh() { return () => {}; },
+    async visual(...args) { calls.push(args); return { ok: true }; } };
+  const mount = mountCamera(f.root, f.saved, "1280x800", false, edits);
+  const [wide, tight] = f.second.right.children[1].querySelectorAll("[data-frame]");
+  const selected = [wide, tight].find(button => button.getAttribute("aria-pressed") === "true");
+  const alternate = selected === wide ? tight : wide;
+  const key = selected === wide ? "ArrowRight" : "ArrowLeft";
+  let prevented = 0;
+  const event = { key, preventDefault() { prevented++; } };
+  assert.equal(typeof selected.listeners.keydown, "function");
+  await selected.listeners.keydown(event);
+  assert.equal(prevented, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].framing, alternate === wide ? "wide" : "tight");
+  assert.ok(calls[0][3].selector.includes(alternate.getAttribute("data-frame")));
+  edits.writable = false;
+  await selected.listeners.keydown(event);
+  mount.dispose();
+  edits.writable = true;
+  await selected.listeners.keydown(event);
+  assert.equal(calls.length, 1);
+});

@@ -98,20 +98,32 @@ export function mountCamera(root, savedDocument, viewport, viewer, edits) {
   if (!viewer && edits?.writable) for (const { element, card, rowId } of mounts) {
     const basis = captureCameraFraming(savedDocument, rowId, card);
     if (!basis) continue;
-    for (const button of element.querySelectorAll("[data-frame]")) {
+    const buttons = [...element.querySelectorAll("[data-frame]")];
+    const choose = async (button) => {
+      if (disposed || pending || !edits.writable || !button) return;
       const framing = button.getAttribute("data-frame").endsWith(":wide") ? "wide" : "tight";
+      pending = true;
+      const release = edits.holdBlurRefresh();
+      try {
+        await edits.visual(rowId, { kind: "camera_framing_intent", basis, framing },
+          "Set On Camera " + (framing === "wide" ? "Wide" : "Tight"),
+          { selector: '[data-rowid=' + JSON.stringify(rowId) + '] [data-z30-card=' +
+            JSON.stringify(card.slotId + ":" + card.startTokenIndex) + '] [data-frame=' +
+            JSON.stringify(button.getAttribute("data-frame")) + ']' });
+      } finally { pending = false; void release(); }
+    };
+    for (const button of buttons) {
       button.removeAttribute("data-z30-unwired");
-      button.addEventListener("click", async () => {
-        if (disposed || pending || !edits.writable) return;
-        pending = true;
-        const release = edits.holdBlurRefresh();
-        try {
-          await edits.visual(rowId, { kind: "camera_framing_intent", basis, framing },
-            "Set On Camera " + (framing === "wide" ? "Wide" : "Tight"),
-            { selector: '[data-rowid=' + JSON.stringify(rowId) + '] [data-z30-card=' +
-              JSON.stringify(card.slotId + ":" + card.startTokenIndex) + '] [data-frame=' +
-              JSON.stringify(button.getAttribute("data-frame")) + ']' });
-        } finally { pending = false; void release(); }
+      button.addEventListener("click", () => choose(button));
+      // The locked framing group has one tab stop: the saved selection.
+      // Arrow keys reach the other option through the same guarded edit.
+      button.addEventListener("keydown", event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+            !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+        event.preventDefault();
+        const target = buttons.find(item => item.getAttribute("data-frame")
+          .endsWith(event.key === "ArrowLeft" ? ":wide" : ":tight"));
+        if (target && target !== button) return choose(target);
       });
     }
   }

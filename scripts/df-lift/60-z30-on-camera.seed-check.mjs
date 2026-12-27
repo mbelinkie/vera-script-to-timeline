@@ -189,11 +189,14 @@ export default {
     const menu = card.locator("[data-vmore]");
     assert.equal(await menu.isVisible(), false);
     await card.focus();
-    for (const framing of ["Wide", "Tight"]) {
-      const control = card.getByRole("button", { name: framing, exact: true });
-      await next.keyboard.press("Tab");
-      assert.equal(await control.evaluate(el => el === document.activeElement), true,
-        "focus reaches the live " + framing + " button, skipping the empty menu");
+    await next.keyboard.press("Tab");
+    const selected = card.locator('[data-frame][aria-pressed="true"]');
+    const other = card.locator('[data-frame][aria-pressed="false"]');
+    assert.equal(await selected.evaluate(el => el === document.activeElement), true,
+      "focus reaches the selected framing, skipping the empty menu");
+    assert.equal(await selected.getAttribute("tabindex"), "0");
+    assert.equal(await other.getAttribute("tabindex"), "-1");
+    for (const control of [selected, other]) {
       assert.notEqual(await note(control), '"Not available yet"');
       assert.equal(await control.isEnabled(), true);
     }
