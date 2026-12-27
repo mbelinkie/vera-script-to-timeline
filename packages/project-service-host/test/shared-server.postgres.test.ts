@@ -5,7 +5,7 @@ import { request as nodeRequest } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
-import { AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService,
+import { type BuildRequestEmail, type BuildRequestEmailOptions, AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService,
   ProjectBuildStatusService, ProjectBuildSubmissionService } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
   type Message } from "@vera/project-collaboration";
@@ -42,7 +42,7 @@ type Person = (typeof people)[number];
 describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted PostgreSQL login", () => {
   let postgres: DisposablePostgres, admin: pg.Client, runtime: QaPgPool, server: QaRunningServer, root: string, origin: string;
   let config: SharedCatalogConfig;
-  let start: () => Promise<QaRunningServer>;
+  let start: (buildRequestEmail?: BuildRequestEmailOptions) => Promise<QaRunningServer>;
   let archive: Record<string, string>, legacyProject: string, legacyActor: string;
   const ids = {} as Record<Person, string>;
   const sessions = new Map<string, { sessionId: string; authorization: string; csrfToken: string }>();
@@ -182,7 +182,8 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const admissionIdentity = { deployment: randomUUID(), database: identity, epoch: 1 };
     await gate.openVerified(await gate.initializeClosed(admissionIdentity, randomUUID()), () => Promise.resolve("b".repeat(64)));
     origin = `http://127.0.0.1:${config.port}`;
-    start = () => startSharedCatalogServer(config, {
+    start = (buildRequestEmail) => startSharedCatalogServer(config, {
+      ...(buildRequestEmail && { buildRequestEmail }),
       countdownRoot, admission: { root: admission, identity: admissionIdentity }, collaborationMaterializeDelayMs: 50,
       verifiedIdentity: { verifyCatalogPerson: request => {
         const personId = bearers.get(request.headers.get("authorization") ?? "");
@@ -1031,6 +1032,42 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       expect(started.status).toBe(202);
       expect(current.request).toMatchObject({ status: "building",
         jobId: (await started.json() as { jobId: string }).jobId });
+    }
+  });
+
+  it("addresses the fake request email to the assigned Editor's verified catalog account", async () => {
+    await admin.query("ALTER TABLE public.verified_member_emails ADD COLUMN observed_at timestamptz NOT NULL");
+    const addresses = ["account-132@example.invalid", "account-697@example.invalid"];
+    await admin.query("INSERT INTO public.verified_member_emails VALUES($1,$2,now()),($3,$4,now())",
+      [ids.owner, addresses[0], ids.editor, addresses[1]]);
+    await admin.query("CREATE ROLE synthetic_handoff_directory LOGIN");
+    await admin.query("GRANT SELECT (user_id,email,observed_at) ON public.verified_member_emails TO synthetic_handoff_directory");
+    const directory = createQaPgPool({ databaseUrl: postgres.url("synthetic_handoff_directory", CATALOG) });
+
+    const emails: BuildRequestEmail[] = [];
+    const docs = new ProjectDocumentService(runtime, new ProjectAuthorizationService(runtime, undefined, "shared-catalog"));
+    const head = await docs.getDocument(otherId, { principalKind: "user", principalId: ids.outsider });
+    const requestId = randomUUID();
+    const requests = `/projects/${otherId}/build-requests`;
+    await member(otherId, "owner", "administrator");
+    await member(otherId, "editor", "editor");
+    await server.stop();
+    try {
+      server = await start({ origin, accountDirectory: directory, sender: { send(message) {
+        emails.push(message);
+        return Promise.resolve();
+      } } });
+      expect((await call("owner", requests, "POST", { requestId, editorId: ids.editor, kind: "rough_cut",
+        note: "Check the ending", sourceRevision: head.revision, sourceDigest: head.digest })).status).toBe(201);
+      await expect.poll(() => emails).toEqual([expect.objectContaining({
+        to: addresses[1], text: expect.stringContaining(`/p/${otherId}/authoring?buildRequest=${requestId}`),
+      })]);
+      expect((await call("owner", requests + "/" + requestId + "/take-back", "POST")).status).toBe(200);
+    } finally {
+      await server.stop();
+      await directory.close();
+      await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=ANY($2)", [otherId, [ids.owner, ids.editor]]);
+      server = await start();
     }
   });
 

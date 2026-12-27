@@ -277,6 +277,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
   let imports: PresenterImport | undefined;
+  let buildRequests: ProjectBuildRequestService | undefined;
   let previewNarration: PreviewNarration | undefined;
   let pageCapture: PageCaptureHost | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
@@ -300,6 +301,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       // The current step runs again on the next start.
       const importsClosed = imports?.close().catch(() => undefined);
       const capturesClosed = pageCapture?.close().catch(() => undefined);
+      const buildEmailsClosed = buildRequests?.close();
       drain?.stopAccepting();
       closePreview?.();
       // The listener closes only once every open page's live connection has ended, so they end first.
@@ -322,6 +324,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       await importsClosed;
       await capturesClosed;
+      await buildEmailsClosed;
       // Disconnect live editors and write any pending merged text before the pool closes.
       try {
         try { await drain?.settled(); }
@@ -424,11 +427,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const live = hub = new CollaborationHub(collaboration);
+    buildRequests = new ProjectBuildRequestService(pool, auth, documents,
+      (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId),
+      infrastructure.accountMode?.sessions ? infrastructure.buildRequestEmail : undefined);
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
-      requests: new ProjectBuildRequestService(auth, documents,
-        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId),
-        infrastructure.accountMode?.sessions ? infrastructure.buildRequestEmail : undefined),
+      requests: buildRequests,
       withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),
@@ -656,6 +660,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }));
     if (idleFailed) throw new QaStartupRefusal();
     imports?.resume();
+    buildRequests.resumeEmails();
     historyWatch?.check();
     started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
