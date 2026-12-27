@@ -1316,10 +1316,12 @@ describe("live collaboration", () => {
       expect(guard).toHaveBeenCalledTimes(1);
       expect(rowText(b, row)).toBe("hello world accepted");
       expect(rowText(b, other)).toBe("peer row");
-      expect(a.retainedRestoreDrafts).toEqual([expect.objectContaining({ reason: "update_refused",
-        root: expect.objectContaining({ document: expect.objectContaining({ activeDraft: expect.objectContaining({
-          blocks: expect.arrayContaining([expect.objectContaining({ id: other, text: "peer row queued" })]),
-        }) }) }) })]);
+      expect(a.retainedRestoreDrafts).toHaveLength(1);
+      const retained = a.retainedRestoreDrafts[0]!;
+      expect(retained.reason).toBe("update_refused");
+      const retainedDocument = retained.root.document as unknown as ScriptDocumentV2;
+      expect(retainedDocument.activeDraft.blocks.find(block => block.id === other))
+        .toMatchObject({ id: other, text: "peer row queued" });
 
       // Another collaborator can save while this client retains its draft.
       editRow(b, other, text => text + " saved by peer");

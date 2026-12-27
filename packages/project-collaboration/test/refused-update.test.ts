@@ -2,12 +2,12 @@ import { toBase64 } from "lib0/buffer";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
-import { CollaborationClient } from "../src/client.js";
+import { CollaborationClient, type RestoreDraftStore } from "../src/client.js";
 import { decodeMessage, encodeMessage, type Message } from "../src/protocol.js";
 import { readRoot, seedRoot, type JsonObject } from "../src/tree.js";
 
 it("#2274 does not resend a refused Undo with the next edit", async () => {
-  const save = vi.fn();
+  const save = vi.fn<RestoreDraftStore["save"]>();
   const client = new CollaborationClient({ undoCaptureMs: 0, restoreDraftStore: { load: () => [], save } });
   const server = new Y.Doc();
   const sent: Message[] = [];
@@ -45,9 +45,8 @@ it("#2274 does not resend a refused Undo with the next edit", async () => {
     receive({ type: "refused", body: { seq: undo.seq, code: "update_refused" } });
     await rejected;
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenCalledWith(expect.objectContaining({
-      root: expect.objectContaining({ document: expect.objectContaining({ title: "before" }) }),
-    }));
+    expect(save.mock.calls.some(([draft]) =>
+      (draft.root.document as JsonObject).title === "before")).toBe(true);
     expect(client.isDocumentReady).toBe(false);
 
     // The host never accepted Undo. Reconnect without replaying its bytes.
