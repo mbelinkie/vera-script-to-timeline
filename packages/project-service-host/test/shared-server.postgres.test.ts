@@ -1037,9 +1037,9 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
 
   it("addresses the fake request email to the assigned Editor's verified catalog account", async () => {
     await admin.query("ALTER TABLE public.verified_member_emails ADD COLUMN observed_at timestamptz NOT NULL");
-    const addresses = ["account-132@example.invalid", "account-697@example.invalid"];
+    const addresses = { owner: "account-132@example.invalid", editor: "account-697@example.invalid" };
     await admin.query("INSERT INTO public.verified_member_emails VALUES($1,$2,now()),($3,$4,now())",
-      [ids.owner, addresses[0], ids.editor, addresses[1]]);
+      [ids.owner, addresses.owner, ids.editor, addresses.editor]);
     await admin.query("CREATE ROLE synthetic_handoff_directory LOGIN");
     await admin.query("GRANT SELECT (user_id,email,observed_at) ON public.verified_member_emails TO synthetic_handoff_directory");
     const directory = createQaPgPool({ databaseUrl: postgres.url("synthetic_handoff_directory", CATALOG) });
@@ -1059,9 +1059,8 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
       } } });
       expect((await call("owner", requests, "POST", { requestId, editorId: ids.editor, kind: "rough_cut",
         note: "Check the ending", sourceRevision: head.revision, sourceDigest: head.digest })).status).toBe(201);
-      await expect.poll(() => emails).toEqual([expect.objectContaining({
-        to: addresses[1], text: expect.stringContaining(`/p/${otherId}/authoring?buildRequest=${requestId}`),
-      })]);
+      await expect.poll(() => emails.map(email => email.to)).toEqual([addresses.editor]);
+      expect(emails[0]!.text).toContain(`/p/${otherId}/authoring?buildRequest=${requestId}`);
       expect((await call("owner", requests + "/" + requestId + "/take-back", "POST")).status).toBe(200);
     } finally {
       await server.stop();
