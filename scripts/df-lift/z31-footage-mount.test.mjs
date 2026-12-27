@@ -72,7 +72,7 @@ function assertChrome(node, placement, kind, count, role) {
   const more = node.querySelector("[data-vmore]");
   if (hasMarker) {
     assert.equal(marker.tag, "button");
-    assert.equal(marker.getAttribute("data-cmt-marker"), placement);
+    assert.equal(marker.getAttribute("data-cmt-marker"), standalone ? node.getAttribute("data-z31-payload") : placement);
     assert.equal(marker.textContent, "❝ " + count);
     assert.equal(marker.getAttribute("aria-label"), "Visual · <saved> & literal. " + count +
       (count === 1 ? " comment." : " comments.") + " Opens in the Comments sidebar.");
@@ -407,7 +407,7 @@ test("unresolved primary Research footage has the shared hover/focus control, wa
   listeners.get("pointerover")({ target: header, type: "pointerover" });
   const button = card.querySelector("[data-reselect]");
   assert.equal(button.getAttribute("data-reselect"), parent.id);
-  assert.equal(button.getAttribute("aria-label"), "Reselect the words this footage covers");
+  assert.equal(button.getAttribute("aria-label"), "Reselect the words this footage covers in “alpha beta gamma”");
   assert.equal(card.children[0], header);
   assert.equal(header.querySelector("[data-vmore]"), menu);
   assert.equal(card.children[1], button);

@@ -1894,7 +1894,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     const nextBasis = getBasis();
     if (current !== model || basis?.revision !== nextBasis?.revision || basis?.digest !== nextBasis?.digest) {
       const nextOccurrence = occurrenceFor(current, selected.rowId, selected.placementId);
-      if (!nextOccurrence?.snapshot) { close(false); return; }
+      if (!nextOccurrence?.snapshot || nextOccurrence.snapshot.transcriptEvidence === "none") { close(false); return; }
       model = current;
       occurrence = nextOccurrence;
       interval = boundInterval(occurrence.owner);
@@ -1918,7 +1918,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     close(false);
     const current = getDocument();
     occurrence = occurrenceFor(current, rowId, placementId);
-    if (!occurrence?.snapshot) return;
+    if (!occurrence?.snapshot || occurrence.snapshot.transcriptEvidence === "none") return;
     openTrim = trim;
     selected = { rowId, placementId };
     root.hidden = false;
