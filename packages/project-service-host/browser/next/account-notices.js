@@ -18,13 +18,16 @@ export function demotedNotice({ by, role, items, counted }) {
         : "These edits are kept in this browser. You can copy them before discarding them."),
     copied: `Copied ${items.length === 1 ? "1 edit. It stays" : items.length + " edits. They stay"} in this browser until you discard ${items.length === 1 ? "it" : "them"}.` };
 }
-export function savedNotice({ name, reconnected, ...edits }) {
+export function savedNotice({ name, reconnected, locked, ...edits }) {
   const as = name ? " as " + name : "";
+  const signedIn = reconnected ? `VERA is back. You’re still signed in${as}` : `You’re signed in${as}`;
+  const canEdit = reconnected ? " and can edit this script" : " and can still edit this script";
   return { kind: "saved", tone: "good", title: "Your edits were saved", buttons: ["ok"],
-    lead: (reconnected ? `VERA is back. You’re still signed in${as} and can edit this script`
-      : `You’re signed in${as} and can still edit this script`) + `, so VERA saved ${your(edits)}.` };
+    lead: locked ? `VERA saved ${your(edits)}.` : `${signedIn}${canEdit}, so VERA saved ${your(edits)}.` };
 }
-export function unappliedNotice() {
+export function unappliedNotice(outcome) {
+  if (outcome === "unconfirmed") return { kind: "unconfirmed", tone: "warning", title: "A kept edit couldn’t be confirmed", buttons: ["ok"],
+    lead: "VERA couldn’t confirm whether a change kept in this browser was saved. There are no words to copy from it." };
   return { kind: "unapplied", tone: "warning", title: "A kept edit couldn’t be applied", buttons: ["ok"],
     lead: "VERA couldn’t save a change kept in this browser. There are no words to copy from it." };
 }
