@@ -705,15 +705,14 @@ export default {
     const row = cameraRow(saved);
     const camera = row.primaryVisualSequence.slots.find(slot => slot.payload?.kind === "on_camera");
     const cameraTrigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${camera.id}"]`);
-    // This legacy synthetic Producer has no comment account, and On Camera
-    // cannot be changed or deleted. No menu is offered, rather than an empty
-    // or inert menu masquerading as an actionable button.
+    // This legacy synthetic Producer has no comment account, and On Camera cannot be
+    // deleted, so its menu offers Change type only: nothing in it is inert.
     assert.deepEqual(await cameraTrigger.evaluate(button => [...button.attributes].map(a => a.name).filter(name => /unwired/u.test(name))), []);
-    assert.equal(await cameraTrigger.getAttribute("hidden"), "");
-    assert.equal(await cameraTrigger.isVisible(), false);
-    assert.equal(await cameraTrigger.getAttribute("aria-disabled"), "true");
-    assert.equal(await cameraTrigger.getAttribute("aria-haspopup"), null);
-    assert.equal(await cameraTrigger.getAttribute("aria-expanded"), null);
+    assert.equal(await cameraTrigger.getAttribute("hidden"), null);
+    assert.equal(await cameraTrigger.getAttribute("aria-disabled"), null);
+    assert.equal(await cameraTrigger.getAttribute("aria-haspopup"), "menu");
+    assert.equal(await cameraTrigger.getAttribute("aria-expanded"), "false");
+    assert.equal(await cameraTrigger.getAttribute("aria-label"), "Visual actions: Change type");
     const add = next.locator(`#z20-script [data-addvisual="${row.id}"]`);
     assert.equal(await add.getAttribute("data-z35-unwired"), null);
     // r36's + Visual carries no aria-expanded, closed or open (the locked Z35 add zone's markup).
@@ -726,6 +725,8 @@ export default {
     const beforeKeyboard = await keyboardReceipt();
     assert.equal(beforeKeyboard.save, "saved");
     await cameraTrigger.dispatchEvent("click");
+    assert.deepEqual(await next.locator(menu + " [role=menuitem]").allInnerTexts(), ["Change type…"]);
+    await next.keyboard.press("Escape");
     assert.equal(await next.locator(menu).count(), 0);
     assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
 

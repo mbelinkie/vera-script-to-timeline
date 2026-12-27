@@ -4,7 +4,7 @@ import * as wide from "./z30-oc-wide.generated.js";
 import * as tight from "./z30-oc-tight.generated.js";
 import * as viewerWide from "./z30-oc-viewer-wide.generated.js";
 import * as viewerTight from "./z30-oc-viewer-tight.generated.js";
-import { captureCameraFraming, fullCameraCards } from "./z30-on-camera-data.js";
+import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-camera-data.js";
 import { z20Blocks } from "./z20-model.js";
 
 export const cameraViewer = savedProject => isAuthoringReadOnly(scriptPageRole(savedProject));
@@ -96,8 +96,7 @@ export function mountCamera(root, savedDocument, viewport, viewer, edits) {
   let disposed = false, pending = false;
   const dispose = () => { disposed = true; for (const { element } of mounts) element.remove(); };
   if (!viewer && edits?.writable) for (const { element, card, rowId } of mounts) {
-    const basis = captureCameraFraming(savedDocument, rowId, card);
-    if (!basis) continue;
+    if (!captureCameraFraming(savedDocument, rowId, card)) continue;
     const buttons = [...element.querySelectorAll("[data-frame]")];
     const choose = async (button) => {
       if (disposed || pending || !edits.writable || !button) return;
@@ -105,6 +104,11 @@ export function mountCamera(root, savedDocument, viewport, viewer, edits) {
       pending = true;
       const release = edits.holdBlurRefresh();
       try {
+        // Typing in the row since it was drawn moves the card's words, not the card.
+        await edits.settled();
+        const now = edits.state()?.document;
+        const basis = captureCameraFraming(now, rowId, liveCameraCard(savedDocument, now, rowId, card));
+        if (!basis) return;
         await edits.visual(rowId, { kind: "camera_framing_intent", basis, framing },
           "Set On Camera " + (framing === "wide" ? "Wide" : "Tight"),
           { selector: '[data-rowid=' + JSON.stringify(rowId) + '] [data-z30-card=' +

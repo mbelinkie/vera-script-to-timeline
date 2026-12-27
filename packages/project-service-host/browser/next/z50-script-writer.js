@@ -57,7 +57,7 @@ function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
-import { cameraFramingFor } from "./z30-on-camera-data.js";
+import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
 import { renameFor, stashFor } from "./z51-card-action-model.js";
 import { captureSelection, selectionAction, rowAddAction } from "./z51-selection-model.js";
@@ -1813,7 +1813,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
-      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent"].includes(command?.kind)
+      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent"].includes(command?.kind)
         ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
@@ -1841,6 +1841,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             edit = stashInsertFor(before, cardIntent, newId);
           else if (cardIntent.kind === "camera_framing_intent" && cardIntent.basis?.rowId === rowId)
             edit = cameraFramingFor(before, cardIntent.basis, cardIntent.framing);
+          else if (cardIntent.kind === "camera_type_intent" && cardIntent.basis?.rowId === rowId)
+            edit = cameraTypeFor(before, cardIntent.basis, cardIntent.visualType, newId);
           if (!edit) return refuse("This card or destination changed. Choose it again.");
           let next;
           try {

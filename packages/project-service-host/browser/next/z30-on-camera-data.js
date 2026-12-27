@@ -126,3 +126,27 @@ export function cameraFramingFor(doc, basis, framing) {
   return first && last ? { kind: "set_on_camera_framing_range", blockId: row.id,
     startTokenId: first.id, endTokenId: last.id, framing } : null;
 }
+
+/** The card drawn from `mounted`, as the script holds it now: typing in the row moves its words without
+ * redrawing it. The same slot must still have the same number of full appearances, so the count is safe. */
+export function liveCameraCard(mounted, doc, rowId, card) {
+  const cards = source => {
+    const row = source?.activeDraft?.blocks?.find(item => item.id === rowId);
+    return row?.type === "narration" ? fullCameraCards(row).filter(item => item.slotId === card?.slotId) : [];
+  };
+  const before = cards(mounted), now = cards(doc);
+  const at = before.findIndex(item => item.startTokenIndex === card?.startTokenIndex);
+  return at < 0 || before.length !== now.length || now[at].framing !== before[at].framing ? null : now[at];
+}
+
+/** Change type on On Camera: it fills words no visual covers, so the new visual goes on exactly its words. */
+export function cameraTypeFor(doc, basis, visualType, newId) {
+  if (!basis || !["web_capture", "onscreen_placeholder", "need_to_find", "visual_undefined"].includes(visualType)) return null;
+  const current = captureCameraFraming(doc, basis.rowId, basis);
+  if (!current || JSON.stringify(current) !== JSON.stringify(basis)) return null;
+  const row = doc.activeDraft.blocks.find(item => item.id === basis.rowId);
+  const spoken = row.tokens.filter(token => token.spoken !== false);
+  const first = spoken[basis.startTokenIndex], last = spoken[basis.endTokenIndexExclusive - 1];
+  return first && last ? { kind: "add_visual_on_selection", blockId: row.id, slotId: newId(), payloadId: newId(),
+    startTokenId: first.id, endTokenId: last.id, visualType } : null;
+}

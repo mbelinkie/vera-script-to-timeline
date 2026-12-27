@@ -1,9 +1,8 @@
 /* DF-51: what r36's visual menu does that its lifted rest state cannot carry. */
 
-/* Lifted card buttons specify display explicitly, overriding the browser's
-   default [hidden] rule. An unavailable menu trigger must not be visible or
-   focusable, even when the card or row is hovered. */
-#z20-script [data-vmore][hidden] { display: none !important; }
+/* A ⋯ with nothing to offer must not be visible or focusable, even when the card or row is
+   hovered. It keeps its room: r36's ⋯ rests unseen, and it is what makes the header 20px high. */
+#z20-script [data-vmore][hidden] { visibility: hidden !important; }
 
 /* r36 gives a focused item the browser's own focus ring; the lifted rest
    state's outline-style: none would hide it. */
@@ -139,10 +138,6 @@
   cursor: pointer;
 }
 
-#z20-script [data-z51-card-comment-create] { opacity: 0; }
-#z20-script [data-rowband]:hover [data-z51-card-comment-create],
-#z20-script [data-rowband]:focus-within [data-z51-card-comment-create] { opacity: 1; }
-
 [data-z51-range-pick] {
   position: fixed;
   z-index: 80;
@@ -176,15 +171,8 @@ body:has([data-r20ren], [data-z51-library-picker], [data-menu-pop][data-df-lift=
   color: #ffffff !important;
 }
 #z20-script [data-z51-new-comment] { cursor: default; border-style: dashed; }
-#z20-script [data-z51-source-name] {
-  display: block;
-  font: 400 11px/1.4 Inter, sans-serif;
-  color: #555d68;
-  overflow-wrap: anywhere;
-}
-#z20-script [data-z51-renamed-title] {
-  display: block;
-  font: 700 12px/1.4 Inter, sans-serif;
-  color: #22262c;
-  overflow-wrap: anywhere;
-}
+/* r36's data-dispname: a renamed card's own name, then the source it still comes from. */
+#z20-script [data-dispname] { display: grid; gap: 1px; margin: 2px 0 4px; min-width: 0; }
+#z20-script [data-dispname] > * { overflow-wrap: anywhere; }
+#z20-script [data-z51-renamed-title] { font: 600 12.5px/1.3 Inter, sans-serif; color: #16181c; }
+#z20-script [data-z51-source-name] { font: 400 11px/1.3 Inter, sans-serif; color: #5b636e; }

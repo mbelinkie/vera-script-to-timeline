@@ -23,6 +23,18 @@ test("On Camera and the other kinds keep r36's conditions for each action", () =
   // Unsupported On Camera actions are omitted, not inert.
   assert.deepEqual(items(cardMenu({ kind: "oc", words: true, cutaway: false })),
     []);
+  // Drawn on its exact words, On Camera changes type by adding a visual there. It is never deleted.
+  const camera = { rowId: "r", slotId: "oc" };
+  assert.deepEqual(items(cardMenu({ kind: "oc", words: true, camera, commentAnchor: { kind: "card" } })),
+    [["Change type…", null, "type"], ["Comment", null, "comment"]]);
+  assert.deepEqual(items(typeMenu({ kind: "oc", camera })), [
+    ["Web Capture", null, "change:capture"], ["Onscreen Placeholder", null, "change:placeholder"],
+    ["Need to Find", null, "change:needfind"], ["Visual Undefined", null, "change:undefined"]]);
+  const oc = { rowId: "r", slotId: "oc", kind: "oc", camera };
+  assert.deepEqual(menuAction("change:needfind", { visual: oc, rowId: "r" }, () => "x"),
+    { command: { kind: "camera_type_intent", basis: camera, visualType: "need_to_find" }, label: "Change type to Need to Find" });
+  for (const action of ["change:still", "change:clip", "change:oc", "delete"])
+    assert.equal(menuAction(action, { visual: oc, rowId: "r" }, () => "x"), null, action);
   // A plain save cannot change a pinned Research clip in place; deleting it is fine.
   assert.deepEqual(items(cardMenu({ kind: "clip", words: true, pinned: true })).filter(([, , action]) => action),
     [["Delete", null, "delete"]]);

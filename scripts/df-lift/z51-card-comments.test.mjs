@@ -131,19 +131,39 @@ test("mounted Viewer markers route the exact saved thread and refresh on resolut
     openCommentThread:(id,options)=>opened.push([id,options.cardAnchor]),openComment:anchor=>opened.push(["create",anchor])};
   const dispose=mountCardComments({root,frame,saved:()=>page});
   const marker=entry=>entry.controls.find(c=>c.hasAttribute("data-cmt-marker"));
-  const create=entry=>entry.controls.find(c=>c.hasAttribute("data-z51-card-comment-create"));
   const click=target=>listeners.get("click")({target,preventDefault(){},stopImmediatePropagation(){}});
   assert.equal(marker(a).textContent,"❝ 1");
   assert.equal(marker(b).textContent,"❝ 1");
-  click(marker(a));click(marker(b));click(create(b));
-  assert.deepEqual(opened,[["two",anchor("row","p3")],["other",anchor("row","p4")],["create",anchor("row","p4")]]);
+  // r36 draws a Viewer the markers only: a comment is started from the ⋯, which a Viewer's card has not.
+  assert.equal(a.controls.length,1);assert.equal(b.controls.length,1);
+  click(marker(a));click(marker(b));
+  assert.deepEqual(opened,[["two",anchor("row","p3")],["other",anchor("row","p4")]]);
   page={...page,commentDiscussions:{view:{...view,commentRevision:10,threads:view.threads.map(t=>t.id==="two"?{...t,resolved:true}:t)}}};
   listeners.get("vera-comments-changed")();
   assert.equal(marker(a).hasAttribute("data-z51-comment-hidden"),true);
   click(marker(a));
-  assert.equal(opened.length,3);
+  assert.equal(opened.length,2);
   const gone=structuredClone(head);gone.document.activeDraft.blocks.pop();
   page={...page,head:gone};click(marker(b));
-  assert.equal(opened.length,3);
+  assert.equal(opened.length,2);
   dispose();assert.equal(listeners.size,0);
+});
+
+test("a comment chip goes before the approximate-times note, which stays beside the spacer it sits in", () => {
+  const item=(name,attrs={})=>({name,attrs:new Map(Object.entries(attrs)),
+    setAttribute(k,v){this.attrs.set(k,v);},getAttribute(k){return this.attrs.get(k)??null;},hasAttribute(k){return this.attrs.has(k);},
+    removeAttribute(k){this.attrs.delete(k);},toggleAttribute(k,on){on?this.attrs.set(k,""):this.attrs.delete(k);},textContent:""});
+  for (const more of [true,false]) for (const note of [true,false]) {
+    const kids=[item("label"),...(note?[item("note",{"data-approximate-times":""})]:[]),item("spacer"),...(more?[item("more",{"data-vmore":"row"})]:[])];
+    for (const kid of kids) Object.defineProperty(kid,"previousElementSibling",{get:()=>kids[kids.indexOf(kid)-1]??null});
+    const header={get lastElementChild(){return kids.at(-1);},querySelector:s=>s==="[data-vmore]"?kids.find(k=>k.name==="more")??null:null,
+      insertBefore(chip,before){assert.ok(kids.includes(before));chip.name="chip";kids.splice(kids.indexOf(before),0,chip);}};
+    const node=item("card",{"data-card-comment-id":"p3","data-z31-placement":"row","data-z31-payload":"p3"});
+    node.closest=()=>item("row",{"data-rowid":"row"});
+    node.querySelector=s=>s==='[data-df-node="0.0"]'?header:null;
+    const page={head,commentAccount:{active:true,canComment:true},cardCommentEvidence:cardCommentEvidence(view,head)};
+    const root={ownerDocument:{createElement:()=>item("new")},querySelectorAll:()=>[node],contains:n=>n===node,addEventListener(){},removeEventListener(){}};
+    mountCardComments({root,frame:{addEventListener(){},removeEventListener(){}},saved:()=>page});
+    assert.deepEqual(kids.map(k=>k.name),["label","chip",...(note?["note"]:[]),"spacer",...(more?["more"]:[])]);
+  }
 });

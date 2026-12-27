@@ -32,14 +32,14 @@ async function assertCards(next, expected, viewport, viewer = false) {
     startTokenIndex: Number(el.getAttribute("data-next-card-start")),
     endTokenIndexExclusive: Number(el.getAttribute("data-z30-end")),
     variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
-    // #2226: the writable framing controls are live. This local enrollment
-    // cannot comment, and On Camera cannot change type or be deleted, so its
-    // empty action menu must be hidden (the signed-in account can comment).
+    // #2226: the writable framing controls and the ⋯ are live. This local enrollment
+    // cannot comment, and On Camera cannot be deleted, so its menu holds Change type only.
     framingActive: [...el.querySelectorAll("button[data-frame]")].every(control =>
       !control.disabled && !control.hasAttribute("aria-disabled") && !control.hasAttribute("data-z30-unwired")),
-    emptyMenuHidden: [...el.querySelectorAll("button[data-vmore]")].every(control =>
-      control.hidden && control.getAttribute("aria-disabled") === "true" &&
-      !control.hasAttribute("aria-haspopup") && !control.hasAttribute("data-z30-unwired")),
+    menuActive: [...el.querySelectorAll("button[data-vmore]")].every(control =>
+      !control.hidden && !control.disabled && !control.hasAttribute("aria-disabled") && !control.hasAttribute("data-z30-unwired") &&
+      control.getAttribute("aria-haspopup") === "menu" && control.getAttribute("aria-expanded") === "false" &&
+      control.getAttribute("aria-label") === "Visual actions: Change type"),
     rootEnabled: !el.hasAttribute("aria-disabled"),
     frames: [...el.querySelectorAll("[data-frame]")].map(control => [
       control.getAttribute("data-frame"), control.getAttribute("aria-pressed")]),
@@ -66,7 +66,7 @@ async function assertCards(next, expected, viewport, viewer = false) {
     assert.equal(card.variant, viewport);
     assert.equal(card.template, "z30-oc-" + (viewer ? "viewer-" : "") + card.framing);
     assert.ok(card.framingActive, "Wide/Tight are enabled and no longer marked unavailable");
-    assert.ok(card.emptyMenuHidden, "local enrollment offers no empty On Camera menu");
+    assert.ok(card.menuActive, "the On Camera ⋯ opens Change type and no longer says it is unavailable");
     assert.ok(card.rootEnabled && card.rect.width > 0 && card.rect.height > 0);
     assert.match(card.text, /On Camera/);
     assert.equal(card.buttons, viewer ? 0 : 3);
@@ -187,13 +187,24 @@ export default {
     });
     const card = next.locator("[data-z30-card]").first();
     const menu = card.locator("[data-vmore]");
-    assert.equal(await menu.isVisible(), false);
     await card.focus();
+    await next.keyboard.press("Tab");
+    assert.equal(await menu.evaluate(el => el === document.activeElement), true, "focus reaches the ⋯");
+    assert.notEqual(await note(menu), '"Not available yet"');
+    await next.keyboard.press("Enter");
+    const items = next.locator("[data-menu-pop] [role=menuitem]");
+    assert.deepEqual(await items.allInnerTexts(), ["Change type…"]);
+    await next.keyboard.press("Enter");
+    await next.locator('[data-menu-pop][aria-label="Change type"]').waitFor();
+    assert.deepEqual(await items.allInnerTexts(), ["Web Capture", "Onscreen Placeholder", "Need to Find", "Visual Undefined"]);
+    await next.keyboard.press("Escape");
+    assert.equal(await next.locator("[data-menu-pop]").count(), 0);
+    assert.equal(await menu.evaluate(el => el === document.activeElement), true, "Escape returns to the ⋯");
     await next.keyboard.press("Tab");
     const selected = card.locator('[data-frame][aria-pressed="true"]');
     const other = card.locator('[data-frame][aria-pressed="false"]');
     assert.equal(await selected.evaluate(el => el === document.activeElement), true,
-      "focus reaches the selected framing, skipping the empty menu");
+      "focus reaches the selected framing next");
     assert.equal(await selected.getAttribute("tabindex"), "0");
     assert.equal(await other.getAttribute("tabindex"), "-1");
     for (const control of [selected, other]) {

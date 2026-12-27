@@ -108,14 +108,15 @@ export function createFootageCard(document, card, viewport, role) {
   if (card.approximateTimes) insertBeforeSpacer(element, standalone && !comments ? "0.0.1" : "0.0.2", approximateTimesMark(document));
   if (card.displayName && card.sourceTitle) {
     const body = [...element.children].find(node => node.getAttribute("data-df-node") === "0.1");
-    const name = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
-    const source = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    const [names, name, source] = ["div", "span", "span"].map(tag => document.createElementNS("http://www.w3.org/1999/xhtml", tag));
+    names.setAttribute("data-dispname", card.placementId);
     name.setAttribute("data-z51-renamed-title", "");
     source.setAttribute("data-z51-source-name", "");
     name.append(document.createTextNode(card.displayName));
     source.append(document.createTextNode("Source: " + card.sourceTitle));
     // Retain the source attribution; only standalone footage keeps the transcript beside the picture.
-    if (body) { element.insertBefore(name, body); element.insertBefore(source, body); }
+    names.append(name, source);
+    if (body) element.insertBefore(names, body);
   }
   const attributes = {
     "data-z31-footage": card.key, "data-z31-row": card.rowId,

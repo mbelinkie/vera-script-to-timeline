@@ -178,14 +178,15 @@ export function createZ32Card(document, card, viewport, role) {
     }
   }
   if (card.displayName && card.sourceTitle) {
-    const name = document.createElement("div");
-    const source = document.createElement("div");
+    const [names, name, source] = ["div", "span", "span"].map(tag => document.createElement(tag));
+    names.setAttribute("data-dispname", card.occurrenceId);
     name.setAttribute("data-z51-renamed-title", "");
     source.setAttribute("data-z51-source-name", "");
     name.textContent = card.displayName;
     source.textContent = "Source: " + card.sourceTitle;
     const body = root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]');
-    body?.before(name, source);
+    names.append(name, source);
+    body?.before(names);
   }
   const mediaSlot = template.variants[viewport].slots.find(slot => slot.kind === "media");
   if (mediaSlot) {

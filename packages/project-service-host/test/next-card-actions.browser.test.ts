@@ -194,6 +194,53 @@ it("#2226 Wide and Tight update the saved camera passage, survive reload and Und
   });
 }, 120_000);
 
+it("#2226 Tight works straight after typing in the row, before the script is drawn again", async () => {
+  await studio(["Camera passage"], async ({ h, rows, open }) => {
+    const page = await openCard(open, "editor"), id = rows[0]!;
+    const row = async () => {
+      const found = (await saved(h)).document.activeDraft.blocks.find(block => block.id === id);
+      if (found?.type !== "narration") throw new Error("Missing camera row");
+      const slot = found.primaryVisualSequence!.slots[0];
+      return { text: found.text, framing: slot?.kind === "content" && slot.payload.kind === "on_camera" ? slot.payload.framing ?? "wide" : null };
+    };
+    await caret(page, id, 0);
+    await page.keyboard.type("New ");
+    await page.locator("[data-z30-card]").getByRole("button", { name: "Tight", exact: true }).click();
+    await expect.poll(row, poll).toEqual({ text: "New Camera passage", framing: "tight" });
+  });
+}, 120_000);
+
+it("#2226 On Camera's Change type puts the new visual on its words, survives reload and undoes in one step", async () => {
+  await studio(["Camera passage"], async ({ h, rows, open }) => {
+    const page = await openCard(open, "editor"), id = rows[0]!;
+    const slots = async () => {
+      const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === id);
+      if (row?.type !== "narration") throw new Error("Missing camera row");
+      return row.primaryVisualSequence!.slots.map(slot => slot.kind !== "content" ? slot.kind :
+        slot.payload.kind === "visual" ? slot.payload.pictureKind : slot.payload.kind);
+    };
+    const camera = page.locator("[data-z30-card]");
+    await camera.hover();
+    await camera.locator("[data-vmore]").click();
+    const items = page.locator("[data-menu-pop] [role=menuitem]");
+    expect(await items.allInnerTexts()).toEqual(["Change type…", "Comment"]);
+    await capture(page, "07b-camera-menu");
+    await items.first().click();
+    await page.locator('[data-menu-pop] [data-z51-action="change:placeholder"]').click();
+    await expect.poll(slots, poll).toEqual(["intentional_placeholder"]);
+    await expect.poll(() => camera.count(), poll).toBe(0);
+    await reload(page);
+    await expect.poll(() => page.locator('[data-z32-kind="placeholder"]').count(), poll).toBe(1);
+    await page.locator('[data-z32-kind="placeholder"]').hover();
+    await page.locator("[data-z32-kind] [data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="type"]').click();
+    await page.locator('[data-menu-pop] [data-z51-action="change:needfind"]').click();
+    await expect.poll(() => page.locator('[data-z32-kind="need-to-find"]').count(), poll).toBe(1);
+    await undo(page);
+    await expect.poll(() => page.locator('[data-z32-kind="placeholder"]').count(), poll).toBe(1);
+  });
+}, 120_000);
+
 it("#2226 Viewer cannot change a card or framing, even with a forged valid Rename command", async () => {
   await withClip(async ({ h, rows, open }) => {
     const page = await openCard(open, "viewer"), rowId = rows[0]!;
