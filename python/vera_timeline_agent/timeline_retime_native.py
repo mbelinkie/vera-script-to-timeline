@@ -49,6 +49,11 @@ def _transitions(timeline: Any) -> list[tuple[int, Any]]:
 
 def check_placement_tracks(timeline: Any, placed: Sequence[Mapping[str, Any]]) -> None:
     """Confirm the build's destination track still occupies its original slot."""
+    if not placed:
+        return
+    locations = {
+        uid: (kind, index) for uid, (kind, index, _) in live_items(timeline).items()
+    }
     for edit in placed:
         kind, index = edit["slot"]
         count = timeline.GetTrackCount(kind)
@@ -63,10 +68,16 @@ def check_placement_tracks(timeline: Any, placed: Sequence[Mapping[str, Any]]) -
             for slot in range(1, count + 1)
             if _try(timeline, "GetTrackName", kind, slot) == name
         ]
-        if not name or matching != [index]:
+        anchors = edit["trackAnchors"]
+        if (
+            not name
+            or matching != [index]
+            or not anchors
+            or any(locations.get(uid) != (kind, index) for uid in anchors)
+        ):
             raise RetimePrecheckError(
-                f"the {name!r} track for the new clip has changed in Resolve. "
-                "VERA cannot place the clip safely"
+                f"the {name!r} track for the new clip could not be confirmed in "
+                "Resolve. VERA cannot place the clip safely"
             )
 
 

@@ -132,7 +132,10 @@ class Batch:
 
 
 def _batch(
-    edits: Sequence[Mapping[str, Any]], timeline: Any, view: Mapping[str, Any]
+    edits: Sequence[Mapping[str, Any]],
+    timeline: Any,
+    view: Mapping[str, Any],
+    saved: Mapping[str, Any],
 ) -> Batch:
     batch = Batch([], [], [], [])
     tracks = {track["id"]: track for track in view["tracks"]}
@@ -163,6 +166,20 @@ def _batch(
                     "replaceAudio": False,
                 }
             )
+    if batch.placed:
+        leaving = {edit["resolveItemId"] for edit in batch.removed}
+        leaving.update(
+            edit["resolveItemId"] for edit in batch.ops if edit["replaceAudio"]
+        )
+        surviving = native.live_items(timeline).keys() - leaving
+        for edit in batch.placed:
+            edit["trackAnchors"] = [
+                item["resolveItemId"]
+                for row in saved["rows"]
+                for item in row["items"]
+                if item["trackId"] == edit["trackId"]
+                and item["resolveItemId"] in surviving
+            ]
     return batch
 
 
@@ -660,6 +677,7 @@ def update_once(
                             [e for p in chosen_plans for e in p["edits"]],
                             timeline,
                             view,
+                            saved,
                         )
                         extra["checked"] = retime.precheck(
                             timeline,
@@ -1059,6 +1077,7 @@ def update_once(
                 if Path(receipt["path"]) != paths[key]
             )
             native.select(project, timeline)
+            retime.check_placement_tracks(timeline, batch.placed)
             # Distinguish a setup-only failure from any possible clip edit.
             journal_output = output
             setup["editsStarted"] = True

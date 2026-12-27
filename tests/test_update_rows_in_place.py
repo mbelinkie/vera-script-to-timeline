@@ -30,6 +30,7 @@ from test_update_timeline_cli import (
 )
 from vera_timeline_agent import timeline_baseline
 from vera_timeline_agent import timeline_update as planning
+from vera_timeline_agent import timeline_update_native as native
 from vera_timeline_agent import update_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction, UncertainResult
 from vera_timeline_agent.build_timeline_once import exclusive_resolve_build
@@ -46,8 +47,11 @@ SCENARIOS = Path(__file__).parent / "data" / "review_scenarios"
 
 
 @pytest.fixture(autouse=True)
-def enable_unverified_row_updates(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(planning, "ALLOW_ROW_STRUCTURE_CHANGES", True)
+def enable_unverified_row_updates(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    if getattr(request, "param", True):
+        monkeypatch.setattr(planning, "ALLOW_ROW_STRUCTURE_CHANGES", True)
 
 
 class RowMedia(Media):
@@ -117,7 +121,12 @@ class RowProject(Project):
         track = self.current.tracks[kind, info["trackIndex"]]
         assert not any(i.start < start + length and start < i.GetEnd() for i in track)
         name = info["mediaPoolItem"].name
-        item = RowItem(f"new-{kind}-{name}-{start}", start, length, Media(name))
+        item = RowItem(
+            f"new-{kind}-{info['trackIndex']}-{name}-{start}",
+            start,
+            length,
+            Media(name),
+        )
         item.source_start = info["startFrame"]
         item.timeline = self.current
         track.append(item)
@@ -438,6 +447,7 @@ def _names(case: Case) -> list[tuple[str, int]]:
     return [(item.media.name, item.start) for item in items if item.media]
 
 
+@pytest.mark.parametrize("enable_unverified_row_updates", [False], indirect=True)
 @pytest.mark.parametrize(
     ("old", "new", "blocked"),
     [
@@ -453,10 +463,13 @@ def test_unverified_row_structure_is_refused_but_length_changes_still_work(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(planning, "ALLOW_ROW_STRUCTURE_CHANGES", False)
     case = _finished(tmp_path, monkeypatch, old, new)
+    before = native.snapshot(case.timeline)
     with pytest.raises(NeedsAction, match="tested in real Resolve"):
         case.run([blocked])
+    assert native.snapshot(case.timeline) == before
+    assert not _calls(case) and not case.project.imported
+    assert case.resolve.saves == 0 and len(case.project.timelines) == 1
     report = case.run("safe")
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
     assert [name for name, _ in _names(case)] == [name for _, name, _ in old]
@@ -839,8 +852,12 @@ def test_a_new_row_on_a_track_the_timeline_lacks_is_refused(
     assert "track the timeline does not have" in refused["d"]
 
 
-def test_a_new_overlay_is_refused_if_an_editor_track_displaced_its_track(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "when",
+    ["unchanged", "before planning", "during import", "during moves", "no anchor"],
+)
+def test_a_new_overlay_requires_the_original_track(
+    when: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     old = _script("build-1", [A, B, C])
     new = _script("build-2", [A, D, B, C])
@@ -866,16 +883,51 @@ def test_a_new_overlay_is_refused_if_an_editor_track_displaced_its_track(
     new[1]["events"].append(overlay["v2Event"])
     new[2]["events"].append(overlay)
     case = Finished(tmp_path, monkeypatch, old, new)
-    case.timeline.tracks["video", 3] = case.timeline.tracks.pop(("video", 2))
-    assert isinstance(case.timeline, RowTimeline)
-    case.timeline.track_names["video", 3] = "Overlays"
-    case.timeline.track_names["video", 2] = "Editor's track"
-    _hand_clip(case, "his", 0, 3)
+    timeline = case.timeline
+    assert isinstance(timeline, RowTimeline)
+    if when == "unchanged":
+        assert case.run(["d"])["status"] == "updated"
+        _holds(timeline, new[2])
+        return
 
-    with pytest.raises(NeedsAction, match=r"Overlays.*track.*changed"):
+    def displace_track() -> None:
+        timeline.tracks["video", 3] = timeline.tracks.pop(("video", 2))
+        timeline.track_names["video", 3] = "Original overlays"
+        _hand_clip(case, "his", 0, 3)
+
+    error: type[NeedsAction] | type[UncertainResult] = NeedsAction
+    if when == "before planning":
+        displace_track()
+    elif when == "no anchor":
+        timeline.tracks["video", 2].clear()
+    elif when == "during import":
+        error = UncertainResult
+        import_media = case.project.ImportMedia
+
+        def displace_on_import(paths: list[str]) -> list[Media]:
+            if ("video", 3) not in timeline.tracks:
+                displace_track()
+            return import_media(paths)
+
+        monkeypatch.setattr(case.project, "ImportMedia", displace_on_import)
+    else:
+        error = UncertainResult
+        move_items = timeline.MoveItems
+
+        def displace_on_move(*args: Any) -> bool:
+            if ("video", 3) not in timeline.tracks:
+                displace_track()
+            return move_items(*args)
+
+        monkeypatch.setattr(timeline, "MoveItems", displace_on_move)
+
+    with pytest.raises(error, match=r"Overlays.*track.*confirm"):
         case.run(["d"])
-    assert not _calls(case)
-    assert len(case.project.timelines) == 1
+    assert not any(i.uid.startswith("new-") for i in timeline.tracks["video", 2])
+    if when != "during moves":
+        assert not _calls(case)
+    if error is NeedsAction:
+        assert len(case.project.timelines) == 1
 
 
 def test_a_record_written_before_rows_could_move_still_loads(
