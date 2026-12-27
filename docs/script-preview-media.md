@@ -4,9 +4,10 @@ This is a read-only source-local preview service, separate from Library playback
 build media and live script edits. It never downloads a source or modifies the
 saved script. The local host must be configured with the existing
 `VERA_RESEARCH_MEDIA_PROJECT`, `VERA_RESEARCH_MEDIA_ROOT`,
-`VERA_RESEARCH_MEDIA_PYTHON`, optional `VERA_RESEARCH_EXPORT_ROOT` and an
-absolute, dedicated `VERA_SCRIPT_PREVIEW_CACHE_ROOT` outside original media
-roots. Its parent must already exist. Only the configured project is served.
+`VERA_RESEARCH_MEDIA_PYTHON` and optional `VERA_RESEARCH_EXPORT_ROOT`. Copies are
+kept beside the private identity file unless `VERA_SCRIPT_PREVIEW_CACHE_ROOT`
+names an absolute, dedicated folder outside original media roots, whose parent
+must already exist. Only the configured project is served.
 The account gateway does not provision this local media port and remains closed.
 
 For a host embedding a trusted local-import approval registry, the
@@ -124,7 +125,7 @@ the reservation. The separately verified temporary source copy is not a cache
 recipe. Disk, cancellation or encoding failure releases staging and preserves
 originals.
 
-Production player/panel and CSP wiring are outside #1919 phase 3 (#1921 owns
-the narrow native same-origin media CSP). Real Mac browser playback, verified
+The panel (`browser/next/script-preview-panel.js`, #1921) is the client. The
+`/next/` page's CSP allows media from its own origin for it. Real Mac browser playback, verified
 trimmed picture/sound and performance, and protected full validation are
 final-phase acceptance, not established by the protocol tests.

@@ -160,7 +160,8 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
 // rejected stale anchor on a new document or invent a successful thread.
 export async function postCreate(saved, capture, draft, {makeId, retry, type = "ordinary"} = {}) {
   const current = saved.commentDiscussions, cap = saved.commentAccount;
-  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
+  if (cap && !cap.active) return {posted:false, denied:true};
+  if (!cap || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
   const active = view => commentTargets(view,saved.head)?.find(({thread,attached}) =>
     attached && !thread.resolved && typeOf(thread) === (retry ? retry.operation.type ?? "ordinary" : type) &&
     sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
@@ -200,7 +201,7 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
   const thread = view.threads.find(t => t.id === body.operation.threadId);
   if (committed && (!thread || !next.openable.has(thread.id) ||
       !commentTargets(view,saved.head)?.find(t => t.thread.id === thread.id)?.attached ||
-      thread.attachment.quotedText !== capture.liveText.quote ||
+      thread.attachment.quotedText !== (capture.liveText?.quote ?? null) ||
       messageIn(view,body.operation)?.body !== body.operation.body ||
       typeOf(thread) !== (body.operation.type ?? "ordinary") ||
       !sameCommentAnchor(thread.attachment.anchor,body.operation.anchor)))
@@ -218,7 +219,8 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
  */
 export async function postOwn(saved, build, {retry} = {}) {
   const cap = saved.commentAccount, current = saved.commentDiscussions;
-  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {saved: false};
+  if (cap && !cap.active) return {saved: false, denied: true};
+  if (!cap || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {saved: false};
   async function submit(body, again) {
     if (!body) return {saved: false};
     let receipt, conflict;

@@ -52,7 +52,7 @@ export function decorateSortRows(root, savedProject, sorting, viewport) {
   }
   if (!sort) return; // already decorated
   sort.replaceWith(renderSortBack(root.ownerDocument, viewport));
-  for (const marker of ["data-topundo", "data-r32hist-btn", "data-cxbtn", "data-foot-btn", "data-r32build-btn"]) {
+  for (const marker of ["data-topundo", "data-r32hist-btn", "data-cxbtn", "data-foot-btn", "data-prompter-btn", "data-r32build-btn"]) {
     for (const element of row.querySelectorAll("[" + marker + "]")) element.remove();
   }
   // r36's normal-only dividers flank History and Build; retain the flex spacer.

@@ -286,7 +286,8 @@ def test_addition_in_a_gap_between_one_rows_clips_stays_unassigned() -> None:
     )
 
 
-def test_spanning_music_does_not_assign_a_deleted_rows_replacement() -> None:
+@pytest.mark.parametrize("kind", ["music", "row_audio"])
+def test_spanning_music_does_not_assign_a_deleted_rows_replacement(kind: str) -> None:
     rows = [
         {
             "rowId": "a",
@@ -302,7 +303,7 @@ def test_spanning_music_does_not_assign_a_deleted_rows_replacement() -> None:
         "bed": {"startFrame": 0, "durationFrames": 48},
     }
     addition = {"startFrame": 24, "durationFrames": 24}
-    kinds = {"music-event": "music"}
+    kinds = {"music-event": kind}
     assert cli._row_for_addition(addition, rows, current, kinds) is None
     current["b-video"] = {"startFrame": 24, "durationFrames": 24}
     assert cli._row_for_addition(addition, rows, current, kinds) == "b"

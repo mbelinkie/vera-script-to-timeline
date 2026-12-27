@@ -163,6 +163,11 @@ Clock = TypedDict(
 )
 
 
+class HighlightAppearanceV1(TypedDict):
+    dimPercent: int
+    featherPageUnits: int
+
+
 class PixelSizeV1(TypedDict):
     width: PositiveSafeInteger
     height: PositiveSafeInteger
@@ -525,6 +530,12 @@ class OrdinaryPdfDeliveryV1(TypedDict):
     segments: list[OrdinaryPdfSegmentV1]
 
 
+class PageSpotlightInputV1(TypedDict):
+    payloadId: EntityId
+    revision: dict[str, Any]
+    appearance: HighlightAppearanceV1
+
+
 class YouTubePageInputV1(TypedDict):
     payloadId: EntityId
     capture: script_document_v2_schema.YouTubePresentationCapturePinV2
@@ -787,6 +798,12 @@ class MeasuredBoundaryAlgorithmV1(TypedDict):
     parameters: dict[str, Any]
 
 
+class WallOfTextCountdown(TypedDict):
+    assetId: EntityId
+    contentHash: ContentHash
+    frameCount: int
+
+
 class TokenPair(TypedDict):
     beforeTokenId: EntityId
     afterTokenId: EntityId
@@ -941,6 +958,7 @@ class CompilerDependenciesV2(TypedDict):
     tracks: list[TrackV2]
     roles: TrackRolesV2
     narrationTimingMaps: list[NarrationTokenTimingMapV2]
+    missingResolveTransitions: NotRequired[list[Literal["Cross Dissolve", "Edge Wipe"]]]
     rowAudioLowAttenuationDb: NotRequired[float]
     rowAudioTreatment: NotRequired[RowAudioTreatmentV2]
     musicBindings: NotRequired[list[MusicBindingV2]]
@@ -948,7 +966,9 @@ class CompilerDependenciesV2(TypedDict):
     preparedMedia: list[PreparedMediaBindingV1]
     ordinaryPdfDeliveries: NotRequired[list[OrdinaryPdfDeliveryV1]]
     youtubePages: NotRequired[list[YouTubePageInputV1]]
+    pageSpotlights: NotRequired[list[PageSpotlightInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
+    wallOfTextCountdown: NotRequired[WallOfTextCountdown]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]

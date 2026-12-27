@@ -25,8 +25,8 @@ export interface ClientOptions {
 
 export interface RetainedRestoreDraft {
   id: string;
-  /** Why it was kept. Absent for a Restore. */
-  reason?: "script_locked";
+  /** Why it was kept. Absent for a Restore. A refused update cannot be replayed. */
+  reason?: "script_locked" | "update_refused";
   /** The edit generation and last known shared revision of the local draft. */
   restoreRevision: number;
   basis?: Pick<LiveStatus, "documentRevision" | "liveSequence">;
@@ -84,15 +84,18 @@ export class CollaborationClient {
 
   private readonly origin = {};
   private readonly carryOrigin = {};
+  /** Edits from an earlier visit: sent like new ones, but not this session's to undo. */
+  private readonly earlierOrigin = {};
   private readonly listeners = new Set<() => void>();
   private shared: ReturnType<CollaborationClient["createDocument"]>;
   private readonly drafts: RetainedRestoreDraft[] = [];
   private draftReadState: RestoreDraftReadState = "idle";
   /** A waiter belongs to this live document, not its replacement after retention. */
-  private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" } = {};
+  private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
   private refusedByLock = 0;
+  private refusedUpdates = 0;
   private lockAsked = false;
   private finishing = false;
   private keptOfflineDraft = false;
@@ -230,6 +233,9 @@ export class CollaborationClient {
   /** How many times this client has kept a draft because the script was locked first. Earlier sessions do not count. */
   get lockRefusals(): number { return this.refusedByLock; }
 
+  /** Permanently refused updates retained for copying, not for replay. */
+  get updateRefusals(): number { return this.refusedUpdates; }
+
   /** The script is locked, or is about to be, and this person may not change it. */
   get lockedOut(): boolean { return this.finishing || (this.status?.scriptLock !== undefined && !this.canEdit); }
 
@@ -246,6 +252,28 @@ export class CollaborationClient {
 
   /** True while this person has changes the server has not yet stored. */
   get hasUnsyncedChanges(): boolean { return this.ackedSeq < this.localSeq; }
+
+  /** This person's changes so far, and how many of them the server has stored. */
+  get changeCount(): number { return this.localSeq; }
+  get storedChangeCount(): number { return this.ackedSeq; }
+
+  /** Everything changed here that the server has not stored, for `adopt` on a later visit. */
+  unsentUpdate(): { update: Uint8Array; restoreRevision: number } | undefined {
+    if (!this.hasUnsyncedChanges || !this.isDocumentReady) return undefined;
+    return { restoreRevision: this.restoreRevision, update: Y.encodeStateAsUpdate(this.doc,
+      this.status && (this.status.restoreRevision ?? 0) === this.restoreRevision ? base64ToBytes(this.status.stateVector) : undefined) };
+  }
+
+  /**
+   * Take back what `unsentUpdate` kept. It merges and is sent as an edit made while disconnected
+   * would be; taking it twice, or after the server stored it, changes nothing. False if a
+   * checkpoint was restored since: those edits have no place in this document.
+   */
+  adopt({ update, restoreRevision }: { update: Uint8Array; restoreRevision: number }): boolean {
+    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision) return false;
+    Y.applyUpdate(this.doc, update, this.earlierOrigin);
+    return true;
+  }
 
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -315,7 +343,7 @@ export class CollaborationClient {
     }
   }
 
-  private retainRestoreDraft(reason?: "script_locked"): void {
+  private retainRestoreDraft(reason?: RetainedRestoreDraft["reason"]): void {
     if (this.pendingDraft) return;
     const draft: RetainedRestoreDraft = { id: crypto.randomUUID(), restoreRevision: this.restoreRevision, root: this.read(),
       ...(reason && { reason }),
@@ -323,7 +351,8 @@ export class CollaborationClient {
     this.drafts.push(draft);
     this.pendingDraft = draft;
     this.syncGeneration.refusal = reason ?? "restore_epoch_mismatch";
-    if (reason) this.refusedByLock += 1;
+    if (reason === "script_locked") this.refusedByLock += 1;
+    if (reason === "update_refused") this.refusedUpdates += 1;
     // Before this connection's first document update, the Restore was missed while away.
     this.pendingDraftMissedRestore = !this.handshaken && !reason;
     void this.saveRestoreDraft();
@@ -418,6 +447,13 @@ export class CollaborationClient {
       if (message.body.code === "restore_epoch_mismatch") this.retainRestoreDraft();
       // Sending it again after an unlock would surprise everyone, so it is only kept to copy.
       else if (message.body.code === "script_locked") this.retainRestoreDraft("script_locked");
+      else if (message.body.code === "update_refused") {
+        // A rejected Yjs update cannot be removed from the local document or
+        // safely included in a later diff. Keep the unaccepted draft (including
+        // any edits already in flight) before reconnecting to the accepted head.
+        this.failure = message.body.code;
+        this.retainRestoreDraft("update_refused");
+      }
       else {
         this.failure = message.body.code;
         this.resend = true;

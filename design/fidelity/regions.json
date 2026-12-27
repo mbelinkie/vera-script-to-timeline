@@ -3202,10 +3202,10 @@
       "status": "locked",
       "authority": "s03-r36",
       "reference": {
-        "design": "s03-r36",
+        "design": "s03-r36-1921-preview-button",
         "entry": "default"
       },
-      "state": "s03.default",
+      "state": "s03.1921-preview-button",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -3337,7 +3337,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose in the signed-in Viewer account (#1684). The primary clip cutaway keeps its start anchor and displays only the closing number. Pending because saved whitespace is preserved and the app uses inert spans with generated glyphs and saved word labels where r36 uses buttons with child spans and an estimated start label."
+      "note": "Full representative saved prose in the signed-in Viewer account (#1684). The primary clip cutaway keeps its start anchor and displays only the closing number. All 61 words and both bracket boxes sit exactly where r36 puts them at both sizes; the pixels that differ from line four on come only from the page position (0 px at both sizes when both sides are drawn at the same vertical pixel phase, 2026-12-26). Pending for structure only: saved whitespace is preserved and the app uses inert spans with generated glyphs and saved word labels where r36 uses buttons with child spans and an estimated start label."
     },
     {
       "id": "s03.dfz-z35-return.default",
@@ -3391,7 +3391,7 @@
     {
       "id": "s03.dfz-z35-return.role-viewer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
@@ -3410,7 +3410,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-return][data-z35-slot=\"956467ec-6f14-5788-bd31-fa183e71a7be\"]"
       },
-      "note": "Whole compact return wrapper including its insertion gap; saved base-slot occurrence. Read-only viewer presentation; no editing controls (addzone is spacer only). Pixel lock deferred to #1559 pending Producer approval."
+      "note": "Whole compact return wrapper including its insertion gap; saved base-slot occurrence. Read-only viewer presentation; no editing controls (addzone is spacer only). Producer-approved subpixel masks in #1559."
     },
     {
       "id": "s03.dfz-z35-addzone.role-viewer",
@@ -4260,7 +4260,8 @@
         },
         "setup": [
           {
-            "action": "click",
+            "action": "press",
+            "key": "Enter",
             "target": {
               "role": "button",
               "name": "1024 × 768",
@@ -4273,15 +4274,6 @@
             "target": {
               "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]"
             }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
           }
         ]
       },
@@ -4291,7 +4283,7 @@
         "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])",
         "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])" } }]
       },
-      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes."
+      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 the design's own size button is pressed from the keyboard, so the pointer never parks over the page and both sizes compare the same focused card, with its ring and Reselect range button. Pending: the Reselect label says still image where r36 says footage, and at 1024x768 r36 leaves the connector dot at its 1280 position after the switch (left 44px at both sizes), 8 px from where its own rule puts it (#1529)."
     },
     {
       "id": "s03.dfz-z32-hold.default",

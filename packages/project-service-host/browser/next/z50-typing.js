@@ -13,8 +13,9 @@ export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text
 // The transient selected-words controls have their own blur deferral.
 export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu], [data-z51-reselect-panel]");
 const historyControl = target => target?.closest?.("[data-z62-history]");
+export const wallControl = target => target?.closest?.('[data-z32-kind="wall-of-text"]');
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
-const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback]";
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn], [data-z30-card] [data-frame], [data-z35-return] [data-frame]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -167,6 +168,7 @@ export function createEdits({ document, status, remount }) {
   let restoreTyping, paintTyping;
   // Session-only selection survives the writer’s region remount.
   let footage = null;
+  let audioCueId = null;
   // #1839: the one trim whose first save failed. Attaching a writer ends it.
   let unsavedTrim = null;
   const matchesTrimReceipt = (state, receipt) => !!state && state.undoEpoch === receipt.undoToken &&
@@ -346,7 +348,8 @@ export function createEdits({ document, status, remount }) {
     if (!pending) return;
     await writer.settled();
     if (pending !== pendingBlur || writer.read().recordingHold || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
-        selectionControl(document.activeElement) || historyControl(document.activeElement) || writer.read().restoreLocked) return;
+        selectionControl(document.activeElement) || historyControl(document.activeElement) ||
+        wallControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
@@ -401,8 +404,11 @@ export function createEdits({ document, status, remount }) {
       });
       return true;
     },
-    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; writer = next; notify(); },
+    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; unsavedTrim = null; audioCueId = null; writer = next; notify(); },
     setNotice(text) { notice = text; notify(); },
+    /** The words held to copy, and letting go of them once they are kept elsewhere. */
+    retainedText: () => retainedInput,
+    dropRetained() { retainedInput = ""; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length || !!writer?.read().recordingHold,
     recordingRequired: rowId => writer?.recordingRequired?.(rowId) ?? false,
     async cancelRecording() {
@@ -474,6 +480,8 @@ export function createEdits({ document, status, remount }) {
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
       return owner.retry();
     },
+    resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
+    cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
     previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??
@@ -490,6 +498,63 @@ export function createEdits({ document, status, remount }) {
     },
     releaseRestore(token) { return writer?.releaseRestore(token) ?? false; },
     completeRestore(token) { return writer?.completeRestore(token) ?? false; },
+    get audioCueId() { return audioCueId; },
+    async openAudio(cueId) {
+      const owner = writer;
+      if (!edits.writable || !owner.read().document.rowAudioSpans?.some(cue => cue.id === cueId)) return;
+      audioCueId = cueId;
+      await owner.settled();
+      if (owner === writer && audioCueId === cueId) await redraw(null);
+    },
+    async closeAudio() {
+      const closed = audioCueId;
+      audioCueId = null;
+      if (!writer) return;
+      await redraw(null);
+      if (closed && !audioCueId) document.querySelector(`[data-bed-face="${CSS.escape(closed)}"]`)?.focus({ preventScroll: true });
+    },
+    async removeAudio(cue) {
+      const owner = writer, sequence = ++receiptSequence;
+      if (!edits.writable || audioCueId !== cue.id) return { ok: false };
+      const result = await owner.removeAudio(cue, () => owner === writer && audioCueId === cue.id);
+      if (owner !== writer) return result;
+      if (result.ok || result.committed) { audioCueId = null; await redraw(null); }
+      await actionReceipt(owner, sequence, result, "Audio cue removed.");
+      return result;
+    },
+    async readAudioWaveform(cue, signal) {
+      const owner = writer;
+      if (!owner || !edits.writable || audioCueId !== cue.id) return null;
+      return owner.readAudioWaveform(cue, signal, () => owner === writer && audioCueId === cue.id);
+    },
+    async setAudioLevel(cue, level) {
+      const owner = writer, sequence = ++receiptSequence;
+      if (!edits.writable || audioCueId !== cue.id) return { ok: false };
+      const result = await owner.setAudioLevel(cue, level, () => owner === writer && audioCueId === cue.id);
+      if (owner !== writer) return result;
+      if (result.ok || result.committed) await redraw(null);
+      await actionReceipt(owner, sequence, result, "Audio level changed.");
+      return result;
+    },
+    async readAudioGeometry(cue) {
+      const owner = writer;
+      if (!owner || !edits.writable || audioCueId !== cue.id) return null;
+      return owner.readAudioGeometry(cue, () => owner === writer && audioCueId === cue.id);
+    },
+    async previewAudioRange(cue, signal, scope = "range") {
+      const owner = writer;
+      if (!owner || !edits.writable || audioCueId !== cue.id) return null;
+      return owner.previewAudioRange(cue, signal, () => owner === writer && audioCueId === cue.id, scope);
+    },
+    async setAudioSettings(cue, edit) {
+      const owner = writer, sequence = ++receiptSequence;
+      if (!owner || !edits.writable || audioCueId !== cue.id) return { ok: false };
+      const result = await owner.setAudioSettings(cue, edit, () => owner === writer && audioCueId === cue.id);
+      if (owner !== writer) return result;
+      if (result.ok || result.committed) await redraw(null);
+      await actionReceipt(owner, sequence, result, "Audio settings changed.");
+      return result;
+    },
     get footage() { return footage; },
     closeFootage() { footage = null; },
     async openFootage(card, trim = false) {
@@ -525,6 +590,16 @@ export function createEdits({ document, status, remount }) {
       receiptSequence += 1;
       const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
+    },
+    pageCapture(occurrenceId, command, expectedPayload) {
+      return writer?.read().writable ? writer.pageCapture(occurrenceId, command, expectedPayload) : Promise.resolve({ ok: false });
+    },
+    async pagePlace(occurrenceId, command, focus, expectedPayload) {
+      const owner = writer;
+      if (!owner?.read().writable) return { ok: false };
+      const result = await owner.pagePlace(occurrenceId, command, focus, expectedPayload);
+      if (result.ok && owner === writer) await redraw();
+      return result;
     },
     /** #84: Keep or Use one changed Research range; only an accepted Use redraws. */
     async rangeChoice(choice, view, focus) {
@@ -660,6 +735,17 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, message);
       return result;
     },
+    async placeAudio(source, target, confirmed) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.placeAudio(source, target, { confirmed, current: () => writer === owner });
+      if (writer !== owner) return result;
+      // S17 r11: a placed sound opens in Trim and timing.
+      if (result.ok) audioCueId = result.cueId;
+      if (result.ok || result.committed) await redraw(result.ok ? null : result.focus);
+      await actionReceipt(owner, sequence, result, "Audio placed.");
+      return result;
+    },
     /** The quote controller supplies a mount-owned authorization/lifetime guard. */
     async placeQuote(card, target, options = {}) {
       if (!edits.writable) return { ok: false };
@@ -700,19 +786,24 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
+    /** Cancel the draft and read the writer's current copy before restoring focus. */
+    refreshWallCopy(rowId, focus) {
+      writer?.discardRefusedWallCopy(rowId);
+      return redraw({ ...focus, ifActive: document.activeElement });
+    },
     /**
      * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */
-    async visual(rowId, command, label, focus) {
+    async visual(rowId, command, label, focus, expectedCopy) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.visual(rowId, command, label, focus);
+      const result = await owner.visual(rowId, command, label, focus, expectedCopy);
       if (owner !== writer) return result;
-      await redraw(focus);
+      if (result.ok || command.kind !== "set_wall_of_text_copy") await redraw(focus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
@@ -737,8 +828,12 @@ export function createEdits({ document, status, remount }) {
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
     async drag(intent, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
-      const result = await writer.drag(intent, undoFocus);
+      const owner = writer, picker = intent?.kind === "library-picker";
+      const sequence = picker ? ++receiptSequence : null;
+      const result = await owner.drag(intent, undoFocus);
+      if (owner !== writer) return result;
       await redraw(result.ok ? after : null);
+      if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */
@@ -1034,9 +1129,10 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
 }
 
 // Page-owned: a native press can move focus out of prose before the browser
-// delivers its click. Hold only History gestures (including a gesture leaving
-// the dialog) and presses in the side panel, whose own rows, labels and threads are
-// drawn again too; then let the normal blur reconciliation run when focus departs.
+// delivers its click. Hold gestures into or out of History and Wall of Text,
+// and presses on the view and framing controls, side panel and page capture, whose
+// rows, labels, threads and buttons are drawn again too. Let blur
+// reconciliation run when the gesture finishes and focus has moved away.
 export function mountHistoryBlur(document, edits) {
   const view = document.defaultView;
   let gesture = null, focusTimer;
@@ -1057,7 +1153,9 @@ export function mountHistoryBlur(document, edits) {
     if (!event.isPrimary || event.button !== 0) return;
     release(gesture);
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
-        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel")) return;
+        !wallControl(event.target) && !wallControl(document.activeElement) &&
+        !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&
+        !event.target?.closest?.(".z32-page-capture")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
   };
   const pointerup = event => {
@@ -1070,7 +1168,8 @@ export function mountHistoryBlur(document, edits) {
     if (gesture && (event.pointerId === undefined || event.pointerId === gesture.id)) afterGesture(gesture);
   };
   const focusout = event => {
-    if (!historyControl(event.target) || historyControl(event.relatedTarget)) return;
+    if (!(historyControl(event.target) || wallControl(event.target)) ||
+        historyControl(event.relatedTarget) || wallControl(event.relatedTarget)) return;
     view.clearTimeout(focusTimer);
     // History can replace its focused control synchronously during render.
     // Check the actual focus after that transfer, not the intermediate body.

@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { SectionBlock } from "@vera/contracts/v2";
+import { ProjectDocumentError, ProjectDocumentService } from "@vera/project-documents";
 import type { Page } from "playwright";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
 import { failRestoreDraftReadsOnReload, restoreDraftReadAttempts, storedRestoreDrafts } from "./restore-draft-read-fixture.js";
 import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
 
@@ -62,6 +64,33 @@ it("returns and copies Stash material while the other person types, and undoes o
   });
 }, 90_000);
 
+// Research #890: the front door refuses a save over a person's allowance in its own words.
+it("says why a save over the usage limit was refused, keeps the words, and saves once it may", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const a = await open("owner", "&panel=stash");
+    await stashRow(a, rows[1]!);
+    await refuseOverTheLimit(a, "**/extras-operations");
+    await fromStash(a, rows[1]!, "place", /^After .alpha/u);
+    await expect.poll(() => status(a)).toBe(overTheLimit);
+    // Not done, not lost: it is still in the Stash, and the script is as it was.
+    expect(await a.locator(`[data-more="${rows[1]!}"]`).count()).toBe(1);
+    expect(await texts(a)).toEqual(["alpha one"]);
+    await a.unroute("**/extras-operations");
+    await fromStash(a, rows[1]!, "place", /^After .alpha/u);
+    await shows(a, ["alpha one", "beta two"]);
+
+    // Typing itself is never refused. If joining again is, the words stay and are sent later.
+    await refuseOverTheLimit(a, "**/collaboration-ticket");
+    await a.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
+    await caret(a, rows[0]!, 9);
+    await a.keyboard.type(" and more");
+    await expect.poll(() => status(a)).toBe("Couldn’t save the script. Your unsaved changes are still here.");
+    expect(await texts(a)).toEqual(["alpha one and more", "beta two"]);
+    await a.unroute("**/collaboration-ticket");
+    await expect.poll(() => savedTexts(h), { timeout: 45_000 }).toEqual(["alpha one and more", "beta two"]);
+  });
+}, 90_000);
+
 it("refuses to undo a Return once the other person has written in the row", async () => {
   await studio(["alpha one", "beta two"], async ({ rows, open }) => {
     const [a, b] = await Promise.all([open("owner", "&panel=stash"), open("editor")]);
@@ -81,6 +110,31 @@ it("refuses to undo a Return once the other person has written in the row", asyn
     await a.locator("[data-undo]").click();
     await expect.poll(async () => (await texts(b)).includes("alpha one")).toBe(true);
     expect((await texts(b)).includes("beta two kept")).toBe(true);
+  });
+}, 90_000);
+
+it("#2274 recovers from a refused live Undo and saves later typing without reloading", async () => {
+  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(a, rows[0]!, 9);
+    await a.keyboard.type("!");
+    await shows(b, ["alpha one!", "beta two"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["alpha one!", "beta two"]);
+    // Refuse exactly the next live update at the actual host's Page-write
+    // integrity check, after the first edit is durably saved.
+    const guard = vi.spyOn(ProjectDocumentService.prototype, "assertLivePageWrites")
+      .mockRejectedValueOnce(new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" }));
+    try {
+      await a.locator("[data-undo]").click();
+      await expect.poll(() => guard.mock.calls.length).toBeGreaterThan(0);
+      await expect.poll(() => status(a)).toMatch(/change (?:couldn’t be|wasn’t) saved/i);
+      await expect.poll(() => texts(a), { timeout: 15_000 }).toEqual(["alpha one!", "beta two"]);
+      expect(await texts(b)).toEqual(["alpha one!", "beta two"]);
+      await caret(a, rows[1]!, 8);
+      await a.keyboard.type(" next");
+      await shows(b, ["alpha one!", "beta two next"]);
+      await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one!", "beta two next"]);
+    } finally { guard.mockRestore(); }
   });
 }, 90_000);
 

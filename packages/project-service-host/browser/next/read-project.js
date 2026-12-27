@@ -4,7 +4,10 @@ const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 const validAdmission = (value) => typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/u.test(value) && BigInt(value) <= 9223372036854775807n;
 const admissionReceipt = (member) => member.admissionGeneration === undefined ? {} : { admissionGeneration: member.admissionGeneration };
-const validMember = (member) => typeof member?.actorId === "string" &&
+// The person's own name and who changed their role, for the page's notices (#1184). Never an authority.
+const noticeNames = (member) => Object.fromEntries(["displayName", "roleChangedBy"]
+  .filter((key) => typeof member[key] === "string" && member[key]).map((key) => [key, member[key]]));
+export const validMember = (member) => typeof member?.actorId === "string" &&
   projectIdPattern.test(member.actorId) && isAuthoringRole(member.role) &&
   Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0 &&
   (member.admissionGeneration === undefined || validAdmission(member.admissionGeneration));
@@ -67,7 +70,7 @@ export async function readScriptPresenceAccess(projectId, expectedActorId, reque
       if (!validMember(member) || member.actorId !== expectedActorId ||
           (identity.membershipManagedByCatalog === true && !validAdmission(member.admissionGeneration))) return null;
       return { projectId, actorId: member.actorId, role: member.role,
-        membershipVersion: member.membershipVersion, ...admissionReceipt(member), csrfToken: identity.csrfToken,
+        membershipVersion: member.membershipVersion, ...admissionReceipt(member), csrfToken: identity.csrfToken, ...noticeNames(member),
         ...(member.archived === true && { archived: true }) };
     } catch (error) {
       signal?.throwIfAborted();
@@ -136,7 +139,20 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     if (!opened.ok) throw opened.status === 409 ? refusal("archived", "Project access unavailable.") : refuse(opened.status);
     [metadata, saved] = await read();
   }
-  if (!metadata.ok || !saved.ok) throw refuse((metadata.ok ? saved : metadata).status);
+  if (!metadata.ok || !saved.ok) {
+    const error = refuse((metadata.ok ? saved : metadata).status);
+    if (error.reason === "no-access" && identity.mode === "local") {
+      try {
+        const account = await get("/authoring/account?memberCode=1");
+        if (account.ok) {
+          const enrolled = await account.json();
+          if (enrolled?.mode === "local" && typeof enrolled.actorId === "string" &&
+              projectIdPattern.test(enrolled.actorId)) error.memberCode = enrolled.actorId;
+        }
+      } catch { /* Show the original denial if the optional code cannot be read. */ }
+    }
+    throw error;
+  }
   const [{ project }, head] = await Promise.all([metadata.json(), saved.json()]);
   const document = head?.document;
   if (project?.projectId !== projectId || typeof project.title !== "string" ||
@@ -162,7 +178,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
         if (identity.mode === "account" && identity.scriptPresence !== false) membershipVersion = access.membershipVersion;
         headerContext.role = access.role;
         if (access.archived === true) headerContext.archived = true;
-        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion, ...admissionReceipt(access), ...(access.archived === true && {archived: true})};
+        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion, ...admissionReceipt(access), ...noticeNames(access), ...(access.archived === true && {archived: true})};
         if (access.role === "producer") {
           const rosterResponse = await get(path + "/members");
           if (rosterResponse.ok) {
@@ -180,6 +196,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     }
   } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
   return { savedProject: { ...result, headerContext }, get, actorId, membershipVersion, accountAccess,
+    ...(identity.mode === "account" && identity.contributions === true && { contributions: true }),
     ...(identity.membershipManagedByCatalog === true && { sharedCatalog: true }) };
 }
 

@@ -32,6 +32,7 @@ export interface ReviewEvent {
   readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly originalSourceHash?: string | null; readonly deliveredSourceHash?: string | null };
   readonly pictureTreatment?: unknown;
   readonly youtubePageComposite?: unknown;
+  readonly pageSpotlight?: unknown;
   readonly trackRole?: string;
   readonly resolveClip?: unknown;
   readonly music?: {
@@ -140,8 +141,9 @@ function runs(wanted: ReadonlySet<string>, order: readonly string[]): string[][]
   return result;
 }
 
-function isBed(event: ReviewEvent): boolean {
-  return event.kind === "music" || (event.kind === "resolve_clip" && event.trackRole === "music");
+/** A placed sound (A5-A8) can span rows and never sets a row's own shape. */
+export function isBed(event: Pick<ReviewEvent, "kind" | "trackRole">): boolean {
+  return event.kind === "music" || event.kind === "row_audio" || (event.kind === "resolve_clip" && event.trackRole === "music");
 }
 
 function eventsByRow(manifest: ManifestSnapshot): Map<string, ReviewEvent[]> {
@@ -168,7 +170,7 @@ function rowShape(events: readonly ReviewEvent[]): Map<string, string> {
       event.kind, event.trackId, event.recordRange.startFrame - start,
       event.recordRange.endFrame - event.recordRange.startFrame,
       source?.startFrame, source?.endFrame, event.provenance.deliveredSourceHash, event.resolveClip,
-      event.pictureTreatment ?? null, event.youtubePageComposite ?? null,
+      event.pictureTreatment ?? null, event.youtubePageComposite ?? null, event.pageSpotlight ?? null,
     ])];
   }));
 }

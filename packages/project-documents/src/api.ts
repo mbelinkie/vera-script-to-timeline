@@ -181,7 +181,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (!deps.contributions) return response(404, { error: "not_found" });
         const projectId = requireUuid(contributionPath[1]);
         if (request.method === "GET" && !contributionPath[2]) {
-          const query = queryFields(url, ["viewToken", "range", "actorId", "showRemoved", "from", "to", "afterReferenceId", "limit"]);
+          const query = queryFields(url, ["visit", "viewToken", "refresh", "range", "actorId", "showRemoved", "from", "to", "afterReferenceId", "limit"]);
           return response(200, await deps.contributions.read(projectId, principal, query));
         }
         if (request.method === "POST" && contributionPath[2] === "review") {
@@ -213,10 +213,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
       if (access) {
         if (request.method !== "GET") return response(404, { error: "not_found" });
         queryFields(url, []);
-        const decision = await deps.authorization.authorizeRequest(requireUuid(access[1]), principal, "view_document");
+        const projectId = requireUuid(access[1]);
+        const decision = await deps.authorization.authorizeRequest(projectId, principal, "view_document");
+        // Names only word the page's notices (#1184): without them the answer still stands.
+        const names = await deps.authorization.memberNames(projectId, principal, decision.membershipVersion ?? 0).catch(() => ({}));
         // What this person may do now: in an archived project everybody only looks (Research #286).
         return response(200, { actorId: principal.principalId, role: decision.archived ? "viewer" : decision.role,
-          membershipVersion: decision.membershipVersion,
+          membershipVersion: decision.membershipVersion, ...names,
           ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }),
           ...(decision.archived && { archived: true }) });
       }
@@ -254,7 +257,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|saved-page)$/u.exec(path);
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page)$/u.exec(path);
       if (page) {
         if (request.method !== "POST") return response(404, { error: "not_found" });
         queryFields(url, []);

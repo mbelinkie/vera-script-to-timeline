@@ -2,12 +2,13 @@
 import { randomUUID } from "node:crypto";
 
 import { ProjectAuthError, type ProjectAuthorizationService } from "@vera/project-authorization";
+import { sha256 } from "@vera/project-documents";
 import { describe, expect, it, vi } from "vitest";
 
 import { createProjectBuildHttpHandler } from "../src/http-builds.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "../src/submission.js";
 import type { ProjectResolveInventoryService } from "../src/resolve-inventory.js";
-import { type ProjectBuildStatusService } from "../src/status.js";
+import { type LatestBuildDisplay, type ProjectBuildStatusService } from "../src/status.js";
 
 const projectId = randomUUID();
 const jobId = randomUUID();
@@ -24,18 +25,21 @@ function harness() {
   });
   const submit = vi.fn(async () => ({ jobId, status: "queued" }));
   const get = vi.fn(async () => ({ jobId, status: "queued" }));
-  const latestDisplay = vi.fn(async () => null);
+  const latestDisplay = vi.fn(async (): Promise<LatestBuildDisplay | null> => null);
   const latestMusicWarnings = vi.fn(async () => null);
   const publishMusicWarnings = vi.fn(async () => undefined);
   const cancel = vi.fn(async () => "cancelled");
   const resume = vi.fn(async () => "queued");
   const pollQueued = vi.fn(async () => [jobId]);
   const claim = vi.fn(async () => ({ jobId, leaseEpoch: 1 }));
-  const frozenForAgent = vi.fn(async () => ({ jobId, documentJson: "{}" }));
+  const frozenForAgent = vi.fn(async () => ({ projectId, jobId, documentJson: "{}", settingsJson: "{}" }));
+  const countdownBytes = vi.fn((_project: string, _descriptor: unknown, ordinal: number) =>
+    Buffer.from(ordinal === 0 ? '{"frames":[]}' : "synthetic frame"));
   const appendProgress = vi.fn(async () => "5");
   const inspectEvidence = vi.fn(async () => "6");
   const reportBarResults = vi.fn(async () => undefined);
   const handler = createProjectBuildHttpHandler({
+    countdownBytes,
     resolveInventory: {} as ProjectResolveInventoryService,
     identity: { authenticate: async () => ({ issuer: "test", subject: "synthetic" }) },
     authorization: { authenticateRequest } as unknown as ProjectAuthorizationService,
@@ -54,10 +58,44 @@ function harness() {
     }));
   }
   return { send, authenticateRequest, submit, resume, get, cancel, pollQueued, claim, frozenForAgent,
-    appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings };
+    appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings, countdownBytes };
 }
 
 describe("#382 private build transport boundary", () => {
+  it("serves countdown bytes pinned to an authorized build lease with an active wall", async () => {
+    const h = harness(), assetId = randomUUID();
+    const route = `/v1/agent/projects/${projectId}/jobs/${jobId}/leases/2/countdown/`;
+    const descriptor = { assetId, projectRelativeLocator: "countdowns/" + assetId, folderName: "frames",
+      contentHash: sha256('{"frames":[]}'), frameCount: 1, width: 16, height: 9 };
+    const settingsJson = JSON.stringify({ schemaVersion: "authoring-project-settings/v2", projectId,
+      id: randomUUID(), version: 1, settingsHash: sha256("settings"), wallOfTextCountdown: descriptor });
+    const frozen = (blocks: unknown[]) => ({ projectId, jobId, settingsJson,
+      documentJson: JSON.stringify({ activeDraft: { blocks } }) });
+    const wall = { type: "visual_only", payload: { pictureKind: "wall_of_text" } };
+    const send = (ordinal: number) => h.send(route + ordinal, "GET", machineToken, undefined, "3");
+
+    h.frozenForAgent.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await send(1)).status).toBe(403);
+    expect(h.countdownBytes).not.toHaveBeenCalled();
+    h.frozenForAgent.mockResolvedValue(frozen([wall]));
+    for (const [ordinal, contentType, bytes] of [[0, "application/json", '{"frames":[]}'],
+      [1, "image/png", "synthetic frame"]] as const) {
+      const response = await send(ordinal);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe(contentType);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from(bytes));
+      expect(h.frozenForAgent).toHaveBeenLastCalledWith(
+        { projectId, agentToken: machineToken, credentialVersion: 3 }, jobId, 2,
+      );
+      expect(h.countdownBytes).toHaveBeenLastCalledWith(projectId, descriptor, ordinal);
+    }
+    expect((await send(2)).status).toBe(404);
+    h.frozenForAgent.mockResolvedValue(frozen([]));
+    expect((await send(1)).status).toBe(404);
+    expect(h.countdownBytes).toHaveBeenCalledTimes(2);
+  });
+
   it("authenticates producer/editor user before accepting JSON, with no anonymous alternate path", async () => {
     const h = harness();
     const route = `/v1/projects/${projectId}/builds`;
@@ -114,12 +152,17 @@ describe("#382 private build transport boundary", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual({ build: null });
     expect(h.latestDisplay).toHaveBeenCalledWith(projectId, principal);
+    const ready: LatestBuildDisplay = { projectId, jobId, targetId: randomUUID(), revision: 1,
+      documentDigest: "sha256:" + "a".repeat(64), mode: "free", status: "verified_package",
+      stageKey: null, leaseEpoch: 1, buildElapsedMs: 8_123 };
+    h.latestDisplay.mockResolvedValueOnce(ready);
+    expect(await (await h.send(route)).json()).toEqual({ build: ready });
     h.latestDisplay.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
     expect((await h.send(route)).status).toBe(403);
     expect((await h.send(route + "?jobId=" + jobId)).status).toBe(400);
     expect((await h.send(route, "POST", userToken, {})).status).toBe(404);
     expect((await h.send(route, "DELETE")).status).toBe(404);
-    expect(h.latestDisplay).toHaveBeenCalledTimes(2);
+    expect(h.latestDisplay).toHaveBeenCalledTimes(3);
     expect(h.get).not.toHaveBeenCalled();
     expect(h.submit).not.toHaveBeenCalled();
     expect(h.cancel).not.toHaveBeenCalled();

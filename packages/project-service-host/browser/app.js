@@ -7,6 +7,7 @@ import { mountCollaborationPanel } from "./collaboration-panel.js";
 import { mountAccountPanel } from "./account-panel.js";
 import { trackTypedDrafts } from "./typed-drafts.js";
 import { mountScriptLock } from "./next/z59-script-lock.js";
+import { readRuntimePace } from "./next/footer.js";
 import { canAddWallOfText, isWallOfText, mountVisualCardMenus, renderRows } from "./view.js";
 import { mountRowsEditor, createBlankNarrationRow, rowGaps, rowLabel } from "./rows-editor.js";
 import { liveNarrationSelection, mountNarration, mountVisualConnectors, mountMusicBrackets,
@@ -47,7 +48,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match", "edit_presenter_choices",
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match", "edit_presenter_choices", "rename_visual_placement",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
@@ -100,6 +101,7 @@ let opening = false;
 let openRequest;
 let conflicted = false;
 let lastQuoteTarget = null;
+let libraryClipAudioPlacement = null;
 let selectedDropDrag;
 const browserRequired = "Open the private link printed by VERA Authoring to connect this browser.";
 const sessionKey = "vera.authoring.sessionProof";
@@ -180,11 +182,9 @@ async function queueResearchStashAudio(build, expected, label, clip) {
 
 export async function captureLibraryResearch(source, location, expected = editorDocument()) {
   if (source.kind === "audio") {
-    const role = source.role ? libraryAudioRole(source.role) : await chooseAudioRole();
-    if (!role) return false;
     return queueResearchStashAudio(() => ({ action: "capture_audio", researchProjectId: source.researchProjectId,
       itemId: source.itemId, itemVersion: source.itemVersion, sourceVersion: source.sourceVersion,
-      role, location }), expected, "Add Research item to Stash", false);
+      role: libraryAudioRole(source.role), location }), expected, "Add Research item to Stash", false);
   }
   if (source.kind === "clip_audio") {
     if (!window.confirm("Confirm you have rights to acquire and use this logged cut as audio only.")) return false;
@@ -212,14 +212,8 @@ function captureQuoteBox(request) {
 
 export function placeSavedResearch(item, placement, expected) {
   if (item.kind === "audio") {
-    if (placement.pointOnly && ["ambience", "dialogue"].includes(item.role)) {
-      setSaveStatus("Select a spoken-word range for Ambience or Dialogue.");
-      return Promise.resolve(false);
-    }
     const clip = Boolean(item.source.researchClipAudio);
-    if (item.role === "dialogue" && !window.confirm(clip
-      ? "Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced."
-      : "Dialogue will play over the existing narration. Confirm overlap without changing narration or picture.")) return Promise.resolve(false);
+    if (clip && !window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) return Promise.resolve(false);
     const cueId = crypto.randomUUID();
     stashNarrationTarget = null;
     clearAudioTarget();
@@ -227,7 +221,7 @@ export function placeSavedResearch(item, placement, expected) {
       const target = placement(latest);
       if (target.kind !== "selected_words") throw new Error("Select current spoken words for audio.");
       return { action: "place", itemId: item.id, placement: target, cueId,
-        acknowledgeNarrationOverlap: item.role === "dialogue", ...(clip ? { authorizationConfirmed: true } : {}) };
+        acknowledgeNarrationOverlap: false, ...(clip ? { authorizationConfirmed: true } : {}) };
     }, expected, "Place saved Research item", clip);
   }
   return queueResearchStash((latest) => {
@@ -304,6 +298,11 @@ const clipBreaker = mountClipBreaker({
   dialog: element("clip-breaker"), status: element("clip-breaker-status"),
   heading: element("music-warning-heading"),
   readBuild: (projectId, signal) => api(`/${projectId}/builds/latest-display`, "GET", undefined, signal),
+  // The footer's own settings read, through this page's signed-in request.
+  readPace: (projectId, signal) => readRuntimePace(async () => {
+    const settings = await api(`/${projectId}/settings`, "GET", undefined, signal);
+    return { ok: true, json: async () => settings };
+  }, projectId),
   openResult(build, result) {
     // The verified target is an identity, not a native Resolve locator.
     result.textContent = `${build.mode === "studio" ? "Verified timeline. View it in Resolve." : "Verified import package. Import it in Resolve."} Build ${build.jobId} · Target ${build.targetId}`;
@@ -643,9 +642,12 @@ async function accountFetch(path, options = {}) {
   if (accountPanel.accountMode() && generation !== accountGeneration) {
     throw new ApiError(409, { error: "access_changed" });
   }
-  if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status) &&
-      // A lock refuses the edit, not the person: their access and connection stay as they are.
-      (await response.clone().json().catch(() => null))?.error !== "script_locked") {
+  if (accountPanel.accountMode() && !path.endsWith("/access") && [401, 403].includes(response.status)) {
+    const refusal = await response.clone().json().catch(() => null);
+    if (generation !== accountGeneration) throw new ApiError(409, { error: "access_changed" });
+    // Script locks and Research cut denials leave the account's access intact.
+    if (refusal?.error === "script_locked" || refusal?.code === "denied" &&
+        /^\/authoring\/research-clip-audio-(?:prepare|insert)$/u.test(path)) return response;
     if (!commentOperation && options.method && options.method !== "GET") {
       updateAccountAccess({ role: accountRole, unavailable: true });
     }
@@ -1072,10 +1074,10 @@ async function showScript(projectId) {
 }
 
 const musicWarningLabels = {
-  MUSIC_SOURCE_SHORTER: "Music ends early",
-  MUSIC_FILE_MISSING: "Music file missing",
-  MUSIC_SPAN_INVALID: "Music cue can’t be placed",
-  MUSIC_SETTINGS_UNSUPPORTED: "Music settings aren’t supported",
+  MUSIC_SOURCE_SHORTER: "Sound ends early",
+  MUSIC_FILE_MISSING: "Sound file missing",
+  MUSIC_SPAN_INVALID: "Sound can’t be placed",
+  MUSIC_SETTINGS_UNSUPPORTED: "Sound settings aren’t supported",
   SPEECH_OVER_NARRATION: "Speech over narration",
   MORE_MUSIC_WARNINGS: "Additional warnings",
 };
@@ -1100,11 +1102,11 @@ async function refreshMusicWarnings() {
     const overflow = warnings.some((warning) => warning.code === "MORE_MUSIC_WARNINGS");
     const version = report.documentRevision === documentRevision ? "saved script" : "earlier script version";
     status.textContent = `Build ${report.buildId.slice(0, 8)} · ${version} · ` +
-      (overflow ? "music warnings." : warnings.length ? `${warnings.length} music warning${warnings.length === 1 ? "" : "s"}.` : "no music warnings.");
+      (overflow ? "sound warnings." : warnings.length ? `${warnings.length} sound warning${warnings.length === 1 ? "" : "s"}.` : "no sound warnings.");
     for (const warning of warnings) {
       const item = document.createElement("li");
       const label = document.createElement("strong");
-      label.textContent = `${musicWarningLabels[warning.code] ?? "Music warning"}: `;
+      label.textContent = `${musicWarningLabels[warning.code] ?? "Sound warning"}: `;
       item.append(label, document.createTextNode(warning.message));
       list.append(item);
     }
@@ -1216,8 +1218,8 @@ function renderEditor() {
   rowsCleanup = mountRowsEditor(root, model, {
     createBlankRow: createBlankNarrationRow,
     allowMusic: !sortingTrial,
-    musicProjects: () => researchCatalogGet(),
-    musicChoices: researchMusicCatalogGet,
+    audioProjects: () => researchCatalogGet(),
+    audioChoices: researchAudioGet,
     musicSettings: async (basis, cueId) => {
       if (!await waitForDocumentSave() || scriptDocument !== basis) throw new Error("The script changed. Select the music cue again.");
       const result = await applyBrowserCommand(basis, { kind: "get_music_cue_settings", cueId, expectedRevision: basis.rowEditRevision ?? 0 });
@@ -1771,7 +1773,12 @@ element("script-rows").addEventListener("pointerleave", () => {
 });
 document.addEventListener("selectionchange", () => {
   const target = selectedNarrationTarget();
-  if (target && document.activeElement?.matches?.("[data-narration-editor]")) lastQuoteTarget = target;
+  if (target && document.activeElement?.matches?.("[data-narration-editor]")) {
+    lastQuoteTarget = target;
+    if (target.selected && !element("footage-panel").hidden) {
+      libraryClipAudioPlacement = quotePlacementFromSelection(target);
+    }
+  }
   if (renderRequested) scheduleRender();
 });
 
@@ -1903,17 +1910,6 @@ export async function researchCatalogGet(researchProjectId, clipId) {
   return catalog;
 }
 
-async function researchMusicCatalogGet(researchProjectId, offset = 0) {
-  const timelineId = activeProjectId;
-  if (!uuid.test(timelineId ?? "") || !uuid.test(researchProjectId ?? "") ||
-      !Number.isSafeInteger(offset) || offset < 0) throw new Error("Choose a current Research project.");
-  const response = await researchStillRequest(
-    `/authoring/research/${timelineId}/projects/${researchProjectId}/music?offset=${offset}`);
-  const choices = await response.json();
-  if (timelineId !== activeProjectId) throw new Error("The open script changed. Reload Music choices.");
-  return choices;
-}
-
 /** The browser sees only quotes exposed by the current authorized Research project. */
 export async function researchQuoteCatalogGet(researchProjectId, offset = 0) {
   const timelineId = activeProjectId;
@@ -2028,12 +2024,14 @@ function trimEnvelope(basis) {
 async function saveFootageEdit(basis, intent, undo = false) {
   if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Choose the footage again.");
   const clientMutationId = crypto.randomUUID();
-  try {
-    const saved = await authoringVisualPost(undo ? "research-replace/undo" : "research-replace", {
-      timelineProjectId: basis.projectId, expectedRevision: basis.revision, expectedDigest: basis.digest,
-      ...(!undo && { expectedRowEditRevision: basis.document.rowEditRevision ?? 0 }),
-      clientMutationId, ...intent,
-    });
+  const path = undo ? "research-replace/undo" : "research-replace";
+  const body = {
+    timelineProjectId: basis.projectId, expectedRevision: basis.revision, expectedDigest: basis.digest,
+    ...(!undo && { expectedRowEditRevision: basis.document.rowEditRevision ?? 0 }),
+    clientMutationId, ...intent,
+  };
+  const confirm = async () => {
+    const saved = await authoringVisualPost(path, body);
     if (!trimBasisCurrent(basis)) return null;
     if (saved.clientMutationId !== clientMutationId || saved.revision !== basis.revision + 1 ||
         !savedDigestPattern.test(saved.digest) || saved.document?.projectId !== basis.projectId ||
@@ -2041,6 +2039,14 @@ async function saveFootageEdit(basis, intent, undo = false) {
       throw new Error("Could not confirm the Footage save.");
     }
     return saved;
+  };
+  try {
+    try {
+      return await confirm();
+    } catch (error) {
+      if (error.status && error.status < 500 || !trimBasisCurrent(basis)) throw error;
+      return await confirm();
+    }
   } catch (error) {
     if (trimBasisCurrent(basis) && (!error.status || error.status >= 500)) {
       conflicted = true;
@@ -2182,21 +2188,19 @@ export async function queueResearchClipAudioInsert({ researchProjectId, clipId, 
   const refused = reason => ({ ok: false, reason });
   const staleError = () => Object.assign(new Error("The selected narration changed. Select the words again."),
     { code: "stale-selection" });
-  const reasonFor = error => [401, 403].includes(error?.status) ? "denied" :
-    error?.code === "stale-selection" || !current() ? "stale-selection" : "unavailable-audio";
-  const target = selectedNarrationTarget() ?? lastQuoteTarget;
-  if (!placement && target?.selected) placement = quotePlacementFromSelection(target);
+  const failureFor = error => {
+    if ([401, 403].includes(error?.status)) return refused("denied");
+    if (error?.code === "stale-selection" || !current()) return refused("stale-selection");
+    return { ...refused("unavailable-audio"), detail: error?.message };
+  };
   // Copy a direct DTO before yielding; do not reread the DOM or the panel.
   if (placement && typeof placement !== "function") placement = { ...placement };
   clearAudioTarget();
-  if (!placement) {
-    setSaveStatus("Select current spoken words before placing clip audio.");
-    return refused("stale-selection");
-  }
+  if (!placement) return refused("stale-selection");
   if (!canEditAccount()) return refused("denied");
   if (!current()) return refused("stale-selection");
   if (!window.confirm("Use only the verified clip audio over the selected narration? Confirm you have rights to acquire and use this logged cut. No picture or narration will be replaced.")) {
-    return refused("denied");
+    return refused("cancelled");
   }
   // Wait for already queued typing to receive committed token IDs, without
   // reserving a queue position or disabling Undo during media acquisition.
@@ -2211,66 +2215,38 @@ export async function queueResearchClipAudioInsert({ researchProjectId, clipId, 
   const selected = selectedDropPlacement(basis, snapshot);
   if (!selected) return refused("stale-selection");
   const intent = { researchProjectId, clipId, clipVersion, cueId: crypto.randomUUID(),
-    placement: selected, authorizationConfirmed: true, acknowledgeNarrationOverlap: true };
+    placement: selected, authorizationConfirmed: true, overlapPolicy: "allow_overlap" };
   let prepared;
   try {
     prepared = await authoringVisualPost("research-clip-audio-prepare", {
       timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0, ...intent,
     });
   } catch (error) {
-    // Preparation no longer goes through queueCommand's error reporting.
-    // Preserve the provider diagnostic, but not on a different open script.
-    if (current()) setSaveStatus(error.message || "Logged clip audio is unavailable.");
-    return refused(reasonFor(error));
+    return failureFor(error);
   }
   if (!canEditAccount()) return refused("denied");
   if (!current() || !selectedDropPlacement(scriptDocument, snapshot)) return refused("stale-selection");
   if (prepared.ok !== true || typeof prepared.preparedReceipt !== "string" || !prepared.preparedReceipt) {
     return refused("unavailable-audio");
   }
-  let failure = "stale-selection";
+  let failure = refused("stale-selection");
   const ok = await queueCommand((latest) => {
     if (!current() || !selectedDropPlacement(latest, snapshot)) throw staleError();
     return { ...intent, preparedReceipt: prepared.preparedReceipt };
   }, "Add logged clip audio", { structural: true, research: true, researchClipAudio: true,
     expectedProjectId: projectId, clipAudioCurrent: current,
-    onClipAudioError: error => { failure = reasonFor(error); } });
-  return ok ? { ok: true } : refused(!canEditAccount() ? "denied" : failure);
+    onClipAudioError: error => { failure = failureFor(error); } });
+  return ok ? { ok: true } : !canEditAccount() ? refused("denied") : failure;
 }
 
-/** Choose a role for this occurrence, without changing the Research item. */
-function chooseAudioRole() {
-  return new Promise((resolve) => {
-    const dialog = document.createElement("dialog");
-    dialog.setAttribute("aria-label", "Choose audio role for this use");
-    const heading = document.createElement("h2");
-    heading.textContent = "Choose audio role for this use";
-    dialog.append(heading);
-    let chosen = null;
-    for (const [role, label] of [["effects", "Sound effect"], ["ambience", "Ambience"],
-      ["dialogue", "Dialogue"], ["music", "Music"]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.onclick = () => { chosen = role; dialog.close(); };
-      dialog.append(button);
-    }
-    const cancel = document.createElement("button");
-    cancel.type = "button";
-    cancel.textContent = "Cancel";
-    cancel.onclick = () => dialog.close();
-    dialog.append(cancel);
-    dialog.addEventListener("close", () => { dialog.remove(); resolve(chosen); }, { once: true });
-    document.body.append(dialog);
-    dialog.showModal();
-  });
-}
 function clearAudioTarget() {
   lastQuoteTarget = null;
   selectedDropDrag?.reset();
   document.getSelection()?.removeAllRanges();
 }
-const libraryAudioRole = (role) => ({ sound_effect: "effects", ambience: "ambience", speech: "dialogue", music: "music" })[role];
+// Audio is just audio (#1194): a Library label only picks the starting level and
+// treatment. The writer is never asked for one, and an unlabelled sound needs none.
+const libraryAudioRole = (role) => ({ sound_effect: "effects", ambience: "ambience", speech: "dialogue" })[role] ?? "music";
 async function queueResearchAudioInsert(item, placement) {
   const projectId = activeProjectId;
   const target = selectedNarrationTarget() ?? lastQuoteTarget;
@@ -2280,32 +2256,15 @@ async function queueResearchAudioInsert(item, placement) {
     clearAudioTarget();
     return false;
   }
-  // A role-less file is placed at once as Music (row-audio-single-cue.md,
-  // package 1): no role chooser on Place.
-  const role = item.role ? libraryAudioRole(item.role) : "music";
+  const role = libraryAudioRole(item.role);
   clearAudioTarget();
-  if (!role || activeProjectId !== projectId) return false;
-  if (placement.pointOnly && (role === "ambience" || role === "dialogue")) {
-    setSaveStatus("Select a spoken-word range for Ambience or Dialogue.");
-    return false;
-  }
-  if (role === "dialogue" && !window.confirm("Dialogue will play over the existing narration. Confirm overlap without changing narration or picture.")) return false;
+  if (activeProjectId !== projectId) return false;
   const cueId = crypto.randomUUID();
-  // Named Music uses the exact existing #772 command and DTO projection.
-  if (item.role === "music" && item.status === "candidate") {
-    const { researchProjectId, itemId, itemVersion, sourceId, sourceVersion, title, startMs, endMs, playbackHash } = item;
-    return queueCommand((latest) => {
-      const selected = typeof placement === "function" ? placement(latest) : placement;
-      if (selected?.kind !== "selected_words") throw new Error("Select current spoken words.");
-      return { kind: "create_row_audio_span", cueId, rowId: selected.rowId, expectedRowVersion: selected.expectedRowVersion,
-        selection: { researchProjectId, itemId, itemVersion, sourceId, sourceVersion, title, startMs, endMs, playbackHash } };
-    }, "Add audio bed", { structural: true, expectedProjectId: projectId });
-  }
   return queueCommand((latest) => {
     const selected = typeof placement === "function" ? placement(latest) : placement;
     if (selected?.kind !== "selected_words") throw new Error("Select current spoken words.");
     return { researchProjectId: item.researchProjectId, itemId: item.itemId, itemVersion: item.itemVersion,
-      role, sourceVersion: item.sourceVersion, cueId, placement: selected, acknowledgeNarrationOverlap: role === "dialogue" };
+      role, sourceVersion: item.sourceVersion, cueId, placement: selected, acknowledgeNarrationOverlap: false };
   }, "Place Research audio", { structural: true, research: true, researchAudio: true, expectedProjectId: projectId });
 }
 
@@ -2764,6 +2723,7 @@ function quotePlacementFromSelection(snapshot) {
   };
 }
 
+/** A sound dropped on one word starts there and may play to the end of its row. */
 function audioPlacementFromTarget(snapshot) {
   if (snapshot.selected) return quotePlacementFromSelection(snapshot);
   return Object.assign((latest) => {
@@ -2773,7 +2733,7 @@ function audioPlacementFromTarget(snapshot) {
     const word = words.find((token) => token.endOffset > snapshot.selection.start) ?? words.at(-1);
     if (!word) throw new Error("Choose a current spoken word for audio.");
     return { kind: "selected_words", rowId: target.rowId, expectedRowVersion: target.expectedRowVersion,
-      expectedSequenceVersion: target.expectedSequenceVersion, startTokenId: word.id, endTokenId: word.id };
+      expectedSequenceVersion: target.expectedSequenceVersion, startTokenId: word.id, endTokenId: words.at(-1).id };
   }, { pointOnly: true });
 }
 
@@ -2988,7 +2948,6 @@ function mountResearchDragging(root) {
         pointInQuoteRects(selection.rects, event.clientX, event.clientY)) {
       return { target: rowNode, mode: "attach", placement: audioPlacementFromTarget(selection) };
     }
-    if (["ambience", "dialogue"].includes(item.role)) return null;
     const point = audioPointDestination(event);
     return point && { ...point, mode: "attach" };
   };
@@ -4566,7 +4525,9 @@ function queueCommand(command, label, options = {}) {
       element("discard-edit").hidden = false;
       element("discard-edit").disabled = true;
     }
-    commandError = refusedMessage || (options.bindResearch ? "Could not confirm the media binding." : error.message) || "Edit could not be applied.";
+    if (!options.onClipAudioError) {
+      commandError = refusedMessage || (options.bindResearch ? "Could not confirm the media binding." : error.message) || "Edit could not be applied.";
+    }
     if (options.bindResearch) options.bindError = error;
     return false;
   }).finally(() => {
@@ -5086,7 +5047,7 @@ occurrenceFootage = mountOccurrenceFootage({
 element("script-rows").addEventListener("click", event => {
   const card = event.target.closest("[data-footage-placement]");
   if (!card || (event.target.closest("button,input,a") && !event.target.closest("[data-inspect-footage]"))) return;
-  if (sortingTrial || pendingExtras) return;
+  if (sortingTrial || pendingExtras || !card.querySelector("[data-inspect-footage]")) return;
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);
@@ -5096,7 +5057,11 @@ element("script-rows").addEventListener("click", event => {
 });
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
-  onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage.close(false); },
+  onOpen: () => {
+    const target = selectedNarrationTarget() ?? lastQuoteTarget;
+    libraryClipAudioPlacement = target?.selected ? quotePlacementFromSelection(target) : null;
+    closeHistory(false); comments?.close(); occurrenceFootage.close(false);
+  },
   usageBasis: () => ({
     timelineProjectId: activeProjectId, expectedRevision: documentRevision,
     expectedDigest: documentDigest, expectedRowEditRevision: editorDocument()?.rowEditRevision ?? 0,
@@ -5119,8 +5084,8 @@ researchPanel = mountResearchPanel({
     const target = selectedNarrationTarget() ?? lastQuoteTarget;
     return target ? audioPlacementFromTarget(target) : null;
   },
-  insertAudio: (clip, placement) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
-    clipId: clip.id, clipVersion: clip.version, placement }),
+  insertAudio: (clip) => queueResearchClipAudioInsert({ researchProjectId: clip.projectId,
+    clipId: clip.id, clipVersion: clip.version, placement: libraryClipAudioPlacement }),
   insertQuote: (quote, placement) => queueResearchQuoteInsert({ quote, placement }),
   onPlaceQuote: placeLibraryQuote,
   onPlaceGraphic: (from) => {
@@ -5145,7 +5110,7 @@ researchPanel = mountResearchPanel({
   dragStill: (event, still) => startResearchStashDrag(event, { kind: "still", researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: still.itemVersion }, "footage-panel"),
   gapChoices: availableGaps, rowChoices: availableNarrationRows,
   onStatus: (message) => setSaveStatus(message),
-  onClose: () => { stashPickerLocation = null; lastQuoteTarget = null; },
+  onClose: () => { stashPickerLocation = null; lastQuoteTarget = null; libraryClipAudioPlacement = null; },
 });
 researchStillPanel = mountResearchStillPanel({
   root: element("research-still-panel"),

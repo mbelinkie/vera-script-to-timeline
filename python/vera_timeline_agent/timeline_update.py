@@ -240,6 +240,20 @@ def _retime_row(
         for old, new in zip(before[key], after[key], strict=True):
             if old["v2Event"] == new["v2Event"]:
                 continue
+            kind = new["v2Event"]["kind"]
+            # The in-place sound path has been measured on A5 only.
+            if kind == "row_audio" and not any(
+                track["id"] == new["trackId"]
+                and track["kind"] == "audio"
+                and track["index"] == 5
+                for track in current_view.get("tracks", ())
+            ):
+                return (
+                    "This row changes a sound that VERA cannot yet move or "
+                    "resize in place. Build the timeline afresh.",
+                    [],
+                    [],
+                )
             saved = saved_items[old["id"]]
             uid = saved["resolveItemId"]
             seen = observed.get(uid)
@@ -252,7 +266,6 @@ def _retime_row(
                     edits.append(edit)
                 continue
             source, old_source = sources[new["sourceId"]], old_sources[old["sourceId"]]
-            kind = new["v2Event"]["kind"]
             same_media = source["contentHash"] == old_source["contentHash"] and (
                 new.get("sourceRange") or {}
             ).get("startFrame") == (old.get("sourceRange") or {}).get("startFrame")
@@ -1841,6 +1854,11 @@ def render_report(report: Mapping[str, Any]) -> str:
         )
     if report["archiveTimeline"]:
         lines.append(f"Archive copy kept as: {report['archiveTimeline']}")
+    if report.get("retainedMediaPaths"):
+        lines.append(
+            "Keep these media files from earlier updates; Resolve still uses them:"
+        )
+        lines.extend(f"  {path}" for path in report["retainedMediaPaths"])
     for title, key in (
         ("Updated", "rowsUpdated"),
         (

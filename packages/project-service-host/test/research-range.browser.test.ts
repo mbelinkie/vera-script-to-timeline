@@ -1,6 +1,8 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
 import { caret, opened as signedIn, savedTexts, status, type Studio } from "./next-live-studio.js";
 import { changedRange, researchRangeFixture } from "./research-range-fixture.js";
 
@@ -156,6 +158,21 @@ it("leaves the saved use alone when access is lost or the range changes again", 
   });
 });
 
+it("reports a Research refusal when opening Compare", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const before = await f.head();
+    await card(page, f).locator(flag).waitFor();
+    f.allow(false);
+    await card(page, f).locator(flag).click();
+
+    const message = card(page, f).locator('[data-z36-message="deny"]');
+    await message.waitFor();
+    expect(await message.innerText()).toContain("You no longer have access to this Research project.");
+    expect(await page.locator(`${dialog}, ${flag}`).count()).toBe(0);
+    expect(await f.head()).toEqual(before);
+  });
+});
+
 it("offers Try again after a failed preparation, without another revision", async () => {
   await opened(sizes[0]!, async (page, f) => {
     await compare(page, f);
@@ -163,15 +180,49 @@ it("offers Try again after a failed preparation, without another revision", asyn
     const failed = card(page, f).locator('[data-z36-media="failed"]');
     await failed.waitFor();
     expect(await failed.innerText()).toContain("Media for 02:14–02:22 couldn’t be prepared. The clip range is saved.");
-    const { revision } = await f.head();
-    // The same block names a cut that is ready here but that a build still refuses (#1962).
-    await f.media("sound-first");
+    const saved = await f.head();
+    // More than one source frame is still a deterministic build refusal (#1962).
+    await f.media("sound-too-early");
     await failed.locator("button").click();
     const refused = card(page, f).locator('[data-z36-media="unbuildable"]');
     await refused.waitFor();
-    expect(await refused.innerText()).toContain("can’t be built yet");
+    expect(await refused.innerText()).toContain("can’t be built because its sound starts more than one video frame before its picture. The clip range is saved.");
     expect(await refused.locator("button").count()).toBe(0);
-    expect((await f.head()).revision).toBe(revision);
+    expect(await f.head()).toEqual(saved);
+  }, f => f.media("missing"));
+});
+
+it("clears a failed preparation after retrying a supported one-frame sound lead", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const before = await f.head();
+    await compare(page, f);
+    await page.locator('[data-z36-choice="update"]').click();
+    const failed = card(page, f).locator('[data-z36-media="failed"]');
+    await failed.waitFor();
+    const saved = await f.head();
+    expect(saved.revision).toBe(before.revision + 1);
+    await f.media("sound-first");
+    const completed = page.waitForResponse(response => response.url().endsWith("/prepare") &&
+      response.request().postData() === '{"clipVersion":4}');
+    await failed.locator("button").click();
+    const response = await completed;
+    expect(response.status()).toBe(200);
+    expect(await response.json()).toEqual({ clipVersion: 4, buildable: true });
+    await page.waitForLoadState("networkidle");
+    // Retry clears the transient update note as well as the media warning.
+    // The underlying footage card and its full, updated saved range remain.
+    const footage = card(page, f);
+    await footage.locator("[data-z36-card]").waitFor({ state: "detached" });
+    expect(await footage.getAttribute("data-z31-clip-version")).toBe("4");
+    expect(await footage.getAttribute("data-z31-start-frame")).toBeNull();
+    expect(await footage.getAttribute("data-z31-end-frame")).toBeNull();
+    const row = saved.document.activeDraft.blocks.find(block => block.id === f.rowId);
+    if (row?.type !== "narration") throw new Error("Expected the saved narrated use");
+    const slot = row.primaryVisualSequence?.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected the saved visual");
+    expect(transcriptResearchClipV2(slot.payload.researchClip)?.loggedSelection).toMatchObject({ exportStartMs: 134_000, exportEndMs: 142_000 });
+    expect(slot.payload.selectedSourceRange).toBeUndefined();
+    expect(await f.head()).toEqual(saved);
   }, f => f.media("missing"));
 });
 
@@ -259,7 +310,7 @@ it("names its controls, keeps the page behind out of reach, and never strands th
     // Reselect is now the next keyboard stop on an eligible narrated Footage card.
     // Reach both controls by real Tab presses, not by focusing the flag directly.
     await card(page, f).locator("[data-vmore]").focus();
-    const reselect = card(page, f).getByRole("button", { name: "Reselect the words this footage covers", exact: true });
+    const reselect = card(page, f).getByRole("button", { name: "Reselect the words this footage covers in “By six it is back…”", exact: true });
     await page.keyboard.press("Tab");
     expect(await reselect.evaluate(element => element === document.activeElement)).toBe(true);
     await page.keyboard.press("Tab");
@@ -418,6 +469,17 @@ it("compares, previews, uses, undoes and redoes a changed range in a shared scri
     expect([await status(a), refused]).toEqual(["", []]);
   });
 }, 150_000);
+
+it("says why a changed range over the usage limit was refused, and keeps the saved range", async () => {
+  await together(async (f, { open }) => {
+    const a = await open("owner");
+    await compare(a, f);
+    await refuseOverTheLimit(a, "**/research-choices/*");
+    await a.locator('[data-z36-choice="update"]').click();
+    await card(a, f).locator('[data-z36-message="deny"]', { hasText: overTheLimit }).waitFor({ timeout: 20_000 });
+    expect(await pinned(f)).toEqual([3, 96]);
+  });
+}, 90_000);
 
 it("keeps a saved range in a shared script, and never undoes a Use over someone else's later words", async () => {
   await together(async (f, { h, rows, open }) => {

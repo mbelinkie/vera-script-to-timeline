@@ -336,7 +336,15 @@ export type VisualSequenceEditCommandV2 =
       payloadId: string;
       startTokenId: string;
       endTokenId: string;
-      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined";
+      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture" | "on_camera";
+    }
+  | {
+      /** Add a source-free picture waiting for an explicit word range. */
+      kind: "add_waiting_visual";
+      blockId: string;
+      slotId: string;
+      payloadId: string;
+      visualType: "onscreen_placeholder" | "need_to_find" | "web_capture";
     }
   | {
       /** Attach to words (D113): give a waiting visual the whole selection; neighbours make room as for a range change. */
@@ -491,6 +499,7 @@ export {
   type ResearchOverlapSurfaceV2,
   type ResearchClipOverlapUsageV2,
   listSavedResearchClipOccurrencesV2,
+  hasTranscriptSnapshotV2,
   type SavedResearchClipOccurrenceV2,
   type SavedResearchClipSurfaceV2,
   type ResearchClipLocationKindV2,
@@ -555,7 +564,6 @@ export {
 } from "./authoring-v2-stash-groups.js";
 export {
   applyRowEditV2,
-  roleLessRowAudioRoleV2,
   selectRowRangeV2,
   createRowEditSessionV2,
   serializeAuthoringDocumentV2,

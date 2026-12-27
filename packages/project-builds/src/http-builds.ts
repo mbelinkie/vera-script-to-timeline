@@ -1,10 +1,15 @@
 import {
   ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort,
 } from "@vera/project-authorization";
+import { ProjectDocumentError } from "@vera/project-documents";
+
+import { checkedStoredSettings } from "@vera/project-documents";
+import type { AuthoringProjectSettingsV2 } from "@vera/contracts/v2";
 
 import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { guardedAgentResponse } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
+import type { ProjectBuildRequestService } from "./requests.js";
 import { MAX_RESOLVE_INVENTORY_BYTES, ResolveInventoryError, type ProjectResolveInventoryService } from "./resolve-inventory.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "./submission.js";
 import { type ProjectBuildStatusService, type StageProgress } from "./status.js";
@@ -60,9 +65,14 @@ export interface BuildHttpDependencies {
   readonly identity: SuiteIdentityPort;
   readonly authorization: ProjectAuthorizationService;
   readonly submissions: ProjectBuildSubmissionService;
+  readonly requests?: ProjectBuildRequestService;
+  readonly withEditorsSettled?: <T>(projectId: string, principal: Parameters<ProjectBuildRequestService["send"]>[1],
+    send: () => Promise<T>) => Promise<T>;
   readonly status: ProjectBuildStatusService;
   readonly agents?: ProjectAgentAuthenticationService;
   readonly resolveInventory: ProjectResolveInventoryService;
+  readonly countdownBytes?: (projectId: string,
+    descriptor: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>, ordinal: number) => Uint8Array | null;
 }
 
 /** Private backend transport. No request path can grant native write permission. */
@@ -82,11 +92,42 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       const userList = /^\/v1\/projects\/([^/]+)\/builds$/u.exec(path);
       const latestDisplay = /^\/v1\/projects\/([^/]+)\/builds\/latest-display$/u.exec(path);
       const userJob = /^\/v1\/projects\/([^/]+)\/builds\/([^/]+)(\/cancel|\/resume)?$/u.exec(path);
+      const requests = /^\/v1\/projects\/([^/]+)\/build-requests(?:\/([^/]+)(?:\/(start|start-new|take-back|seen|reuse|deliver|review|edit))?)?$/u.exec(path);
       const agentClaim = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/claim$/u.exec(path);
       const agentQueue = /^\/v1\/agent\/projects\/([^/]+)\/queue$/u.exec(path);
-      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results)$/u.exec(path);
+      const agentLease = /^\/v1\/agent\/projects\/([^/]+)\/jobs\/([^/]+)\/leases\/([1-9]\d*)\/(frozen|progress|inspect|bar-results|countdown\/(0|[1-9]\d*))$/u.exec(path);
       const agentInventory = /^\/v1\/agent\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
       const inventory = /^\/v1\/projects\/([^/]+)\/resolve-inventory$/u.exec(path);
+      if (requests && deps.requests) {
+        const principal = await deps.authorization.authenticateRequest(request, deps.identity);
+        const [, projectId, id, command] = requests;
+        if (request.method === "GET" && !command && request.body === null) {
+          return reply(200, { request: await deps.requests.read(projectId!, principal, id) });
+        }
+        if (request.method === "POST") {
+          if (!id) {
+            const raw = await body(request);
+            const input = object(raw, ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest",
+              ...(raw && typeof raw === "object" && Object.hasOwn(raw, "lockScript") ? ["lockScript"] : [])]);
+            const send = () => deps.requests!.send(projectId!, principal, input);
+            return reply(201, input.lockScript === true && deps.withEditorsSettled ?
+              await deps.withEditorsSettled(projectId!, principal, send) : await send());
+          }
+          if (command === "start" || command === "start-new") {
+            return reply(202, await deps.submissions.submit(projectId!, principal, await body(request),
+              { id, buildNewTimeline: command === "start-new" }));
+          }
+          if (command === "deliver" || command === "review" || command === "edit") {
+            const field = command === "deliver" ? "videoUrl" : command === "review" ? "outcome" : "stage";
+            return reply(200, await deps.requests.change(projectId!, principal, id, command,
+              object(await body(request), [field])[field]));
+          }
+          if ((command === "take-back" || command === "seen" || command === "reuse") && request.body === null) {
+            return reply(200, await deps.requests.change(projectId!, principal, id, command));
+          }
+        }
+        return reply(404, { error: "not_found" });
+      }
       if (inventory) {
         if (request.method !== "GET" || request.body !== null) return reply(404, { error: "not_found" });
         const principal = await deps.authorization.authenticateRequest(request, deps.identity);
@@ -136,6 +177,22 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         const epoch = Number(agentLease[3]);
         if (!Number.isSafeInteger(epoch)) return invalid();
         const credential = machine(request, agentLease[1]!);
+        if (agentLease[5] !== undefined && request.method === "GET" && request.body === null) {
+          const ordinal = Number(agentLease[5]);
+          if (!Number.isSafeInteger(ordinal)) return invalid();
+          const frozen = await deps.status.frozenForAgent(credential, agentLease[2]!, epoch);
+          const settings = checkedStoredSettings(JSON.parse(frozen.settingsJson), frozen.projectId).settings;
+          const descriptor = settings.schemaVersion === "authoring-project-settings/v2" ? settings.wallOfTextCountdown : undefined;
+          const document = JSON.parse(frozen.documentJson) as { activeDraft: { blocks: { type: string; payload?: { pictureKind: string } }[] } };
+          const activeWall = document.activeDraft.blocks.some(row => row.type === "visual_only" && row.payload?.pictureKind === "wall_of_text");
+          const bytes = activeWall && descriptor && ordinal <= descriptor.frameCount
+            ? deps.countdownBytes?.(frozen.projectId, descriptor, ordinal) : null;
+          if (!bytes) return machineReply(credential, 404, { error: "countdown_unavailable" });
+          const response = new Response(new Uint8Array(bytes), { headers: {
+            ...HEADERS, "Content-Type": ordinal === 0 ? "application/json" : "image/png",
+          } });
+          return deps.authorization.sharedCatalog ? guardedAgentResponse(response, deps.agents!, credential) : response;
+        }
         if (agentLease[4] === "frozen" && request.method === "GET" && request.body === null) {
           return machineReply(credential, 200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
         }
@@ -169,7 +226,8 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
       return reply(404, { error: "not_found" });
     } catch (error) {
       if (error instanceof ProjectAuthError || error instanceof AgentAuthenticationError ||
-          error instanceof BuildServiceError || error instanceof ResolveInventoryError || error instanceof BuildInputRefusal) {
+          error instanceof BuildServiceError || error instanceof ResolveInventoryError ||
+          error instanceof BuildInputRefusal || error instanceof ProjectDocumentError) {
         return reply(error.status, { error: error instanceof BuildInputRefusal ? "invalid_build_intent" :
           error instanceof ProjectAuthError ? error.code : error instanceof BuildServiceError ? error.code :
             error.code });

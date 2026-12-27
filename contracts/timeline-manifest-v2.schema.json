@@ -115,6 +115,38 @@
     }
   },
   "$defs": {
+    "PageSpotlightV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "revisionHash", "appearance", "fadeFrames", "cues"],
+      "properties": {
+        "version": { "const": 1 },
+        "revisionHash": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/ContentHash" },
+        "appearance": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/HighlightAppearanceV1" },
+        "fadeFrames": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger" },
+        "cues": {
+          "description": "In order. Each fades from whatever shows at its frame to the page with exactly these groups bright.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cueId", "frame", "groupIds"],
+            "properties": {
+              "cueId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+              "frame": {
+                "description": "Counted from the start of this event.",
+                "$ref": "compiler-dependencies-v2.schema.json#/$defs/NonNegativeSafeInteger"
+              },
+              "groupIds": {
+                "description": "Empty returns to the normal page.",
+                "type": "array",
+                "items": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" }
+              }
+            }
+          }
+        }
+      }
+    },
     "OrdinaryPdfCompositeV1": {
       "type": "object",
       "additionalProperties": false,
@@ -605,6 +637,26 @@
         "requestedEndFrame": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/PositiveSafeInteger" }
       }
     },
+    "WallOfTextTitleV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "countdown": { "$ref": "#/$defs/WallOfTextCountdownPlacementV2" }
+      }
+    },
+    "WallOfTextCountdownPlacementV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["predecessorEventId", "recordRange", "sourceRange", "trackIndex"],
+      "properties": {
+        "predecessorEventId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+        "recordRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "sourceRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "trackIndex": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      }
+    },
     "TimelineEventV2": {
       "type": "object",
       "additionalProperties": false,
@@ -634,6 +686,7 @@
             "quote_box",
             "lower_third",
             "still_credit",
+            "wall_of_text",
             "source_audio",
             "music",
             "row_audio",
@@ -709,6 +762,7 @@
             }
           ]
         },
+        "wallOfText": { "$ref": "#/$defs/WallOfTextTitleV2" },
         "encodedBars": {
           "$ref": "#/$defs/EncodedBarsIntentV1",
           "description": "Frozen project intent for optional package-time baked-bar analysis."
@@ -716,6 +770,10 @@
         "ordinaryPdfComposite": {
           "$ref": "#/$defs/OrdinaryPdfCompositeV1",
           "description": "Original camera stays available to overlays; background samples are rebased into delivered PNG space."
+        },
+        "pageSpotlight": {
+          "$ref": "#/$defs/PageSpotlightV1",
+          "description": "Present when saved words light parts of this page. The page, its range and its zoom stay on the event."
         },
         "youtubePageComposite": {
           "$ref": "#/$defs/YouTubePageCompositeV1",
@@ -868,6 +926,29 @@
               }
             }
           }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "wall_of_text" } }, "required": ["kind"] },
+          "then": {
+            "required": ["wallOfText"],
+            "properties": {
+              "wallOfText": {},
+              "trackRole": { "const": "primary_root" },
+              "provenance": {
+                "type": "object",
+                "properties": {
+                  "payloadId": { "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId" },
+                  "sourceId": { "type": "null" }
+                }
+              },
+              "sourceRange": { "type": "null" },
+              "sourceTimeMapping": { "type": "null" },
+              "preparationBindingHash": { "type": "null" },
+              "audio": { "type": "null" },
+              "pictureTreatment": { "type": "null" }
+            }
+          },
+          "else": { "not": { "properties": { "wallOfText": {} }, "required": ["wallOfText"] } }
         },
         {
           "if": { "properties": { "kind": { "const": "still_credit" } }, "required": ["kind"] },

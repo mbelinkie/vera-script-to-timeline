@@ -34,6 +34,7 @@ import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { presenterRecordingStatusV2 } from "@vera/contracts/presenter-recording-status";
 import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
@@ -129,6 +130,123 @@ it("#1963 frames a run of words over both command routes and refuses anything bu
       expect((await authorized(route, { ...body, command: { ...command, ...bad } })).status, route).toBe(400);
     }
   }
+});
+
+it("#2226 placement rename requires exact payload identity and row edit revision", async () => {
+  const { document, source } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+  const command = { kind: "rename_visual_placement", rowId: source.id, payloadId: slot.payload.payloadId, name: "  My placement  " };
+  const revision = document.rowEditRevision ?? 0;
+  const body = { document, command, expectedRowEditRevision: revision };
+  const { authorized } = await authoringRequests();
+  const result = await (await authorized("command", body)).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(result.ok).toBe(true);
+  const changed = result.document.activeDraft.blocks[0];
+  if (changed?.type !== "narration") throw new Error("missing renamed row");
+  expect(changed.primaryVisualSequence!.slots[0]).toMatchObject({ payload: { ...slot.payload, displayName: "My placement" } });
+  expect(result.document.activeDraft.blocks.slice(1)).toEqual(document.activeDraft.blocks.slice(1));
+  expect(result.document.rowEditRevision).toBe(revision + 1);
+  expect((await authorized("command", { document, command })).status).toBe(400);
+  for (const bad of [{ name: 12 }, { extra: true }, { payloadId: "" }]) {
+    expect((await authorized("command", { ...body, command: { ...command, ...bad } })).status).toBe(400);
+  }
+  for (const rejected of [
+    { ...body, expectedRowEditRevision: revision + 1 },
+    { ...body, command: { ...command, payloadId: slot.id } },
+    { ...body, document: result.document, expectedRowEditRevision: revision + 1 },
+  ]) {
+    expect(await (await authorized("command", rejected)).json()).toMatchObject({ ok: false });
+  }
+  const cleared = await (await authorized("command", {
+    document: result.document, expectedRowEditRevision: revision + 1, command: { ...command, name: "" },
+  })).json() as { ok: boolean; document: ScriptDocumentV2 };
+  expect(cleared.ok).toBe(true);
+  const clearedRow = cleared.document.activeDraft.blocks[0];
+  if (clearedRow?.type !== "narration") throw new Error("missing cleared row");
+  const clearedSlot = clearedRow.primaryVisualSequence!.slots[0]!;
+  if (clearedSlot.kind !== "content") throw new Error("missing cleared slot");
+  expect(clearedSlot.payload).toEqual(slot.payload);
+});
+
+it("#2226 card Stash transfer and return preserve the exact payload, trim and neighboring row", async () => {
+  const { document, source, narrated } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.pictureKind !== "clip") throw new Error("missing clip");
+  slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
+  slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+  slot.payload.displayName = "This occurrence";
+  const revision = document.rowEditRevision ?? 0;
+  const command = { kind: "stash_visual", rowId: source.id, slotId: slot.id, bundleId: randomUUID(),
+    stashRowId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedRowEditRevision: revision };
+  expect(await (await authorized("command", { ...body, expectedRowEditRevision: revision + 1 })).json()).toMatchObject({ ok: false });
+  expect((await authorized("command", { ...body, command: { ...command, extra: true } })).status).toBe(400);
+  expect(await (await authorized("command", { ...body, command: { ...command, slotId: slot.payload.payloadId } })).json()).toMatchObject({ ok: false });
+  const moved = await (await authorized("command", body)).json() as CommandResult;
+  expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+  expect(moved.document.activeDraft.blocks.slice(1)).toEqual(document.activeDraft.blocks.slice(1));
+  const parked = moved.document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === command.stashRowId);
+  expect(parked).toMatchObject({ type: "visual_only", payload: {
+    payloadId: slot.payload.payloadId, displayName: slot.payload.displayName, source: slot.payload.source,
+    pictureKind: "clip", audioPolicy: slot.payload.audioPolicy,
+  }, visualOnlyTiming: { selectedSourceRange: slot.payload.selectedSourceRange } });
+  const insertion = { kind: "insert_stash_visual", stashRowId: command.stashRowId,
+    destinationRowId: narrated.id, destinationSlotId: randomUUID() };
+  const returnedBody = { document: moved.document, expectedRowEditRevision: revision + 1, command: insertion };
+  expect(await (await authorized("command", { ...returnedBody, expectedRowEditRevision: revision })).json()).toMatchObject({ ok: false });
+  const returned = await (await authorized("command", returnedBody)).json() as CommandResult;
+  expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+  expect(returned.document.stash?.flatMap(bundle => bundle.rows).some(row => row.id === command.stashRowId)).not.toBe(true);
+  expect(returned.document.activeDraft.blocks.find(row => row.id === narrated.id)).toMatchObject({
+    text: narrated.text, unattachedVisuals: [{ slotId: insertion.destinationSlotId, version: 1, payload: slot.payload }],
+  });
+  expect(returned.document.activeDraft.blocks[0]).toEqual(moved.document.activeDraft.blocks[0]);
+});
+
+it("#2226 camera framing applies only the named passage and refuses stale or repeated edits", async () => {
+  const { document, narrated, blank } = pictureMoveFixture();
+  const sequence = narrated.primaryVisualSequence!;
+  const command = { kind: "set_on_camera_framing", blockId: narrated.id, slotId: sequence.slots[0]!.id, framing: "tight" };
+  const { authorized } = await authoringRequests();
+  const body = { document, command, expectedSequenceVersion: sequence.version };
+  expect(await (await authorized("command", { ...body, expectedSequenceVersion: sequence.version + 1 })).json()).toMatchObject({ ok: false });
+  expect(await (await authorized("command", { ...body, command: { ...command, slotId: blank.primaryVisualSequence!.slots[0]!.id } })).json()).toMatchObject({ ok: false });
+  const framed = await (await authorized("command", body)).json() as CommandResult;
+  expect(framed.ok, JSON.stringify(framed.diagnostics)).toBe(true);
+  expect(framed.document.activeDraft.blocks.find(row => row.id === narrated.id)).toMatchObject({
+    primaryVisualSequence: { slots: [{ payload: { kind: "on_camera", framing: "tight" } }] },
+  });
+  expect(framed.document.activeDraft.blocks.filter(row => row.id !== narrated.id)).toEqual(document.activeDraft.blocks.filter(row => row.id !== narrated.id));
+  const current = framed.document.activeDraft.blocks.find(row => row.id === narrated.id);
+  if (current?.type !== "narration") throw new Error("missing framed row");
+  expect(await (await authorized("command", { ...body, document: framed.document,
+    expectedSequenceVersion: current.primaryVisualSequence!.version })).json()).toMatchObject({ ok: false });
+  const blankResult = await (await authorized("command", { document, expectedSequenceVersion: blank.primaryVisualSequence!.version,
+    command: { ...command, blockId: blank.id, slotId: blank.primaryVisualSequence!.slots[0]!.id } })).json() as CommandResult;
+  expect(blankResult.ok, JSON.stringify(blankResult.diagnostics)).toBe(true);
+  expect(blankResult.document.activeDraft.blocks.find(row => row.id === blank.id)).toMatchObject({
+    primaryVisualSequence: { slots: [{ payload: { framing: "tight" } }] },
+  });
+});
+
+it("#2226 placement rename checks edit authorization before preparing the command", async () => {
+  const { document, source } = pictureMoveFixture();
+  const slot = source.primaryVisualSequence!.slots[0]!;
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("missing visual");
+  const command = { kind: "rename_visual_placement", rowId: source.id, payloadId: slot.payload.payloadId, name: "Denied" };
+  const authorize = vi.fn(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  const origin = "http://127.0.0.1:38429";
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, authorize);
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await host.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
+  expect((await post("command", { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 },
+    { "X-VERA-Session": sessionProof })).status).toBe(403);
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
 });
 
 it("#1965 saves take choices through the command route, for editors only", async () => {
@@ -643,6 +761,56 @@ describe("saved prompter export HTTP boundary", () => {
     const sidecar: unknown = JSON.parse(pair.sidecarJson);
     expect(sidecar).toHaveProperty("settings", { ...settings, includeNonSpokenAnnotations: false });
     expect(projects).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads what still needs recording for a pickup script, of exactly the version on the page (#2012)", async () => {
+    const status = { projectId, script: { documentId: saved.document.id, revision: 7, digest: view.digest }, lastShotOn: null,
+      ...presenterRecordingStatusV2({ document: saved.document, recordings: [], readings: [] }) };
+    let recording: unknown = status, code = 200;
+    const projects = vi.fn((request: Request) => {
+      expect(request.method).toBe("GET");
+      expect(request.headers.get("authorization")).toBe(`Bearer ${privateToken}`);
+      return Promise.resolve(request.url.endsWith("/presenter-recordings/status") ? Response.json(recording, { status: code }) : Response.json(view));
+    });
+    const { authorized } = await authoringRequests(projects);
+    const asked = { ...body, settings: { ...settings, includeNonSpokenAnnotations: true }, pickups: { includeContext: true, choices: {} } };
+    const response = await authorized(path, asked);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const script = await response.json() as { text: string; canCreate: boolean; needed: unknown[]; passages: { id: string; entries: { kind: string }[] }[] };
+    expect(script).toMatchObject({ projectId, revision: 7, digest: view.digest, canCreate: true });
+    expect(script.passages).toHaveLength(status.entries.length);
+    expect(script.passages[0]!.entries[0]!.kind).toBe("never_recorded");
+    // The page compares these with its own read, so they are that read's, unchanged.
+    expect(JSON.stringify(script.needed)).toBe(JSON.stringify(status.entries));
+    expect(script.text).toContain("hello");
+    expect(projects.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
+      `/v1/projects/${projectId}/document`, `/v1/projects/${projectId}/presenter-recordings/status`]);
+    // Leaving every passage out makes nothing.
+    const none = await authorized(path, { ...asked, pickups: { includeContext: true, choices: Object.fromEntries(script.passages.map(({ id }) => [id, { excluded: true }])) } });
+    expect(await none.json()).toMatchObject({ canCreate: false, text: "" });
+
+    const id = script.passages[0]!.id, reads = projects.mock.calls.length;
+    for (const pickups of [null, {}, { includeContext: true }, { includeContext: 1, choices: {} }, { includeContext: true, choices: [] },
+      { includeContext: true, choices: {}, text: "x" }, { includeContext: true, choices: { x: {} } }, { includeContext: true, choices: { [id]: { words: "x" } } },
+      { includeContext: true, choices: { [id]: { before: -1 } } }, { includeContext: true, choices: { [id]: { after: 1e6 } } }, { includeContext: true, choices: { [id]: { excluded: 1 } } }]) {
+      expect((await authorized(path, { ...asked, pickups })).status, JSON.stringify(pickups)).toBe(400);
+    }
+    expect((await authorized(path, { ...asked, settings })).status).toBe(400);
+    expect((await authorized(path, { ...asked, settings: { ...asked.settings, includeBeatNumbers: true } })).status).toBe(400);
+    expect(projects.mock.calls.length).toBe(reads);
+
+    // A row whose status can't be read is named, never left out silently.
+    const rowId = status.entries[0]!.rowId;
+    recording = { ...status, unreadableRowIds: [rowId], entries: status.entries.filter(entry => entry.rowId !== rowId), sentences: status.sentences.filter(sentence => sentence.rowId !== rowId) };
+    expect(await (await authorized(path, asked)).json()).toMatchObject({ unlisted: 1,
+      warnings: expect.arrayContaining([{ code: "PICKUP_ROW_UNREADABLE", blockId: rowId, message: expect.stringContaining("isn’t in this list") as string }]) as unknown[] });
+    recording = { ...status, script: { ...status.script, revision: 8 } };
+    const later = await authorized(path, asked);
+    expect([later.status, await later.json()]).toEqual([409, { error: "saved_script_changed" }]);
+    [recording, code] = [{ error: "private detail" }, 403];
+    const refused = await authorized(path, asked);
+    expect([refused.status, await refused.json()]).toEqual([403, { error: "saved_script_unavailable" }]);
   });
 
   it("refuses missing enrollment, other origins/sites, wrong paths and forged input before any saved read", async () => {
@@ -1577,7 +1745,8 @@ function fakeResearchCatalog() {
 }
 
 async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429",
-  omitMembers = false, separateSavedHead = false, youtubePresentation?: YouTubePresentationHostPort) {
+  omitMembers = false, separateSavedHead = false, youtubePresentation?: YouTubePresentationHostPort,
+  saveFootageReplacement?: Parameters<typeof createAuthoringHandler>[7]) {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "work_beside_script" || action === "edit_document")
@@ -1593,7 +1762,8 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   if (omitMembers) delete catalog.members;
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog, authorizeTimelineProject,
-  }, false, authorizeTimelineProject, media, undefined, undefined, separateSavedHead ? readSavedHead : undefined, youtubePresentation);
+  }, false, authorizeTimelineProject, media, saveFootageReplacement, undefined,
+  separateSavedHead ? readSavedHead : undefined, youtubePresentation);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "PUT" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
@@ -3137,9 +3307,10 @@ process.stdin.on("end", () => {
   }, 10000);
 
   it("refuses forged or stale Footage replacement and checks both authorizations before resolving any media", async () => {
+    const saveFootageReplacement = vi.fn(() => Promise.reject(new Error("Unexpected Footage save")));
     const h = await researchBrowserRequests({
       projectId: TIMELINE_PROJECT, mediaRoot: "/unused", python: "/unused", cwd: "/unused",
-    });
+    }, undefined, false, false, undefined, saveFootageReplacement);
     const { doc: document } = researchStashFixture(false);
     document.projectId = TIMELINE_PROJECT;
     const row = researchOccurrence(886500, false);
@@ -3173,6 +3344,7 @@ process.stdin.on("end", () => {
       timelineProjectId: TIMELINE_PROJECT, expectedRevision: head.revision, expectedDigest: head.digest,
       clientMutationId: randomUUID(), originalRevision: 0, undoProof: forged,
     } })).status).toBe(409);
+    expect(saveFootageReplacement).not.toHaveBeenCalled();
   });
 
   function insertionFixture() {
@@ -3787,7 +3959,7 @@ describe("development QA service bootstrap and shutdown", () => {
     }
   }, 90_000);
 
-  it("saves and reloads a Still Image with no picture chosen, and refuses every other unpicked media type", async () => {
+  it("saves and reloads a Still Image with no picture chosen, and refuses every other unpicked media type but a Web Capture", async () => {
     const h = await harness();
     try {
       const { document, source } = pictureMoveFixture();
@@ -3812,13 +3984,20 @@ describe("development QA service bootstrap and shutdown", () => {
         expectedSequenceVersion: row.primaryVisualSequence!.version + 1,
         command: { kind: "change_visual_type", blockId: row.id, slotId, to } });
       // Every media type that needs a pick is still refused with nothing picked or with a pick
-      // (the media pickers own those); only the picture-less Still Image is let through.
+      // (the media pickers own those). Only the picture-less Still Image is let through, and since
+      // #1179 a Web Capture, whose page is added on its own card by a page command.
       const media = { kind: "media_reference", mediaId: randomUUID() };
-      for (const to of [{ type: "footage" }, { type: "web_capture" }, { type: "graphic" },
+      for (const to of [{ type: "footage" }, { type: "web_capture", source: media }, { type: "web_capture", extra: true }, { type: "graphic" },
         { type: "still_image", source: media }, { type: "footage", source: media },
         { type: "still_image", extra: true }, { type: "still_image", source: undefined, description: "x" }]) {
         expect((await authorized("command", retype(to))).status, JSON.stringify(to)).toBe(400);
       }
+      const capture = await commandResult(await authorized("command", retype({ type: "web_capture" })));
+      expect(capture.ok, JSON.stringify(capture.diagnostics)).toBe(true);
+      expect(validateScriptDocumentV2(capture.document).valid).toBe(true);
+      expect((capture.document.activeDraft.blocks.find((block) => block.id === row.id) as NarrationBlockV2)
+        .primaryVisualSequence!.slots.find((slot) => slot.id === slotId)).toMatchObject({ payload: { payloadId,
+          pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", wantedPictureKind: "capture" } } });
       const still = await commandResult(await authorized("command", retype({ type: "still_image" })));
       expect(still.ok, JSON.stringify(still.diagnostics)).toBe(true);
       expect(validateScriptDocumentV2(still.document).valid).toBe(true);

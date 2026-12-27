@@ -1009,6 +1009,29 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     const read = await call("viewer", `/projects/${rolesId}/builds/${built.body.jobId as string}`);
     expect(await read.json()).toMatchObject({ buildClass: "release",
       source: { kind: "approved_checkpoint", checkpointId: checkpoint.checkpointId, digest: head.digest } });
+
+    const requestId = randomUUID();
+    const requests = `/projects/${rolesId}/build-requests`;
+    const opened = await call("owner", requests, "POST", { requestId, editorId: ids.editor,
+      kind: "rough_cut", note: "Synthetic handoff", sourceRevision: head.revision, sourceDigest: head.digest });
+    expect(opened.status).toBe(201);
+    const path = requests + "/" + requestId;
+    const [takenBack, started] = await Promise.all([
+      call("owner", path + "/take-back", "POST"),
+      call("editor", path + "/start", "POST", { ...release(), checkpointId: requestId, mode: "studio" }),
+    ]);
+    const current = await (await call("owner", path)).json() as {
+      request: { status: string; jobId: string | null };
+    };
+    if (takenBack.status === 200) {
+      expect(started.status).toBe(404);
+      expect(current.request).toMatchObject({ status: "taken_back", jobId: null });
+    } else {
+      expect(takenBack.status).toBe(409);
+      expect(started.status).toBe(202);
+      expect(current.request).toMatchObject({ status: "building",
+        jobId: (await started.json() as { jobId: string }).jobId });
+    }
   });
 
   it("retries a waiting build through the front door only for the roles that may start it", async () => {
