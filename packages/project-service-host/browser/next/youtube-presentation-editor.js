@@ -405,6 +405,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   const transitionDetails = make("section", "yt-editor__transition", inspector);
   transitionDetails.setAttribute("aria-label", "Camera transition");
   transitionDetails.hidden = true;
+  const compact = win.matchMedia("(max-width: 1100px)");
+  const compactFramings = make("div", "yt-editor__compact-framings", inspector);
   make("h3", "yt-editor__heading", inspector, "Preview");
   const preview = make("div", "yt-editor__preview", inspector);
   const shot = make("img", "yt-editor__shot", preview); shot.alt = "Static audience camera view"; shot.hidden = true;
@@ -442,7 +444,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     shell.setAttribute("aria-busy", String(state.busy));
     viewport?.update(state.viewport);
     const selectedCamera = state.selection?.kind === "camera" ? state.selection.id : null;
-    if (selectedCamera && (selectedCamera !== lastSelectedCamera || revealFraming && !state.busy)) viewport?.revealSelection();
+    const showCamera = selectedCamera && selectedCamera !== lastSelectedCamera;
+    if (selectedCamera && (showCamera || revealFraming && !state.busy)) viewport?.revealSelection();
     if (!state.busy) revealFraming = false;
     lastSelectedCamera = selectedCamera;
     sourceStatus.hidden = !!state.viewport.imageSrc;
@@ -464,10 +467,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       ? `This crop may look soft at ${Math.round(quality.outputWidth)} × ${Math.round(quality.outputHeight)} output. The capture provides ${Math.round(quality.sourceWidth)} × ${Math.round(quality.sourceHeight)} pixels for this frame.`
       : "";
     if (cropWarning.textContent !== warningText) cropWarning.textContent = warningText;
-    const inspectorFocused = details.contains(doc.activeElement) || transitionDetails.contains(doc.activeElement);
+    const inspectorFocused = inspector.contains(doc.activeElement);
     const focusedKey = inspectorFocused ? doc.activeElement.dataset.action : undefined;
     const inspectorTop = inspector.scrollTop;
     details.replaceChildren();
+    compactFramings.replaceChildren();
     const pair = state.pending ? null : state.transition;
     const transitionSelection = pair ? JSON.stringify(state.selection) : null;
     const showTransition = transitionSelection !== null && transitionSelection !== lastTransitionSelection;
@@ -505,10 +509,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("h3", "yt-editor__heading", details, (state.selection.kind === "camera" ? "Camera frame" : "Highlight") +
         (state.selectedLabel ? " " + state.selectedLabel.label : ""));
       if (state.selection.kind === "camera" && commit && state.viewport.imageSrc && state.framings.length) {
+        const framings = compact.matches ? compactFramings : details;
         const chosen = state.framings.find(preset => preset.key === item.preset && preset.crop);
         const adjusted = chosen && !same(chosen.crop, item.crop);
-        make("p", "yt-editor__framing", details, "Framing" + (chosen ? " · " + chosen.name + (adjusted ? " (adjusted)" : "") : ""));
-        const grid = make("div", "yt-presets", details);
+        make("p", "yt-editor__framing", framings, "Framing" + (chosen ? " · " + chosen.name + (adjusted ? " (adjusted)" : "") : ""));
+        const grid = make("div", "yt-presets", framings);
         const framing = (node, key, action) => {
           node.dataset.action = action;
           // While saving, stay focusable so keyboard undo remains inside the editor.
@@ -523,8 +528,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
           node.disabled = !preset.crop;
         }
         const reason = state.framings.find(preset => preset.reason)?.reason;
-        if (reason) make("p", "yt-editor__hint", details, reason);
-        if (adjusted) framing(button(details, "Reset to " + chosen.name, () => {}), chosen.key, "reset-preset");
+        if (reason) make("p", "yt-editor__hint", framings, reason);
+        if (adjusted) framing(button(framings, "Reset to " + chosen.name, () => {}), chosen.key, "reset-preset");
       }
       if (!state.selectedLabel) make("p", "", details, "Timing needs review");
       if (state.selectedLabel?.status === "inactive") {
@@ -587,7 +592,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         : "Verified word timing is unavailable. Saved work is kept.");
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
     }
-    inspector.scrollTop = showTransition ? 0 : inspectorTop;
+    inspector.scrollTop = showTransition || (showCamera && compactFramings.childElementCount) ? 0 : inspectorTop;
     if (inspectorFocused) {
       const replacement = focusedKey && [...inspector.querySelectorAll("[data-action]:not(:disabled)")]
         .find(node => node.dataset.action === focusedKey);
@@ -653,6 +658,10 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     if (value !== undefined && applied !== null) { event.preventDefault(); remember(value); }
   });
   listen(win, "resize", position);
+  listen(compact, "change", () => {
+    render(controller.snapshot());
+    if (compactFramings.childElementCount) inspector.scrollTop = 0;
+  });
   listen(shell, "keydown", event => {
     if (event.key === "Escape") {
       if (controller.hasDraft()) { event.preventDefault(); controller.cancel(); }

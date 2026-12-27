@@ -3766,7 +3766,7 @@ describe("browser authoring over the local project service", () => {
         await page.locator(`[data-z31-row="${rowId}"]`).click();
         await page.getByRole("button", { name: "Edit presentation" }).click();
         await lane.locator(`[data-item-id="${b.id}"]`).click();
-        expect(await details.getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        expect(await editor.locator(".yt-editor__inspector").getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
         expect(await saved()).toEqual(linear);
         if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({ path: `${process.env.VERA_2004_SCREENSHOTS}/app-${viewport.width}.png` });
         for (const id of [a.id, b.id]) {
