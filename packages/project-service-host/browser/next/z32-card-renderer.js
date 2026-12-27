@@ -188,8 +188,10 @@ export function createZ32Card(document, card, viewport, role) {
     // its endpoint serves this image (or cannot redirect). No network or
     // dynamic CSS here. A future verified resolver can own that binding.
     root.setAttribute("data-z32-media", url ? "safe-url-unresolved" : card.selected ? "unavailable" : "none");
+    // The lifted title tile itself is safe preview art, even for selected
+    // media whose actual picture is unavailable. Keep the resolver state separate.
     markThumbnail(root, root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]'), node,
-      card.selected ? "unavailable" : "design");
+      "design");
   }
   return root;
 }

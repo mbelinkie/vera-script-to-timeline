@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { z32CardData, z32Rows } from "../../packages/project-service-host/browser/next/z32-card-model.js";
 import { createZ32Card, z32Bindings, z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
+import { thumbnailArtAvailable } from "../../packages/project-service-host/browser/next/view-thumbnails.js";
 import { cardMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 
 const baseURI = "http://localhost:4312/next/";
@@ -80,7 +81,7 @@ test("every captured template binds every slot at both viewports; literal text a
       const media = elements(root).filter(n => Object.hasOwn(n.attrs, "data-view-thumbnail"));
       assert.equal(media.length, suffix === "undefined" ? 0 : 1);
       if (media.length) {
-        assert.equal(media[0].attrs["data-view-thumbnail"], model.selected ? "unavailable" : "design");
+        assert.equal(media[0].attrs["data-view-thumbnail"], "design");
         assert.equal(media[0].attrs["data-df-node"], suffix === "still-standalone" ? "0.2.0" : "0.1.0");
         assert.equal(media[0].parent.attrs["data-view-thumbnail-body"], "");
       }
@@ -257,4 +258,21 @@ test("#1591: a Still Image's ⋯ names exactly its menu's items in every state t
     if (model.placement !== "standalone") seen.push(model.occurrenceId);
   }
   assert.deepEqual(seen.sort(), Object.keys(expected).sort());
+});
+
+test("#2228: selected still and capture tiles remain previewable without authorizing a saved URL", () => {
+  const url = "https://unverified.invalid/still.png";
+  for (const payload of [picked, capture, visual("image", { kind: "url", url }, { displayName: "Chosen picture" })]) {
+    for (const role of ["producer", "viewer"]) {
+      const root = createZ32Card(mockDocument, card(payload), "1280x800", role);
+      const tile = elements(root).find(n => Object.hasOwn(n.attrs, "data-view-thumbnail"));
+      assert.equal(root.attrs["data-z32-selected"], "true");
+      assert.equal(root.attrs["data-z32-media"], "unavailable");
+      assert.equal(tile.attrs["data-view-thumbnail"], "design");
+      assert.equal(thumbnailArtAvailable(tile.attrs["data-view-thumbnail"]), true);
+      assert.ok(textOf(tile).length > 0);
+      assert.ok(!JSON.stringify(root).includes(url));
+      assert.ok(!elements(root).some(n => Object.keys(n.attrs).some(key => /^(?:src|href|style)$/u.test(key))));
+    }
+  }
 });

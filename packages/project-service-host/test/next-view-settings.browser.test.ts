@@ -2,6 +2,7 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { isPresenceTicket } from "./account-fixture.js";
 import { caret, prose, savedTexts, studio, undoFocused } from "./next-live-studio.js";
+import { openScript, photo, sizes, toggle } from "./script-preview-panel-fixture.js";
 
 const ready = (page: Page) => page.locator('#next-frame[data-state="ready"]').waitFor();
 const range = (page: Page, marker: string) => page.locator("[" + marker + "]");
@@ -236,3 +237,73 @@ it("changes real authoring, thumbnails and shared Stash size locally, with nativ
     expect(unexpected).toEqual([]);
   });
 }, 180_000);
+
+it("#2228: selected Still Image and Web Capture show their existing tiles on hover and focus at 0%", async () => {
+  const { page, stop } = await openScript(sizes[0], {
+    texts: ["A chosen still.", "A chosen page."],
+    build: (id, rows) => {
+      const still = rows[0]!.primaryVisualSequence!.slots[0]!;
+      const capture = rows[1]!.primaryVisualSequence!.slots[0]!;
+      if (still.kind !== "content" || capture.kind !== "content") throw Error("Missing visual fixture");
+      still.payload = photo(id, "Chosen still");
+      capture.payload = { ...photo(id, "Chosen page"), pictureKind: "capture",
+        source: { kind: "capture_revision", captureId: id(), revisionId: id() } };
+      return rows;
+    },
+  });
+  try {
+    await openSettings(page);
+    await keyRange(range(page, "data-topthumb"), "Home", 0);
+    await closeSettings(page);
+    const preview = page.locator("[data-view-thumbnail-preview]");
+    for (const kind of ["still", "web-capture"]) {
+      const card = page.locator(`[data-z32-kind="${kind}"][data-z32-selected="true"]`);
+      const tile = card.locator("[data-view-thumbnail]");
+      expect(await card.getAttribute("data-z32-media")).toBe("unavailable");
+      expect(await width(tile)).toBe(0);
+      const art = await tile.evaluate(node => ({ background: getComputedStyle(node).backgroundImage, label: node.textContent!.trim() }));
+      expect(art.background).not.toBe("none");
+      expect(art.label).not.toBe("");
+      await card.scrollIntoViewIfNeeded();
+      await card.hover();
+      await expect.poll(() => preview.count()).toBe(1);
+      expect(await preview.evaluate(node => getComputedStyle(node).backgroundImage)).toBe(art.background);
+      expect(await preview.textContent()).toBe(art.label);
+      await page.keyboard.press("Escape");
+      await preview.waitFor({ state: "detached" });
+      await page.mouse.move(1, 1);
+      await card.focus();
+      await expect.poll(() => preview.count()).toBe(1);
+      expect(await preview.textContent()).toBe(art.label);
+      await page.keyboard.press("Escape");
+      await preview.waitFor({ state: "detached" });
+    }
+  } finally { await stop(); }
+}, 60_000);
+
+it("#2228: docked script preview meets the sidebar at every authoring zoom", async () => {
+  const { page, stop } = await openScript(sizes[0], { query: "&panel=stash" });
+  try {
+    const gap = () => page.evaluate(() => {
+      const side = document.querySelector("#next-side-panel")!.getBoundingClientRect();
+      const preview = document.querySelector(".preview-box")!.getBoundingClientRect();
+      return Math.abs(preview.top - side.bottom);
+    });
+    for (const viewport of sizes) {
+      await page.setViewportSize(viewport);
+      await page.locator(`#next-side-panel[data-df-variant="${viewport.width}x${viewport.height}"]`).waitFor();
+      for (const [key, expected] of [["Home", 80], ["End", 150]] as const) {
+        await openSettings(page);
+        await keyRange(range(page, "data-topaa"), key, expected);
+        await closeSettings(page);
+        await toggle(page).click();
+        await page.locator('#next-frame[data-preview="docked"] .preview-box').waitFor();
+        await expect.poll(gap, { message: `${viewport.width}px at ${expected}%: no gap or overlap` }).toBeLessThanOrEqual(1);
+        await page.getByRole("button", { name: "Close preview", exact: true }).click();
+      }
+      await openSettings(page);
+      await reset(range(page, "data-topaa"), 100);
+      await closeSettings(page);
+    }
+  } finally { await stop(); }
+}, 60_000);

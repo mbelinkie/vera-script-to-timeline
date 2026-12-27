@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createViewPreferences, viewDefaults } from "../../packages/project-service-host/browser/next/view-preferences.js";
 
@@ -97,4 +98,11 @@ test("explicit locked fidelity endpoints cannot read or overwrite personal setti
   reload.setActor("alice");
   assert.deepEqual(reload.get(), { ...viewDefaults, size: 145 });
   assert.equal(reload.fixture, false);
+});
+
+test("#2228: the docked preview reserves physical height even when the sidebar is zoomed", () => {
+  const css = readFileSync(new URL("../../packages/project-service-host/browser/next/script-preview.css", import.meta.url), "utf8");
+  const dock = css.match(/#next-frame\[data-preview="docked"\] > #next-body-row > #next-side-panel\s*\{([^}]+)\}/u);
+  assert.ok(dock);
+  assert.match(dock[1], /margin-bottom: calc\(var\(--preview-height\) \/ var\(--view-authoring-scale, 1\)\);/u);
 });
