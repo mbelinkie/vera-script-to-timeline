@@ -247,7 +247,7 @@ function script({ h, add, settings, readOnly, drafts }) {
   const typed = typedField(wpm, { drafts, key: "pace", save: saveManual, invalid: (...args) => setting.invalid(...args),
     parse: input => /^\d+$/u.test(input.value) && Number(input.value) >= paceLimits.low && Number(input.value) <= paceLimits.high
       ? { value: Number(input.value) } : { error: "Enter a whole number from 60 to 260 words per minute." } });
-  let browsing, samples, loading = false, unread = false, previewId, current, canUse;
+  let browsing, samples, loading = false, unread = false, previewId, current, canUse, conflicted = false;
   const sampleName = sample => sample.recordingName + " · Take " + sample.takeNumber;
   const sampleNames = new Map();
   function selectSavedSample() {
@@ -346,13 +346,14 @@ function script({ h, add, settings, readOnly, drafts }) {
     draw(s, enabled, value) {
       current = s.current?.value;
       canUse = enabled;
-      if (s.phase === "conflict") {
+      if (s.phase === "conflict" || (conflicted && s.phase === "ready")) {
         browsing = undefined;
         previewId = undefined;
         selectSavedSample();
       } else if (current && browsing === (current.source === "measured")) {
         browsing = undefined;
       }
+      if (s.phase === "conflict" || s.phase === "ready") conflicted = s.phase === "conflict";
       const pace = paceInUse(current ?? null);
       inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
       inUse.hidden = !pace;

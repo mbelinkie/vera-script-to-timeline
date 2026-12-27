@@ -912,7 +912,10 @@ describe("recorded speech samples in Project settings", () => {
       await patch("allowJumpCuts", true, "editor");
       // A refused switch can immediately redraw the checked state, so send a user click.
       await manual.click();
-      await pace.getByRole("button", { name: "Keep 125 wpm" }).click();
+      const keep = pace.getByRole("button", { name: "Keep 125 wpm" });
+      await keep.waitFor();
+      await pace.getByLabel("Timed speech sample").selectOption(analysis.takes[1]!.takeId);
+      await keep.click();
       expect(await manual.isChecked()).toBe(false);
       expect(await pace.getByRole("radio", { name: "Calculate from footage" }).isChecked()).toBe(true);
       expect(await pace.getByLabel("Timed speech sample").inputValue()).toBe(analysis.takes[0]!.takeId);
