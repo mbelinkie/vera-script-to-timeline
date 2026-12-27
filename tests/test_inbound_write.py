@@ -951,6 +951,185 @@ def test_repeat_accept_gap_is_byte_identical(linked_audio: bool) -> None:
     assert reconcile_script(first, reopened, answers, history) == first
 
 
+def _accepted_gap() -> tuple[Json, Json, Json, str]:
+    case, history, original = _raw("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    picture = gap[0]
+    gap.append(
+        dict(picture, resolveItemId="linked-audio", trackKind="audio", trackIndex=2)
+    )
+    (card,) = inbound_review(case, history)["cards"]
+    key = card["rows"][0]
+    old_ids = {b["id"] for b in case["currentDocument"]["activeDraft"]["blocks"]}
+    first = reconcile_script(original, case, {key: "Accept Resolve"}, history)
+    case["currentDocument"] = json.loads(first)
+    (row,) = [
+        b
+        for b in case["currentDocument"]["activeDraft"]["blocks"]
+        if b["id"] not in old_ids
+    ]
+    return case, history, row, key
+
+
+@pytest.mark.parametrize(
+    "edit", ["payload", "timing", "clip", "missing", "type", "extra", "duplicate"]
+)
+def test_gap_conflict_refuses_accept_even_if_preview_is_bypassed(
+    edit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, history, row, key = _accepted_gap()
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    if edit == "payload":
+        row["payload"]["source"]["text"] = "Edited placeholder"
+    elif edit == "timing":
+        row["visualOnlyTiming"]["durationOverrideMs"] += 100
+    elif edit == "clip":
+        row["resolveCut"]["clips"][0]["sourceStartFrame"] += 1
+    elif edit == "missing":
+        row["resolveCut"]["clips"].pop()
+    elif edit == "type":
+        row["type"] = "narration"
+    elif edit == "extra":
+        row["notes"] = ["My notes"]
+    else:
+        blocks.append(deepcopy(row))
+    original = json.dumps(case["currentDocument"], indent=3).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == [key]
+    assert card["state"] == "both_conflict" and not card["blocked"]
+    assert "already has a row" in card["cannotAccept"]
+    assert card["choices"] == ["Keep current script", "Defer"]
+    for answer in ("Accept Resolve", "Combine both changes"):
+        with pytest.raises(ValueError, match="Invalid choice"):
+            reconcile_script(original, case, {key: answer}, history)
+    for answer in card["choices"]:
+        assert reconcile_script(original, case, {key: answer}, history) == original
+    # A stale or future caller that bypasses the preview must still hit the
+    # independent guard on the actual mutable list, even for identical duplicates.
+    monkeypatch.setattr(
+        "vera_timeline_agent.inbound_write.inbound_review",
+        lambda *_: {
+            "cannotTell": [],
+            "canReconcile": True,
+            "cards": [dict(card, decision="Accept Resolve")],
+        },
+    )
+    with pytest.raises(ValueError, match="already has a row"):
+        reconcile_script(original, case, {key: "Accept Resolve"}, history)
+
+
+def test_gap_metadata_only_replay_preserves_bytes_and_review_pin() -> None:
+    case, history, row, key = _accepted_gap()
+    row.update(orderKey="a-custom-order", version=7)
+    original = json.dumps(case["currentDocument"], indent=3).encode()
+    answers = {key: "Accept Resolve"}
+    assert inbound_review(case, history, answers)["canReconcile"]
+    assert reconcile_script(original, case, answers, history) == original
+    with pytest.raises(ValueError, match="differs from the reviewed version"):
+        reconcile_script(
+            original.replace(b"a-custom-order", b"a-changed-order"),
+            case,
+            answers,
+            history,
+        )
+
+
+@pytest.mark.parametrize("choice", ["Keep current script", "Defer"])
+def test_gap_conflict_does_not_prevent_accepting_deferred_gap(
+    tmp_path: Path, choice: str
+) -> None:
+    from vera_timeline_agent.review_memory import last_review, remember_review
+
+    case, history, original = _raw("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    gap[0].update(durationFrames=137, sourceEndFrame=137)
+    gap.append(dict(gap[0], resolveItemId="second-gap", startFrame=1338))
+    answers = {"r4b": "Accept Resolve", "r4c": "Defer"}
+    first = reconcile_script(original, case, answers, history)
+    memory = tmp_path / "review.json"
+    remember_review(memory, inbound_review(case, history, answers), case, history)
+    history = last_review(memory)
+    case["currentDocument"] = json.loads(first)
+    key = uid(f"{case['currentDocument']['id']}:{gap[0]['resolveItemId']}")
+    row = next(
+        b for b in case["currentDocument"]["activeDraft"]["blocks"] if b["id"] == key
+    )
+    row["payload"]["source"]["text"] = "Edited since acceptance"
+    before = deepcopy(row)
+    edited = json.dumps(case["currentDocument"]).encode()
+    answers = {"r4b": choice, "r4c": "Accept Resolve"}
+    review = inbound_review(case, history, answers)
+    assert review["canReconcile"]
+    assert review["cards"][0]["state"] == "both_conflict"
+    assert review["cards"][1]["carriedOver"]
+    second = reconcile_script(edited, case, answers, history)
+    blocks = json.loads(second)["activeDraft"]["blocks"]
+    assert len({b["id"] for b in blocks}) == len(blocks)
+    assert len(blocks) == len(case["currentDocument"]["activeDraft"]["blocks"]) + 1
+    assert _block(second, key) == dict(before, orderKey=_block(second, key)["orderKey"])
+    assert (
+        _block(second, uid(f"{case['currentDocument']['id']}:second-gap"))[
+            "resolveCut"
+        ]["clips"][0]["mediaId"]
+        == gap[1]["mediaId"]
+    )
+    remember_review(memory, review, case, history)
+    assert last_review(memory)["deferred"] == (["r4b"] if choice == "Defer" else [])
+
+
+@pytest.mark.slow
+def test_gap_saved_script_reopens_against_same_resolve_read(tmp_path: Path) -> None:
+    from test_inbound_cut_preservation import compile_inputs
+    from vera_timeline_agent.review_memory import last_review, remember_review
+
+    case, history = example("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    gap[0].update(durationFrames=137, sourceEndFrame=137)
+    gap.append(dict(gap[0], resolveItemId="second-gap", startFrame=1338))
+    sources = expand(case, history)
+    original = json.dumps(case["currentDocument"]).encode()
+    first_key, second_key = [
+        c["rows"][0] for c in inbound_review(case, history)["cards"]
+    ]
+    answers = {first_key: "Accept Resolve", second_key: "Defer"}
+    first_path = tmp_path / "first.json"
+    first_path.write_bytes(reconcile_script(original, case, answers, history))
+    memory = tmp_path / "review.json"
+    remember_review(memory, inbound_review(case, history, answers), case, history)
+    first = first_path.read_bytes()
+    reopened = deepcopy(case)
+    reopened["currentDocument"] = json.loads(first)
+    reopened["currentManifest"] = compile_inputs(bind(first, sources))
+    history = last_review(memory)
+    review = inbound_review(reopened, history)
+    assert [c["rows"][0] for c in review["cards"]] == [first_key, second_key]
+    assert review["cards"][1]["carriedOver"]
+    assert reconcile_script(first, reopened, answers, history) == first
+    answers[second_key] = "Accept Resolve"
+    second_path = tmp_path / "second.json"
+    second_path.write_bytes(reconcile_script(first, reopened, answers, history))
+    second = second_path.read_bytes()
+    compiled = compile_inputs(bind(second, sources))
+    ids = [
+        uid(f"{reopened['currentDocument']['id']}:{i['resolveItemId']}") for i in gap
+    ]
+    blocks = json.loads(second)["activeDraft"]["blocks"]
+    assert all(sum(b["id"] == key for b in blocks) == 1 for key in ids)
+    assert len(blocks) == len(case["currentDocument"]["activeDraft"]["blocks"]) + 2
+    for key in ids:
+        (event,) = [
+            e
+            for e in compiled["events"]
+            if e["kind"] == "resolve_clip" and e["provenance"].get("blockId") == key
+        ]
+        assert event["resolveClip"]["mediaId"] == gap[0]["mediaId"]
+        assert event["sourceRange"] == {"startFrame": 0, "endFrame": 137}
+    remember_review(
+        memory, inbound_review(reopened, history, answers), reopened, history
+    )
+    assert last_review(memory)["deferred"] == []
+
+
 def test_move_with_new_picture() -> None:
     case, history, original = _raw("C07")
     extra = next(
