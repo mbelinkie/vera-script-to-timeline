@@ -378,8 +378,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     peerRows.clear();
     connected = false;
     // Held before the new connection takes over: it knows nothing of these words and reads as saved.
-    if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks)
-      if (unsentRows.has(row.id) && row.text) unproven.set(row.id, row.text);
+    if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks) {
+      const words = wordsOf(row);
+      if (unsentRows.has(row.id) && words) unproven.set(row.id, words);
+    }
     await connect();
     previous.close();
     await until(() => binding.readState().held || ready() && binding.readState().status, firstHeadMs);
@@ -608,7 +610,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // has them still offers a copy nobody needed, which loses nothing.
   function keepUnproven() {
     if (!unproven.size) return;
-    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, row.text]));
+    const now = new Map(binding.readDocument().activeDraft.blocks.map(row => [row.id, wordsOf(row)]));
     const held = [...unproven];
     unproven.clear();
     unprovenByLock = false;
@@ -776,19 +778,17 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // Hold the rows whose words this person's change altered, with the text each has now: their
   // own Undo can bring a row back with a new one.
   function holdUnsent(before, after, onlyRow) {
-    const rows = onlyRow === undefined ? before.activeDraft.blocks : [rowOf(before, onlyRow)].filter(Boolean);
-    const now = onlyRow === undefined ? new Map(after.activeDraft.blocks.map(row => [row.id, row]))
-      : new Map([[onlyRow, rowOf(after, onlyRow)]]);
+    const rows = onlyRow === undefined ? after.activeDraft.blocks : [rowOf(after, onlyRow)].filter(Boolean);
+    const was = onlyRow === undefined ? new Map(before.activeDraft.blocks.map(row => [row.id, wordsOf(row)]))
+      : new Map([[onlyRow, wordsOf(rowOf(before, onlyRow) ?? {})]]);
     const change = binding.readState().changeCount;
     for (const row of rows) {
-      const { id } = row, text = wordsOf(row);
-      const held = unsentRows.get(id), next = now.get(id);
-      if (!next) continue;
-      const words = wordsOf(next);
+      const { id } = row, text = was.get(id) ?? "", words = wordsOf(row);
+      const held = unsentRows.get(id);
       if (!held && words === text) continue;
       held?.watch?.close();
       unsentRows.set(id, { before: held ? held.before : text,
-        watch: binding.watchRowText(id, words, next.type === "section" ? "title" : "text"),
+        watch: binding.watchRowText(id, words, row.type === "section" ? "title" : "text"),
         change: held && words === text ? held.change : change });
     }
   }

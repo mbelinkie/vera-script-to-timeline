@@ -844,6 +844,27 @@ it("warns before leaving while unsent words are held, then offers each row on it
   });
 }, 90_000);
 
+it("offers both rows of an offline split after access changes", async () => {
+  await studio(["one", "two"], async ({ h, rows, open }) => {
+    const b = await open("editor");
+    await caret(b, rows[1]!, 3);
+    await b.keyboard.type(" saved");
+    await expect.poll(() => savedTexts(h)).toEqual(["one", "two saved"]);
+    await b.locator('#next-frame[data-save="saved"]').waitFor();
+    const release = await heldThroughTwoChanges(h, b, async () => {
+      await caret(b, rows[0]!, 3);
+      await b.keyboard.type(" alpha beta");
+      await caret(b, rows[0]!, 10);
+      await b.keyboard.press("Tab");
+      await shows(b, ["one alpha", "beta", "two saved"]);
+    });
+    release();
+    await shows(b, ["one", "two saved"]);
+    await expect.poll(() => status(b)).toMatch(/copy your pending text here: one alpha\nbeta$/u);
+    expect(await savedTexts(h)).toEqual(["one", "two saved"]);
+  });
+}, 90_000);
+
 it("offers held words unless the shared row is exactly the same, even when a longer row has them", async () => {
   await studio(["Meet", "Bring"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
