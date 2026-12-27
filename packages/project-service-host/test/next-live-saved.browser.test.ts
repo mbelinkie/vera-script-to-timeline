@@ -613,7 +613,8 @@ it("#2229 changed Research in Stash offers Use, Keep and Cancel before Restore, 
     await a.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(savedPin).toEqual([false, 4]);
     const after = await f.head();
-    expect(after.document).toEqual(restored.document);
+    expect(after.document.rowEditRevision).toBe((restored.document.rowEditRevision ?? 0) + 2);
+    expect(after.document).toEqual({ ...restored.document, rowEditRevision: after.document.rowEditRevision });
     // The app's ready marker, not unrelated assets' load event, proves that
     // the restored document was read and rendered from the saved head.
     await a.reload({ waitUntil: "commit", timeout: 30_000 });
