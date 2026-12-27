@@ -4,6 +4,7 @@ import { sameCommentAnchor } from "../comment-model.js";
 import { cardAnchorPayload, cardDiscussionTitle, commentTargets, firstLast } from "./z45-comments-model.js";
 import { textAttachmentRange } from "./z22-data.js";
 import { COMMENT_TYPES, TYPE_ORDER, commentTime, typeName, typeOf } from "./comment-types.js";
+import { displayAuthor } from "./author-presentation.js";
 import { footageOccurrences, footageFrameRequest } from "./z31-footage-model.js";
 
 const quote = text => "“" + text + "”";
@@ -19,8 +20,6 @@ export function openableThreads(view, head) {
   return new Set(threadsOf(view, head).keys());
 }
 
-// Display labels, when supplied, belong to the saved message itself. The
-// current wire DTO has a posted time but no name; never substitute actor IDs.
 function displayLabel(value) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
@@ -32,11 +31,10 @@ function leavesBehind(thread, index) {
 }
 
 function personEntry(message) {
-  const authorLabel = displayLabel(message.authorLabel);
+  if (message.deleted) return {system: false, body: message.body, deleted: true};
+  const authorLabel = displayAuthor(message.authorLabel, message.actorId);
   const timeLabel = displayLabel(message.timeLabel) ?? commentTime(message.postedAt);
-  return {system: false, body: message.body,
-    ...(authorLabel === undefined ? {} : {authorLabel}),
-    ...(timeLabel === undefined ? {} : {timeLabel})};
+  return {system: false, body: message.body, authorLabel, ...(timeLabel === undefined ? {} : {timeLabel})};
 }
 
 // r2: what the reader can do with a message, and its earlier versions, newest first.
@@ -55,19 +53,21 @@ function messageFacts(message, index, type, actorId) {
 // saved history gives that order; if it does not account for every message, the
 // messages are shown alone. Reattachment lines need the target's name, which
 // the history does not keep, so they are left out.
-function entries(thread, actorId) {
-  const messages = thread.messages.map((message, index) => ({...personEntry(message), ...(message.deleted && {deleted: true}),
+function entries(thread, history, actorId) {
+  const messages = thread.messages.map((message, index) => ({...personEntry(message),
     ...(actorId !== undefined && {message: {...messageFacts(message, index, typeOf(thread), actorId),
       ...(!message.deleted && {leaves: leavesBehind(thread, index)})}})}));
-  const history = Array.isArray(thread.history) ? thread.history : [];
   const result = [];
   let next = 0;
   for (const step of history) {
     if (step?.kind === "create" || step?.kind === "reply") {
       if (next >= messages.length) return messages;
       result.push(messages[next++]);
-    } else if (step?.kind === "resolve") result.push({system: true, body: "Resolved."});
-    else if (step?.kind === "reopen") result.push({system: true, body: "Reopened."});
+    } else if (step?.kind === "resolve" || step?.kind === "reopen") {
+      const timeLabel = commentTime(step.actedAt);
+      result.push({system: true, body: step.kind === "resolve" ? "Resolved." : "Reopened.",
+        authorLabel: displayAuthor(step.authorLabel, step.actorId), ...(timeLabel === undefined ? {} : {timeLabel})});
+    }
   }
   return next === messages.length ? result : messages;
 }
@@ -115,6 +115,8 @@ export function discussionView(view, head, threadId, actorId) {
   if (!found) return null;
   const {thread, target, attached, why, rowState, position, next, card, rowName, nextName} = found;
   const {anchor, quotedText} = thread.attachment;
+  const history = Array.isArray(thread.history) ? thread.history : [];
+  const resolution = thread.resolved && history.findLast(step => step?.kind === "resolve");
   const rowWords = words(position?.row.text);
   let context = "", contextLines;
   if (anchor.kind === "text" && typeof quotedText === "string") context = quote(quotedText);
@@ -133,10 +135,13 @@ export function discussionView(view, head, threadId, actorId) {
   const result = {
     id: thread.id, aria: "Discussion · " + target, kindLabel: target,
     resolved: thread.resolved, statusLabel: thread.resolved ? "Resolved" : attached ? "" : "Orphaned", context,
-    entries: entries(thread, actorId).map(entry => anchor.kind === "card" && entry.message?.mine && !entry.authorLabel
-      ? {...entry, authorLabel: "You"} : entry), placeholder: thread.messages.length ? "Reply…" : "Start the discussion…",
+    entries: entries(thread, history, actorId), placeholder: thread.messages.length ? "Reply…" : "Start the discussion…",
     resolveLabel: thread.resolved ? "Reopen" : "Resolve",
   };
+  if (resolution) {
+    result.statusLabel = "Resolved by " + displayAuthor(resolution.authorLabel, resolution.actorId);
+    result.statusTimeLabel = commentTime(resolution.actedAt);
+  }
   const type = typeOf(thread);
   if (type !== "ordinary") Object.assign(result, {type, aria: typeName(type) + " · " + target});
   if (type === "citation") result.noReply = true;

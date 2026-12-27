@@ -21,6 +21,7 @@ const blocks = [
 const head = {projectId, revision: 4, digest: "sha256:" + "a".repeat(64),
   document: {projectId, schemaVersion: "script-document/v2", activeDraft: {blocks, supportingItems: []}}};
 const msg = (id, body) => ({id, actorId: "actor-" + id, body, mentionActorIds: []});
+const unattributed = (body, system = false) => ({system, body, authorLabel: "Unknown author"});
 function thread(id, anchor, {resolved = false, status = "attached", tokens = [], quotedText = null, messages, history} = {}) {
   messages ??= [msg(id + "-m0", "Saved message " + id)];
   history ??= messages.map((_, index) => ({kind: index ? "reply" : "create", actorId: "actor"}));
@@ -133,7 +134,7 @@ test("Z58 uses exact saved card and gap targets and never substitutes a current 
   const card = discussionView(raw, head, "card");
   assert.equal(card.kindLabel, "Visual · Harbor");
   assert.equal(card.context, "Visual · Harbor");
-  assert.deepEqual(card.entries, [{system: false, body: "Saved message card"}]);
+  assert.deepEqual(card.entries, [unattributed("Saved message card")]);
   assert.equal(card.location, undefined);
   const gap = discussionView(raw, head, "gap");
   assert.equal(gap.contextLines[0].text, "End of “Saved words here”");
@@ -149,7 +150,7 @@ test("Z58 uses exact saved card and gap targets and never substitutes a current 
   assert.equal(deleted.statusLabel, "Resolved");
   assert.equal(deleted.location.reason, "Row deleted");
   assert.equal(deleted.context, "");
-  assert.deepEqual(deleted.entries, [{system: false, body: "Saved message deleted"}]);
+  assert.deepEqual(deleted.entries, [unattributed("Saved message deleted")]);
   assert.equal(discussionView(raw, head, "stale").location.rowState, "active");
   const extra = [
     thread("missing-card", {kind: "card", blockId: "r1", cardId: "absent"}),
@@ -170,7 +171,7 @@ test("Z58 shows a discussion in r36's words from the saved thread only", () => {
   assert.deepEqual(discussionView(raw, head, "text"), {
     id: "text", aria: "Discussion · Words in “Saved words here”", kindLabel: "Words in “Saved words here”",
     resolved: false, statusLabel: "", context: "“Saved”",
-    entries: [{system: false, body: "First"}, {system: false, body: "Second @someone"}],
+    entries: [unattributed("First"), unattributed("Second @someone")],
     placeholder: "Reply…", resolveLabel: "Resolve",
   });
   // A whole row quotes its first fourteen words (r36 cmPanel); stage directions are not words.
@@ -181,29 +182,31 @@ test("Z58 shows a discussion in r36's words from the saved thread only", () => {
   assert.equal(resolved.aria, "Discussion · " + listed.target);
   assert.equal(resolved.context, "“When the harbor bell sounded at dusk the keeper climbed the long stair again…”");
   assert.equal(resolved.resolved, true);
-  assert.equal(resolved.statusLabel, "Resolved", "saved threads carry no resolver name or time");
+  assert.equal(resolved.statusLabel, "Resolved by Unknown author");
   assert.equal(resolved.resolveLabel, "Reopen");
   // Resolve and reopen are system lines in the order they happened (r36 cmResolve).
-  assert.deepEqual(resolved.entries, [{system: false, body: "Settled"}, {system: true, body: "Resolved."},
-    {system: true, body: "Reopened."}, {system: false, body: "Later"}, {system: true, body: "Resolved."}]);
+  assert.deepEqual(resolved.entries, [unattributed("Settled"), unattributed("Resolved.", true),
+    unattributed("Reopened.", true), unattributed("Later"), unattributed("Resolved.", true)]);
   assert.equal(discussionView(raw, head, "empty-row").context, "Empty row");
   // History that does not account for every message falls back to the messages alone.
   const odd = {...raw, threads: [{...text, history: [{kind: "create", actorId: "x"}]}]};
-  assert.deepEqual(discussionView(odd, head, "text").entries, [{system: false, body: "First"}, {system: false, body: "Second @someone"}]);
+  assert.deepEqual(discussionView(odd, head, "text").entries, [unattributed("First"), unattributed("Second @someone")]);
   assert.deepEqual(raw, original);
   assert.doesNotMatch(JSON.stringify(discussionView(raw, head, "text")), /actor/);
 });
 
 function attributedThread() {
+  const actedAt = new Date().toISOString();
   return {...done, messages: [
-    {...msg("a1", "Same"), actorId: "opaque", authorLabel: "  @one  ", timeLabel: "Tue 09:02"},
-    {...msg("a2", "Same"), actorId: "opaque", authorLabel: "@two", timeLabel: null},
+    {...msg("a1", "Same"), actorId: "opaque", authorLabel: "  Dana  ", timeLabel: "Tue 09:02"},
+    {...msg("a2", "Same"), actorId: "opaque", authorLabel: "Jonah", timeLabel: null},
     {...msg("a3", "Same"), authorLabel: 17, timeLabel: " Thu 09:10 "},
-    {...msg("a4", "Same"), authorLabel: " \t ", timeLabel: {}},
+    {...msg("a4", "Same"), authorLabel: "actor-a4", timeLabel: {}},
   ], history: [
-    {kind: "create", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label", authorLabel: "Not a message", timeLabel: "Never"},
-    {kind: "reopen", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"},
-    {kind: "reply", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label"},
+    {kind: "create", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label", authorLabel: "Dana", actedAt},
+    {kind: "reopen", actorId: "not-a-label", actedAt}, {kind: "reply", actorId: "not-a-label"},
+    {kind: "reply", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"},
+    {kind: "resolve", actorId: "not-a-label", authorLabel: "Jonah", actedAt},
   ]};
 }
 
@@ -212,13 +215,16 @@ test("Z58 keeps optional attribution on the exact message, including history fal
   const view = {...raw, threads: [thread, text]};
   const before = structuredClone(view);
   const people = [
-    {system: false, body: "Same", authorLabel: "@one", timeLabel: "Tue 09:02"},
-    {system: false, body: "Same", authorLabel: "@two"},
-    {system: false, body: "Same", timeLabel: "Thu 09:10"},
-    {system: false, body: "Same"},
+    {system: false, body: "Same", authorLabel: "Dana", timeLabel: "Tue 09:02"},
+    {system: false, body: "Same", authorLabel: "Jonah"},
+    {...unattributed("Same"), timeLabel: "Thu 09:10"},
+    unattributed("Same"),
   ];
-  assert.deepEqual(discussionView(view, head, "done").entries, [people[0], {system: true, body: "Resolved."},
-    {system: true, body: "Reopened."}, ...people.slice(1), {system: true, body: "Resolved."}]);
+  assert.deepEqual(discussionView(view, head, "done").entries, [
+    people[0], {system: true, body: "Resolved.", authorLabel: "Dana", timeLabel: "Just now"},
+    {...unattributed("Reopened.", true), timeLabel: "Just now"}, ...people.slice(1),
+    {system: true, body: "Resolved.", authorLabel: "Jonah", timeLabel: "Just now"},
+  ]);
   assert.deepEqual(discussionView(view, head, "text").entries, discussionView(raw, head, "text").entries);
   for (const history of [undefined, thread.history.slice(0, 3), [...thread.history, {kind: "reply", actorId: "extra"}]]) {
     assert.deepEqual(discussionView({...view, threads: [{...thread, history}]}, head, "done").entries, people);
@@ -349,7 +355,8 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
     assert.equal(open.attrs["data-df-variant"], viewport);
     assert.equal(open.attrs["aria-label"], "Discussion · Words in “Saved words here”");
     assert.equal(open.attrs["data-cmt-panel"], "text");
-    assert.deepEqual(words(open), ["‹ All comments", "Words in “Saved words here”", "“Saved”", "First", "Second @someone",
+    assert.deepEqual(words(open), ["‹ All comments", "Words in “Saved words here”", "“Saved”",
+      "Unknown author", "First", "Unknown author", "Second @someone",
       "Post", "Resolve", "⌘↵ posts · Esc closes and keeps your draft"]);
     assert.equal(find(open, "data-cmt-discard").length, 0);
     assert.equal(find(open, "data-cmt-post")[0].attrs["aria-disabled"], "true");
@@ -365,9 +372,12 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
 
     const resolved = renderDiscussion(doc, viewport, discussionView(raw, head, "done"), "");
     assert.equal(resolved.attrs["data-df-lift"], "z58-panel-resolved");
-    assert.deepEqual(find(resolved, "data-cmt-status").map(n => [n.attrs["data-cmt-status"], words(n)[0]]), [["res", "Resolved"]]);
+    assert.deepEqual(find(resolved, "data-cmt-status").map(n => [n.attrs["data-cmt-status"], words(n)[0]]),
+      [["res", "Resolved by Unknown author"]]);
     const system = walk(resolved).filter(n => n.attrs?.["data-df-lift"] === "z58-message-system");
-    assert.deepEqual(system.map(n => words(n)), [["Resolved."], ["Reopened."], ["Resolved."]]);
+    assert.deepEqual(system.map(n => words(n)), [
+      ["Unknown author", "Resolved."], ["Unknown author", "Reopened."], ["Unknown author", "Resolved."],
+    ]);
     assert.deepEqual(find(resolved, "data-cmt-resolve").map(n => words(n)[0]), ["Reopen"]);
     // Resolving and reopening are not wired yet: as designed, with the note on hover or focus.
     assert.ok(find(resolved, "data-cmt-resolve").every(n => "data-z58-unwired" in n.attrs));
@@ -380,7 +390,7 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
   }
 });
 
-test("Z58 renders only supplied person metadata in the lifted slots at both sizes", () => {
+test("Z58 renders saved attribution, status times and the last resolver in the lifted slots at both sizes", () => {
   const thread = attributedThread();
   thread.messages[0].authorLabel = "<img src=x onerror=alert(1)>";
   for (const viewport of ["1280x800", "1024x768"]) {
@@ -392,14 +402,16 @@ test("Z58 renders only supplied person metadata in the lifted slots at both size
       const root = renderDiscussion(doc, viewport, view, draft);
       const people = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-person");
       assert.deepEqual(people.map(words), [["<img src=x onerror=alert(1)>", "Tue 09:02", "Same"],
-        ["@two", "Same"], ["Thu 09:10", "Same"], ["Same"], ["Same"]]);
+        ["Jonah", "Same"], ["Unknown author", "Thu 09:10", "Same"], ["Unknown author", "Same"], ["Same"]]);
       assert.deepEqual(people.map(n => n.children.map(child => child.attrs["data-df-node"])),
-        [["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.1"], ["0.1"]]);
+        [["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.1"]]);
       assert.deepEqual(people.slice(0, 3).map(n => n.children[0].children.map(child => child.attrs["data-df-node"])),
-        [["0.0.0", "0.0.1"], ["0.0.0"], ["0.0.1"]]);
+        [["0.0.0", "0.0.1"], ["0.0.0"], ["0.0.0", "0.0.1"]]);
       assert.ok(!walk(root).some(n => n.tag === "img" || Object.keys(n.attrs ?? {}).some(key => /^on/u.test(key))));
       const system = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-system");
-      assert.deepEqual(system.map(words), resolved ? [["Resolved."], ["Reopened."], ["Resolved."]] : [["Resolved."], ["Reopened."]]);
+      const before = [["Dana", "Just now", "Resolved."], ["Unknown author", "Just now", "Reopened."]];
+      assert.deepEqual(system.map(words), resolved ? [...before, ["Jonah", "Just now", "Resolved."]] : before);
+      assert.deepEqual(find(root, "data-cmt-status").map(words), resolved ? [["Resolved by Jonah · Just now"]] : []);
     }
   }
 });
