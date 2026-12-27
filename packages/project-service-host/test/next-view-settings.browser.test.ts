@@ -308,3 +308,26 @@ it("#2228: docked script preview meets the sidebar at every authoring zoom", asy
     }
   } finally { await stop(); }
 }, 60_000);
+
+it("#2228: a divider's Add section menu opens under its button at every authoring zoom", async () => {
+  const { page, stop } = await openScript(sizes[0], { texts: ["The first row.", "The second row."] });
+  try {
+    const more = page.locator("[data-z20-gap-more]").first(), menu = page.locator("[data-addsecmenu]");
+    const offset = async () => {
+      await more.focus();
+      await more.press("Enter");
+      await menu.waitFor();
+      const [b, m] = [(await more.boundingBox())!, (await menu.boundingBox())!];
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "detached" });
+      return Math.abs(b.x + b.width - (m.x + m.width));
+    };
+    expect(await offset()).toBeLessThanOrEqual(1);
+    for (const [key, expected] of [["Home", 80], ["End", 150]] as const) {
+      await openSettings(page);
+      await keyRange(range(page, "data-topaa"), key, expected);
+      await closeSettings(page);
+      expect(await offset(), `at ${expected}%`).toBeLessThanOrEqual(1.5);
+    }
+  } finally { await stop(); }
+}, 60_000);
