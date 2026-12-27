@@ -8,16 +8,27 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import pytest
 from issue177_package_fixture import make_package_case
+from test_inbound_cut_preservation import native_items, unchanged
+from test_inbound_decisions import example
+from test_inbound_write import (
+    _join_or_delete,
+    bind,
+    compile_reconciliation_inputs,
+    expand,
+    uid,
+)
 from vera_timeline_agent import three_way_compare_cli as cli
 from vera_timeline_agent.build_compiler_bridge import BridgeOutput
 from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.readback_timeline_cli import _load_readback_package
+from vera_timeline_agent.review_memory import memory_path
 from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
+from vera_timeline_agent.timeline_baseline import Baseline
 from vera_timeline_agent.v2_package import _compiler_hash
 from vera_timeline_agent.workflow_v2 import load_verified_package_v2
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
@@ -439,6 +450,246 @@ def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
     given = _run(case)["outboundReviewInput"]
     assert given["resolveCorrections"] == []
     assert given["staleCorrections"] == given["resolveChangedRows"] == [row["rowId"]]
+
+
+def test_save_boundary_refuses_duplicate_owned_payload(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolate the save guard from reconciliation and compiler mutations."""
+    document = json.loads(case["script"].read_bytes())
+    row = next(
+        b for b in document["activeDraft"]["blocks"] if b["type"] == "visual_only"
+    )
+    row["payload"]["payloadId"] = row["id"]
+    replacement = json.dumps(document).encode()
+    monkeypatch.setattr(cli, "reconcile_script", lambda *_: replacement)
+    observation = copy.deepcopy(case["observation"])
+    observed_row = observation["rows"][0]
+    observed_row["items"][0].update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    observation["differenceCount"] = 1
+    case["observation_path"].write_text(json.dumps(observation))
+    memory = memory_path(document, case["saved"])
+    memory.parent.mkdir(parents=True)
+    previous = b'{"deferred": [], "corrections": [], "presenter": {}}\n'
+    memory.write_bytes(previous)
+    target = tmp_path / "invalid-reconciliation.json"
+    with pytest.raises(ValueError, match="ENTITY_ID_DUPLICATE"):
+        cli.compare_offline(
+            case["output"],
+            case["observation_path"],
+            case["script"],
+            case["dependencies"],
+            bridge=_bridge(case),
+            inbound=True,
+            answers={observed_row["rowId"]: "Keep current script"},
+            reconciled_script=target,
+        )
+    assert not target.exists()
+    assert memory.read_bytes() == previous
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("mode", ["joined", "deleted", "visual-moved"])
+def test_joined_row_save_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Real compiler/map/review/save; inject only the synthetic loaded baseline."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    fixture, history = example("C02")
+    sources = expand(fixture, history)
+    baseline = fixture["baselineDocument"]
+    current = fixture["currentDocument"]
+    _join_or_delete(fixture, join=mode == "joined")
+    if mode == "visual-moved":
+        # A legitimate move of picture ownership leaves the deleted row's
+        # token IDs free, but its original sequence is no longer free.
+        survivor = next(
+            b for b in current["activeDraft"]["blocks"] if b["id"] == uid("r7")
+        )
+        removed = next(
+            b for b in baseline["activeDraft"]["blocks"] if b["id"] == uid("r8")
+        )
+        survivor["primaryVisualSequence"] = copy.deepcopy(
+            removed["primaryVisualSequence"]
+        )
+
+    def freeze(document: dict[str, Any], name: str) -> tuple[Path, Path]:
+        document["liveContentHash"] = _compiler_hash(
+            {k: v for k, v in document.items() if k != "liveContentHash"}
+        )
+        script = tmp_path / f"{name}.json"
+        script.write_text(json.dumps(document))
+        dependencies = tmp_path / f"{name}-deps.json"
+        dependencies.write_text(
+            json.dumps(bind(script.read_bytes(), sources)["dependencies"])
+        )
+        return script, dependencies
+
+    base_path, base_deps = freeze(baseline, "base")
+    manifest = compile_reconciliation_inputs(base_path, base_deps)["manifest"]
+    items = native_items(manifest)
+    view = {
+        "tracks": manifest["tracks"],
+        "events": [
+            {
+                "id": e["eventId"],
+                "trackId": e["trackId"],
+                "v2Event": e,
+                "recordRange": {
+                    "startFrame": e["recordRange"]["startFrame"],
+                    "durationFrames": e["recordRange"]["endFrame"]
+                    - e["recordRange"]["startFrame"],
+                },
+            }
+            for e in manifest["events"]
+            if e["kind"] != "script_marker"
+        ],
+    }
+    saved = make_row_timeline_map(
+        manifest,
+        view,
+        items,
+        project_name="Harbour",
+        resolve_project_id="synthetic-project",
+        timeline_name="Build",
+        timeline_id="synthetic-timeline",
+        version=2,
+    )
+    observation = {
+        k: saved[k]
+        for k in (
+            "buildId",
+            "documentId",
+            "documentRevision",
+            "timelineId",
+            "timelineName",
+        )
+    }
+    observation["rows"] = [
+        {
+            "rowId": row["rowId"],
+            "items": [{**item, "enabled": True} for item in unchanged(row["items"])],
+        }
+        for row in saved["rows"]
+    ]
+    target_row = next(row for row in saved["rows"] if row["rowId"] == uid("r8"))
+    clip = next(item for item in target_row["items"] if item["trackKind"] == "video")
+    delta = next(
+        item
+        for row in observation["rows"]
+        for item in row["items"]
+        if item["resolveItemId"] == clip["resolveItemId"]
+    )
+    delta.update(
+        status=["trimmed"],
+        changes={
+            "durationFrames": {
+                "before": clip["durationFrames"],
+                "after": clip["durationFrames"] - 1,
+            },
+            "sourceEndFrame": {
+                "before": clip["sourceEndFrame"],
+                "after": clip["sourceEndFrame"] - 1,
+            },
+        },
+    )
+    observation["differenceCount"] = 1
+    observation_path = tmp_path / "observation.json"
+    observation_path.write_text(json.dumps(observation))
+    output = tmp_path / "baseline-output"
+    output.mkdir()
+    monkeypatch.setattr(cli, "read_record", lambda _: {"synthetic": True})
+    monkeypatch.setattr(
+        cli,
+        "load_baseline",
+        lambda *a, **kw: Baseline(output, manifest, view, saved, baseline, False),
+    )
+    script, dependencies = freeze(current, "current")
+    target = tmp_path / "saved.json"
+    memory = memory_path(current, saved)
+    memory.parent.mkdir(parents=True)
+    previous = b'{"deferred": [], "corrections": [], "presenter": {}}\n'
+    memory.write_bytes(previous)
+
+    def compile_native(
+        kind: Literal["compile"], script_path: Path, deps_path: Path
+    ) -> BridgeOutput:
+        assert kind == "compile"
+        return BridgeOutput(
+            kind,
+            hashlib.sha256(script_path.read_bytes()).hexdigest(),
+            hashlib.sha256(deps_path.read_bytes()).hexdigest(),
+            {"result": compile_reconciliation_inputs(script_path, deps_path)},
+        )
+
+    class CompareInputs(TypedDict):
+        baseline_output: Path
+        observation: Path
+        script: Path
+        dependencies: Path
+        inbound: bool
+        bridge: cli.Bridge
+
+    kwargs: CompareInputs = {
+        "baseline_output": output,
+        "observation": observation_path,
+        "script": script,
+        "dependencies": dependencies,
+        "inbound": True,
+        "bridge": compile_native,
+    }
+    result = cli.compare_offline(**kwargs)
+    card = next(
+        c for c in result["inboundReview"]["cards"] if c["rows"][0] == uid("r8")
+    )
+    answers = {
+        c["rows"][0]: "Keep current script"
+        for c in result["inboundReview"]["cards"]
+        if not c["blocked"]
+    }
+    if mode == "joined":
+        assert card["choices"] == ["Keep current script", "Defer"]
+        assert card["cannotAccept"]
+        with pytest.raises(ValueError, match="Invalid choice"):
+            cli.compare_offline(
+                **kwargs,
+                answers={**answers, uid("r8"): "Accept Resolve"},
+                reconciled_script=target,
+            )
+        assert not target.exists()
+        assert memory.read_bytes() == previous
+        cli.compare_offline(
+            **kwargs, answers={**answers, uid("r8"): "Defer"}, reconciled_script=target
+        )
+        assert target.read_bytes() == script.read_bytes()
+        assert uid("r8") in json.loads(memory.read_bytes())["deferred"]
+    elif mode == "visual-moved":
+        assert "Accept Resolve" in card["choices"], card
+        with pytest.raises(ValueError, match="ENTITY_ID_DUPLICATE"):
+            cli.compare_offline(
+                **kwargs,
+                answers={**answers, uid("r8"): "Accept Resolve"},
+                reconciled_script=target,
+            )
+        assert not target.exists()
+        assert memory.read_bytes() == previous
+    else:
+        assert "Accept Resolve" in card["choices"], card
+        cli.compare_offline(
+            **kwargs,
+            answers={**answers, uid("r8"): "Accept Resolve"},
+            reconciled_script=target,
+        )
+        restored = json.loads(target.read_bytes())
+        rows = restored["activeDraft"]["blocks"]
+        row = next(b for b in rows if b["id"] == uid("r8"))
+        old = next(b for b in baseline["activeDraft"]["blocks"] if b["id"] == uid("r8"))
+        assert row["tokens"] == old["tokens"]
+        assert [b["id"] for b in rows].index(uid("r8")) == [
+            b["id"] for b in rows
+        ].index(uid("r7")) + 1
 
 
 def test_an_older_read_loads_with_trimmed_clips_marked_unreadable(

@@ -124,7 +124,7 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
   // Public root modules needed by the rebuilt shell, including literal lazy
   // imports. A new dependency must be intentionally classified as shared.
   const shared = new Set([
-    "/row-model.js", "/comment-model.js", "/history-comparison-model.js",
+    "/row-model.js", "/comment-model.js", "/history-comparison-model.js", "/member-controls.js",
     "/live-authoring.js", "/comments-client.js", "/stash-actions.js",
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
     "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
