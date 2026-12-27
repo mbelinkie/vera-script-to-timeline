@@ -14,6 +14,7 @@ import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
+import { mountBuildHandoff } from "./build-handoff.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { veraLogo } from "./vera-logo.js";
@@ -50,6 +51,7 @@ let projectSettings;
 let sortTrial;
 let scriptWriter;
 let liveScript;
+let buildHandoff;
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
 let startSorting = () => null;
@@ -174,7 +176,7 @@ async function explainEnd() {
 let mountedReceipt;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, openComment, openView: views.open,
+    projectSettings, sortTrial, commentAccount, openComment, openView: views.open, openBuild: buildHandoff?.open,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
     // Nothing is redrawn, so that a comment not posted yet can still be copied.
     accessEnded: () => { commentAccount?.dispose(); void explainEnd(); },
@@ -385,6 +387,12 @@ async function start() {
     });
     await runtime.loadBaseStyles(project);
     await runtime.loadStateStyles(project);
+    if (liveScript && context) {
+      const live = liveScript;
+      buildHandoff = mountBuildHandoff(frame, { projectId, headers: () => requestHeaders,
+        role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
+      addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
+    }
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncSpelling(project);
@@ -435,6 +443,8 @@ function signInButton() {
 }
 
 function failProject(reason) {
+  buildHandoff?.stop();
+  buildHandoff = undefined;
   spelling.setAccess(null);
   try { endLoad(); } catch { /* Continue teardown if a badge subscriber failed. */ }
   badgeGet = undefined;
