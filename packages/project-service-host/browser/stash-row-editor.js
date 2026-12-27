@@ -224,8 +224,12 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
           projection: projection?.rows?.find((row) => row.blockId === cell.closest("[data-row-id]")?.dataset.rowId),
           visualCommand: (command, caption) => stageVisualCommand(command, caption),
           requestRender: () => {
+            // The words lose focus when the editor closes, which asks for one more draw.
+            const drawing = session;
+            if (!drawing) return;
             const focus = captureFocus();
             void refreshProjection().then(() => {
+              if (session !== drawing) return;
               render();
               focusCaptured(focus);
             });

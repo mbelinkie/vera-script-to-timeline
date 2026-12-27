@@ -33,9 +33,17 @@ it("#2229 edits, moves and deletes a Stash row while the other person writes, on
     await shows(b, ["alpha one", "gamma three"]);
     await expect.poll(words).toBe("beta two");
 
-    // The other person types, and starts a row, between opening the editor and Save.
-    await act("edit");
+    // Cancel with typed words drops them. studio() fails on any page error.
     const editor = a.locator("dialog.stash-row-editor");
+    await act("edit");
+    await editor.locator("[data-narration-editor]").first().press("End");
+    await a.keyboard.type(" dropped");
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await editor.waitFor({ state: "detached" });
+    expect(await words()).toBe("beta two");
+
+    // The other person types between opening the editor and Save.
+    await act("edit");
     await editor.locator("[data-narration-editor]").first().press("End");
     await a.keyboard.type(" again");
     await caret(b, rows[0]!, 9);
