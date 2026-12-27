@@ -1,3 +1,4 @@
+import { libraryLogger, libraryLabels } from "./z41-library-data.js";
 // Project and quote identity, never source identity, determine a saved use.
 import { activeResearchProjects, quoteReferences, validId } from "./saved-research-uses.js";
 export { activeResearchProjects, validId } from "./saved-research-uses.js";
@@ -78,7 +79,8 @@ export function projectQuoteCards(quotes, document, projectId, allowLegacy = fal
       text: text(quote.displayText) || quote.text,
       speaker: [text(quote.speakerName), text(quote.speakerTitle)].filter(Boolean).join(presentationKind(quote) === "interview" ? ", " : " · "),
       citation: text(quote.citationText), citationParts: citationParts(quote.citationText, quote.italicSpan),
-      presentationKind: presentationKind(quote), loggerName: loggerName(quote.loggerName),
+      presentationKind: presentationKind(quote), ...libraryLogger(quote.logger, quote.loggerName),
+      loggerName: loggerName(quote.loggerName), labels: libraryLabels(quote.topics, 100, 200),
       useCount: uses.length, uses,
       loggedAt: typeof quote.createdAt === "string" && Number.isFinite(Date.parse(quote.createdAt))
         ? new Date(quote.createdAt).toISOString() : null,
