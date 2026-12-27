@@ -1,12 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { EV24_QUOTE_REVISION, selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
+import { placeResearchQuoteV2 } from "@vera/contracts/authoring-v2";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
 let h: Awaited<ReturnType<typeof accountFixture>>, browser: Browser;
+let quoteChoices: SelectableQuoteTemplate[] = [];
 beforeAll(async () => {
-  h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, { editor: "Sam Lee", outsider: "Sam Lee" });
+  h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    { editor: "Sam Lee", outsider: "Sam Lee" }, false, undefined, undefined,
+    { quoteTemplates: { listSelectableQuoteTemplates: () => ({ ok: true, value: quoteChoices }) } });
   await h.addResearcher();
   browser = await chromium.launch({ headless: true, ...(process.platform === "darwin" ? { channel: "chrome" } : {}) });
 }, 60_000);
@@ -834,3 +840,75 @@ it("measures a published take before saving it and preserves the manual pace", a
     expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("155 wpm manual");
   } finally { await context.close(); }
 }, 60_000);
+
+it("saves only approved Quote box defaults, preserving existing quotes", async () => {
+  const choice: SelectableQuoteTemplate = { projectId: h.projectId, projectRevisionId: "revision_" + "d".repeat(24),
+    settingSha256: "sha256:" + "a".repeat(64), displayName: "Separate quote", revisionLabel: "r2", attribution: "separate" };
+  quoteChoices = [choice];
+  const { context, page } = await open("owner", sizes[0]!);
+  const select = card(page, "tpl").getByRole("combobox", { name: "Quote box" });
+  const openTemplates = async (current: Page) => {
+    await current.locator("[data-gear]").click();
+    await section(current, "video");
+  };
+  const reload = async () => {
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await openTemplates(page);
+  };
+  try {
+    const current = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const placed = placeResearchQuoteV2(current.document, {
+      researchQuoteId: randomUUID(), researchProjectId: randomUUID(), researchSourceId: randomUUID(),
+      researchQuoteVersion: 1, spokenText: "A saved quotation", displayText: "A saved quotation",
+      speakerName: "Ada", speakerTitle: "Historian", citationText: "Source", italicSpan: null,
+      ...selectNewQuoteTemplatePin(h.projectId, undefined, []),
+    }, null, { expectedDocumentRevision: current.document.rowEditRevision ?? 0,
+      destination: { kind: "gap", sectionId: null, afterRowId: null, beforeRowId: current.document.activeDraft.blocks[0]?.id ?? null } });
+    if (!placed.ok) throw new Error(JSON.stringify(placed.diagnostics));
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: current.revision,
+      clientMutationId: randomUUID(), document: placed.document });
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const quote = before.document.activeDraft.blocks.find(block => block.type === "narration" && block.overlayEvents.some(event => event.quoteBox));
+    expect(quote).toMatchObject({ overlayEvents: [{ quoteBox: { templateRevision: EV24_QUOTE_REVISION } }] });
+    await reload();
+    await expect.poll(() => select.isEnabled(), { timeout: 3_000 }).toBe(true);
+    await select.selectOption({ label: "Separate quote · r2 (separate attribution)" });
+    await saved(page, "tpl", "tplQ");
+    expect(await stored()).toHaveProperty("quoteTemplateProjectRevisionId", choice.projectRevisionId);
+    await reload();
+    await expect.poll(() => select.inputValue()).toBe(choice.projectRevisionId);
+
+    const viewer = await open("viewer", sizes[0]!);
+    try {
+      await openTemplates(viewer.page);
+      const reader = card(viewer.page, "tpl").getByRole("combobox", { name: "Quote box" });
+      await expect.poll(() => reader.inputValue()).toBe(choice.projectRevisionId);
+      expect(await reader.isDisabled()).toBe(true);
+      expect(viewer.writes).toEqual([]);
+    } finally { await viewer.context.close(); }
+
+    const view = await h.documents.getSettings(h.projectId, h.actors.owner!);
+    await h.documents.patchSetting(h.projectId, h.actors.owner!, { baseSettingsRevision: view.settingsRevision,
+      clientMutationId: randomUUID(), setting: "hideEncodedBars", value: true });
+    await select.selectOption({ label: "EV24 Quote Box (default)" });
+    await card(page, "tpl").getByText("This changed while you had settings open").waitFor();
+    expect(await select.inputValue()).toBe(choice.projectRevisionId);
+    expect(await stored()).toHaveProperty("quoteTemplateProjectRevisionId", choice.projectRevisionId);
+
+    quoteChoices = [];
+    await reload();
+    await card(page, "tpl").getByText("The saved template is unavailable. New quotes cannot use it.").waitFor();
+    expect(await select.inputValue()).toBe(choice.projectRevisionId);
+    expect(await select.locator("option:checked").evaluate(option => (option as HTMLOptionElement).disabled)).toBe(true);
+    await select.selectOption({ label: "EV24 Quote Box (default)" });
+    await saved(page, "tpl", "tplQ");
+    expect(await stored()).not.toHaveProperty("quoteTemplateProjectRevisionId");
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+
+    await page.route("**/quote-template-options", route => route.fulfill({ status: 503 }));
+    await reload();
+    await card(page, "tpl").getByText("Could not load project quote templates.").waitFor();
+    expect(await select.isDisabled()).toBe(true);
+  } finally { quoteChoices = []; await context.close(); }
+}, 90_000);

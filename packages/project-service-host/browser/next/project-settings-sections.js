@@ -3,7 +3,8 @@
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
-import { catalogNameLimit, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { catalogNameLimit, defaultQuoteTemplate, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits,
+  stillLabel, titleLabel, unavailableQuoteTemplate } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
 import { mountCatalogOwnership } from "./catalog-ownership.js";
@@ -366,7 +367,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     h("span", "ps-about ps-bright", null, "The next build and later use these settings. Earlier builds keep the settings they were built with.")));
   const fps = select(h, Object.values(rates)), size = select(h, Object.values(resolutions)), sound = select(h, ["48 kHz"]);
   const voice = select(h, Object.values(voices), { "aria-label": "Narrator voice", class: "ps-select ps-voice" });
-  const quoteChoice = select(h, [""], { class: "ps-select ps-start" });
+  const quoteChoice = select(h, [], { class: "ps-select ps-start", disabled: true });
   for (const control of [fps, size, sound, voice]) { unwired(control, readOnly); control.selectedIndex = -1; }
   add(card(h, "fmt", cardHead(h, "Video format"),
     h("div", "ps-formats", null, field(h, "Frame rate", fps), field(h, "Resolution", size), field(h, "Audio sample rate", sound)),
@@ -374,12 +375,11 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   add(card(h, "voice", cardHead(h, "Narrator voice"),
     note(h, "A temporary voice reads the narration until the real voice-over is recorded. Choosing a voice costs nothing: narration is voiced when someone builds, Build shows the estimate first, and rows already voiced are reused while their text is unchanged."),
     h("div", "ps-actions ps-wrap", null, voice, unwired(button(h, "▶ Play sample")))));
-  settings.inUse().then(({ videoFormat, narratorVoice, quoteTemplate }) => {
+  settings.inUse().then(({ videoFormat, narratorVoice }) => {
     if (!live) return;
     fps.selectedIndex = Object.keys(rates).indexOf(videoFormat.frameRate);
     size.selectedIndex = Object.keys(resolutions).indexOf(videoFormat.resolution);
     sound.selectedIndex = videoFormat.audioSampleRateHz === 48000 ? 0 : -1;
-    quoteChoice.replaceChildren(h("option", "", null, quoteTemplate ? "Project template" : "EV24 Quote Box (default)"));
     voice.selectedIndex = Object.keys(voices).indexOf(narratorVoice.profileId);
   }).catch(() => { /* The choices stay blank; an unread value is never shown as the default. */ });
 
@@ -398,12 +398,34 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const template = (title, choice, needs) => h("div", "ps-template", null,
     h("div", "ps-preview", { "aria-hidden": "true" }, h("span", "ps-preview-text", null, "preview")),
     h("div", "ps-template-choice", null, h("label", "ps-field", null, h("span", "ps-label", null, title),
-      unwired(choice, readOnly), note(h, needs))));
+      choice, note(h, needs))));
+  const quote = template("Quote box", quoteChoice, "Needs fields for quote, speaker name, speaker title and citation.");
+  const unavailable = h("span", "ps-note", { role: "status" }, "The saved template is unavailable. New quotes cannot use it.");
   add(card(h, "tpl", cardHead(h, "Graphics templates"),
     note(h, "Read from DaVinci Resolve. To add a template, save it as a Fusion title template. Save in Resolve, then Check Resolve again. Each quote box or lower third in the script can still use its own."),
     resolveRow(h, readOnly),
-    template("Quote box", quoteChoice, "Needs fields for quote, speaker name, speaker title and citation."),
-    template("Lower third", select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), "Needs fields for name and title.")));
+    quote, template("Lower third", unwired(select(h, ["EV24 Lower Third (default)"], { class: "ps-select ps-start" }), readOnly),
+      "Needs fields for name and title.")));
+  const quoteFields = quote.querySelector(".ps-template-choice");
+  quoteFields.append(unavailable);
+  const quoteSetting = mountSetting(quoteFields, settings.quoteTemplate, { key: "tplQ", label: settings.quoteTemplateLabel,
+    draw(_s, enabled, value) {
+      const choices = settings.quoteChoices;
+      const missing = !!value && !choices.has(value);
+      quoteChoice.replaceChildren(h("option", "", { value: "" }, defaultQuoteTemplate),
+        ...[...choices].map(([id, label]) => h("option", "", { value: id }, label)),
+        missing && h("option", "", { value, disabled: true }, unavailableQuoteTemplate));
+      if (value === null) quoteChoice.selectedIndex = -1;
+      else quoteChoice.value = value;
+      quoteChoice.disabled = !enabled;
+      unavailable.hidden = !missing;
+    } });
+  quoteChoice.addEventListener("change", () => {
+    const value = quoteChoice.value;
+    settings.quoteTemplate.edit(value);
+    void settings.quoteTemplate.save(value === "");
+  });
+  void settings.quoteTemplate.open();
   add(card(h, "tplfile", h("div", "ps-head", null, cardTitle(h, "Add a template from a file"), later(h)),
     note(h, "Will install a template file (.setting or .drfx) into Resolve, so it appears in the lists above."),
     button(h, "Add from file…", " ps-start", { disabled: true })));
@@ -474,7 +496,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   void settings.lowAudio.open();
   return keep => {
     live = false; typed.release(keep); lowTyped.release(keep);
-    for (const setting of [stillSetting, motion, barsSetting, lowSetting]) setting.release();
+    for (const setting of [quoteSetting, stillSetting, motion, barsSetting, lowSetting]) setting.release();
     for (const release of releases) release();
   };
 }

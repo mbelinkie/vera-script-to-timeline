@@ -3014,6 +3014,9 @@ export class ProjectDocumentService {
       const headRevision = current ? int(current.settings_revision) : 0;
       if (base > headRevision) throw new ProjectDocumentInputError("Base settings revision exceeds head.");
       const headDoc = current ? verifiedSettingsRow(projectId, current) : null;
+      if (key === "quoteTemplateProjectRevisionId" && base !== headRevision) {
+        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision);
+      }
       let baseDoc: ProjectSettings | null = null;
       if (base > 0) {
         if (base === headRevision) baseDoc = headDoc;
@@ -3042,6 +3045,7 @@ export class ProjectDocumentService {
       assertTransitionDefaultsRetained(headDoc, next.settings);
       await this.assertMeasuredPace(db, projectId, next.settings, headDoc);
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
+      if (key === "quoteTemplateProjectRevisionId") await this.assertQuoteDefault(projectId, actor, next.settings);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,
         digest: next.digest, setting: key, value: settingValue(next.settings, key), duplicateDelivery: false };
