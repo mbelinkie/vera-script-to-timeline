@@ -21,8 +21,8 @@ from .studio_graphics_runtime import (
     ATLAS_REFERENCE,
     ATLAS_SHA256,
     SETTING,
-    BadgeBuildCopy,
     TEMPLATE_REL,
+    BadgeBuildCopy,
     graphic_controls,
     map_badge_loader,
 )
