@@ -151,10 +151,13 @@ describe("the frame around the rows", () => {
           const bar = footer.getBoundingClientRect(), buttons = [...footer.querySelectorAll("button")].filter(node => node.getClientRects().length && !node.closest("[hidden]"));
           if (bar.top < view.bottom - 1 || bar.bottom > innerHeight + 1) bad.push(`footer ${step}`);
           if (buttons.some(node => { const box = node.getBoundingClientRect(); return !node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)); })) bad.push(`button ${step}`);
-          // The panel of whichever change fills the top of the view. It leaves only with its own rows.
-          for (const change of document.querySelectorAll(".review-change")) {
+          // The panel starts below its section's separator, sticks at the viewport,
+          // and leaves when its own rows can no longer contain it.
+          for (const change of document.querySelectorAll(".review-change:not([data-review-plain])")) {
             const rows = change.getBoundingClientRect(), rail = change.querySelector(".review-rail")!.getBoundingClientRect();
-            if (rows.top <= view.top && rows.bottom > view.top + rail.height && Math.abs(rail.top - view.top) > 1) bad.push(`panel ${step}`);
+            const start = rows.top + parseFloat(getComputedStyle(change).borderTopWidth);
+            const expected = Math.max(start, Math.min(view.top, rows.bottom - rail.height));
+            if (Math.abs(rail.top - expected) > 1) bad.push(`panel ${step}: ${change.getAttribute("aria-label")}`);
           }
         }
         return { bad, scrolls: end > 0 };
@@ -183,7 +186,7 @@ describe("the frame around the rows", () => {
 
 describe("what each review offers", () => {
   it.concurrent("shows SCRIPT and RESOLVE only, and keeps the other review's controls out", async () => {
-    for (const [example, direction, order, changes] of [["C17a", "outbound", ["SCRIPT", "RESOLVE"], 1], ["CR-O", "outbound", ["SCRIPT", "RESOLVE"], 4], ["C17a", "inbound", ["RESOLVE", "SCRIPT"], 1], ["CR-I", "inbound", ["RESOLVE", "SCRIPT"], 6]] as const) {
+    for (const [example, direction, order, changes] of [["C17a", "outbound", ["SCRIPT", "RESOLVE"], 1], ["CR-O", "outbound", ["SCRIPT", "RESOLVE"], 10], ["C17a", "inbound", ["RESOLVE", "SCRIPT"], 1], ["CR-I", "inbound", ["RESOLVE", "SCRIPT"], 11]] as const) {
       const page = await open(example, direction);
       expect(await page.getByRole("tab").allInnerTexts()).toEqual(Array.from({ length: changes }, () => order).flat());
       const outcomes = await page.getByRole("button", { name: /^(Accept Resolve|Keep current script|Combine both changes|Defer|Reconcile script)$/u }).count();

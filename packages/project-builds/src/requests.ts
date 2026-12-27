@@ -7,7 +7,7 @@ import { BuildServiceError, retrySerializable, safeNumber, type BuildStatus, typ
 type User = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
 type Kind = "rough_cut" | "finished_video";
 type Outcome = "taken_back" | "approved" | "needs_changes";
-type Command = "take-back" | "seen" | "reuse" | "deliver" | "review";
+type Command = "take-back" | "seen" | "reuse" | "deliver" | "review" | "edit";
 
 interface RequestRow {
   id: string;
@@ -44,12 +44,13 @@ function verified(row: RequestRow): boolean {
   return row.status === "verified_native" && row.native_verified;
 }
 
-function view(row: RequestRow, actor: string, role: string) {
+function view(row: RequestRow, actor: string, role: string, names?: ReadonlyMap<string, string>) {
   const status = row.outcome ?? (row.video_url !== null ? "ready_to_watch" :
     row.started_at === null ? "sent" : verified(row) ?
       row.kind === "finished_video" ? "polishing" : "exporting" : "building");
   return {
     id: row.id, producerId: row.producer_id, editorId: row.editor_id, kind: row.kind, note: row.note,
+    producerName: names?.get(row.producer_id), editorName: names?.get(row.editor_id),
     checkpointId: row.id, sourceRevision: safeNumber(row.source_revision), sourceDigest: row.source_digest,
     status, jobId: row.job_id ?? row.reuse_job_id, jobStatus: row.status, reasonCode: row.reason_code,
     reusesTimeline: row.reuse_job_id !== null, updateFromJobId: row.update_from_job_id, videoUrl: row.video_url,
@@ -59,8 +60,10 @@ function view(row: RequestRow, actor: string, role: string) {
 }
 
 export async function takeBackForProducerEdit(db: SqlClient, projectId: string, actor: string): Promise<void> {
-  await db.query("UPDATE stt_build_requests SET outcome='taken_back',resolved_by=$2 " +
-    "WHERE project_id=$1 AND outcome IS NULL AND started_at IS NULL", [projectId, actor]);
+  const closed = await db.query("UPDATE stt_build_requests SET outcome='taken_back',resolved_by=$2 " +
+    "WHERE project_id=$1 AND outcome IS NULL AND started_at IS NULL RETURNING id", [projectId, actor]);
+  if (closed.rows.length) await db.query("UPDATE vera_script_locks SET locked=false,changed_by=$2," +
+    "changed_at=now(),version=version+1 WHERE project_id=$1 AND locked", [projectId, actor]);
 }
 
 function videoLink(input: unknown): string {
@@ -79,8 +82,9 @@ export class ProjectBuildRequestService {
   ) {}
 
   async send(projectId: string, user: User, input: Record<string, unknown>) {
-    const { requestId, editorId, kind, note, sourceRevision, sourceDigest } = input;
+    const { requestId, editorId, kind, note, sourceRevision, sourceDigest, lockScript } = input;
     if (!validProjectUuid(projectId) || !validProjectUuid(requestId) || !validProjectUuid(editorId) ||
+        (lockScript !== undefined && typeof lockScript !== "boolean") ||
         (kind !== "rough_cut" && kind !== "finished_video") ||
         typeof note !== "string" || note.length > 8000 || note.includes("\0") ||
         typeof sourceRevision !== "number" || !Number.isSafeInteger(sourceRevision) || sourceRevision < 0 ||
@@ -88,7 +92,7 @@ export class ProjectBuildRequestService {
     const id = requestId.toLowerCase();
     const editor = editorId.toLowerCase();
     return await retrySerializable(() =>
-      this.auth.withAuthorizedMutation(projectId, user, "approve_checkpoint", async (db, actor, { role }) => {
+      this.auth.withAuthorizedMutation(projectId, user, lockScript ? "lock_script" : "approve_checkpoint", async (db, actor, { role }) => {
         const prior = (await db.query<RequestRow>(REQUEST + " AND r.id=$2", [projectId, id])).rows[0];
         if (prior) {
           if (prior.producer_id !== actor || prior.editor_id !== editor || prior.kind !== kind ||
@@ -124,6 +128,9 @@ export class ProjectBuildRequestService {
         [projectId, id, actor, editor, kind, note, sourceRevision, sourceDigest,
           sameScript ? priorJobId : null, sameScript ? null : priorJobId]);
         const row = (await db.query<RequestRow>(REQUEST + " AND r.id=$2", [projectId, id])).rows[0]!;
+        if (lockScript && !await this.auth.holdScriptLock(db, projectId)) {
+          await this.auth.changeScriptLock(db, projectId, actor, true);
+        }
         return view(row, actor, role);
       }));
   }
@@ -136,7 +143,9 @@ export class ProjectBuildRequestService {
         " AND ($2::uuid IS NULL AND r.outcome IS NULL OR r.id=$2)" +
         " AND ($3 OR r.editor_id=$4)", [projectId, requestId ?? null, role === "producer", actor])).rows[0];
       if (!row && requestId !== undefined) throw new BuildServiceError("not_found", 404);
-      return row ? view(row, actor, role) : null;
+      if (!row) return null;
+      const names = await this.auth.historyAuthorNamesInTransaction(db, projectId, [row.producer_id, row.editor_id]);
+      return view(row, actor, role, names);
     });
   }
 
@@ -144,7 +153,9 @@ export class ProjectBuildRequestService {
     if (!validProjectUuid(projectId) || !validProjectUuid(requestId)) return invalid();
     const value = command === "deliver" ? videoLink(input) : input;
     if (command === "review" && value !== "approved" && value !== "needs_changes") return invalid();
-    const action = command === "review" || command === "take-back" ? "approve_checkpoint" : "preview_build";
+    if (command === "edit" && value !== "sent" && value !== "started") return invalid();
+    const changesLock = command === "review" || command === "take-back" || command === "edit";
+    const action = changesLock ? "lock_script" : "preview_build";
     return await retrySerializable(() =>
       this.auth.withAuthorizedMutation(projectId, user, action, async (db, actor, { role }) => {
         const args = [projectId, requestId];
@@ -152,7 +163,7 @@ export class ProjectBuildRequestService {
         if (!row) throw new BuildServiceError("not_found", 404);
         if (role !== "producer" && (role !== "editor" || actor !== row.editor_id)) return forbidden();
         if ((command === "reuse" || command === "deliver") && role !== "editor") return forbidden();
-        if ((command === "take-back" && row.outcome === "taken_back") ||
+        if (((command === "take-back" || command === "edit" && value === "sent") && row.outcome === "taken_back") ||
             (command === "review" && row.outcome === value) ||
             (command === "deliver" && row.video_url === value)) return view(row, actor, role);
         if (row.outcome !== null) return transition();
@@ -162,6 +173,11 @@ export class ProjectBuildRequestService {
           const field = role === "producer" ? "producer_seen_at" : "editor_seen_at";
           await db.query("UPDATE stt_build_requests SET " + field + "=now() " +
             "WHERE project_id=$1 AND id=$2 AND " + field + " IS NULL", args);
+        } else if (command === "edit") {
+          // The Editor may have started since the question was shown. Ask again
+          // using the new state rather than applying the wrong confirmation.
+          if ((value === "sent") !== (row.started_at === null)) return transition();
+          if (value === "sent") await takeBackForProducerEdit(db, projectId, actor);
         } else if (command === "take-back") {
           if (row.job_id !== null) {
             // Lock the dispatch so take-back cannot race a lease or status change.
@@ -184,6 +200,9 @@ export class ProjectBuildRequestService {
           if (row.video_url === null) return transition();
           await db.query("UPDATE stt_build_requests SET outcome=$3,resolved_by=$4 WHERE project_id=$1 AND id=$2",
             [...args, value, actor]);
+        }
+        if (changesLock && await this.auth.holdScriptLock(db, projectId)) {
+          await this.auth.changeScriptLock(db, projectId, actor, false);
         }
         const saved = (await db.query<RequestRow>(REQUEST + " AND r.id=$2", args)).rows[0]!;
         return view(saved, actor, role);
