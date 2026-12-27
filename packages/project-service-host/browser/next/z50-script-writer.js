@@ -889,7 +889,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const edit = kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
       : { kind: "set_enabled", enabled: desired.enabled };
     const result = await savePresentation(card, projection, edit);
-    if (result.ok) entry.presentation = { ...entry.presentation, expected: desired, desired: expected };
+    // Turning the page back on can bring in measurements during replay.
+    if (result.ok) entry.presentation = { ...entry.presentation,
+      expected: structuredClone(presentationOf(result.document, card)), desired: expected };
     return result;
   }
 
