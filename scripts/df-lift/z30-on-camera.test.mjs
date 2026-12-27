@@ -350,6 +350,8 @@ test("#2226 selected framing's arrow keys use the guarded save and exact next fo
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1].framing, alternate === wide ? "wide" : "tight");
   assert.ok(calls[0][3].selector.includes(alternate.getAttribute("data-frame")));
+  await selected.listeners.click();
+  assert.equal(calls.length, 1, "the framing it already has is not sent as a change");
   edits.writable = false;
   await selected.listeners.keydown(event);
   mount.dispose();

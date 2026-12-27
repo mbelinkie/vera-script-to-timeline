@@ -69,7 +69,8 @@ export function wireFraming({ element, edits, savedDocument, rowId, card, stoppe
       await edits.settled();
       const now = edits.state()?.document;
       const basis = captureCameraFraming(now, rowId, liveCameraCard(savedDocument, now, rowId, card));
-      if (!basis) return;
+      // Picking the framing it already has is not a change, so there is nothing to refuse.
+      if (!basis || basis.framing === framing) return;
       await edits.visual(rowId, { kind: "camera_framing_intent", basis, framing },
         "Set On Camera " + (framing === "wide" ? "Wide" : "Tight"),
         { selector: '[data-rowid=' + JSON.stringify(rowId) + '] ' + within + ' [data-frame=' +

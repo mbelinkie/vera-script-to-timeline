@@ -1118,13 +1118,14 @@ export class ProjectDocumentService {
 
   /** Walk only contiguous, verified same-owner cue history. Stop at the
    * first explicit Page change, deletion, moved owner, or missing revision.
-   * Repeated saves/Undo/Redo of the same cue state may intervene. */
+   * Repeated saves/Undo/Redo of the same cue state may intervene. Page in
+   * bounded batches without treating an arbitrary history depth as a refusal. */
   private async hasSavedCueHistory(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
     revision: number, payloadId: string, proposed: unknown): Promise<boolean> {
     if (isDeepStrictEqual(pageCueRestorationState(saved, payloadId), proposed)) return true;
     let cursor = saved, before = revision;
     const versions = new SavedVersions(db, projectId);
-    for (let page = 0; page < 16; page++) {
+    for (;;) {
       const result = await db.query<StoredRevisionRow>(
         "SELECT " + REVISION_COLUMNS + REVISION_FROM +
           " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
@@ -1143,7 +1144,6 @@ export class ProjectDocumentService {
       }
       if (result.rows.length < 16) return false;
     }
-    return false;
   }
 
   private async verifyPageRestorations(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
