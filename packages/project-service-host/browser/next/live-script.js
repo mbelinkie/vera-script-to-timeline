@@ -1293,6 +1293,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   takeEarlier();
   const page = {
     writer, reading, withComments, keepComments, shownHead,
+    clipBreakerHead() {
+      const live = binding.readState();
+      return ended || live.held || live.hasUnsyncedChanges ? null : savedHead();
+    },
     guardHandoff(on) {
       if (handoffGuarded === on) return;
       handoffGuarded = on;

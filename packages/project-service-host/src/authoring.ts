@@ -64,6 +64,12 @@ let ev24AutomaticText: ReturnType<typeof readEv24AutomaticText> | undefined;
 // Do not retire these with the classic view. Generated schema/collaboration
 // modules are handled by their existing dedicated routes.
 const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
+  ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
+  ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-model.js", ["clip-breaker-model.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-segments.js", ["clip-breaker-segments.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
+  ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/member-controls.js", ["member-controls.js", "text/javascript; charset=utf-8"]],
   ["/range-proposal.js", ["range-proposal.js", "text/javascript; charset=utf-8"]],
   ["/sorting-rebase.js", ["sorting-rebase.js", "text/javascript; charset=utf-8"]],
@@ -103,12 +109,6 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/classic", ["index.html", "text/html; charset=utf-8"]],
   ["/authoring.css", ["authoring.css", "text/css; charset=utf-8"]],
-  ["/clip-breaker.css", ["clip-breaker.css", "text/css; charset=utf-8"]],
-  ["/clip-breaker.js", ["clip-breaker.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-model.js", ["clip-breaker-model.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-segments.js", ["clip-breaker-segments.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-physics.js", ["clip-breaker-physics.js", "text/javascript; charset=utf-8"]],
-  ["/clip-breaker-observer.js", ["clip-breaker-observer.js", "text/javascript; charset=utf-8"]],
   ["/account-panel.js", ["account-panel.js", "text/javascript; charset=utf-8"]],
   ["/typed-drafts.js", ["typed-drafts.js", "text/javascript; charset=utf-8"]],
   ["/collaboration-panel.js", ["collaboration-panel.js", "text/javascript; charset=utf-8"]],

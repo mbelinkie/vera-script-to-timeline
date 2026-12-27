@@ -132,6 +132,8 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
     "/ev24-lower-third-schema.js", "/ev24-table-schema.js", "/table-paste.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
     "/spellcheck-controller.js", "/spellcheck-core.js", "/spellcheck-dictionary-key.js",
     "/spellcheck-input.js", "/spellcheck-menu.js", "/spellcheck-preference.js",
+    "/clip-breaker.js", "/clip-breaker-model.js", "/clip-breaker-segments.js",
+    "/clip-breaker-physics.js", "/clip-breaker-observer.js",
   ]);
   const pending = new Set(["/next/app.js"]);
   const visited = new Set<string>();
