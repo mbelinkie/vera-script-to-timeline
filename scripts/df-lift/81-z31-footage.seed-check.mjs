@@ -109,7 +109,17 @@ async function assertCards(next, saved, viewport, expected) {
     assert.equal(card.sound, standalone ? null : oracle.audio);
     assert.equal(card.thumbnail, hasFrame(oracle) ? "“" + oracle.transcript + "”" : headline, "r36 thumbAria");
     assert.ok(card.label.includes("Footage, " + headline + ". ") && card.label.endsWith(" — activate for details"), card.label);
-    assert.equal(card.more, "Visual actions: Trim, Change type, Stash, Comment, Delete");
+    // The seed is a local enrollment with pinned Research footage. The menu
+    // names exactly its admitted actions, not all actions in the r36 mockup.
+    // A primary clip can be reselected/deleted; a standalone row may only
+    // be stashed whole when it contains that one picture and no cleared text.
+    assert.ok(oracle.kind === "primary" || standalone, "seed has primary or standalone footage");
+    const row = saved.document.activeDraft.blocks.find(block => block.id === oracle.rowId);
+    assert.ok(row);
+    const actions = ["Rename", ...(standalone ? [] : ["Reselect range"]), "Trim"];
+    if (!standalone || (!row.additionalVisuals?.length && !row.clearedNarration)) actions.push("Stash");
+    if (!standalone) actions.push("Delete");
+    assert.equal(card.more, "Visual actions: " + actions.join(", "));
     assert.equal(card.template, "z31-footage-" + (standalone ? "wordless" : "narrated"));
     assert.equal(card.buttons, 1, "producer overflow, no fabricated comment count");
     assert.ok(card.box.width > 0 && card.box.height > 0, "whole card occupies real layout");
