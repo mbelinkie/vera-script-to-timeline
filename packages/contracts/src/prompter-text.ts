@@ -121,7 +121,7 @@ function directionCue(authored: string): string {
   return `[${inner.replaceAll("[", "(").replaceAll("]", ")")}]`;
 }
 
-function sectionCue(title: string): string {
+export function sectionCue(title: string): string {
   return `[SECTION: ${escapeCueText(title)}]`;
 }
 
