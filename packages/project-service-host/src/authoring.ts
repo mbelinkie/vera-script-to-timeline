@@ -33,14 +33,14 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
+import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type FootageReplacementRequest, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
 import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
-import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
+import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { isProjectEntry, serveNextAsset } from "./next-assets.js";
@@ -743,6 +743,7 @@ export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips"
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
+    clipAudioCredentials?: { origin: string; currentBearer: () => Promise<string> };
     quoteThumbnail(projectId: string, quote: ResearchQuoteRecord, signal?: AbortSignal): Promise<{
       bytes: Uint8Array; mimeType: ResearchQuotePictureV2["original"]["mimeType"];
     } | null>;
@@ -898,10 +899,10 @@ export function createAuthoringHandler(
   // Only the account gateway may use this after per-request identity/CSRF verification.
   trustedAccountBrowser = false,
   authorizeTimelineProject = research?.authorizeTimelineProject.bind(research),
-  researchMedia?: ResearchMediaConfig,
+  defaultResearchMedia?: ResearchMediaConfig,
   saveFootageReplacement?: (projectId: string, input: FootageReplacementSave) =>
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>,
-  transitionEvidence: TransitionEvidenceConfig | undefined = researchMedia,
+  transitionEvidence: TransitionEvidenceConfig | undefined = defaultResearchMedia,
   // The authenticated saved-document read WITHOUT the host's flush-before-read wrapper. A Library
   // count must never turn a pending live edit into a saved revision as a side effect.
   readSavedHead: (request: Request) => Promise<Response> = projects,
@@ -909,9 +910,11 @@ export function createAuthoringHandler(
   scriptPreview?: ScriptPreviewPort,
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
   speech?: ScriptSpeech,
+  playsMedia = Boolean(defaultResearchMedia),
+  readReplacementReceipt?: (request: FootageReplacementRequest) =>
+    ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
 ) {
-  // #84: a signed-in session has only the changed-range Undo, not the older whole-clip replacement.
-  const replaceFootage = trustedAccountBrowser ? undefined : saveFootageReplacement;
+  const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
     try {
       return transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
@@ -1009,7 +1012,7 @@ export function createAuthoringHandler(
     }
     return { revision: view.settingsRevision, lowDb, holdMs: view.settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS };
   }
-  async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string) {
+  async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string, researchMedia: ResearchMediaConfig | undefined) {
     if (researchMedia?.projectId !== document.projectId || !researchMedia.preparedInputs) {
       throw new Error("Refresh current verified source and timeline timing before adjusting this cue.");
     }
@@ -1018,7 +1021,19 @@ export function createAuthoringHandler(
     const saved = await readHead();
     if (!saved.ok) throw new ResearchReadError(saved.status, "The saved script is unavailable.");
     const head = await saved.json() as DocumentView;
-    if (!isDeepStrictEqual(head.document, document)) throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
+    // The saved head carries collaboration stamps that the shared editor does
+    // not update. Compare all authored content, then recheck the saved receipt.
+    const content = (document: ScriptDocumentV2) => {
+      const script: Partial<ScriptDocumentV2> = { ...document };
+      delete script.liveHeadSequence;
+      delete script.liveStateVector;
+      delete script.liveContentHash;
+      return script;
+    };
+    if (!isDeepStrictEqual(head.document, document) &&
+        !(trustedAccountBrowser && isDeepStrictEqual(content(head.document), content(document)))) {
+      throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
+    }
     const matches = (head.document.rowAudioSpans ?? []).filter(span => span.id === cueId);
     const span = matches[0];
     if (matches.length !== 1 || !span) throw new Error("Select one saved audio cue.");
@@ -1072,7 +1087,7 @@ export function createAuthoringHandler(
     try { return selectNewQuoteTemplatePin(projectId, result.settings?.settings, result.choices); }
     catch { throw new QuoteTemplateUnavailable(); }
   }
-  const handle = async (request: Request): Promise<Response | undefined> => {
+  const handle = async (request: Request, researchMedia = defaultResearchMedia): Promise<Response | undefined> => {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/ev24-lower-third-schema.js") {
       try { ev24AutomaticText ??= readEv24AutomaticText(); } catch { /* Resolve remains responsible for automatic text. */ }
@@ -1124,7 +1139,7 @@ export function createAuthoringHandler(
         "Content-Type": mime,
         "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; " +
           "connect-src 'self'; frame-src https://www.youtube-nocookie.com; " +
-          (researchMedia ? "media-src blob:; " : "") +
+          (playsMedia ? "media-src blob:; " : "") +
           "img-src 'self' data: blob: https://i.ytimg.com; font-src 'self' data:; " +
           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         "Cross-Origin-Resource-Policy": "same-origin",
@@ -1343,16 +1358,24 @@ export function createAuthoringHandler(
         }
         if (!research) return researchResponse(503, { error: "Research is unavailable." });
         await research.authorizeTimelineProject(projectId, "edit_document");
-        const verified = await prepareResearchReplacement(body as unknown as ResearchReplacementRequest, researchMedia, research,
-          () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } })),
-          () => projectVisualHoldMs(projectId));
-        if (verified instanceof Response) return verified;
         if (!replaceFootage) return researchResponse(503, { error: "Footage save is unavailable." });
-        const saved = await replaceFootage(projectId, { ...basis, edit: { kind: "replace", verified } });
-        lastSplit = null;
-        return researchResponse(200, { ...saved,
+        const replacement = body as unknown as FootageReplacementRequest;
+        const confirm = (saved: Awaited<ReturnType<typeof replaceFootage>>) => researchResponse(200, { ...saved,
           undoProof: footageUndoProof(projectId, basis.expectedRevision, saved.digest).toString("hex"),
         });
+        const prior = await readReplacementReceipt?.(replacement);
+        if (prior) return confirm(prior);
+        const verified = await prepareResearchReplacement(replacement, researchMedia, research,
+          () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } })),
+          () => projectVisualHoldMs(projectId));
+        if (verified instanceof Response) {
+          // A concurrent delivery may have saved after the first receipt lookup.
+          const concurrent = verified.status === 409 && await readReplacementReceipt?.(replacement);
+          return concurrent ? confirm(concurrent) : verified;
+        }
+        const saved = await replaceFootage(projectId, { ...basis, edit: { kind: "replace", request: replacement, verified } });
+        lastSplit = null;
+        return confirm(saved);
       } catch (error) {
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         if (error instanceof ProjectDocumentError) return researchResponse(error.status, {
@@ -2279,7 +2302,9 @@ export function createAuthoringHandler(
         return researchResponse(200, result);
       } catch (error) {
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
-        if (error instanceof ResearchReadError) return researchResponse(error.status, { error: error.message });
+        if (error instanceof ResearchReadError) return researchResponse(error.status, {
+          error: error.message, ...(!isResearchAudio && [401, 403].includes(error.status) ? { code: "denied" } : {}),
+        });
         return researchResponse(503, { error: "Verified Research audio is unavailable." });
       }
     }
@@ -2479,7 +2504,7 @@ export function createAuthoringHandler(
             return researchResponse(409, { ok: false, diagnostics: [{ message: "The saved script changed. Select the cue again." }] });
           }
           try {
-            const { inputs, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId);
+            const { inputs, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId, researchMedia);
             const settings = projectVerifiedRowAudioGeometryV2(document, selector.cueId, inputs);
             if (settings && selector.kind === "get_row_audio_settings") return researchResponse(200, { ok: true, settings });
             if (settings && researchMedia?.preparedInputs && selector.kind === "get_row_audio_waveform") {
@@ -2646,7 +2671,7 @@ export function createAuthoringHandler(
               code: "ROW_AUDIO_TIMING_UNAVAILABLE", jsonPath: "/rowAudioSpans", message,
             }] });
             try {
-              const { inputs } = await verifiedRowAudioInputs(document, rowCommand.cueId);
+              const { inputs } = await verifiedRowAudioInputs(document, rowCommand.cueId, researchMedia);
               const ceiling = resolveSavedRowAudioSourceFramesV2(document, inputs, rowCommand.cueId);
               if (ceiling === undefined) return refuse("The exact audio source is unavailable.");
               const result = applyRowEditV2(document, expected, rowCommand, undefined, undefined, undefined, ceiling);
