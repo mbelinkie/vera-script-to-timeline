@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { PrincipalRef } from "@vera/contracts";
+import { CaptureServiceError } from "@vera/public-page-capture";
 import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
@@ -570,6 +571,19 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
       ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}),
     };
+    const captureService = pageInfrastructure?.capture;
+    const readMeasurementsAs = async (principal: PrincipalRef,
+      ...[document, payloadId, pin]: Parameters<NonNullable<YouTubePresentationHostPort["readMeasurements"]>>) => {
+      try {
+        return await captureService?.readYouTubeWatchMeasurements(pin, { kind: "draft_occurrence",
+          projectId: document.projectId, resourceId: document.id, resourceVersionDigest: document.liveContentHash,
+          occurrenceId: payloadId }, principal);
+      } catch (error) {
+        // An older reference may have no watch capture in this service.
+        if (error instanceof CaptureServiceError && error.code === "resource_not_found") return undefined;
+        throw error;
+      }
+    };
     const accountAuthoringFor = async (principal: PrincipalRef): Promise<AccountAuthoring> => {
       const authorizeTimelineProject = async (projectId: string, action = "view_document") => {
         await auth.authorizeRequest(projectId, principal, action);
@@ -581,12 +595,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
         ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
-        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts } };
+        youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input), ...presentationPorts,
+          ...(captureService && { readMeasurements: (...args) => readMeasurementsAs(principal, ...args) }) } };
     };
     const speech = previewNarration && { narration: previewNarration, readSaved: readSavedHead };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts },
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation, ...presentationPorts,
+          ...(captureService && { readMeasurements: async (...args) => readMeasurementsAs(await enrolledPrincipal(), ...args) }) },
         infrastructure.scriptPreview ? createScriptPreviewPort(infrastructure.scriptPreview, research, authorizeTimelineProject,
           readSavedHead, origin, authorization) : undefined,
         createLocalFileAuthoring(infrastructure.localFiles, research && { authorize: authorizeTimelineProject,
