@@ -6,6 +6,7 @@ import { captureLibraryCard, captureLibraryGap, captureMoveRow, captureWordDrop,
 import { readSelection } from "./z51-selection-toolbar.js";
 import { renderPlacementDialog } from "./z57-stash-placement.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
+import { beatName } from "./z56-sort-model.js";
 import { scriptUsesFor, resolveScriptUse } from "./saved-research-uses.js";
 
 const quote = text => "“" + text + "”";
@@ -17,12 +18,25 @@ const placementLabels = Object.freeze({
   "library-selected": "Attaches footage to the selected words, using the logged range.",
 });
 
+// r36 cmRowName: a row without words goes by its visual's name. Rows that still share a name
+// also say which row they are, so no two destinations read alike.
+function rowNames(blocks) {
+  const names = new Map(), rows = rowSections(blocks).flatMap(section => section.rows);
+  for (const row of rows) {
+    const visual = row.type === "visual_only" && [row, ...(row.additionalVisuals ?? [])].find(item => item?.payload);
+    names.set(row.id, quote(visual ? beatName(visual.payload, visual.researchClip ?? visual.payload.researchClip) : rowLabel(row)));
+  }
+  const seen = new Map();
+  for (const name of names.values()) seen.set(name, (seen.get(name) ?? 0) + 1);
+  return new Map(rows.map((row, i) => [row.id, names.get(row.id) + (seen.get(names.get(row.id)) > 1 ? " · row " + (i + 1) : "")]));
+}
+
 export function footageChoices(model, catalog, card, selection) {
   const source = captureLibraryCard(model, catalog, card);
   if (!source) return null;
   const blocks = model.activeDraft?.blocks;
   if (!Array.isArray(blocks)) return null;
-  const byId = new Map(blocks.map(row => [row.id, row]));
+  const byId = new Map(blocks.map(row => [row.id, row])), names = rowNames(blocks);
   const choices = [];
   const add = (kind, target, sectionId, label, searchable) => {
     if (!target) return;
@@ -33,15 +47,15 @@ export function footageChoices(model, catalog, card, selection) {
   };
   for (const gap of rowGaps(blocks)) {
     const after = byId.get(gap.afterRowId), before = byId.get(gap.beforeRowId);
-    const label = after ? "After " + quote(rowLabel(after)) :
-      before ? "At the start, before " + quote(rowLabel(before)) : "Empty section";
+    const label = after ? "After " + names.get(after.id) :
+      before ? "At the start, before " + names.get(before.id) : "Empty section";
     add("library-gap", captureLibraryGap(model, gap), gap.sectionId, label, [after?.text, before?.text].join(" "));
   }
   for (const { sectionId, rows } of rowSections(blocks)) {
     for (const row of rows) {
       const basis = captureMoveRow(model, row.id);
       if (resolveUnattachedDrop(model, basis)) {
-        add("library-unattached", basis, sectionId, "In " + quote(rowLabel(row)) + ", waiting for words", row.text);
+        add("library-unattached", basis, sectionId, "In " + names.get(row.id) + ", waiting for words", row.text);
       }
       if (selection?.row?.rowId === row.id && resolveWordDrop(model, selection)) {
         const { startOffset, endOffset } = selection.range;
@@ -204,6 +218,8 @@ export function mountFootagePlacement(ctx, list, owned) {
   }
   function pointerdown(event) {
     if (active && !active.node.contains(event.target) && !active.button.contains(event.target) && !active.ui) close(false);
+    // r36: a press outside the placement window dismisses it. Focus returns to Place in script….
+    if (active?.ui && !active.pending && !active.ui.dialog.contains(event.target)) { event.preventDefault(); close(true); return; }
     const hit = trigger(event.target);
     if (!active && hit?.button.hasAttribute("data-fplace") && event.button === 0) { rememberSelection(); acquire(); }
   }

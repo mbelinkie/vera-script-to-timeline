@@ -1,5 +1,5 @@
 import { cardPayloadIdentity, cardAnchorPayload, cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";
-import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { addressParams, rememberOpener, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
@@ -286,6 +286,10 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   }
   const payloadId = anchor?.kind === "card" ? cardPayloadIdentity(cardAnchorPayload(savedProject.head.document, anchor)) : undefined;
   if (anchor?.kind === "card" && !payloadId) return false;
+  // Close goes back to the card that opened the panel; its ⋯ stands in until it has a comment marker.
+  const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
+  if (!showingComments()) rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
+    "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
   openingComment = true;
   let project = savedProject;
   void (async () => {

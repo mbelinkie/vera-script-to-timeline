@@ -38,6 +38,14 @@ test("picker captures first, terminal and empty-section gaps, waiting rows and e
   assert.equal(resolveLibraryPlacement({ ...model, id: id(99) }, empty), null);
   assert.equal(footageChoices(model, { ...catalog, cards: [{ ...card, clipVersion: 4 }] }, card), null);
 });
+test("destinations beside visuals-only rows are named by their visual, and never read alike", () => {
+  const model = doc(), wordless = (n, title) => ({ type: "visual_only", id: id(n), payload: { ...payload(n + 100), displayName: title } });
+  model.activeDraft.blocks.splice(1, 0, wordless(60, "Fog bank"), wordless(61, "Harbor mouth"), wordless(62, "Harbor mouth"));
+  const labels = footageChoices(model, catalog, card).choices.map(choice => choice.label);
+  assert.ok(labels.includes("After “Fog bank”"));
+  assert.ok(labels.includes("After “Harbor mouth” · row 3") && labels.includes("After “Harbor mouth” · row 4"));
+  assert.equal(new Set(labels).size, labels.length);
+});
 test("gap preparation proves the exact new occurrence and refuses another gap or version", () => {
   const model = doc(), intent = footageChoices(model, catalog, card).choices[0].intent;
   const identity = resolveLibraryCard(model, catalog, intent.source), destination = resolveLibraryPlacement(model, intent);

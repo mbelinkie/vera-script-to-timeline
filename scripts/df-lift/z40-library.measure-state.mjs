@@ -215,14 +215,26 @@ const anyOnlyRoutes = Object.keys(personal).map(list => [
     return route.fulfill({ response, json: body });
   },
 ]);
+// The locked picture still covers the filled dropdowns: the block is drawn first from the catalog as
+// served, and must be the same picture, pixel for pixel, as the one the lock then compares.
+const picture = async (page, region) => {
+  await page.evaluate(() => document.fonts.ready);
+  return page.locator(region.app.selector).screenshot({ animations: "disabled" });
+};
 const anyOnly = {
-  async setup({ page }) {
+  async setup({ page }, region, kind = "all") {
+    const show = async name => { if (kind !== "all") await page.locator('#next-side-panel [data-q30kind="' + name + '"]').click(); };
     await availableQuotes(page);
     assert.ok(await options(page) > 2, "the seeded Library fills Logged by or Label");
+    await show(kind);
+    const filled = await picture(page, region);
+    await show("all");
     for (const pair of anyOnlyRoutes) await page.route(...pair);
     await page.reload();
     await ready(page);
     await availableQuotes(page);
+    await show(kind);
+    assert.ok(filled.equals(await picture(page, region)), "filling Logged by and Label must not change the locked filter picture");
   },
   verify: async ({ page }) => assert.equal(await options(page), 2, "Logged by and Label offer only Any"),
   async restore({ page }) {
@@ -269,15 +281,12 @@ export const stateHook = {
       await anyOnly.verify(args);
       await verifyTemplate({ ...args, selector: region.app.selector, template });
     };
-    if (kind === "all") return { ...anyOnly, query: {}, label: "seeded Library filters, Show all, no people or labels", verify };
+    if (kind === "all") return { ...anyOnly, setup: args => anyOnly.setup(args, region), query: {}, label: "seeded Library filters, Show all, no people or labels", verify };
     // Reached by clicking the kind, as the state book does; restore All after.
     return {
       query: {},
       label: "seeded Library filters, Show " + kind + ", no people or labels",
-      async setup({ page }) {
-        await anyOnly.setup({ page });
-        await page.locator('#next-side-panel [data-q30kind="' + kind + '"]').click();
-      },
+      setup: args => anyOnly.setup(args, region, kind),
       verify,
       async restore({ page }) {
         await page.locator('#next-side-panel [data-q30kind="all"]').click();

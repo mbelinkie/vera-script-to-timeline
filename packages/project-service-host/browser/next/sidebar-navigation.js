@@ -75,12 +75,30 @@ export function closeExtrasAddress(href) {
   return url.href;
 }
 
+// A control in the script can open a panel too: a card's comment marker, or + Visual's footage picker.
+// Closing that panel goes back to it. A toolbar tab forgets it, because then the tab is what opened it.
+let opener = null;
+export function rememberOpener(tab, ...selectors) { opener = tab ? { tab, selectors } : null; }
+
 export function closeSidebar(ctx, tab) {
   const view = ctx.document.defaultView;
   if (!view) return;
+  const from = opener?.tab === tab ? opener.selectors : null;
+  opener = null;
   const destination = closeExtrasAddress(view.location.href);
+  // The toolbar's own button takes focus if the script's control is gone by then.
   rememberArrival(view, tab, destination);
-  openAddress(ctx.savedProject, view, destination);
+  const shown = openAddress(ctx.savedProject, view, destination);
+  if (from) void Promise.resolve(shown).then(ok => {
+    const active = view.document.activeElement;
+    // Never take focus from where the person has gone since.
+    if (!ok || active && active !== view.document.body && !active.closest?.("#next-z11-row2")) return;
+    for (const selector of from) {
+      const control = view.document.querySelector(selector);
+      control?.focus({ preventScroll: true });
+      if (control && view.document.activeElement === control) return;
+    }
+  });
 }
 
 export function sidebarClosed(role, params) {
@@ -94,8 +112,9 @@ export function shouldMountLibrary(ctx) {
 
 /** Show another view of this project: in place (#1982) when the page can, else by loading it. */
 export function openAddress(saved, view, destination) {
-  if (saved?.openView) void saved.openView(destination);
-  else view.location.assign(destination);
+  if (saved?.openView) return saved.openView(destination);
+  view.location.assign(destination);
+  return undefined;
 }
 
 // Opening a tab or History from the keyboard changes the address. The arriving

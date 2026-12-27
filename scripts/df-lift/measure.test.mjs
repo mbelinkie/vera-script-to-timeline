@@ -109,7 +109,7 @@ test("all current manifest states resolve through discovered region owners", asy
       // (what each answer keeps is in z40-library.test.mjs). Quotes and Footage are then reached
       // by clicking the Show kind, as the state book does.
       const clicked = [], routes = new Set();
-      let reloads = 0;
+      let reloads = 0, changed = false;
       const settled = '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])';
       const page = { locator: selector => ({
         waitFor: async () => {},
@@ -120,7 +120,9 @@ test("all current manifest states resolve through discovered region owners", asy
         },
         count: async () => routes.size ? 2 : 12,
         click: async () => { clicked.push(selector); },
+        screenshot: async () => { assert.equal(selector, r.app.selector); return Buffer.from(changed && routes.size ? "other" : "same"); },
       }),
+      evaluate: async () => {},
       route: async match => { routes.add(match); },
       unroute: async match => { assert.ok(routes.delete(match), r.id); },
       reload: async () => { reloads++; } };
@@ -129,7 +131,9 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       assert.deepEqual([routes.size, reloads], [0, 2], r.id);
       const kind = { "s03.library-quotes": "quotes", "s03.library-footage": "footage" }[r.state];
-      assert.deepEqual(clicked, kind ? ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'] : [], r.id);
+      assert.deepEqual(clicked, kind ? [kind, "all", kind, "all"].map(name => '#next-side-panel [data-q30kind="' + name + '"]') : [], r.id);
+      changed = true;
+      await assert.rejects(plan.setup({ page }), /must not change the locked filter picture/, r.id);
     } else if (r.id.startsWith("s03.dfz-z42-") && r.id.endsWith(".library-quotes")) {
       const clicked = [];
       const page = { locator: selector => ({ waitFor: async () => {}, click: async () => clicked.push(selector) }) };

@@ -454,6 +454,13 @@ it("places Library footage at exact destinations and jumps to each saved use (#2
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "hidden" });
       expect(await uses()).toEqual([original]);
+      // A press on the dimmed script closes it too, places nothing and gives focus back (r36).
+      await page.keyboard.press("Enter");
+      await dialog.waitFor();
+      await page.mouse.click(12, viewport.height - 12);
+      await dialog.waitFor({ state: "hidden" });
+      expect(await place.evaluate(node => node === document.activeElement)).toBe(true);
+      expect(await uses()).toEqual([original]);
 
       await choose(/At the start, before/);
       await expect.poll(async () => (await uses()).length, { timeout: 15_000 }).toBe(2);

@@ -3,7 +3,7 @@ import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { recordingRead } from "./recording-read.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
-import { openAddress, prompterAddress, pressedWithoutPointer, rememberArrival, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
+import { openAddress, prompterAddress, pressedWithoutPointer, rememberArrival, rememberOpener, row2Markers, row2TabMarkers, takeArrival } from "./sidebar-navigation.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
@@ -56,6 +56,7 @@ export default {
       (tab, event) => {
         const go = () => {
           const destination = tabAddress(view.location.href, tab);
+          rememberOpener(null);
           if (pressedWithoutPointer(event)) rememberArrival(view, tab, destination);
           openAddress(saved, view, destination);
         };

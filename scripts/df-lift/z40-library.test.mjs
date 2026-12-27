@@ -552,7 +552,9 @@ test("Z40 filter and header regions: every state the design shows them in, reach
     const page = {
       locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => steps.push("wait " + selector),
         count: async () => routes.size ? 2 : 12,
+        screenshot: async () => { assert.equal(selector, region.app.selector); return Buffer.from("same"); },
         getAttribute: async () => "available" }),
+      evaluate: async () => {},
       route: async (match, handler) => { routes.set(match, handler); steps.push("route"); },
       unroute: async match => { assert.ok(routes.delete(match)); steps.push("unroute"); },
       reload: async () => steps.push("reload"),
@@ -606,7 +608,7 @@ test("Z40 filter and header regions: every state the design shows them in, reach
     await plan.restore?.({ page });
     assert.equal(routes.size, 0, "every route is removed again");
     assert.deepEqual(clicks, region.id.includes("-filters.") && kind
-      ? ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'] : []);
+      ? [kind, "all", kind, "all"].map(name => '#next-side-panel [data-q30kind="' + name + '"]') : []);
   }
 });
 
@@ -698,7 +700,9 @@ test("Z40 filter capture waits for product settlement and never reloads once Sho
           assert.equal(target, selector);
           return key === "data-df-lift" ? "z40-library-controls-" + kind : variant;
         },
+        async screenshot() { assert.equal(target, selector); steps.push("picture " + kind); return Buffer.from("same"); },
       }),
+      async evaluate() {},
       async route() { routes += 1; },
       async unroute() { routes -= 1; },
       async reload() {
@@ -719,8 +723,8 @@ test("Z40 filter capture waits for product settlement and never reloads once Sho
     variant = "1024x768";
     await assert.rejects(plan.verify({ page, viewport: "1280x800" }), /wrong seeded state\/template or viewport/u);
     await plan.restore({ page });
-    assert.deepEqual(steps, ["settled " + state, "reload", "settled " + state, "select quotes",
-      "settled " + state, "settled " + state, "select all", "reload"]);
+    assert.deepEqual(steps, ["settled " + state, "select quotes", "picture quotes", "select all", "reload",
+      "settled " + state, "select quotes", "picture quotes", "settled " + state, "settled " + state, "select all", "reload"]);
   }
 });
 
