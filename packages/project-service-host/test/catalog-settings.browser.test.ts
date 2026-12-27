@@ -278,7 +278,7 @@ it("#2254 replays an unconfirmed save before submitting a changed draft", async 
     const [first, replay, second] = fake.writes;
     expect(fake.writes.map(write => write.label)).toEqual(["Breakwater", "Breakwater", "Harbor entrance"]);
     expect(replay).toEqual(first);
-    expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
+    expect(second?.idempotencyKey).not.toBe(first?.idempotencyKey);
     expect(fake.rows.map(keyword => keyword.label)).toEqual(["Breakwater", "Harbor entrance"]);
   } finally { await page.context().close(); }
 }, 30_000);
