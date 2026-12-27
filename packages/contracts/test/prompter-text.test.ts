@@ -136,6 +136,47 @@ describe("stage directions in prompter text", () => {
 });
 
 describe("camera labels in prompter text", () => {
+  const simplified = { ...plain, simplifyCameraChanges: true };
+
+  it("drops just the paired markers for five spoken words, even around a stage direction", () => {
+    const document = script(row(1, "Watch as the fog [Pause.] rolls past us.", [[0, "OC"], [1, "VO"], [6, "OC"]]));
+    const original = exported(document);
+    expect(original.text).toBe("[OC] Watch [VO] as the fog [Pause.] rolls past [OC] us.\n");
+    expect(exported(document, { ...plain, simplifyCameraChanges: false })).toEqual(original);
+    const result = exported(document, simplified);
+    expect(result.text).toBe("[OC] Watch as the fog [Pause.] rolls past us.\n");
+    expect(result.sidecar.settings).toEqual(simplified);
+    expect(result.sidecar.beats).toEqual(original.sidecar.beats);
+    expect(result.warnings).toEqual(original.warnings);
+  });
+
+  it.each<[string, string, [number, Camera][]]>([
+    ["six words", "Watch as the morning fog rolls past us.", [[0, "OC"], [1, "VO"], [7, "OC"]]],
+    ["start of sentence", "Watch. The fog clears.", [[0, "OC"], [1, "VO"], [2, "OC"]]],
+    ["end of sentence", "Watch this. The fog clears.", [[0, "OC"], [1, "VO"], [2, "OC"]]],
+    ["across sentences", "Watch this. The fog clears.", [[0, "OC"], [1, "VO"], [3, "OC"]]],
+    ["paragraph edge", "Watch\n\nthis now.", [[0, "OC"], [1, "VO"], [2, "OC"]]],
+    ["one-way change", "Watch the fog clear.", [[0, "OC"], [1, "VO"]]],
+    ["unassigned island", "Watch the fog clear.", [[0, "OC"], [1, "none"], [3, "OC"]]],
+    ["unassigned surroundings", "Watch the fog clear.", [[0, "none"], [1, "VO"], [3, "none"]]],
+  ])("retains the original cues at %s", (_name, text, cuts) => {
+    const document = script(row(1, text, cuts));
+    const original = exported(document);
+    const result = exported(document, simplified);
+    expect(result.text).toBe(original.text);
+    expect(result.warnings).toEqual(original.warnings);
+  });
+
+  it("retains changes at row boundaries", () => {
+    const document = script(row(1, "Watch"), row(2, "the fog", [[0, "VO"]]), row(3, "clear."));
+    expect(exported(document, simplified).text).toBe("[OC] Watch\n\n[VO] the fog\n\n[OC] clear.\n");
+  });
+
+  it("retains the final one-way cue when two islands share a marker", () => {
+    const document = script(row(1, "The ferry arrives now.", [[0, "VO"], [1, "OC"], [2, "VO"], [3, "OC"]]));
+    expect(exported(document, simplified).text).toBe("[VO] The ferry arrives [OC] now.\n");
+  });
+
   it("changes camera in the middle of a sentence, on the same line", () => {
     const result = exported(script(row(1, "Watch the beacon as the fog rolls in.", [[0, "OC"], [3, "VO"], [6, "OC"]])));
     expect(result.text).toBe("[OC] Watch the beacon [VO] as the fog [OC] rolls in.\n");
