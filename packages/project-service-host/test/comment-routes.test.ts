@@ -4,7 +4,7 @@ import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
 import { captureLiveCommentAnchor } from "@vera/project-collaboration/client";
 import { ProjectCommentService, type CommentView } from "@vera/project-documents";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
 it("lets a Viewer comment and read bounded mention targets through the verified account boundary", async () => {
@@ -117,20 +117,26 @@ it("attributes saved messages and status changes for a Viewer through the accoun
     const { rows } = await h.db.query<{ created_at: Date }>(
       "SELECT created_at FROM stt_comment_events WHERE project_id=$1 ORDER BY comment_revision", [h.projectId]);
     const times = rows.map(({ created_at }) => created_at.toISOString());
-    expect(await read()).toMatchObject({ resolved: true, messages: [
+    const nameLookups = vi.spyOn(h.mode.identity, "displayNameFor");
+    const saved = await read();
+    expect(saved).toMatchObject({ resolved: true, messages: [
       { authorLabel: "Dana Park", postedAt: times[0] }, { authorLabel: "Jonah Reed", postedAt: times[1] },
     ], history: [
       { kind: "create" }, { kind: "reply" },
       ...["resolve", "reopen", "resolve"].map((kind, index) => ({ kind, authorLabel: "Jonah Reed", actedAt: times[index + 2] })),
     ] });
-    expect(JSON.stringify(await read())).not.toContain("Mira Lane");
+    expect(JSON.stringify(saved)).not.toContain("Mira Lane");
+    expect(nameLookups.mock.calls.map(([, subject]) => subject).sort()).toEqual(["editor", "viewer"]);
+    nameLookups.mockClear();
     const denied = await h.request(url, "outsider");
     expect(denied.status).toBe(403);
     expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+    expect(nameLookups).not.toHaveBeenCalled();
     expect((await h.request(project + "/members", "viewer")).status).toBe(403);
     const forgedRead = await h.request(url + "?actorId=" + h.actors.owner!.principalId, "viewer");
     expect(forgedRead.status).toBe(400);
     expect(await forgedRead.text()).not.toContain("Mira Lane");
+    expect(nameLookups).not.toHaveBeenCalled();
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, null);
     const after = await read();
     expect(after.messages[1]).toMatchObject({ body: "Answer", postedAt: times[1] });
