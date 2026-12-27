@@ -205,7 +205,8 @@ it.each([false, true])("reads back a cancelled Wall of Text save whose reply was
     if (landed) expect(await status(page)).toContain("Your Wall of Text copy was already saved.");
     else expect(await status(page)).toBe("");
     expect(writes).toHaveLength(sent);
-    await expect.poll(() => copyField(page).inputValue()).toBe(landed ? "Copy with a lost reply" : "Previously saved copy");
+    await expect.poll(() => card.locator("textarea").inputValue())
+      .toBe(landed ? "Copy with a lost reply" : "Previously saved copy");
 
     await page.evaluate(() => sessionStorage.setItem("loseNextNarrationReply", "yes"));
     await caret(page, spoken, "Narration".length);
