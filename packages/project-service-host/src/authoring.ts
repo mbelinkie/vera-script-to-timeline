@@ -2279,7 +2279,9 @@ export function createAuthoringHandler(
         return researchResponse(200, result);
       } catch (error) {
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
-        if (error instanceof ResearchReadError) return researchResponse(error.status, { error: error.message });
+        if (error instanceof ResearchReadError) return researchResponse(error.status, {
+          error: error.message, ...(!isResearchAudio && [401, 403].includes(error.status) ? { code: "denied" } : {}),
+        });
         return researchResponse(503, { error: "Verified Research audio is unavailable." });
       }
     }
