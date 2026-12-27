@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { importedPlacementIdentity, createImportPlacement, importedPlacementSource } from "../../packages/project-service-host/browser/next/library-import-placement.js";
-import { readImportedTarget } from "../../packages/project-service-host/browser/next/library-import-target.js";
+import { createLibraryImportCapability, readImportedTarget } from "../../packages/project-service-host/browser/next/library-import-target.js";
 import { captureQuoteTarget } from "../../packages/project-service-host/browser/next/z54-quote-placement-model.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { capturePickerTarget } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
@@ -113,6 +113,23 @@ test("fresh paged still catalog uses target route and rejects stale/malformed pa
   assert.deepEqual(importedPlacementSource(doc,"still",identity,result),{timelineProjectId:id(1),documentId:id(12),researchProjectId:id(2),itemId:id(6),itemVersion:2});
   assert.equal(await readImportedTarget(get,doc,"still",identity,()=>false),null);
   assert.equal(await readImportedTarget(async()=>new Response(JSON.stringify({stills:[],nextOffset:0})),doc,"still",identity,()=>true),null);
+});
+
+test("Library-owned refresh publishes the ordinary target catalog and redraws the current page", async () => {
+  const saved = { project: { projectId: id(1) }, head: { document: doc },
+    libraryFootage: { status: "available", projectId: id(2), cards: [] } };
+  const mounted = { ...saved, headerContext: { role: "editor", archived: false } };
+  const get = async path => Response.json(path.endsWith("/projects") ? { projects: [{ id: id(2) }] } :
+    { clips: [{ id: id(6), projectId: id(2), version: 2 }] });
+  const redraws = [];
+  const capability = createLibraryImportCapability({ operations: new Map(), project: () => saved,
+    receipt: () => mounted, session: () => get, state: () => ({ document: doc }),
+    access: () => ({ actorId: id(14) }), redraw: async value => redraws.push(value) });
+  assert.equal(capability.scope().targetProjectId, id(2));
+  await capability.refreshView(() => true);
+  assert.equal(saved.libraryFootage.cards[0].clipId, id(6));
+  assert.equal(saved.libraryFootage, mounted.libraryFootage);
+  assert.deepEqual(redraws, [doc]);
 });
 
 test("shared entry passes lifecycle-owned hooks and closes once, restores focus",()=>{

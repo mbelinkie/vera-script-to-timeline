@@ -3,6 +3,38 @@ import { readQuoteCatalog } from "./z42-catalog.js";
 import { validId } from "./z42-quote-model.js";
 import { audioChoice } from "./z71-audio-placement.js";
 
+// Library-owned projection and refresh. The page supplies its live receipt,
+// authorized reader and redraw lifecycle, but does not read or project cards.
+export function createLibraryImportCapability({ operations, project, receipt, session, state, access, redraw }) {
+  return {
+    operations,
+    scope: () => ({ timelineProjectId: project()?.project.projectId, targetProjectId: project()?.libraryFootage?.projectId,
+      ...access(), role: receipt()?.headerContext?.role, archived: receipt()?.headerContext?.archived }),
+    async readTarget(kind, identity, current) {
+      const doc = state()?.document;
+      const get = session();
+      if (!get || !current() || identity.projectId !== project()?.libraryFootage?.projectId) return null;
+      const catalog = await readImportedTarget(get, doc, kind, identity, current);
+      if (!current() || !catalog) return null;
+      if (kind === "clip") {
+        // The existing writer resolves the clip against the shared catalog.
+        project().libraryFootage = receipt().libraryFootage = catalog;
+      }
+      return catalog;
+    },
+    async refreshView(live) {
+      const saved = project(), get = session();
+      const current = () => live() && saved && project() === saved && get === session();
+      if (!get || !saved) return;
+      const doc = state()?.document ?? saved.head.document;
+      const catalog = await readFootageCatalog(get, saved.project.projectId, doc, current);
+      if (!current() || catalog.status !== "available" || catalog.projectId !== saved.libraryFootage?.projectId) return;
+      saved.libraryFootage = receipt().libraryFootage = catalog;
+      await redraw(doc);
+    },
+  };
+}
+
 export async function readImportedTarget(get, document, kind, identity, current) {
   const timelineId = document?.projectId;
   if (!validId(timelineId) || !validId(identity?.projectId) || !current()) return null;

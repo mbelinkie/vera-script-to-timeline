@@ -19,8 +19,7 @@ import { openLiveScript } from "./live-script.js";
 import { mountBuildHandoff } from "./build-handoff.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
-import { readImportedTarget } from "./library-import-target.js";
-import { readFootageCatalog } from "./z41-library-data.js";
+import { createLibraryImportCapability } from "./library-import-target.js";
 import { veraLogo } from "./vera-logo.js";
 
 const frame = document.getElementById("next-frame");
@@ -230,35 +229,18 @@ function regionReceipt(project) {
       if (!left && commentAccount?.setArchived(fresh.archived === true, fresh.role)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       return left;
     } };
-  if (sharedLibrary) receipt.libraryImport = {
+  if (sharedLibrary) receipt.libraryImport = createLibraryImportCapability({
     operations: libraryImportOperations,
-    scope: () => ({ timelineProjectId: savedProject?.project.projectId, targetProjectId: savedProject?.libraryFootage?.projectId,
-      actorId, membershipVersion, admissionGeneration, role: mountedReceipt?.headerContext?.role,
-      archived: mountedReceipt?.headerContext?.archived }),
-    async readTarget(kind, identity, current) {
-      const doc = edits.state()?.document;
-      const get = sessionGet;
-      if (!get || !current() || identity.projectId !== savedProject?.libraryFootage?.projectId) return null;
-      const catalog = await readImportedTarget(get, doc, kind, identity, current);
-      if (!current() || !catalog) return null;
-      if (kind === "clip") {
-        // The existing writer resolves the clip against the page-owned catalog.
-        savedProject.libraryFootage = mountedReceipt.libraryFootage = catalog;
-      }
-      return catalog;
-    },
-    async refreshView(live) {
-      const project = savedProject, get = sessionGet;
-      const current = () => live() && project && savedProject === project && get === sessionGet;
-      if (!get || !project) return;
-      const doc = edits.state()?.document ?? project.head.document;
-      const catalog = await readFootageCatalog(get, project.project.projectId, doc, current);
-      if (!current() || catalog.status !== "available" || catalog.projectId !== project.libraryFootage?.projectId) return;
-      project.libraryFootage = mountedReceipt.libraryFootage = catalog;
+    project: () => savedProject,
+    receipt: () => mountedReceipt,
+    session: () => sessionGet,
+    state: () => edits.state(),
+    access: () => ({ actorId, membershipVersion, admissionGeneration }),
+    async redraw(doc) {
       if (edits.state()) await edits.show();
       else await remount(doc, async () => {});
     },
-  };
+  });
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
     showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
   return receipt;
