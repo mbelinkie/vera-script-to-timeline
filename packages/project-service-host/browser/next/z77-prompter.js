@@ -211,7 +211,7 @@ export function mountPrompter(ctx) {
 
   function showCount() {
     // Two reasons to record one sentence are one passage, which only the list itself can tell.
-    const list = needs().list;
+    const list = JSON.stringify(recording()?.status?.entries);
     if (shownPickups) counted = { head: basis, list, count: shownPickups.passages.length };
     const count = counted && counted.list === list && samePrompterHead(counted.head, head()) ? counted.count : recording()?.count ?? null;
     modeCount.textContent = count === null ? "" : String(count);
