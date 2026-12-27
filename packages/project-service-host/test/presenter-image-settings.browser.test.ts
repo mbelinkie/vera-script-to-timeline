@@ -334,3 +334,100 @@ it("describes the effect of saving on the two settings previews", async () => {
     await h.stop();
   }
 }, 30_000);
+
+it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+  "shows the saved reference picture on Wide and Tight On Camera cards at $width",
+  async size => {
+    const h = await accountFixture();
+    let browser: Browser | undefined;
+    try {
+      const sequence = h.document.activeDraft.blocks.find(row => row.type === "narration");
+      if (sequence?.type !== "narration") throw new Error("Expected a narration row");
+      const document = structuredClone(h.document);
+      document.activeDraft.blocks = (["wide", "tight"] as const).map(framing => ({
+        ...sequence, id: randomUUID(), orderKey: framing === "wide" ? "a" : "b",
+        tokens: sequence.tokens.map(token => ({ ...token, id: randomUUID() })),
+        primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+          id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+          boundaryBefore: { kind: "row_start" },
+          payload: { kind: "on_camera", presenterChoiceId: null, framing },
+          playoutPolicy: "match_structural_interval",
+        }] },
+      }));
+      delete document.rowAudioSpans;
+      delete document.rowTransitions;
+      await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document });
+
+      browser = await launch();
+      const page = await signInPage(browser, h, "owner");
+      await page.setViewportSize(size);
+      const settings = await open(h, page);
+      const cards = (tab: Page) => tab.locator("[data-z30-card]");
+      const thumbnails = (tab: Page) => cards(tab).locator('[data-df-node="0.1.0"]');
+      const silhouettes = () => thumbnails(page).evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backgroundImage));
+      const layout = () => cards(page).evaluateAll(nodes => nodes.map(node =>
+        [node, node.querySelector('[data-df-node="0.1.0"]')!].map(box => {
+          const { width, height } = box.getBoundingClientRect();
+          return [width, height];
+        })));
+      const crops = async (images: ReturnType<Page["locator"]>, shade: number) => {
+        await expect.poll(() => images.evaluateAll(elements => elements.map(node => (node as HTMLImageElement).naturalWidth))).toEqual([160, 160]);
+        return images.evaluateAll((elements, color) => elements.map(node => {
+          const image = node as HTMLImageElement;
+          const context = window.document.createElement("canvas").getContext("2d")!;
+          context.drawImage(image, 0, 0);
+          return { correctImage: context.getImageData(0, 0, 1, 1).data[0] === color,
+            crop: [image.style.width, image.style.left, image.style.top, image.style.transform] };
+        }), shade);
+      };
+
+      expect(await cards(page).evaluateAll(nodes => nodes.map(node => node.getAttribute("data-z30-framing"))))
+        .toEqual(["wide", "tight"]);
+      const fallback = await silhouettes();
+      expect(fallback.every(background => background.includes("data:image/svg+xml"))).toBe(true);
+      await page.locator("[data-set-close]").click();
+      const originalLayout = await layout();
+      const originalCards = await cards(page).elementHandles();
+
+      await page.locator("[data-gear]").click();
+      await pick(page, photo(100));
+      await settings.getByText("Saved.", { exact: true }).waitFor();
+      const firstCrops = await crops(settings.locator("img"), 100);
+      expect(firstCrops.map(crop => crop.correctImage)).toEqual([true, true]);
+      expect(firstCrops[0]!.crop).not.toEqual(firstCrops[1]!.crop);
+      expect(await crops(thumbnails(page).locator("img"), 100)).toEqual(firstCrops);
+      await page.locator("[data-set-close]").click();
+      expect(await layout()).toEqual(originalLayout);
+      expect(await Promise.all(originalCards.map(card => card.evaluate(node => node.isConnected)))).toEqual([true, true]);
+
+      await page.locator("[data-gear]").click();
+      await pick(page, photo(200));
+      await settings.getByText("Saved.", { exact: true }).waitFor();
+      const secondCrops = await crops(settings.locator("img"), 200);
+      expect(secondCrops.map(crop => crop.correctImage)).toEqual([true, true]);
+      expect(await crops(thumbnails(page).locator("img"), 200)).toEqual(secondCrops);
+
+      await page.reload();
+      await expect.poll(() => layout()).toEqual(originalLayout);
+      expect(await crops(thumbnails(page).locator("img"), 200)).toEqual(secondCrops);
+
+      const viewer = await signInPage(browser, h, "viewer");
+      await viewer.setViewportSize(size);
+      const viewerSettings = await open(h, viewer);
+      expect(await crops(thumbnails(viewer).locator("img"), 200)).toEqual(secondCrops);
+      expect(await viewerSettings.locator("button, input").count()).toBe(0);
+
+      // A successful HTTP response can still contain a picture the browser cannot decode.
+      const imageRoute = "**/presenter-image/*";
+      await page.route(imageRoute, route => route.fulfill({ contentType: "image/png", body: "broken" }));
+      const unavailable = page.waitForResponse(response => response.url().includes("/presenter-image/"));
+      await page.reload();
+      await unavailable;
+      await expect.poll(silhouettes).toEqual(fallback);
+      expect(await thumbnails(page).locator("img").count()).toBe(0);
+      expect(await layout()).toEqual(originalLayout);
+    } finally {
+      await browser?.close();
+      await h.stop();
+    }
+  }, 45_000);
