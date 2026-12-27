@@ -5,6 +5,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
+import re
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +45,8 @@ FILE_HASHES = {
     TEST_BADGE: EV24_TEST_BADGE_SHA256,
 }
 TEMPLATE_REL = Path("Templates/Edit/Titles/Eurovision")
+BADGE_SIGNATURES = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff"}
+_BADGE_REQUIRED = "BADGE_OVERRIDE_DEFERRED: a verified project badge is required"
 
 
 class StudioGraphicError(RuntimeError):
@@ -62,12 +67,11 @@ def _compact(value: object) -> bytes:
     ).encode()
 
 
-def graphic_controls(values: Mapping[str, Any]) -> dict[str, str | int]:
-    if values.get("badgeOverrideAssetId") is not None:
-        raise StudioGraphicError(
-            "BADGE_OVERRIDE_DEFERRED: custom badges require #9/#85; "
-            "occurrence not placed"
-        )
+def graphic_controls(
+    values: Mapping[str, Any], *, badge_asset_id: str | None = None
+) -> dict[str, str | int]:
+    if values.get("badgeOverrideAssetId") != badge_asset_id:
+        raise StudioGraphicError(_BADGE_REQUIRED)
     required = {
         "country",
         "topLineOverride",
@@ -97,6 +101,140 @@ def graphic_controls(values: Mapping[str, Any]) -> dict[str, str | int]:
     return controls
 
 
+def _check_badge_pin(asset_id: object, content_hash: object) -> None:
+    if (
+        not isinstance(asset_id, str)
+        or not re.fullmatch(r"asset_[A-Za-z0-9_-]+", asset_id)
+        or not isinstance(content_hash, str)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", content_hash)
+    ):
+        raise StudioGraphicError("Invalid project badge identity or digest")
+
+
+def _badge_pin(snapshot: Mapping[str, Any]) -> tuple[str, str] | None:
+    asset_id = snapshot["values"].get("badgeOverrideAssetId")
+    badge = snapshot.get("badgeAsset")
+    if asset_id is None and badge is None:
+        return None
+    if asset_id is None or not isinstance(badge, Mapping):
+        raise StudioGraphicError(_BADGE_REQUIRED)
+    content_hash = badge.get("contentHash")
+    _check_badge_pin(asset_id, content_hash)
+    if badge.get("assetId") != asset_id:
+        raise StudioGraphicError("Project badge identity differs from its snapshot")
+    return asset_id, content_hash
+
+
+def graphic_badge_pins(graphics: Sequence[JsonObject]) -> dict[str, str]:
+    pins: dict[str, str] = {}
+    for event in graphics:
+        pin = _badge_pin(event["semanticSnapshot"])
+        if pin:
+            asset_id, content_hash = pin
+            if pins.setdefault(asset_id, content_hash) != content_hash:
+                raise StudioGraphicError("Project badge has conflicting digests")
+    return pins
+
+
+@dataclass(frozen=True)
+class BadgeBuildCopy:
+    templates: Path
+    asset_id: str
+    content_hash: str
+    suffix: str
+
+    def __post_init__(self) -> None:
+        _check_badge_pin(self.asset_id, self.content_hash)
+        if self.suffix not in BADGE_SIGNATURES:
+            raise StudioGraphicError("Project badge must be PNG or JPEG")
+
+    @property
+    def relative_path(self) -> Path:
+        return (
+            Path("BadgeOverrides")
+            / self.asset_id
+            / (self.content_hash[7:] + self.suffix)
+        )
+
+    @property
+    def path(self) -> Path:
+        return self.templates / self.relative_path
+
+    @property
+    def fusion_reference(self) -> str:
+        return "Templates:/" + self.relative_path.as_posix()
+
+    def verify(self) -> None:
+        path = self.path
+        try:
+            if any(parent.is_symlink() for parent in path.absolute().parents):
+                raise StudioGraphicError("Unsafe badge build copy")
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise StudioGraphicError("Unsafe badge build copy")
+                signature = BADGE_SIGNATURES[self.suffix]
+                if stream.read(len(signature)) != signature:
+                    raise StudioGraphicError("Badge build copy image format differs")
+                stream.seek(0)
+                digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest != self.content_hash:
+                    raise StudioGraphicError("Badge build copy digest differs")
+        except OSError as error:
+            raise StudioGraphicError(
+                "Missing or unreadable badge build copy"
+            ) from error
+
+
+def verify_graphic_badges(
+    root: Path, graphics: Sequence[JsonObject]
+) -> dict[str, BadgeBuildCopy]:
+    copies: dict[str, BadgeBuildCopy] = {}
+    for asset_id, content_hash in graphic_badge_pins(graphics).items():
+        candidates = [
+            BadgeBuildCopy(root / "Templates", asset_id, content_hash, suffix)
+            for suffix in BADGE_SIGNATURES
+        ]
+        present = [
+            copy for copy in candidates if copy.path.exists(follow_symlinks=False)
+        ]
+        if len(present) != 1:
+            raise StudioGraphicError("Missing or ambiguous badge build copy")
+        present[0].verify()
+        copies[asset_id] = present[0]
+    return copies
+
+
+def map_badge_loader(
+    composition: Any, root: Any, badge: BadgeBuildCopy, *, configure: bool
+) -> None:
+    badge.verify()
+    reference = badge.fusion_reference
+    try:
+        children = root.GetChildrenList(False)
+        if not isinstance(children, dict):
+            raise StudioGraphicError("Pinned EV24 macro children are unavailable")
+        loaders = [
+            tool
+            for tool in children.values()
+            if tool.GetAttrs("TOOLS_Name") == "BadgeOverride"
+        ]
+        if len(loaders) != 1 or loaders[0].GetAttrs("TOOLS_RegID") != "Loader":
+            raise StudioGraphicError("Expected one pinned Badge Override Loader")
+        loader = loaders[0]
+        if Path(composition.MapPath(reference)).resolve() != badge.path.resolve():
+            raise StudioGraphicError("Badge Override build copy path mapping differs")
+        if configure and loader.SetInput("Clip", reference) is False:
+            raise StudioGraphicError("Resolve rejected the Badge Override Loader clip")
+        if loader.GetInput("Clip") != reference:
+            raise StudioGraphicError(
+                "Badge Override Loader clip differs after readback"
+            )
+    except (AttributeError, TypeError, ValueError) as error:
+        raise StudioGraphicError("Badge Override Loader is unavailable") from error
+
+
 def validate_graphics(manifest: JsonObject) -> list[JsonObject]:
     sources = {source["id"]: source for source in manifest["sources"]}
     tracks = {track["id"]: track for track in manifest["tracks"]}
@@ -111,11 +249,8 @@ def validate_graphics(manifest: JsonObject) -> list[JsonObject]:
         snapshot = event["semanticSnapshot"]
         if _hash(_canonical_json(snapshot)) != event["semanticSnapshotHash"]:
             raise StudioGraphicError("semantic snapshot hash differs")
-        graphic_controls(snapshot["values"])
-        if snapshot["badgeAsset"] is not None:
-            raise StudioGraphicError(
-                "BADGE_OVERRIDE_DEFERRED: badge snapshot is unsupported"
-            )
+        pin = _badge_pin(snapshot)
+        graphic_controls(snapshot["values"], badge_asset_id=pin[0] if pin else None)
         source = sources.get(event["sourceId"], {})
         if (
             source.get("kind") != "fusion_template"
@@ -266,6 +401,7 @@ class PublicStudioGraphicAdapter(PublicResolveAdapter):
         package = self.graphic_package
         graphics = validate_graphics(package.manifest)
         self.verify_package()
+        badges = verify_graphic_badges(package.root, graphics)
         # Place each still separately so repeated seed media retains each exact range.
         for event in events:
             super().place_events([event])
@@ -291,7 +427,13 @@ class PublicStudioGraphicAdapter(PublicResolveAdapter):
                 raise StudioGraphicError(
                     "package atlas composition path mapping failed"
                 )
-            controls = graphic_controls(event["semanticSnapshot"]["values"])
+            values = event["semanticSnapshot"]["values"]
+            badge = badges.get(values["badgeOverrideAssetId"])
+            controls = graphic_controls(
+                values, badge_asset_id=badge.asset_id if badge else None
+            )
+            if badge is not None:
+                map_badge_loader(composition, root, badge, configure=True)
             discover_ev24_controls(item).set_values(controls)
             if discover_ev24_controls(item).read_values(tuple(controls)) != controls:
                 raise StudioGraphicError("EV24 semantic values differ before save")
@@ -342,13 +484,21 @@ class PublicStudioGraphicAdapter(PublicResolveAdapter):
                 for item in seeds
             ):
                 raise StudioGraphicError("template provenance differs after reopen")
-            for event in validate_graphics(package.manifest):
+            graphics = validate_graphics(package.manifest)
+            badges = verify_graphic_badges(package.root, graphics)
+            for event in graphics:
                 item = self._graphic_item(event)
                 composition, tools = _ev24_composition_tools(item)
                 root = _ev24_root_tool(tools)
                 _strict_controls(root)
                 _verify_ev24_media_out(item)
-                controls = graphic_controls(event["semanticSnapshot"]["values"])
+                values = event["semanticSnapshot"]["values"]
+                badge = badges.get(values["badgeOverrideAssetId"])
+                controls = graphic_controls(
+                    values, badge_asset_id=badge.asset_id if badge else None
+                )
+                if badge is not None:
+                    map_badge_loader(composition, root, badge, configure=False)
                 actual = discover_ev24_controls(item).read_values(tuple(controls))
                 if actual != controls:
                     raise StudioGraphicError("reopened semantic values differ")

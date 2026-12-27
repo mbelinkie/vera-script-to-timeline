@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import tempfile
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .ev24_fusion_spike import (
@@ -13,6 +15,13 @@ from .ev24_fusion_spike import (
     EV24_SETTING_SHA256,
     _local_ev24_stop,
 )
+from .local_media_import import (
+    Authorize,
+    Decoder,
+    FFmpegDecoder,
+    copy_verified_materialized_source,
+)
+from .local_media_import_model import ImportModelError, LocalImportApproval
 from .resolve_import_package import (
     build_resolve_import_package,
     verify_resolve_import_package,
@@ -32,9 +41,12 @@ from .studio_graphics_runtime import (
     FILE_HASHES,
     SETTING,
     TEMPLATE_REL,
+    BadgeBuildCopy,
     JsonObject,
     _package_digest,
     _require_live_plan,
+    graphic_badge_pins,
+    verify_graphic_badges,
 )
 from .studio_graphics_runtime import (
     ATLAS_SHA256 as ATLAS_SHA256,
@@ -64,6 +76,54 @@ from .studio_graphics_runtime import (
     validate_graphics as validate_graphics,
 )
 from .studio_spike import LocalFacts, load_resolve_adapter
+
+
+@dataclass(frozen=True, repr=False)
+class StudioBadgeImports:
+    """Local #381 grants keyed by the unprefixed import asset UUID."""
+
+    approvals: Mapping[str, LocalImportApproval]
+    state_root: Path
+    authorize: Authorize
+    decoder: Decoder = field(default_factory=FFmpegDecoder)
+
+    def materialize(
+        self, templates: Path, project_id: str, asset_id: str, content_hash: str
+    ) -> None:
+        approval = self.approvals.get(asset_id.removeprefix("asset_"))
+        if approval is None:
+            raise StudioGraphicError("Missing authorized project badge import")
+        if (
+            approval.project_id != project_id
+            or "asset_" + approval.asset_id != asset_id
+            or approval.kind != "image"
+        ):
+            raise StudioGraphicError(
+                "Project badge import is not authorized for this use"
+            )
+        if approval.expected_content_hash != content_hash:
+            raise StudioGraphicError("Project badge digest differs from the import")
+        suffix = Path(approval.display_name).suffix.lower()
+        badge = BadgeBuildCopy(
+            templates, asset_id, content_hash, ".jpg" if suffix == ".jpeg" else suffix
+        )
+        try:
+            badge.path.parent.mkdir(parents=True, exist_ok=True)
+            with badge.path.open("x+b") as target:
+                copy_verified_materialized_source(
+                    approval,
+                    target,
+                    state_root=self.state_root,
+                    authorize=self.authorize,
+                    decoder=self.decoder,
+                )
+                os.fchmod(target.fileno(), 0o444)
+        except ImportModelError as error:
+            raise StudioGraphicError(
+                f"Project badge verification failed: {error}"
+            ) from error
+        except OSError as error:
+            raise StudioGraphicError("Could not stage the project badge") from error
 
 
 def _verify_template(root: Path, manifest: JsonObject) -> JsonObject:
@@ -151,7 +211,8 @@ def verify_studio_graphic_package(root: Path | str) -> StudioGraphicPackage:
     _validate_contracts(manifest, report)
     _require_live_plan(manifest, report)
     _validate_report_linkage(manifest, report, raw)
-    validate_graphics(manifest)
+    graphics = validate_graphics(manifest)
+    badges = verify_graphic_badges(directory, graphics)
     template = _verify_template(directory / TEMPLATE_REL, manifest)
     transport, transport_report = transport_artifacts(manifest, report)
     verified = verify_resolve_import_package(directory / "Transport")
@@ -170,6 +231,9 @@ def verify_studio_graphic_package(root: Path | str) -> StudioGraphicPackage:
         "studio-package.json",
         (TEMPLATE_REL / "package-manifest.json").as_posix(),
     } | {(TEMPLATE_REL / name).as_posix() for name in FILE_HASHES}
+    expected_files |= {
+        badge.path.relative_to(directory).as_posix() for badge in badges.values()
+    }
     expected_files |= {
         "Transport/" + path.relative_to(directory / "Transport").as_posix()
         for path in (directory / "Transport").rglob("*")
@@ -206,6 +270,8 @@ def build_studio_graphic_package(
     materialization_plan: Path,
     registered_template: Path,
     output: Path,
+    *,
+    badge_imports: StudioBadgeImports | None = None,
 ) -> StudioGraphicPackage:
     """Publish a new Studio-only envelope around the unchanged compiler artifacts."""
     manifest, raw = _load_json(manifest_path, "compiler manifest")
@@ -215,7 +281,9 @@ def build_studio_graphic_package(
     _validate_contracts(manifest, report)
     _require_live_plan(manifest, report)
     _validate_report_linkage(manifest, report, raw)
-    validate_graphics(manifest)
+    pins = graphic_badge_pins(validate_graphics(manifest))
+    if pins and badge_imports is None:
+        raise StudioGraphicError("Missing authorized project badge imports")
     template = _verify_template(registered_template, manifest)
     if output.exists():
         raise StudioGraphicError("Studio output already exists; refusing to overwrite")
@@ -226,6 +294,12 @@ def build_studio_graphic_package(
         templates.mkdir(parents=True)
         for name in ["package-manifest.json", *FILE_HASHES]:
             shutil.copyfile(registered_template / name, templates / name)
+        if badge_imports is not None:
+            project_id = manifest["sourceDocument"]["projectId"]
+            for asset_id, content_hash in pins.items():
+                badge_imports.materialize(
+                    staging / "Templates", project_id, asset_id, content_hash
+                )
         (staging / "timeline-manifest.json").write_bytes(raw)
         (staging / "build-report.json").write_bytes(report_raw)
         media, media_report = transport_artifacts(manifest, report)

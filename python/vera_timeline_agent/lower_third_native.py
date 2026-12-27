@@ -10,6 +10,8 @@ from typing import Any
 from .ev24_fusion_spike import (
     EV24_SETTING_SHA256,
     Ev24SpikeError,
+    _ev24_composition_tools,
+    _ev24_root_tool,
     _verify_ev24_media_out,
     connect_ev24_to_media_out,
     discover_ev24_controls,
@@ -19,7 +21,9 @@ from .studio_graphics_runtime import (
     ATLAS_REFERENCE,
     ATLAS_SHA256,
     SETTING,
+    BadgeBuildCopy,
     graphic_controls,
+    map_badge_loader,
 )
 from .studio_graphics_runtime import (
     StudioGraphicError as StudioGraphicError,
@@ -35,9 +39,16 @@ def verify_installed_lower_third() -> Path:
         / "Library/Application Support/Blackmagic Design/DaVinci Resolve"
         / "Fusion/Templates"
     )
-    directory = templates / "Edit/Titles/Eurovision"
+    setting = templates / "Edit/Titles/Eurovision" / SETTING
+    _verify_pinned_template(setting)
+    return setting
+
+
+def _verify_pinned_template(setting: Path) -> None:
+    if setting.name != SETTING:
+        raise StudioGraphicError("The Lower Third setting name differs.")
     for name, expected in ((SETTING, EV24_SETTING_SHA256), (ATLAS, ATLAS_SHA256)):
-        path = directory / name
+        path = setting.with_name(name)
         try:
             if path.is_symlink() or not path.is_file():
                 raise StudioGraphicError(f"Install the pinned {name} and build again.")
@@ -48,10 +59,11 @@ def verify_installed_lower_third() -> Path:
             ) from error
         if actual != expected:
             raise StudioGraphicError(f"Restore the pinned {name} and build again.")
-    return directory / SETTING
 
 
-def lower_third_controls(snapshot: Mapping[str, Any]) -> dict[str, str | int]:
+def lower_third_controls(
+    snapshot: Mapping[str, Any], *, badge: BadgeBuildCopy | None = None
+) -> dict[str, str | int]:
     if snapshot.get("templateRevision") != LOWER_THIRD_TEMPLATE_REVISION:
         raise StudioGraphicError(
             "The Lower Third template revision differs from the pinned setting."
@@ -59,15 +71,15 @@ def lower_third_controls(snapshot: Mapping[str, Any]) -> dict[str, str | int]:
     values = snapshot.get("values")
     if not isinstance(values, Mapping):
         raise StudioGraphicError("The Lower Third fields are missing.")
-    if values.get("badgeOverrideAssetId") is not None:
-        raise StudioGraphicError(
-            "Custom badges are unavailable. Choose the built-in badge."
-        )
-    return graphic_controls(values)
+    return graphic_controls(values, badge_asset_id=badge.asset_id if badge else None)
 
 
 def verify_lower_third(
-    item: Any, setting: Path, values: Mapping[str, str | int]
+    item: Any,
+    setting: Path,
+    values: Mapping[str, str | int],
+    *,
+    badge: BadgeBuildCopy | None = None,
 ) -> None:
     try:
         if item.GetName() != TITLE:
@@ -86,6 +98,11 @@ def verify_lower_third(
             raise StudioGraphicError(
                 "The EV24 built-in badge atlas could not be resolved."
             )
+        if badge is not None:
+            composition, tools = _ev24_composition_tools(item)
+            map_badge_loader(
+                composition, _ev24_root_tool(tools), badge, configure=False
+            )
     except (Ev24SpikeError, AttributeError, TypeError, ValueError) as error:
         raise StudioGraphicError(
             f"EV24 Lower Third readback failed: {error}"
@@ -93,9 +110,18 @@ def verify_lower_third(
 
 
 def configure_lower_third(
-    item: Any, setting: Path, snapshot: Mapping[str, Any]
+    item: Any,
+    setting: Path,
+    snapshot: Mapping[str, Any],
+    *,
+    badge: BadgeBuildCopy | None = None,
 ) -> None:
-    values = lower_third_controls(snapshot)
+    values = lower_third_controls(snapshot, badge=badge)
+    if badge is not None:
+        if badge.templates.resolve() != setting.parents[3].resolve():
+            raise StudioGraphicError("The project badge belongs to another build")
+        _verify_pinned_template(setting)
+        badge.verify()
     try:
         if item.ImportFusionComp(str(setting)) is None:
             raise StudioGraphicError(
@@ -104,6 +130,9 @@ def configure_lower_third(
         connect_ev24_to_media_out(item)
         comp = item.GetFusionCompByIndex(1)
         comp.SetPrefs({"Comp.Paths.Map.Templates:": str(setting.parents[3]) + "/"})
+        if badge is not None:
+            composition, tools = _ev24_composition_tools(item)
+            map_badge_loader(composition, _ev24_root_tool(tools), badge, configure=True)
         discover_ev24_controls(item).set_values(values)
         if not item.SetName(TITLE):
             raise StudioGraphicError(
@@ -113,4 +142,4 @@ def configure_lower_third(
         raise StudioGraphicError(
             f"EV24 Lower Third configuration failed: {error}"
         ) from error
-    verify_lower_third(item, setting, values)
+    verify_lower_third(item, setting, values, badge=badge)

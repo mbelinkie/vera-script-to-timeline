@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 import vera_timeline_agent.studio_graphics as graphics
 import vera_timeline_agent.studio_graphics_runtime as runtime
+from test_local_media_import import DATA as SYNTHETIC_PNG
+from vera_timeline_agent import lower_third_native
 from vera_timeline_agent.resolve_import_package.package import _canonical_json
 from vera_timeline_agent.studio_spike import PublicResolveAdapter
 
@@ -23,6 +26,7 @@ class Input:
 class Tool:
     def __init__(self, name: str, registration: str) -> None:
         self.name, self.registration = name, registration
+        self.children: dict[int, Tool] = {}
         self.values: dict[str, Any] = {
             "Country": 51,
             "Year": 2024,
@@ -49,6 +53,9 @@ class Tool:
 
     def GetInput(self, name: str) -> Any:
         return self.values[name]
+
+    def GetChildrenList(self, selected: bool) -> dict[int, Tool]:
+        return self.children
 
     def SetInput(self, name: str, value: Any) -> None:
         self.values[name] = value
@@ -155,6 +162,14 @@ class Item:
         self.comp = Composition()
         self.start = event["recordRange"]["startFrame"]
         self.duration = event["recordRange"]["durationFrames"]
+        self.name = ""
+
+    def SetName(self, name: str) -> bool:
+        self.name = name
+        return True
+
+    def GetName(self) -> str:
+        return self.name
 
     def GetStart(self, subframes: bool) -> int:
         return cast(int, self.start)
@@ -293,6 +308,69 @@ def test_runtime_rejects_badge_before_creating_any_occurrence(
     with pytest.raises(graphics.StudioGraphicError, match="BADGE_OVERRIDE_DEFERRED"):
         adapter.place_events(adapter.graphic_package.transport["events"])
     assert adapter.timeline.items == []
+
+
+@pytest.mark.parametrize("failure", [None, "wrong type", "duplicate", "wrong clip"])
+def test_native_badge_targets_only_the_pinned_loader(
+    tmp_path: Path, failure: str | None
+) -> None:
+    template = tmp_path / runtime.TEMPLATE_REL
+    template.mkdir(parents=True)
+    for name in (runtime.SETTING, runtime.ATLAS):
+        source = (
+            Path(__file__).parents[1]
+            / "packages/contracts/assets/ev24-lower-third"
+            / name
+        )
+        shutil.copyfile(source, template / name)
+    setting = template / runtime.SETTING
+    badge = runtime.BadgeBuildCopy(
+        tmp_path / "Templates", "asset_fixture", graphics._hash(SYNTHETIC_PNG), ".png"
+    )
+    badge.path.parent.mkdir(parents=True)
+    badge.path.write_bytes(SYNTHETIC_PNG)
+    snapshot = {
+        "templateRevision": lower_third_native.LOWER_THIRD_TEMPLATE_REVISION,
+        "values": {
+            "country": "otis",
+            "topLineOverride": None,
+            "bottomLineOverride": None,
+            "badgeOverrideAssetId": badge.asset_id,
+        },
+    }
+    item = Item({"recordRange": {"startFrame": 0, "durationFrames": 64}})
+    root = item.comp.root
+    loader = Tool("BadgeOverride", "Merge" if failure == "wrong type" else "Loader")
+    other = Tool("BadgeOverride2", "Loader")
+    root.children = {1: loader, 2: other}
+    if failure == "duplicate":
+        root.children[3] = Tool("BadgeOverride", "Loader")
+
+    with pytest.raises(graphics.StudioGraphicError, match="verified project badge"):
+        lower_third_native.configure_lower_third(item, setting, snapshot)
+    if failure in {"wrong type", "duplicate"}:
+        with pytest.raises(
+            graphics.StudioGraphicError, match="pinned Badge Override Loader"
+        ):
+            lower_third_native.configure_lower_third(
+                item, setting, snapshot, badge=badge
+            )
+        assert "Clip" not in loader.values
+        return
+    lower_third_native.configure_lower_third(item, setting, snapshot, badge=badge)
+    assert loader.GetInput("Clip") == badge.fusion_reference
+    assert "Clip" not in other.values
+    assert root.GetInput("BadgeOverride") == ""
+    assert "Year" not in lower_third_native.lower_third_controls(snapshot, badge=badge)
+    if failure == "wrong clip":
+        loader.SetInput("Clip", runtime.ATLAS_REFERENCE)
+        with pytest.raises(graphics.StudioGraphicError, match="clip differs"):
+            lower_third_native.verify_lower_third(
+                item,
+                setting,
+                lower_third_native.lower_third_controls(snapshot, badge=badge),
+                badge=badge,
+            )
 
 
 def test_run_boundary_preserves_result_and_actual_observations(
