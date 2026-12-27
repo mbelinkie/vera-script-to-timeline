@@ -9,6 +9,7 @@ const descriptions = {
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const exportsLabel = count => count === 1 ? "export" : "exports";
 const earlierExports = count => count + " earlier " + exportsLabel(count) + (count === 1 ? " keeps " : " keep ");
+const saveRefused = "The catalog refused the save.";
 
 export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
   const client = settings.catalogSettings;
@@ -98,10 +99,10 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     try {
       current = await client.rightsBasis(signal);
       changing = openChange && !!current.basis;
-      status.textContent = "";
+      status.textContent = refused ? saveRefused : "";
     } catch {
       current = undefined;
-      status.textContent = "Couldn’t read the project’s rights basis.";
+      status.textContent = (refused ? saveRefused + " " : "") + "Couldn’t read the project’s rights basis.";
     } finally {
       busy = false;
       draw();
@@ -148,7 +149,7 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
       refused = error?.status === 401 || error?.status === 403;
       try {
         current = await client.rightsBasis(signal);
-        status.textContent = refused ? "The catalog refused the save." :
+        status.textContent = refused ? saveRefused :
           error?.status === 409 && current.version !== before.version ?
             (current.confirmedBy?.displayName ?? "Another Producer") + " changed this while you had settings open." :
             error?.status === 409 && current.exportsCovered !== before.exportsCovered ?
@@ -156,7 +157,7 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
               "VERA couldn’t confirm the save.";
       } catch {
         current = undefined;
-        status.textContent = (refused ? "The catalog refused the save. " : "") + "Couldn’t read the project’s rights basis.";
+        status.textContent = (refused ? saveRefused + " " : "") + "Couldn’t read the project’s rights basis.";
       }
     } finally {
       choice = undefined;

@@ -757,9 +757,16 @@ it("refreshes a stale rights basis, then reports a refused write without present
     await startChange.click();
     await permission.check();
     fake.refuse();
+    fake.failReads(true);
     await change.click();
-    await expect.poll(() => row.innerText()).toContain("refused");
-    expect(await row.innerText()).toContain("Licensed or public domain");
+    const status = row.getByRole("status");
+    await expect.poll(() => status.textContent()).toContain("refused");
+    expect(await status.textContent()).toContain("Couldn’t read");
+    expect(await startChange.count()).toBe(0);
+    fake.failReads(false);
+    await row.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => row.innerText()).toContain("Licensed or public domain");
+    expect(await status.textContent()).toContain("refused");
     expect(await row.innerText()).not.toContain("Permission on file");
     expect(await startChange.count()).toBe(0);
     expect(fake.writes[2]).toMatchObject({ basis: "permission_on_file", expectedVersion: 2, expectedExportsCovered: 3 });
