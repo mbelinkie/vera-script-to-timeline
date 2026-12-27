@@ -4,10 +4,15 @@ import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
 import { mountSpellcheckSettings } from "./spellcheck-settings.js";
-import { barsLabel, catalogNameLimit, motionLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
+import { catalogNameLimit, lowAudioLabel, motionLabel, onOffLabel, paceInUse, paceLabel, paceLimits, stillLabel, titleLabel } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
+import { mountCatalogOwnership } from "./catalog-ownership.js";
+import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
+import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy } from "./catalog-paid-settings.js";
+import { mountCatalogDescription } from "./catalog-description.js";
 import { mountClosureButton } from "./project-closure.js";
+import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
 
 export const sections = [
@@ -17,11 +22,12 @@ export const sections = [
     subs: [["svc-asr", "Online transcription"], ["svc-mt", "Online translation"], ["svc-tts", "Narration voices"],
       ["limit", "Monthly limit"], ["transcripts", "Transcripts"]] },
   { id: "script", label: "Research & script", access: "Timing on each setting",
-    subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true], ["spellcheck", "Spell check"]] },
+    subs: [["keywords", "Keywords"], ["presenter", "Presenter image"], ["jumpcuts", "Allow jump cuts"],
+      ["pace", "Narration pace"], ["cutwarn", "B-roll cut warnings", true], ["spellcheck", "Spell check"]] },
   { id: "video", label: "Video & audio", access: "Applies from the next build",
     subs: [["fmt", "Video format"], ["voice", "Narrator voice"], ["trlist", "Transitions"], ["trans", "Default transitions"],
       ["tpl", "Graphics templates"], ["wot", "Wall of Text countdown"], ["images", "Images"], ["bars", "Hide black bars"],
-      ["grade", "Grade and framing", true], ["color", "Color conversion", true]] },
+      ["grade", "Grade and framing", true], ["color", "Color conversion", true], ["audio-low", "Low audio level"]] },
   { id: "delivery", label: "Delivery", access: "Drive uploads, render presets",
     subs: [["drive", "Drive uploads"], ["presets", "Render presets"]] },
 ];
@@ -34,7 +40,7 @@ const field = (h, label, control) => h("label", "ps-field", null, h("span", "ps-
 const when = (h, text) => h("div", "ps-when", null, h("span", "ps-when-label", null, "When it applies"), h("span", "ps-when-text", null, text));
 const number = (h, attrs) => h("input", "ps-number", { type: "number", ...attrs });
 
-function general({ h, add, settings, readOnly, drafts, askClosure }) {
+function general({ h, add, settings, readOnly, askClosure, drafts }) {
   add(heading(h, "General", "Name, description, rights basis, archiving and deleting."));
   const input = h("input", "ps-text", { type: "text", "data-ps-name": "1", maxlength: String(settings.sharedCatalog ? catalogNameLimit : 300) });
   const save = button(h, "Save name", " ps-btn-gold", { "data-ps-name-save": "1" });
@@ -43,42 +49,45 @@ function general({ h, add, settings, readOnly, drafts, askClosure }) {
   const row = card(h, "name", h("label", "ps-field ps-field-title", null, cardTitle(h, "Project name"), input),
     note(h, "One name, shown in Research, in Authoring and on the home page."));
   add(row);
-  const canRename = settings.writable;
-  const dirty = () => canRename && drafts.name !== undefined && drafts.name !== settings.title.state().current?.value;
+  const canRename = settings.writable && !settings.archived;
+  const dirty = () => canRename && settings.hasUnsavedName();
   const drawActions = () => {
     if (!dirty()) actions.remove(); else if (!actions.parentNode) row.insertBefore(actions, row.children[2] ?? null);
   };
   const setting = mountSetting(row, settings.title, { key: "name", label: titleLabel,
     draw(_s, enabled, value) {
       // Newer typing outlives a retry of the earlier name.
-      const text = (canRename ? drafts.name : undefined) ?? value ?? "";
+      // A closed project cannot accept the draft. Keep it selectable for the person
+      // who dismissed the navigation warning, without restoring write controls.
+      const retained = settings.archived && settings.hasUnsavedName();
+      const text = (canRename || retained ? settings.nameDraft : undefined) ?? value ?? "";
       if (input.value !== text) input.value = text;
-      input.disabled = !enabled;
+      input.readOnly = retained;
+      input.disabled = !retained && (!canRename || !enabled);
       drawActions();
     } });
   const commit = () => {
+    if (!canRename) return;
     const name = input.value.trim();
     if (!name) { setting.invalid("Enter a name for the project.", input); input.focus(); return; }
-    drafts.name = undefined;
+    settings.setNameDraft(undefined);
     settings.title.edit(name);
     // An unchanged name writes nothing, so redraw the field and buttons here.
     void settings.title.save();
     input.value = name;
     drawActions();
   };
-  input.addEventListener("input", () => { drafts.name = input.value; setting.invalid(""); drawActions(); });
+  input.addEventListener("input", () => { if (canRename) { settings.setNameDraft(input.value); setting.invalid(""); drawActions(); } });
   input.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); commit(); } });
   save.addEventListener("click", commit);
   cancel.addEventListener("click", () => {
-    drafts.name = undefined; setting.invalid("");
+    settings.setNameDraft(undefined); setting.invalid("");
     input.value = settings.title.state().current?.value ?? "";
     drawActions(); input.focus();
   });
   void settings.title.open();
 
-  add(card(h, "desc", h("label", "ps-field ps-field-title", null, cardTitle(h, "Description"),
-    unwired(h("textarea", "ps-textarea", { rows: "3" }), readOnly)),
-  note(h, "A few lines on what the video is for. Shown under the name on the home page.")));
+  const releaseDescription = mountCatalogDescription({ h, add, settings, readOnly, drafts });
   const basis = (label, about) => h("label", "ps-option", null,
     unwired(h("input", "", { type: "radio", name: "ps-rights" })), h("span", "ps-option-text", null,
       h("span", "ps-option-name", null, label), note(h, about)));
@@ -99,37 +108,50 @@ function general({ h, add, settings, readOnly, drafts, askClosure }) {
     !closure && !readOnly && unwired(button(h, "Delete project…", " ps-btn-danger ps-start"))));
   if (closure) for (const [kind, row] of [["archive", archive], ["delete", remove]])
     mountClosureButton(h, row, { kind, closure, writable: !readOnly, archived: settings.archived, ask: askClosure });
-  return () => setting.release();
+  return () => { setting.release(); releaseDescription?.(); };
 }
 
 const policies = ["Off", "Approval required", "Producers", "Producers and Editors", "Everyone except Viewers"];
-function paid({ h, add, readOnly }) {
+function paid(context) {
+  const { h, add, readOnly, settings } = context;
+  const release = [];
+  const readServices = catalogPaidServicesReader(settings.catalogSettings);
   add(heading(h, "Paid services", "What this project may spend money on, and who can."));
   add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
   // No provider, price or spending figure: VERA has none to show yet.
-  const service = (sub, name, about, policy, meaning) => {
+  const service = (sub, name, about, policy, meaning, key) => {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
-    add(card(h, sub, cardHead(h, name), note(h, about),
-      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), unwired(who, readOnly)), note(h, meaning, " ps-light")));
+    const live = key && settings.catalogSettings;
+    const explanation = note(h, meaning, " ps-light");
+    const row = add(card(h, sub, cardHead(h, name), note(h, about),
+      h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly)), explanation));
+    if (live) release.push(mountCatalogServicePolicy(context, row, { service: key, field: who, meaning: explanation, readServices }));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
-  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval);
-  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval);
+  service("svc-asr", "Online transcription", "For sources with no captions in a language the free local transcriber can’t read, or when it’s too slow.", 1, approval, "transcription");
+  service("svc-mt", "Online translation", "For language pairs no free local pack covers.", 1, approval, "translation");
   service("svc-tts", "Narration voices", "Natural paid voices for the temporary narration. A free basic voice on this computer comes later.", 3,
     "Producers and Editors start jobs after seeing the estimate. Anyone else except Viewers can ask a Producer to approve one job.");
-  const limit = (label, checked) => h("label", "ps-limit", null,
-    unwired(h("input", "", { type: "radio", name: "ps-limit", checked }), readOnly), label);
-  add(card(h, "limit", cardTitle(h, "Monthly limit"),
+  const capped = h("input", "", { type: "radio", name: "ps-limit" });
+  const uncapped = h("input", "", { type: "radio", name: "ps-limit", checked: true });
+  const amount = h("input", "ps-number ps-dollars", {
+    type: "text", inputmode: "decimal", disabled: true, "aria-label": "Monthly limit in dollars",
+  });
+  const summary = h("span", "ps-about ps-light", null, "No monthly limit is set.");
+  const limit = (label, input) => h("label", "ps-limit", null,
+    settings.catalogSettings ? input : unwired(input, readOnly), label);
+  const limitCard = add(card(h, "limit", cardTitle(h, "Monthly limit"),
     note(h, "One limit for the whole project, across all three services. Running, queued and approved jobs hold their amount, so two people can’t both use the same dollars. At the limit, paid work pauses and VERA uses the free route wherever one exists; transcripts, translations and narration already made stay available."),
-    h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", true), limit("Limit to", false),
-      h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"),
-        h("input", "ps-number ps-dollars", { type: "text", disabled: true, "aria-label": "Monthly limit in dollars" }), note(h, "a month"))),
-    h("span", "ps-about ps-light", null, "No monthly limit is set.")));
+    h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", uncapped), limit("Limit to", capped),
+      h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
+    summary));
+  if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
   add(card(h, "transcripts", cardTitle(h, "Transcripts"), note(h, "The order VERA tries for every source:"),
     h("span", "ps-order", null, "Captions that come with the source → free transcription on this computer → paid online (if allowed above)"),
     h("label", "ps-choice", null, unwired(h("input", "ps-flush", { type: "checkbox", checked: true }), readOnly), "Prefer captions that come with the source"),
     note(h, "When a source comes with captions, VERA reads them first.")));
+  return keep => { for (const dispose of release) dispose(keep); };
 }
 
 const minutes = seconds => { const s = Math.round(seconds); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
@@ -176,6 +198,18 @@ function script({ h, add, settings, readOnly, drafts, parent }) {
     crops, photo,
     !readOnly && unwired(button(h, "Upload image…", " ps-btn-gold ps-start"))));
 
+  // Not in r7. Presenter takes (#90) will read it.
+  const jumpCuts = h("input", "", { type: "checkbox", "data-ps-jump-cuts": "1" });
+  const jumpCutsRow = card(h, "jumpcuts", h("div", "ps-head", null, h("label", "ps-choice ps-title", null, jumpCuts, "Allow jump cuts")),
+    note(h, "A jump cut joins two takes of the presenter on camera with the same framing. While this is off, VERA will flag jump cuts and suggest ways to avoid them. Turning it on stops only those flags and suggestions: every cut is still listed. Off by default."),
+    when(h, "When you choose presenter takes, once they arrive in VERA. It never changes the script or the built video."));
+  add(jumpCutsRow);
+  jumpCuts.addEventListener("change", () => { settings.jumpCuts.edit(jumpCuts.checked); void settings.jumpCuts.save(); });
+  const jumpCutsSetting = mountSetting(jumpCutsRow, settings.jumpCuts, { key: "jumpcuts", title: "Allow jump cuts", label: onOffLabel,
+    isDefault: value => value === false,
+    draw(_s, enabled, value) { jumpCuts.checked = value === true; jumpCuts.disabled = !enabled; } });
+  void settings.jumpCuts.open();
+
   const inUse = h("div", "ps-in-use", { role: "status", "data-r34pace-inuse": "1" });
   const manual = h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "manual" });
   const wpm = number(h, { "data-r34pace-wpm": "1", min: String(paceLimits.low), max: String(paceLimits.high), step: "1",
@@ -221,7 +255,7 @@ function script({ h, add, settings, readOnly, drafts, parent }) {
     h("label", "ps-choice ps-wrap ps-muted", null, h("input", "", { type: "checkbox", disabled: true }),
       "Slide the range automatically when it’s within", frames("3"), "frames")));
   const releaseSpellcheck = mountSpellcheckSettings(parent, settings.dictionary);
-  return keep => { live = false; typed.release(keep); setting.release(); releaseSpellcheck(); };
+  return keep => { live = false; typed.release(keep); setting.release(); jumpCutsSetting.release(); releaseSpellcheck(); };
 }
 
 const rates = { "23.976": "23.976 fps (default)", "25": "25 fps", "29.97": "29.97 fps", "30": "30 fps" };
@@ -318,7 +352,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     note(h, "When a clip or still already has black bars, VERA zooms and centers it to fill the frame without stretching. It skips clips where the bars are unclear or change, a framing set on a clip wins, and the source media is never changed. Build results list the clips it changed and the ones it skipped. Off by default."));
   add(barsRow);
   bars.addEventListener("change", () => { settings.bars.edit(bars.checked); void settings.bars.save(); });
-  const barsSetting = mountSetting(barsRow, settings.bars, { key: "bars", title: "Hide black bars", label: barsLabel,
+  const barsSetting = mountSetting(barsRow, settings.bars, { key: "bars", title: "Hide black bars", label: onOffLabel,
     isDefault: value => value === false,
     draw(_s, enabled, value) { bars.checked = value === true; bars.disabled = !enabled; } });
   for (const setting of [settings.still, settings.motion, settings.bars]) void setting.open();
@@ -331,9 +365,22 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     h("label", "ps-choice ps-muted", null, "Camera color", select(h, ["Automatic"], { disabled: true }))));
   // Not in r7. Kept last so every approved card keeps its place.
   releases.push(mountAppearanceCard(parent, settings.appearance));
+  const low = number(h, { min: "-60", max: "0", step: "any", "aria-label": "Low audio attenuation in dB" });
+  const lowRow = card(h, "audio-low", cardHead(h, "Low audio level"),
+    note(h, "Attenuation relative to Full for audio cues. Applies to previews and the next build. Default: −15 dB."),
+    h("label", "ps-choice ps-wrap", null, "Low", low, h("span", "ps-unit", null, "dB")));
+  add(lowRow);
+  const lowTyped = typedField(low, { drafts, key: "audio-low", invalid: (...args) => lowSetting.invalid(...args),
+    parse: input => Number.isFinite(input.valueAsNumber) && input.valueAsNumber >= -60 && input.valueAsNumber <= 0
+      ? { value: input.valueAsNumber } : { error: "Enter an attenuation from −60 to 0 dB." },
+    save(value) { settings.lowAudio.edit(value); void settings.lowAudio.save(); } });
+  const lowSetting = mountSetting(lowRow, settings.lowAudio, { key: "audio-low", title: "Low audio level", label: lowAudioLabel,
+    isDefault: value => value === -15,
+    draw(s, enabled, value) { lowTyped.draw(value === null ? "" : String(value), s.writable); low.disabled = !enabled; } });
+  void settings.lowAudio.open();
   return keep => {
-    live = false; typed.release(keep);
-    for (const setting of [stillSetting, motion, barsSetting]) setting.release();
+    live = false; typed.release(keep); lowTyped.release(keep);
+    for (const setting of [stillSetting, motion, barsSetting, lowSetting]) setting.release();
     for (const release of releases) release();
   };
 }
@@ -361,18 +408,32 @@ const groups = [
 const roleNames = { producer: "Producer", editor: "Editor", researcher: "Researcher", viewer: "Viewer" };
 function members({ h, add, settings, actorId, readOnly }) {
   let live = true;
+  let readNumber = 0;
   const summary = h("span", "ps-about", { role: "status" }, readOnly ? "Only Producers manage members." : "");
   add(h("div", "ps-heading", null, h("span", "ps-section", null, "Members"), summary));
   const list = h("div", "ps-roster");
-  if (!readOnly) {
+  const feedback = h("span", "ps-note", { role: "status" });
+  const management = settings.canManageMembers ? createMemberControls({
+    feedback, changeMember: settings.changeMember,
+    classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
+  }) : null;
+  if (management) {
+    add(h("div", "ps-invite", null, cardTitle(h, "Manage access"), note(h, memberCodeNote), management.form, feedback));
+  } else if (!readOnly && settings.sharedCatalog) {
     add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
       h("div", "ps-actions", null,
         unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" })),
         unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" })),
         unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"))),
       note(h, "They get an email and show here as pending until they accept.")));
-    void settings.members().then(roster => {
-      if (!live) return;
+  }
+  async function loadRoster(pending) {
+    if (!live) return;
+    const read = ++readNumber;
+    try {
+      const roster = await (pending ?? settings.members());
+      if (!live || read !== readNumber) return;
+      list.replaceChildren();
       const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
       const writers = known.filter(member => canEditAuthoring(member.role)).length;
       summary.textContent = known.length + (known.length === 1 ? " member" : " members") + " · " + writers + " can write the script";
@@ -383,20 +444,27 @@ function members({ h, add, settings, actorId, readOnly }) {
           h("ul", "ps-people", { "aria-label": title + " · " + people.length }, people.map(member => {
             const name = member.displayName ?? "Member " + member.actorId.slice(0, 8);
             const initials = name.split(/\s+/u).map(word => word[0]).slice(0, 2).join("").toUpperCase();
-            return h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, initials),
-              h("span", "ps-person-name", null, name + (member.actorId === actorId ? " (you)" : "")),
-              unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
+            const label = name + (member.actorId === actorId ? " (you)" : "");
+            return h("li", "ps-person", management ? { "aria-label": label + " · " + member.actorId } : null,
+              h("span", "ps-initials", { "aria-hidden": "true" }, initials),
+              h("span", "ps-person-name", null, label, management && h("br"), management && h("code", "", null, member.actorId)),
+              management ? h("div", "ps-actions ps-member-actions", null, management.roleControls(member, roleNames[role])) :
+                unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name })));
           })));
       }
-    }).catch(() => { if (live) summary.textContent = "Could not read the members."; });
+    } catch {
+      if (!live || read !== readNumber) return;
+      list.replaceChildren();
+      summary.textContent = "Could not read the members.";
+    }
   }
+  const stop = management && settings.onRosterChange(loadRoster);
+  if (!readOnly) void loadRoster();
   add(list);
-  add(h("div", "ps-card ps-own", null, cardTitle(h, "Ownership"),
-    note(h, "The owner can’t be removed or demoted. Only the owner can delete it or hand ownership on."),
-    !readOnly && h("div", "ps-actions", null, unwired(button(h, "Hand ownership on…")))));
-  add(h("div", "ps-card", null, h("label", "ps-choice ps-title", null, unwired(h("input", "", { type: "checkbox" }), readOnly), "Open to join"),
-    note(h, "When it’s on, anyone with a VERA account can join as a Researcher.")));
-  return () => { live = false; };
+  const releaseOwnership = management ? undefined :
+    mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
+  const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
+  return () => { live = false; stop?.(); releaseOwnership?.(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

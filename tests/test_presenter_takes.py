@@ -436,6 +436,29 @@ def test_no_whole_take_suggests_coverage_sentence_by_sentence() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("flags", "allowed"), [([], False), (["--allow-jump-cuts"], True)]
+)
+def test_only_the_finders_own_option_allows_jump_cuts(
+    flags: list[str], allowed: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #1983: the project's saved setting never reaches the finder, so it cannot
+    # change what is reported. The finder takes no settings, only this option.
+    asked: list[tuple[Any, ...]] = []
+
+    def record(*args: Any) -> dict[str, Any]:
+        asked.append(args)
+        return {"rows": [], "offScript": [], "secondsTaken": 0.0}
+
+    monkeypatch.setattr(pt, "find_takes", record)
+    paths = [str(tmp_path / name) for name in ("a.mov", "a.rtf", "out")]
+    argv = [paths[0], "--script", paths[1], "--out", paths[2], *flags]
+    assert pt.main(argv) == 0
+    assert asked == [
+        (Path(paths[0]), Path(paths[1]), None, Path(paths[2]), allowed, pt.LONG_TAKES)
+    ]
+
+
 def test_jump_cut_choice_long_takes_or_last_take_keeps_the_other_as_an_option() -> None:
     script = ON_CAMERA + " Three Finns singing in Swedish."
     spoken = [

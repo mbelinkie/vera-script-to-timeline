@@ -5,6 +5,7 @@ import test from "node:test";
 import { URL, fileURLToPath } from "node:url";
 
 import { testWorkspaces } from "./ci-workspace-tests.mjs";
+import { TIMEZONES } from "./test-timezones.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const workflow = readFileSync(new URL("../.github/workflows/validate.yml", import.meta.url), "utf8");
@@ -35,8 +36,9 @@ test("every workspace with a test script is covered by exactly one CI job group"
   assert.deepEqual(excluded, [HOST], "only service-host may be excluded from the catch-all job");
   // service-host is covered by the sharded job, once per shard, and not by the catch-all.
   const sharded = job("service-host");
-  assert.match(sharded, /shard: \[1, 2, 3\]/);
-  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/3`));
+  assert.match(sharded, /^ {4}name: Service host tests \(\$\{\{ matrix\.shard \}\}\/4\)$/m);
+  assert.match(sharded, /^ {8}shard: \[1, 2, 3, 4\]$/m);
+  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/4$`, "m"));
   assert.doesNotMatch(others, /project-service-host/);
 });
 
@@ -46,8 +48,8 @@ test("the service-host shards together run every test file exactly once", async 
   const files = readdirSync(`${host}/test`, { recursive: true }).filter((name) => name.endsWith(".test.ts"))
     .map((name) => ({ moduleId: `${host}/test/${name}` }));
   assert.ok(files.length > 50);
-  const shards = await Promise.all([1, 2, 3].map((index) =>
-    new BalancedSequencer({ config: { root: host, shard: { index, count: 3 } } }).shard(files)));
+  const shards = await Promise.all([1, 2, 3, 4].map((index) =>
+    new BalancedSequencer({ config: { root: host, shard: { index, count: 4 } } }).shard(files)));
   assert.ok(shards.every((shard) => shard.length));
   assert.deepEqual(shards.flat().map((file) => file.moduleId).sort(), files.map((file) => file.moduleId).sort());
 });
@@ -109,6 +111,8 @@ test("the required job's script fails whenever the gate did not succeed", () => 
   for (const FIDELITY of ["skipped", "failure", "cancelled", ""]) assert.equal(status({ FIDELITY }), 1, `selected but ${FIDELITY}`);
   for (const FIDELITY of ["failure", "cancelled", ""]) assert.equal(status({ ...pictures, FIDELITY }), 1, `deselected but ${FIDELITY}`);
   for (const SEED of ["skipped", "failure", "cancelled"]) assert.equal(status({ ...pictures, SEED }), 1, `the design seed still counts: ${SEED}`);
+  // GitHub reports the service-host matrix as one result: success only when every share succeeded.
+  for (const SERVICE_HOST of ["skipped", "failure", "cancelled", ""]) assert.equal(status({ SERVICE_HOST }), 1, `a service-host share: ${SERVICE_HOST}`);
   assert.equal(status({ ...main, ...pictures }), 1, "main may not skip design fidelity");
   assert.equal(status({ ...main, ...behind, ...deselected, CHECKS: "success", MEDIA_QUALIFICATION: "success" }), 1, "main may not deselect an area");
 });
@@ -184,13 +188,22 @@ test("timezone checkpoint is independent of Validate and runs only by schedule o
   assert.match(checkpoint, /^permissions:\n {2}contents: read\n\njobs:\n {2}timezones:\n/m);
   const jobs = checkpoint.split("\njobs:\n")[1];
   assert.deepEqual([...jobs.matchAll(/^ {2}([\w-]+):/gm)].map(m => m[1]), ["timezones"]);
-  assert.match(jobs, /^ {4}name: Browser-free TypeScript tests \(three time zones\)$/m);
+  assert.match(jobs, /^ {4}name: Browser-free TypeScript tests \(\$\{\{ matrix\.zone \}\}\)$/m);
+  // One job per zone, none cancelled by another's failure, and no zone missing.
+  const strategy = jobs.match(/^ {4}strategy:\n((?: {6,}.*\n)+)/m);
+  assert.ok(strategy);
+  assert.equal(strategy[1].trimEnd(), [
+    "      fail-fast: false",
+    "      matrix:",
+    "        zone:",
+    ...TIMEZONES.map(zone => "          - " + zone),
+  ].join("\n"));
   assert.match(jobs, /^ {4}runs-on: ubuntu-24\.04$/m);
   assert.match(jobs, /^ {4}timeout-minutes: 90$/m);
   assert.match(jobs, /^ {6}- uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n {8}with:\n {10}ref: \$\{\{ github\.sha \}\}\n {10}persist-credentials: false$/m);
   assert.match(jobs, /^ {6}- name: Verify checkpoint revision\n {8}shell: bash\n {8}env:$/m);
   assert.match(jobs, /^ {10}EVENT_NAME: \$\{\{ github\.event_name \}\}\n {10}EVENT_REF: \$\{\{ github\.ref \}\}\n {10}EVENT_SHA: \$\{\{ github\.sha \}\}\n {10}EXPECTED_SHA: \$\{\{ inputs\.expected_sha \}\}$/m);
-  assert.match(jobs, /^ {6}- uses: \.\/\.github\/actions\/setup\n {6}- name: Run browser-free suites in three time zones\n {8}env:\n {10}VITEST_MAX_WORKERS: 1\n {8}run: npm run test:timezones\s*$/m);
+  assert.match(jobs, /^ {6}- uses: \.\/\.github\/actions\/setup\n {6}- name: Run browser-free suites in \$\{\{ matrix\.zone \}\}\n {8}env:\n {10}VERA_TIMEZONE: \$\{\{ matrix\.zone \}\}\n {10}VITEST_MAX_WORKERS: 1\n {8}run: npm run test:timezones\s*$/m);
   assert.equal([...jobs.matchAll(/^ {6}- /gm)].length, 4);
   assert.ok(jobs.indexOf("- name: Verify checkpoint revision") > jobs.indexOf("actions/checkout@"));
   assert.ok(jobs.indexOf("- name: Verify checkpoint revision") < jobs.indexOf("./.github/actions/setup"));

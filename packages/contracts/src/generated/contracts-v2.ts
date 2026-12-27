@@ -117,7 +117,7 @@ export type NarratedVisualPayloadV2 = {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   researchStill?: ResearchStillSnapshotV2;
   /**
    * Per-occurrence on-screen credit; absent is off.
@@ -242,7 +242,7 @@ export type VisualOnlyBlockV2 = {
   stashChecklist?: StashChecklistV2;
   stashOrigin?: StashOriginV2;
   version: number;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 };
 export type StandaloneVisualPayloadV2 = {
@@ -326,12 +326,12 @@ export type VisualOnlyAdditionalV2 = {
 } & {
   payload: StandaloneVisualPayloadV2;
   visualOnlyTiming: VisualOnlyTimingV2;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 } & {
   payload: StandaloneVisualPayloadV2;
   visualOnlyTiming: VisualOnlyTimingV2;
-  researchClip?: ResearchClipSnapshotV2;
+  researchClip?: ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2;
   frameBinding?: ResearchFrameBindingV2;
 };
 export type SupportingItemV2 = {
@@ -570,6 +570,7 @@ export type TimelineEventV2 = {
     | "quote_box"
     | "lower_third"
     | "still_credit"
+    | "wall_of_text"
     | "source_audio"
     | "music"
     | "row_audio"
@@ -596,6 +597,7 @@ export type TimelineEventV2 = {
   sourceTimeMapping: PreparationTimeMappingV1 | null;
   preparationBindingHash: string | null;
   audio: SourceAudioEventV2 | null;
+  wallOfText?: WallOfTextTitleV2;
   /**
    * Frozen project intent for optional package-time baked-bar analysis.
    */
@@ -613,6 +615,7 @@ export type TimelineEventV2 = {
           | "unsupported_picture_kind";
       };
   ordinaryPdfComposite?: OrdinaryPdfCompositeV1;
+  pageSpotlight?: PageSpotlightV1;
   youtubePageComposite?: YouTubePageCompositeV1;
   music?: MusicEventV2;
   pictureTreatment?:
@@ -1426,6 +1429,44 @@ export interface ResearchClipSnapshotV2 {
   updatedAt?: string;
 }
 /**
+ * A Research clip placed without transcript evidence. It names no track, segment or word timing, and its own words are never timed.
+ */
+export interface ResearchPlainClipSnapshotV2 {
+  /**
+   * library_item is stored only in the Library; player_range was marked by hand on the player. Each has its own exact-version read in Research.
+   */
+  form: "library_item" | "player_range";
+  /**
+   * This record carries none, even if Research has a transcript of the source.
+   */
+  transcriptEvidence: "none";
+  researchProjectId: string;
+  clipId: string;
+  clipVersion: number;
+  sourceId: string;
+  source: {
+    /**
+     * Absent when nobody has named the source.
+     */
+    title?: string;
+    url?: string;
+    youtubeVideoId?: string;
+    /**
+     * The original's media identity when it is a file on someone's Mac. Never a path.
+     */
+    localFile?: {
+      sha256: string;
+      byteSize: number;
+    };
+  };
+  startMs: number;
+  endMs: number;
+  title?: string;
+  text?: string;
+  originalText?: string;
+  speaker?: string;
+}
+/**
  * Immutable Research kept-still identity and original asset pin for this image occurrence. Display and thumbnail assets are acquired later and are never persisted here.
  */
 export interface ResearchStillSnapshotV2 {
@@ -2217,6 +2258,10 @@ export interface CompilerDependenciesV2 {
   roles: TrackRolesV2;
   narrationTimingMaps: NarrationTokenTimingMapV2[];
   /**
+   * Build computer's frozen inventory evidence for previously seen transition effects now missing.
+   */
+  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe")[];
+  /**
    * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
    */
   rowAudioLowAttenuationDb?: number;
@@ -2235,7 +2280,19 @@ export interface CompilerDependenciesV2 {
    * Verified page pictures for enabled YouTube presentations. Absent when none is enabled.
    */
   youtubePages?: YouTubePageInputV1[];
+  /**
+   * Verified highlight geometry for pages with saved word cues. Absent when no page has any.
+   */
+  pageSpotlights?: PageSpotlightInputV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
+  /**
+   * Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.
+   */
+  wallOfTextCountdown?: {
+    assetId: string;
+    contentHash: string;
+    frameCount: number;
+  };
   /**
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
    */
@@ -2248,6 +2305,10 @@ export interface CompilerDependenciesV2 {
    * Verified registered quote templates frozen by the trusted build host. Missing bindings never fall back to the scalar legacy EV24 pin.
    */
   quoteBoxTemplateBindings?: QuoteBoxTemplateBindingV2[];
+  /**
+   * Production-note comments frozen with the build, oldest first. Absent means the build was not told about notes; an empty array means there are none.
+   */
+  productionNotes?: FrozenProductionNoteV2[];
   narrationBoundaryEvidence?: NarrationBoundaryEvidenceV1[];
   /**
    * Quiet intervals observed on the delivered narration PCM and bound to its frozen timing map.
@@ -2654,6 +2715,23 @@ export interface YouTubePresentationCropV21 {
   y: number;
   width: number;
 }
+export interface PageSpotlightInputV1 {
+  payloadId: string;
+  /**
+   * The complete vera.page-revision.v1 record. Its own hash covers every field, and the script pins that hash.
+   */
+  revision: {
+    [k: string]: unknown;
+  };
+  appearance: HighlightAppearanceV1;
+}
+/**
+ * The project's highlight look when the page was prepared.
+ */
+export interface HighlightAppearanceV1 {
+  dimPercent: number;
+  featherPageUnits: number;
+}
 export interface PresenterAlignmentResolutionV1 {
   schemaVersion: "presenter-alignment/v1";
   slotId: string;
@@ -2682,6 +2760,35 @@ export interface QuoteBoxTemplateBindingV2 {
   packageDigest: string;
   profileDigest: string;
   receiptDigest: string;
+}
+export interface FrozenProductionNoteV2 {
+  threadId: string;
+  /**
+   * The whole comment. Comments are limited to 20,000 bytes when they are saved.
+   */
+  note: string;
+  status: "attached" | "stale";
+  anchor:
+    | {
+        kind: "text";
+        blockId: string;
+        startTokenId: string;
+        endTokenId: string;
+      }
+    | {
+        kind: "card";
+        blockId: string;
+        cardId: string;
+      }
+    | {
+        kind: "block";
+        blockId: string;
+      }
+    | {
+        kind: "between_blocks";
+        afterBlockId: string;
+        beforeBlockId: string;
+      };
 }
 export interface NarrationBoundaryEvidenceV1 {
   blockId: string;
@@ -2963,6 +3070,16 @@ export interface EventProvenanceV2 {
   boundaryEvidenceMethod?:
     "reviewed_audio_boundaries/v1" | "measured_audio_boundaries/v1";
 }
+export interface WallOfTextTitleV2 {
+  text: string;
+  countdown?: WallOfTextCountdownPlacementV2;
+}
+export interface WallOfTextCountdownPlacementV2 {
+  predecessorEventId: string;
+  recordRange: FrameRangeV2;
+  sourceRange: FrameRangeV2;
+  trackIndex: number;
+}
 /**
  * Original camera stays available to overlays; background samples are rebased into delivered PNG space.
  */
@@ -2971,6 +3088,29 @@ export interface OrdinaryPdfCompositeV1 {
   backgroundFrames: {
     frame: number;
     geometry: OrdinaryPdfGeometryV1 | null;
+  }[];
+}
+/**
+ * Present when saved words light parts of this page. The page, its range and its zoom stay on the event.
+ */
+export interface PageSpotlightV1 {
+  version: 1;
+  revisionHash: string;
+  appearance: HighlightAppearanceV1;
+  fadeFrames: number;
+  /**
+   * In order. Each fades from whatever shows at its frame to the page with exactly these groups bright.
+   */
+  cues: {
+    cueId: string;
+    /**
+     * Counted from the start of this event.
+     */
+    frame: number;
+    /**
+     * Empty returns to the normal page.
+     */
+    groupIds: string[];
   }[];
 }
 /**
@@ -3235,6 +3375,7 @@ export interface EventResultV2 {
     | "quote_box"
     | "lower_third"
     | "still_credit"
+    | "wall_of_text"
     | "source_audio"
     | "music"
     | "row_audio"
@@ -3275,6 +3416,7 @@ export interface BuildDiagnosticV2 {
     | "MIGRATION_REVIEW_REQUIRED"
     | "PRESENTER_ALIGNMENT_UNRESOLVED"
     | "TEMPORARY_PRESENTER_STILL"
+    | "WALL_COUNTDOWN_NOT_SET"
     | "BOUNDARY_EVIDENCE_REQUIRED"
     | "GRAPHIC_PROVENANCE_INCOMPLETE"
     | "GRAPHIC_PROVENANCE_MISMATCH"
@@ -3282,6 +3424,7 @@ export interface BuildDiagnosticV2 {
     | "GRAPHIC_PROVENANCE_UNAUTHORIZED"
     | "GRAPHIC_PROVENANCE_UNEXPECTED"
     | "ROW_TRANSITION_CUT_SHORT_HANDLES"
+    | "ROW_TRANSITION_CUT_MISSING_EFFECT"
     | "MUSIC_FILE_MISSING"
     | "MUSIC_SOURCE_SHORTER"
     | "MUSIC_SPAN_INVALID"
@@ -3296,7 +3439,9 @@ export interface BuildDiagnosticV2 {
     | "TABLE_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
     | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
-    | "SAVED_PAGE_SHOT_SOFT";
+    | "PAGE_SPOTLIGHT_UNAVAILABLE"
+    | "SAVED_PAGE_SHOT_SOFT"
+    | "PRODUCTION_NOTE_OMITTED";
   message: string;
   entity: EntityReferenceV2;
   evidence:
@@ -3435,6 +3580,14 @@ export interface AuthoringProjectSettingsV2 {
    * Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off.
    */
   hideEncodedBars?: boolean;
+  /**
+   * Do not flag or suggest against jump cuts between on-camera takes; absent means jump cuts are not allowed. Every join is still reported.
+   */
+  allowJumpCuts?: boolean;
+  /**
+   * Relative Low audio cue attenuation in dB; absent means -15 dB.
+   */
+  rowAudioLowAttenuationDb?: number;
   narrationPace?: SettingsNarrationPaceV2;
   narratorVoice?: SettingsNarratorVoiceV2;
   videoFormat?: SettingsVideoFormatV2;
@@ -3461,6 +3614,7 @@ export interface AuthoringProjectSettingsV2 {
     dimPercent: number;
     featherPageUnits: number;
   };
+  transitions?: ProjectTransitionsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
 export interface PresenterStillReference2 {
@@ -3521,6 +3675,17 @@ export interface SettingsStillCropV2 {
   zoomPercent: number;
   centerX: number;
   centerY: number;
+}
+export interface ProjectTransitionsV2 {
+  entries: {
+    id: string;
+    startingDurationFrames: number;
+  }[];
+  defaults: {
+    presenterToBroll: string | null;
+    brollToPresenter: string | null;
+    brollToBroll: string | null;
+  };
 }
 /**
  * Immutable project-owned PNG sequence; absent means no countdown.

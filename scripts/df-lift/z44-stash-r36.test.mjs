@@ -6,6 +6,7 @@ import * as populated from "../../packages/project-service-host/browser/next/z44
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
 import { projectZ44, stashBreakdown, stashName, clipPresentation } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
+import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { renderZ44Shell, z44Elements } from "../../packages/project-service-host/browser/next/z44-stash.js";
 
 class Element {
@@ -156,24 +157,43 @@ test("items reuse the captured r36 shape for their depth, children and kind", ()
   assert.equal(node(root.one("[data-foot]")), "0.1.1.1.2.1");
 });
 
-test("controls look as designed, are not wired yet, and do nothing", () => {
+test("only the Stash size is live; unrelated controls retain their inert behavior", () => {
   for (const [template, saved] of [[populated, sample()], [empty, { headerContext: { role: "producer" },
     head: { document: { schemaVersion: "script-document/v2" } } }]]) {
-    const root = renderZ44Shell(dom, "1280x800", saved, template);
+    const preferences = createViewPreferences();
+    const before = structuredClone(saved);
+    const root = renderZ44Shell(dom, "1280x800", saved, template, false, new Map(), preferences);
     const controls = [...root.querySelectorAll("button"), ...root.querySelectorAll("input")];
     assert.ok(controls.length > 4);
     for (const control of controls) {
       for (const name of ["aria-disabled", "disabled", "tabindex"]) assert.equal(control.getAttribute(name), null, name);
-      assert.ok(control.hasAttribute("data-z44-unwired"));
-      assert.equal(control.fire("click").defaultPrevented, true);
+      const inert = !control.hasAttribute("data-strel");
+      assert.equal(control.hasAttribute("data-z44-unwired"), inert);
+      assert.equal(control.fire("click").defaultPrevented, inert);
     }
     assert.equal(root.one("[data-addnotemenu]").getAttribute("aria-haspopup"), "menu");
     for (const more of root.querySelectorAll("[data-more]")) assert.equal(more.getAttribute("aria-haspopup"), "menu");
     const slider = root.one("[data-strel]");
     assert.equal(slider.getAttribute("aria-label"), "Stash text size, 100 percent on top of the Authoring size");
-    assert.equal(slider.fire("keydown", { key: "ArrowRight" }).defaultPrevented, true);
+    assert.equal(slider.getAttribute("aria-valuetext"), null);
+    assert.equal(slider.fire("keydown", { key: "ArrowRight" }).defaultPrevented, false);
     assert.equal(slider.fire("keydown", { key: "Tab" }).defaultPrevented, false);
-    assert.equal(slider.fire("pointerdown").defaultPrevented, true);
+    assert.equal(slider.fire("pointerdown").defaultPrevented, false);
+    slider.value = "160";
+    slider.fire("input");
+    assert.equal(preferences.get().stash, 160);
+    assert.equal(slider.getAttribute("aria-valuetext"), "160% of the Authoring size");
+    assert.equal(root.one("[data-tree]").style.zoom, "1.6");
+    assert.equal(root.style.zoom, undefined);
+    assert.equal(root.one("[data-stashctl]").style.zoom, undefined);
+    slider.value = "201";
+    slider.fire("change");
+    assert.equal(slider.value, "160");
+    slider.fire("dblclick");
+    assert.equal(slider.value, "100");
+    assert.equal(slider.getAttribute("aria-valuetext"), null);
+    assert.equal(root.one("[data-tree]").style.zoom, "");
+    assert.deepEqual(saved, before);
     assert.equal(root.one("[data-hidedone]").checked, false);
   }
 });
@@ -205,6 +225,53 @@ test("a saved row is a short item named by r36's stName, drawn in the note text 
     assert.equal(open.getAttribute("title"), "Edit row");
     assert.equal(open.textContent, "Saved row · When the harbor… just after dawn, the old…");
     assert.ok(item.textContent.length < 80, item.textContent.length);
+  }
+});
+
+test("saved row names cap long tokens and cue-only titles without changing saved content", () => {
+  const saved = sample();
+  const doc = saved.head.document;
+  doc.stash[0].rows.push(note("long-word", "W".repeat(200)), note("cue-title", "[cue]", { title: "T".repeat(200) }),
+    note("ordinary", "One two three four five six"));
+  doc.stashOutline.push(...["long-word", "cue-title", "ordinary"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+  doc.stashGroups = [{ id: "g", rowIds: ["long-word", "cue-title"] }];
+  const before = structuredClone(saved);
+  const [word, cue, normal] = projectZ44(doc).sections[0].entries.filter(entry => entry.kind === "row");
+  for (const [entry, char] of [[word, "W"], [cue, "T"]]) {
+    for (const max of [40, 50, 60, 80, 140]) assert.equal(stashName(entry, max), char.repeat(max - 1) + "…");
+    for (const viewport of sizes) {
+      const root = renderZ44Shell(dom, viewport, saved, populated);
+      const item = root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === entry.rowId);
+      assert.equal(item.getAttribute("aria-label"), "Saved row: " + char.repeat(79) + "…");
+      assert.equal(item.one("[data-open]").textContent, "Saved group row · " + char.repeat(79) + "…");
+      assert.equal(item.one("[data-done]").getAttribute("aria-label"), "Not completed: " + char.repeat(49) + "…");
+      assert.equal(item.one("[data-more]").getAttribute("aria-label"), "Actions for saved row “" + char.repeat(39) + "…”");
+      assert.equal(item.getAttribute("data-z44-group-id"), "g");
+    }
+  }
+  assert.equal(stashName(normal), "One two three four five…");
+  assert.deepEqual(saved, before);
+});
+
+test("a cut saved row name keeps the words that tell it from a similar row, and whole characters", () => {
+  const saved = sample();
+  const doc = saved.head.document, shared = "Environmental commissioners investigating the harbor ";
+  doc.stash[0].rows.push(note("collapse", shared + "collapse"), note("closure", shared + "closure"),
+    note("tail", shared + "x".repeat(200)), note("film", "🎬".repeat(60)), note("word", "W".repeat(200)));
+  doc.stashOutline.push(...["collapse", "closure", "tail", "film", "word"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+  const [collapse, closure, tail, film] = projectZ44(doc).sections[0].entries.filter(entry => entry.kind === "row");
+  assert.equal(stashName(collapse, 80), "Environmental commissioners investigating… collapse");
+  assert.equal(stashName(collapse, 40), "Environmental commissioners in… collapse");
+  assert.equal(stashName(closure, 40), "Environmental commissioners inv… closure");
+  assert.equal(stashName(tail, 40), "Environm… " + "x".repeat(29) + "…");
+  assert.equal(stashName(film, 40), "🎬".repeat(39) + "…");
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated);
+    const longName = id => root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === id)
+      .one("[data-z44-saved-row]").getAttribute("data-z44-long-name");
+    // Only a name that cannot be shown whole, and has no telling words, is held to one line.
+    assert.equal(longName("word"), "");
+    for (const id of ["collapse", "closure", "tail", "film"]) assert.ok(longName(id) == null, id);
   }
 });
 
@@ -280,7 +347,7 @@ test("Openings accounts for the 21 reference-only elements and every saved resea
     const root = renderZ44Shell(dom, viewport, saved, populated);
     assert.deepEqual(root.querySelectorAll("[data-z44-research-id]").map(node => [
       node.getAttribute("data-z44-research-id"), node.textContent]), [
-      ["q", "Quote · A real quote · Reader · Page 5"], ["s", "Still image · A real still · Archive"], ["a", "Music · A real track"]]);
+      ["q", "Quote · A real quote · Reader · Page 5"], ["s", "Still image · A real still · Archive"], ["a", "Audio · A real track"]]);
     assert.equal(root.querySelectorAll("[data-sitem]")[2].one("[data-z44-research-id]").getAttribute("data-z44-research-id"), "q");
     assert.deepEqual(root.querySelectorAll("[data-sechead]").map(node => node.textContent), ["▾Firsts8", "▾Lasts1"]);
     for (const marker of Object.keys(omissions)) assert.equal(root.querySelectorAll("[" + marker + "]").length, 0);
@@ -423,4 +490,26 @@ test("a rejected picture read does not suppress another authorized picture", asy
   assert.equal(rowThumb(root, "nested-clip").style.backgroundImage, undefined);
   assert.equal(rowThumb(root, "root-clip").style.backgroundImage, 'url("' + picture + '")');
   assert.equal(root.querySelectorAll("[data-clipopen]")[1].textContent, "night.mov0:08 · logged 0:12–0:20");
+});
+
+test("mounted Stash reflects actor preferences without replacing its slider or tree, and unsubscribes on disposal", async () => {
+  const h = mountContext(sample());
+  const prefs = createViewPreferences();
+  h.ctx.viewPreferences = prefs;
+  await region.mount(h.ctx);
+  const root = mountedBody(h.slot), slider = root.one("[data-strel]"), tree = root.one("[data-tree]");
+  prefs.set("stash", 175);
+  assert.equal(slider.value, "175");
+  assert.equal(tree.style.zoom, "1.75");
+  assert.equal(mountedBody(h.slot), root);
+  h.resize(sizes[1]);
+  const current = mountedBody(h.slot);
+  assert.equal(current.one("[data-strel]").value, "175");
+  assert.equal(current.one("[data-tree]").style.zoom, "1.75");
+  prefs.set("stash", 90);
+  assert.equal(current.one("[data-strel]").value, "90");
+  assert.equal(slider.value, "175", "detached slider is not updated");
+  h.dispose();
+  prefs.set("stash", 150);
+  assert.equal(current.one("[data-strel]").value, "90", "disposed owner unsubscribed");
 });

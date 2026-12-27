@@ -108,6 +108,20 @@ class SlatePictureTreatmentV2(TypedDict):
     text: str
 
 
+class Cue(TypedDict):
+    cueId: compiler_dependencies_v2_schema.EntityId
+    frame: compiler_dependencies_v2_schema.NonNegativeSafeInteger
+    groupIds: list[compiler_dependencies_v2_schema.EntityId]
+
+
+class PageSpotlightV1(TypedDict):
+    version: Literal[1]
+    revisionHash: compiler_dependencies_v2_schema.ContentHash
+    appearance: compiler_dependencies_v2_schema.HighlightAppearanceV1
+    fadeFrames: compiler_dependencies_v2_schema.PositiveSafeInteger
+    cues: list[Cue]
+
+
 class OrdinaryPdfCompositeV1(TypedDict):
     delivery: compiler_dependencies_v2_schema.OrdinaryPdfDeliveryV1
     backgroundFrames: list[BackgroundFrame]
@@ -189,6 +203,13 @@ class MusicEventV2(TypedDict):
     fadeInFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     fadeOutFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger
+
+
+class WallOfTextCountdownPlacementV2(TypedDict):
+    predecessorEventId: compiler_dependencies_v2_schema.EntityId
+    recordRange: FrameRangeV2
+    sourceRange: FrameRangeV2
+    trackIndex: int
 
 
 class StillCredit(TypedDict):
@@ -287,6 +308,11 @@ class MusicManifestSourceV2(TypedDict):
     musicAudio: compiler_dependencies_v2_schema.ReadyMusicBindingV2
 
 
+class WallOfTextTitleV2(TypedDict):
+    text: str
+    countdown: NotRequired[WallOfTextCountdownPlacementV2]
+
+
 type PictureTreatmentV2 = (
     StillPictureTreatmentV2 | SlatePictureTreatmentV2 | StillFramePictureTreatmentV2
 )
@@ -308,6 +334,7 @@ class TimelineEventV2(TypedDict):
         "quote_box",
         "lower_third",
         "still_credit",
+        "wall_of_text",
         "source_audio",
         "music",
         "row_audio",
@@ -336,8 +363,10 @@ class TimelineEventV2(TypedDict):
     sourceTimeMapping: compiler_dependencies_v2_schema.PreparationTimeMappingV1 | None
     preparationBindingHash: ContentHash | None
     audio: SourceAudioEventV2 | None
+    wallOfText: NotRequired[WallOfTextTitleV2]
     encodedBars: NotRequired[EncodedBarsIntentV1]
     ordinaryPdfComposite: NotRequired[OrdinaryPdfCompositeV1]
+    pageSpotlight: NotRequired[PageSpotlightV1]
     youtubePageComposite: NotRequired[YouTubePageCompositeV1]
     music: NotRequired[MusicEventV2]
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]

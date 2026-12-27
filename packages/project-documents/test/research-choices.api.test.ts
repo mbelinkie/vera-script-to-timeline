@@ -8,11 +8,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createProjectApiHandler } from "../src/api.js";
 import {
-  enumerateResearchOccurrences, updateResearchOccurrence, ResearchChoiceReadService, ResearchReadDeniedError,
+  assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence, ResearchChoiceReadService, ResearchReadDeniedError,
   type ResearchAuthorizedReadPort,
 } from "../src/research-choices.js";
 import { documentFor, harness } from "./helpers.js";
-import { researchCandidate, researchId, researchNote, researchOccurrence,
+import { plainLibraryClip, plainOccurrence, researchCandidate, researchId, researchNote, researchOccurrence,
   researchNestedNote, researchMirroredNote } from "../../contracts/test/issue-367-fixture.js";
 import { attachVisualToWordsV2 } from "../../contracts/src/authoring-v2-visual-lifecycle.js";
 import { toNarratedPlacementV2 } from "../../contracts/src/authoring-v2-wordless.js";
@@ -115,6 +115,26 @@ describe("Research choices: independent authorized GET/compare", () => {
     expect(h.calls).toHaveLength(3); // no persistent Research cache
     expect(await h.service.getDocument(h.projectId, h.viewer)).toEqual(original);
     expect((await h.service.listDocumentRevisions(h.projectId, h.viewer)).revisions).toHaveLength(1);
+  });
+
+  it("keeps listing other clips beside one without transcript evidence, and keeps that pin frozen", async () => {
+    const h = await setup();
+    const document = structuredClone(h.document);
+    document.id = randomUUID();
+    document.projectId = randomUUID();
+    const plain = plainOccurrence(730400);
+    document.activeDraft.blocks.push(plain);
+    await h.service.createProject(h.owner, {
+      projectId: document.projectId, document, title: "Mixed clips", clientRequestId: randomUUID(),
+    });
+    const page = await h.api(request(`/${document.projectId}/research-choices`, "owner"));
+    expect(page.status).toBe(200);
+    expect(((await json(page)).occurrences as { occurrenceId: string }[]).map(({ occurrenceId }) => occurrenceId))
+      .toEqual([h.first.id, h.second.id, h.different.id]);
+    const changed = structuredClone(document);
+    changed.activeDraft.blocks[2] = { ...plain, researchClip: { ...plainLibraryClip(), clipVersion: 3 } };
+    expect(() => assertFrozenResearchPinsOnPut(document, structuredClone(document))).not.toThrow();
+    expect(() => assertFrozenResearchPinsOnPut(document, changed)).toThrow();
   });
 
   it("checks Timeline before Research, independently denies Research, and discloses no earlier clips", async () => {

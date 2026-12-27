@@ -2,10 +2,11 @@ import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { request as nodeRequest } from "node:http";
 import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
 import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient } from "@vera/project-collaboration";
+import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { FRONT_DOOR_ANSWER_HEADER, FRONT_DOOR_HEADER, FRONT_DOOR_SESSION_ENDED_PATH, signHandover, type Handover } from "../src/front-door.js";
+import { FRONT_DOOR_ANSWER_HEADER, FRONT_DOOR_HEADER, FRONT_DOOR_ITEM_USE_PATH, FRONT_DOOR_LAST_CHANGES_PATH, FRONT_DOOR_SESSION_ENDED_PATH, signHandover, type Handover } from "../src/front-door.js";
 import { hasPostgres } from "./disposable-postgres.js";
 import { sharedNextHost, type CatalogPerson, type SharedNextHost } from "./shared-next-host.js";
 
@@ -16,7 +17,7 @@ const secret = randomBytes(32).toString("base64url");
 describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
   let host: SharedNextHost, origin: string;
   const sessions = new Map<string, { sessionId: string; csrfToken: string }>();
-  beforeAll(async () => { host = await sharedNextHost(secret); origin = `http://127.0.0.1:${host.port}`; });
+  beforeAll(async () => { host = await sharedNextHost(secret, true); origin = `http://127.0.0.1:${host.port}`; });
   afterAll(async () => { await host?.stop(); });
 
   const sessionOf = (who: string) => {
@@ -31,6 +32,30 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     fetch(origin + path, { method, headers: { ...browser(who), [FRONT_DOOR_HEADER]: statement(who, method, path), ...headers },
       ...(body !== undefined && { body: JSON.stringify(body) }) });
   const project = () => `/authoring/projects/${host.projectId}`;
+
+  // #793: the key comes from the front door's own secret, and the tables are used through the restricted login.
+  it("lets each catalog person catch up and acknowledge only for themselves", async () => {
+    const path = project() + "/contributions";
+    const read = async (who: CatalogPerson, query = "") => {
+      const response = await call(who, path + query);
+      return { status: response.status, view: await response.json() as { selfActorId: string; pendingCount: number; boundaryToken: string; viewToken: string } };
+    };
+    const review = async (who: CatalogPerson, boundaryToken: string) =>
+      (await call(who, path + "/review", "POST", { boundaryToken, clientMutationId: randomUUID() })).status;
+    expect(await (await call("editor", "/authoring/account")).json()).toMatchObject({ contributions: true });
+    for (const who of ["editor", "viewer"] as const) expect((await read(who)).view).toMatchObject({ selfActorId: host.ids[who], pendingCount: 0 });
+    const { document, revision } = await host.documents.getDocument(host.projectId, host.as("owner"));
+    await host.documents.putDocument(host.projectId, host.as("owner"), { expectedRevision: revision, clientMutationId: randomUUID(),
+      document: { ...document, title: "Retitled" } });
+    const mine = (await read("editor")).view, theirs = (await read("viewer")).view;
+    expect(mine.pendingCount).toBeGreaterThan(0);
+    expect([await review("owner", mine.boundaryToken), await review("editor", theirs.boundaryToken), await review("viewer", theirs.boundaryToken)])
+      .toEqual([400, 400, 403]);
+    expect(await review("editor", mine.boundaryToken)).toBe(200);
+    const again = await read("editor", "?" + new URLSearchParams({ viewToken: mine.viewToken, refresh: "true", range: "rev" }).toString());
+    expect([again.status, again.view.pendingCount, (await read("viewer")).view.pendingCount]).toEqual([200, 0, theirs.pendingCount]);
+  });
+
   const ticketFor = async (who: CatalogPerson) => {
     const access = await (await call(who, project() + "/access")).json() as Record<string, unknown>;
     const issued = await call(who, project() + "/collaboration-ticket", "POST", { actorId: access.actorId,
@@ -143,6 +168,187 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     expect(JSON.stringify(again.client.read())).toContain("After.");
     again.socket.close(); owner.socket.close();
     await Promise.all([again.closed, owner.closed]);
+  });
+
+  // Research #1058: asked before a Library item is deleted, so a script never points at nothing.
+  it("tells Research whether any script uses a Library item, and nothing more", async () => {
+    const itemUse = (item: string, change: Partial<Handover> = {}) => {
+      const path = `${FRONT_DOOR_ITEM_USE_PATH}?item=${item}`;
+      return fetch(origin + path, { method: "POST", headers: { [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "control", method: "POST",
+        path, issuedAt: Date.now(), sessionId: "r".repeat(43), expiresAt: Date.now() + 30_000, ...change }) } });
+    };
+    const used = async (item: string) => {
+      const response = await itemUse(item);
+      expect(response.status).toBe(200);
+      return await response.json() as unknown;
+    };
+    const clip = randomUUID(), idea = randomUUID(), elsewhere = randomUUID(), other = randomUUID();
+    expect(await used(clip)).toEqual({ used: false });
+
+    // Placed by somebody writing live. The answer covers it as soon as the server has it.
+    const owner = await join("owner");
+    owner.client.change(value => {
+      const { document } = value as unknown as { document: ScriptDocumentV2 };
+      document.activeDraft.blocks.push(createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(), orderKey: "zz",
+        candidate: { id: clip, projectId: other, catalogVideoId: randomUUID(), version: 1, englishText: "Synthetic words",
+          video: { youtubeVideoId: "synthetic01", canonicalUrl: "https://www.youtube.com/watch?v=synthetic01", title: "Synthetic" },
+          selection: { trackId: randomUUID(), transcriptVersion: 1, firstSegmentId: randomUUID(), lastSegmentId: randomUUID(),
+            transcriptStartMs: 0, transcriptEndMs: 1000, exportStartMs: 0, exportEndMs: 1000, text: "Synthetic words", timingPrecision: "cue" } } }));
+    });
+    await vi.waitFor(() => { expect(owner.client.hasUnsyncedChanges).toBe(false); }, 5000);
+    expect(await used(clip)).toEqual({ used: true });
+    expect(await used(clip.toUpperCase())).toEqual({ used: true });
+    owner.socket.close(); await owner.closed;
+    await vi.waitFor(async () => {
+      expect((await host.documents.getDocument(host.projectId, host.as("owner"))).document.activeDraft.blocks.length).toBeGreaterThan(1);
+      const { rows } = await host.admin.query("SELECT 1 FROM stt_authoring.stt_document_heads WHERE position($1 in document_json)>0", [clip]);
+      expect(rows).toHaveLength(1);
+    }, 5000);
+
+    // Each place by itself: the live text alone, then the saved script alone.
+    const swap = (table: string, column: string, value: string) => host.admin.query(`UPDATE stt_authoring.${table} SET ${column}=$2 WHERE project_id=$1`, [host.projectId, value]);
+    const { rows: [saved] } = await host.admin.query<{ document_json: string; state_base64: string }>(
+      "SELECT d.document_json,l.state_base64 FROM stt_authoring.stt_document_heads d JOIN stt_authoring.stt_live_heads l USING(project_id) WHERE project_id=$1", [host.projectId]);
+    await swap("stt_document_heads", "document_json", "{}");
+    expect(await used(clip)).toEqual({ used: true });
+    await swap("stt_live_heads", "state_base64", "");
+    expect(await used(clip)).toEqual({ used: false });
+    await swap("stt_document_heads", "document_json", saved!.document_json);
+    expect(await used(clip)).toEqual({ used: true });
+    await swap("stt_live_heads", "state_base64", saved!.state_base64);
+
+    // A project the asker may know nothing about, and Ideas.
+    await host.admin.query("INSERT INTO public.projects VALUES($1,'Another')", [other]);
+    await host.admin.query("INSERT INTO stt_authoring.stt_projects(id,title,created_by,client_create_request_id,create_request_digest) SELECT $1,'Another',created_by,$2,create_request_digest FROM stt_authoring.stt_projects WHERE id=$3",
+      [other, randomUUID(), host.projectId]);
+    await host.admin.query("INSERT INTO stt_authoring.stt_document_heads(project_id,document_id,revision,document_json,content_digest,updated_by) SELECT $1,$2,0,$3,content_digest,updated_by FROM stt_authoring.stt_document_heads WHERE project_id=$4",
+      [other, randomUUID(), JSON.stringify({ stash: [{ researchStill: { itemId: elsewhere } }] }), host.projectId]);
+    await host.admin.query("INSERT INTO stt_authoring.stt_idea_heads(project_id,document_id,revision,ideas_json,content_digest,updated_by) SELECT $1,document_id,1,$2,content_digest,updated_by FROM stt_authoring.stt_document_heads WHERE project_id=$1",
+      [other, JSON.stringify([{ itemId: idea }])]);
+    expect(await used(elsewhere)).toEqual({ used: true });
+    expect(await used(idea)).toEqual({ used: true });
+    expect(await used(randomUUID())).toEqual({ used: false });
+
+    // Taken out of the script again by live editing: free to delete, with nothing left behind.
+    const again = await join("owner");
+    again.client.change(value => {
+      const { activeDraft } = (value as unknown as { document: ScriptDocumentV2 }).document;
+      activeDraft.blocks = activeDraft.blocks.filter(block => !JSON.stringify(block).includes(clip));
+    });
+    await vi.waitFor(async () => { expect(await used(clip)).toEqual({ used: false }); }, 5000);
+    again.socket.close(); await again.closed;
+
+    // Only Research's own signed question is answered.
+    const path = `${FRONT_DOOR_ITEM_USE_PATH}?item=${clip}`;
+    expect((await fetch(origin + path, { method: "POST" })).status).toBe(403);
+    expect((await fetch(origin + path, { method: "POST", headers: { [FRONT_DOOR_HEADER]: statement("owner", "POST", path) } })).status).toBe(403);
+    expect((await itemUse(clip, { path: `${FRONT_DOOR_ITEM_USE_PATH}?item=${randomUUID()}` })).status).toBe(403);
+    for (const bad of ["", "clip", clip + "&item=" + clip, "%25"]) expect((await itemUse(bad)).status, bad).toBe(404);
+  });
+
+  // Research #1103: Home names who last changed each script. Its own host, so nobody has changed anything yet.
+  it("tells Research who last changed each script a person may see, and when", async () => {
+    const own = await sharedNextHost(secret);
+    try {
+      const at = `http://127.0.0.1:${own.port}`;
+      const ask = (person: string, change: Partial<Handover> = {}) => {
+        const path = `${FRONT_DOOR_LAST_CHANGES_PATH}?person=${person}`;
+        return fetch(at + path, { method: "POST", headers: { [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "control", method: "POST",
+          path, issuedAt: Date.now(), sessionId: "r".repeat(43), expiresAt: Date.now() + 30_000, ...change }) } });
+      };
+      const changes = async (who: CatalogPerson = "viewer") => {
+        const response = await ask(own.ids[who]);
+        expect(response.status).toBe(200);
+        return (await response.json() as { projects: { projectId: string; actorId: string; at: string }[] }).projects;
+      };
+      const now = async () => (await own.admin.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now.getTime();
+      const sql = (text: string, values: unknown[] = []) => own.admin.query(text, values);
+      // An empty script that somebody only created.
+      expect(await changes()).toEqual([]);
+
+      const before = await now();
+      const { document, revision } = await own.documents.getDocument(own.projectId, own.as("owner"));
+      await own.documents.putDocument(own.projectId, own.as("owner"), { expectedRevision: revision, clientMutationId: randomUUID(),
+        document: { ...document, title: "Retitled" } });
+      const [saved, ...none] = await changes();
+      expect(none).toEqual([]);
+      expect(saved).toEqual({ projectId: own.projectId, actorId: own.ids.owner, at: expect.stringMatching(/Z$/u) as string });
+      expect(Date.parse(saved!.at)).toBeGreaterThanOrEqual(before);
+      expect(Date.parse(saved!.at)).toBeLessThanOrEqual(await now());
+
+      // Somebody opens it: the rows this writes are nobody's change.
+      const live = (sequence: number, who: CatalogPerson, origin: string, seconds: number) => sql(
+        "INSERT INTO stt_authoring.stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,created_at) VALUES($1,$2,$3,$4,'',now()+$5*interval '1 second')",
+        [own.projectId, sequence, own.ids[who], origin, seconds]);
+      await live(1, "administrator", "seed", 10);
+      await live(2, "administrator", "document_save", 11);
+      expect(await changes()).toEqual([saved]);
+      // A live edit counts at once. Writing it into the saved script later does not change who or when.
+      await live(3, "editor", "client", 20);
+      const [edited] = await changes();
+      expect(edited!.actorId).toBe(own.ids.editor);
+      await sql("INSERT INTO stt_authoring.stt_live_materializations(project_id,live_sequence,document_revision) VALUES($1,3,$2)", [own.projectId, revision + 1]);
+      await sql("UPDATE stt_authoring.stt_document_heads SET updated_by=$2,updated_at=now()+interval '30 seconds' WHERE project_id=$1", [own.projectId, own.ids.administrator]);
+      expect(await changes()).toEqual([edited]);
+      // Ideas saved without live editing.
+      await sql("INSERT INTO stt_authoring.stt_idea_heads(project_id,document_id,revision,ideas_json,content_digest,updated_by,updated_at) SELECT project_id,document_id,1,'[]',content_digest,$2,now()+interval '40 seconds' FROM stt_authoring.stt_document_heads WHERE project_id=$1",
+        [own.projectId, own.ids.owner]);
+      const [ideas] = await changes();
+      expect(ideas!.actorId).toBe(own.ids.owner);
+
+      // A comment counts until it is deleted, and then neither it nor the deletion does.
+      const comment = (n: number, operation: object) => sql("INSERT INTO stt_authoring.stt_comment_events(project_id,comment_revision,expected_comment_revision,document_revision,actor_id,client_mutation_id,request_digest,operation_json,created_at)" +
+        " SELECT project_id,$2::int,$2::int-1,0,$3,$4,content_digest,$5,now()+(50+$2::int)*interval '1 second' FROM stt_authoring.stt_document_heads WHERE project_id=$1",
+      [own.projectId, n, own.ids.viewer, randomUUID(), JSON.stringify(operation)]);
+      await comment(1, { kind: "create", body: 'Say "kind":"delete" and "redacted":true', mentionActorIds: [] });
+      expect((await changes())[0]!.actorId).toBe(own.ids.viewer);
+      await sql("UPDATE stt_authoring.stt_comment_events SET operation_json=$2 WHERE project_id=$1", [own.projectId, JSON.stringify({ kind: "create", redacted: true })]);
+      await comment(2, { kind: "delete" });
+      expect(await changes()).toEqual([ideas]);
+
+      // Only a current member of an active project is told anything.
+      expect(await (await ask(randomUUID())).json()).toEqual({ projects: [] });
+      await sql("DELETE FROM public.project_members WHERE user_id=$1", [own.ids.researcher]);
+      expect(await changes("researcher")).toEqual([]);
+      await sql("UPDATE public.users SET admission_disabled=true WHERE id=$1", [own.ids.editor]);
+      expect(await changes("editor")).toEqual([]);
+      // Research decides what to call somebody who has gone, so their change is still reported.
+      await sql("DELETE FROM public.project_members WHERE user_id=$1", [own.ids.owner]);
+      expect(await changes()).toEqual([ideas]);
+      await sql("UPDATE public.projects SET state='archived'");
+      expect(await changes()).toEqual([]);
+
+      // Only Research's own signed question is answered.
+      const path = `${FRONT_DOOR_LAST_CHANGES_PATH}?person=${own.ids.viewer}`;
+      expect((await fetch(at + path, { method: "POST" })).status).toBe(403);
+      expect((await fetch(at + path, { method: "POST", headers: { [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method: "POST", path,
+        issuedAt: Date.now(), expiresAt: Date.now() + 30_000, personId: own.ids.viewer, ...sessionOf("viewer") }) } })).status).toBe(403);
+      expect((await ask(own.ids.viewer, { path: `${FRONT_DOOR_LAST_CHANGES_PATH}?person=${own.ids.owner}` })).status).toBe(403);
+      for (const bad of ["", "viewer", own.ids.viewer + "&person=" + own.ids.owner]) expect((await ask(bad)).status, bad).toBe(404);
+    } finally { await own.stop(); }
+  }, 120_000);
+
+  it("tells Research about a real live edit, and keeps its time once the edit is saved", async () => {
+    const latest = async () => {
+      const path = `${FRONT_DOOR_LAST_CHANGES_PATH}?person=${host.ids.viewer}`;
+      const response = await fetch(origin + path, { method: "POST", headers: { [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "control",
+        method: "POST", path, issuedAt: Date.now(), sessionId: "r".repeat(43), expiresAt: Date.now() + 30_000 }) } });
+      return (await response.json() as { projects: { projectId: string; actorId: string; at: string }[] }).projects.find(p => p.projectId === host.projectId);
+    };
+    const revision = async () => (await host.documents.getDocument(host.projectId, host.as("owner"))).revision;
+    const before = await revision(), editor = await join("editor");
+    type(editor.client, " Last change.");
+    await vi.waitFor(() => { expect(editor.client.hasUnsyncedChanges).toBe(false); }, 5000);
+    const { rows: [edit] } = await host.admin.query<{ created_at: Date }>(
+      "SELECT created_at FROM stt_authoring.stt_live_updates WHERE project_id=$1 AND origin='client' ORDER BY live_sequence DESC LIMIT 1", [host.projectId]);
+    const expected = { projectId: host.projectId, actorId: host.ids.editor, at: edit!.created_at.toISOString() };
+    await vi.waitFor(async () => { expect(await revision()).toBeGreaterThan(before); }, 5000);
+    expect(await latest()).toEqual(expected);
+    // Another person opening the script changes nothing.
+    const viewer = await join("viewer");
+    expect(await latest()).toEqual(expected);
+    editor.socket.close(); viewer.socket.close();
+    await Promise.all([editor.closed, viewer.closed]);
   });
 
   it("loses no edit while two people write at once", async () => {

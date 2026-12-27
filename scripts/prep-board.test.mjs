@@ -53,6 +53,24 @@ function fixture() {
   });
 }
 
+test("one issue with two type labels is blocked and named, and every other row still loads", () => {
+  // Verified, prepped and Ready: without the label problem this row would be startable.
+  const board = (extra) => buildBoard([model("VERA Script-to-Timeline Roadmap", [
+    issue(TL, 2, { status: "Ready", queue: 2, labels: ["codex-prepped"] }),
+    issue(TL, 3, { status: "Ready", queue: 3, labels: ["codex-prepped", "Zodex", ...extra] }),
+  ])], { dependencies: { [url(TL, 2)]: [], [url(TL, 3)]: [] }, verified: [url(TL, 2), url(TL, 3)] }, { [TL]: [] });
+  assert.deepEqual(board([]).rows.map((row) => row.stage), ["ready", "ready"]);
+  const [good, bad] = board(["type:bug"]).rows;
+  assert.equal(good.stage, "ready");
+  assert.equal(bad.number, 3);
+  assert.equal(bad.stage, "blocked");
+  assert.equal(bad.zodexBlocked, true);
+  assert.equal(bad.canGroom, false);
+  assert.equal(bad.codexPrompt, undefined);
+  assert.deepEqual(bad.reasons, ["Fix its labels: needs exactly one type label (has type:implementation, type:bug)"]);
+  assert.equal(nextPrepped([bad]), null);
+});
+
 test("only implementation/bug issues with finished dependencies are groomable", () => {
   const board = fixture();
   const byNumber = Object.fromEntries(board.rows.map((row) => [row.number, row]));

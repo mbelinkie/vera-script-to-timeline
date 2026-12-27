@@ -1,8 +1,11 @@
 # Advisory timezone checkpoints
 
 The stable [Timezone checkpoint](../.github/workflows/timezones.yml) workflow
-(`timezones.yml`, job `timezones`) runs the unchanged `npm run test:timezones`
-matrix in UTC, America/New_York and Pacific/Chatham. Its
+(`timezones.yml`, job `timezones`) runs `npm run test:timezones` as three
+parallel jobs, one each for UTC, America/New_York and Pacific/Chatham. Each job
+sets `VERA_TIMEZONE` to its zone; a failing zone does not stop the others. With
+`VERA_TIMEZONE` unset the command runs all three zones in turn, and an unknown
+or empty name is an error. Its
 assertions, report validation and failure exit status are unchanged. It runs
 only on manual dispatch or daily at **08:17 UTC** (`17 8 * * *`); GitHub may
 delay scheduled runs. Do not dispatch ordinary `Validate` just to obtain
@@ -15,6 +18,16 @@ test file missing from it runs anyway, with a warning, unless its name contains
 `.browser.`, which skips it with a warning. To clear a warning, list the file; if
 it launches a browser, also exclude it in `scripts/test-timezones-plan.mjs`. A
 listed `.browser.` file without that exclusion is still skipped, with a warning.
+
+The planner also checks planned source for direct Playwright browser-type
+launches (including aliased/namespace imports and dynamic imports), even in
+listed files with ordinary names. It warns with the file, line and test name
+when a launch might still execute. Audit the exact case and preserve pure tests;
+listing the file alone does not clear this warning. This is advisory static
+analysis, not a general call-graph proof: indirect helpers and computed names
+require manual review. The three Z10 keyboard/layout/redraw cases from #1689
+remain in ordinary Chromium coverage only; repeating them in three time zones
+is not worth the runtime because they do not test timezone behavior.
 
 After the last PR of a dependency chain merges, identify its final merged
 main SHA (not the PR head). Run one checkpoint on that SHA when exact-head
@@ -52,7 +65,7 @@ different revision.
 For a scheduled checkpoint, no input is supplied: the event must be on
 `refs/heads/main` and the checkout must equal the event SHA. In both modes,
 check the run's `headSha`, the `Timezone checkpoint:` revision line and the
-matrix job conclusion/log. Scheduled success covers only the SHA actually
+conclusion and log of all three zone jobs. Scheduled success covers only the SHA actually
 tested, not all preceding chain heads; a queued, cancelled, mismatched or
 failed run is not a pass.
 

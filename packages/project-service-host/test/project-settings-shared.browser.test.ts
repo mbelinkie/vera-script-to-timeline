@@ -21,6 +21,9 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       expect(await names("Researchers")).toEqual([you("researcher")]);
       expect(await names("Viewers")).toEqual([you("viewer")]);
       expect(await page.locator("[data-set-body] .ps-about").first().innerText()).toBe("5 members · 3 can write the script");
+      expect(await page.getByLabel("Email address to invite").count()).toBe(1);
+      expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
+      expect(await page.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
       await page.context().close();
     }
     for (const who of ["editor", "researcher", "viewer"] as const) {
@@ -29,6 +32,8 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       await page.locator('[data-set-nav="members"]').click();
       expect(await page.locator("[data-set-body] .ps-about").first().innerText()).toBe("Only Producers manage members.");
       expect(await page.locator(".ps-person").count(), who).toBe(0);
+      expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
+      expect(await page.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
       await page.context().close();
     }
     expect(h.errors).toEqual([]);
@@ -161,6 +166,9 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
         await discussion.locator("[data-cmt-composer]").fill(words);
         await discussion.locator("[data-cmt-post]").click();
         await expect.poll(async () => JSON.stringify(await h.comments.getComments(h.projectId, h.as("owner")))).toContain(words);
+        // The server has the words before the page has its answer, and until then the page takes no other change.
+        await expect.poll(() => discussion.locator("[data-cmt-composer]").inputValue()).toBe("");
+        expect(await discussion.innerText()).toContain(words);
         // Resolving checks the person's own role again, which came back with the project.
         if (index > 0) {
           const resolved = async () => (await h.comments.getComments(h.projectId, h.as("owner"))).threads.find(thread => thread.id === threadId)?.resolved;

@@ -240,7 +240,8 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151p
       }
     }
     // A signed-in person's role can change while the header stays.
-    if (!edits?.live || writes(headerModel(receipt).role)) saveStatus?.attach(row, viewport);
+    // Someone who only reads has no save state, just the retry for drafts kept in this browser (#1193).
+    saveStatus?.attach(row, viewport, { draftReadsOnly: !!edits?.live && !writes(headerModel(receipt).role) });
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     account.attach(host.querySelector('[data-popwrap="acct"]'), viewport);
     entry.view?.attach(host.querySelector('[data-popwrap="vs"]'), viewport);

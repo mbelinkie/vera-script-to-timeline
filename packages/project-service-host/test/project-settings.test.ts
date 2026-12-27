@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { barsKind, createProjectSettings, motionKind, paceInUse, paceKind, stillKind, titleKind } from "../browser/next/project-settings.js";
+import { barsKind, createProjectSettings, jumpCutsKind, lowAudioKind, motionKind, paceInUse, paceKind, stillKind, titleKind } from "../browser/next/project-settings.js";
 import { createSettingController, type SettingKind } from "../browser/next/setting-controller.js";
 
 const projectId = randomUUID();
@@ -14,6 +14,7 @@ describe("project settings kinds", () => {
     expect(stillKind.read(view(0, null), projectId)).toMatchObject({ value: 3000, stored: null });
     expect(barsKind.read(view(2, {}), projectId)).toMatchObject({ value: false, stored: null });
     expect(motionKind.read(view(2, {}), projectId)).toMatchObject({ value: { mode: "automatic" }, stored: null });
+    expect(jumpCutsKind.read(view(0, null, { allowJumpCuts: false }), projectId)).toMatchObject({ value: false, stored: null });
     const pace = { source: "manual", manualWordsPerMinute: 150 };
     expect(paceKind.read(view(0, null, { narrationPace: pace }), projectId)).toMatchObject({ value: pace, stored: null });
   });
@@ -22,6 +23,7 @@ describe("project settings kinds", () => {
     for (const wpm of [59, 261, 150.5]) expect(() => paceKind.patch(0, { source: "manual", manualWordsPerMinute: wpm }, id)).toThrow();
     for (const ms of [0, -1, 1.5]) expect(() => stillKind.patch(0, ms, id)).toThrow();
     expect(() => barsKind.patch(0, "on", id)).toThrow();
+    for (const value of [-60.1, 0.1, NaN, Infinity]) expect(() => lowAudioKind.patch(0, value, id)).toThrow();
     for (const title of ["", " padded ", "x".repeat(301)]) expect(() => titleKind.patch(1, title, id)).toThrow();
     // Our default must agree with the server's.
     expect(() => paceKind.read(view(0, null, { narrationPace: { source: "manual", manualWordsPerMinute: 160 } }), projectId)).toThrow();
@@ -36,6 +38,8 @@ const cases: [string, SettingKind<never>, unknown, unknown][] = [
   ["visualOnlyStillDurationMs", stillKind as never, 5500, 3000],
   ["imageMotionDefault", motionKind as never, { mode: "none" }, { mode: "automatic" }],
   ["hideEncodedBars", barsKind as never, true, false],
+  ["allowJumpCuts", jumpCutsKind as never, true, false],
+  ["rowAudioLowAttenuationDb", lowAudioKind as never, -7.5, -15],
   ["narrationPace", paceKind as never, { source: "manual", manualWordsPerMinute: 172 }, { source: "manual", manualWordsPerMinute: 150 }],
 ];
 describe.each(cases)("%s", (key, kind, next, unset) => {
@@ -54,7 +58,7 @@ describe.each(cases)("%s", (key, kind, next, unset) => {
     await controller.save();
     expect(JSON.parse(request.mock.calls[1]![1]!.body as string)).toEqual({ baseSettingsRevision: 1, setting: key, value: next, clientMutationId: id });
     expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: next } });
-    expect(controller.state().message).toMatch(/^Saved \d\d:\d\d/u);
+    expect(controller.state().message).toMatch(/^Saved (?:[1-9]|1[0-2]):[0-5]\d [ap]m(?: |$)/u);
   });
   it.each(["editor", "viewer", "researcher"])("never writes for %s", async role => {
     const { controller, request } = setup(role);
@@ -91,6 +95,28 @@ describe("a live role change", () => {
 });
 
 describe("project name", () => {
+  it("keeps an unsaved typed name dirty even after archive removes write access", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
+      project: { projectId, projectVersion: 4, title: "Old", linkedResearchProjectIds: [] },
+    }));
+    const settings = createProjectSettings({ projectId, headers: {}, role: "producer", request, sharedCatalog: true });
+    await settings.title.open();
+    expect(settings.hasUnsavedName()).toBe(false);
+    settings.setNameDraft("Old");
+    expect(settings.hasUnsavedName()).toBe(false);
+    settings.setNameDraft("");
+    expect(settings.hasUnsavedName()).toBe(true);
+    settings.setNameDraft("  My next name  ");
+    settings.setAccess({ role: "viewer", headers: {}, archived: true });
+    expect(settings.hasUnsavedName()).toBe(true);
+    expect(settings.nameDraft).toBe("  My next name  ");
+    expect(settings.title.state().current?.value).toBe("Old");
+    settings.setNameDraft(undefined);
+    expect(settings.hasUnsavedName()).toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+    settings.dispose();
+  });
+
   it("is saved in the VERA catalog where the catalog owns it, by the person using the page", async () => {
     const request = vi.fn<typeof fetch>(), id = randomUUID(), actorId = randomUUID();
     const settings = createProjectSettings({ projectId, headers: { "X-VERA-CSRF": "authoring" }, role: "producer", request,

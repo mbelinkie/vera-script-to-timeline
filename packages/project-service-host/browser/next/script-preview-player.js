@@ -134,7 +134,7 @@ export function readWavSamples(bytes, { code, channels, bits, frameBytes }) {
   });
 }
 
-export function createPreviewPlayer({ host, media, onChange = () => {}, quietGainDb = -18, fetchSound = (url, init) => fetch(url, init),
+export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame = () => {}, quietGainDb = -18, fetchSound = (url, init) => fetch(url, init),
   createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination }) {
   const doc = host.ownerDocument, win = doc.defaultView;
   let plan = null, segments = [], sounds = [];
@@ -241,7 +241,8 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     entry.state = "failed";
     entry.error = error;
     entry.attempts += 1;
-    entry.retryAt = win.performance.now() + RETRY_MS;
+    // A file can go out of date, as after a save; a new one is worth asking for at once. After that, wait between tries.
+    entry.retryAt = win.performance.now() + (entry.attempts > 1 ? RETRY_MS : 0);
     schedule();
   }
 
@@ -260,7 +261,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     element.style.objectFit = segment.picture.framingPolicy === "cover" ? "cover" : "contain";
     const signal = surface.controller.signal;
     void (async () => {
-      const file = await locate(surface, options => media.picture({ picture: segment.picture, offsetSeconds: segment.offset, durationSeconds: segment.end - segment.start, ...options }));
+      const file = await locate(surface, options => media.picture({ picture: segment.picture, offsetSeconds: segment.offset, durationSeconds: segment.end - segment.start, attempt: surface.attempts, ...options }));
       if (segment.kind === "image") {
         element.src = file.url;
         await element.decode();
@@ -413,7 +414,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     askFor(voice);
     const { item } = voice, { signal } = voice.controller;
     void (async () => {
-      const file = await locate(voice, options => media.sound({ sound: item.sound, picture: item.picture, durationSeconds: item.end - item.start, ...options }));
+      const file = await locate(voice, options => media.sound({ sound: item.sound, picture: item.picture, durationSeconds: item.end - item.start, attempt: voice.attempts, ...options }));
       voice.zero = file.startSeconds ?? item.inPoint;
       const response = await fetchSound(file.url, { signal, headers: { Range: `bytes=0-${WAV_HEAD_BYTES - 1}` } });
       if (!response.ok) throw new Error(`Sound could not be read (${response.status})`);
@@ -541,6 +542,8 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, quietGai
     // The picture it replaced is no longer needed on screen, and while paused there may be no later pass to let it go.
     if (shown !== before) preparePictures(now);
     parkCovered(now);
+    // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
+    onFrame(Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1)));
     report(now);
     schedule();
   }

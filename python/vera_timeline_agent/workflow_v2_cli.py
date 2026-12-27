@@ -38,6 +38,10 @@ RUNTIME_FILES = (
     "lower_third_native.py",
     "ev24_fusion_spike.py",
     "studio_graphics_runtime.py",
+    "music_input.py",
+    "build_jobs.py",
+    "presenter_warning_validation.py",
+    "production_notes.py",
 )
 BUILD_FILES = (
     "timeline-manifest.json",
@@ -75,9 +79,12 @@ def attest_package_v2(package_root: Path, output: Path) -> Path:
     verifier_sources = [
         Path("python/vera_timeline_agent/v2_package.py"),
         Path("python/vera_timeline_agent/presenter_warning_validation.py"),
+        Path("python/vera_timeline_agent/production_notes.py"),
         Path("python/vera_timeline_agent/native_image_motion.py"),
         Path("python/vera_timeline_agent/ordinary_pdf_package.py"),
         Path("python/vera_timeline_agent/ordinary_pdf_delivery.py"),
+        Path("python/vera_timeline_agent/youtube_page_package.py"),
+        Path("python/vera_timeline_agent/page_spotlight_package.py"),
         Path("python/vera_timeline_agent/presenter_still_crop.py"),
         Path("python/vera_timeline_agent/cropdetect.py"),
         Path("python/vera_timeline_agent/source_audio_endpoint.py"),
@@ -95,6 +102,9 @@ def attest_package_v2(package_root: Path, output: Path) -> Path:
         Path("python/vera_timeline_agent/narration/models.py"),
         Path("python/vera_timeline_agent/placeholder_slate.py"),
         Path("python/vera_timeline_agent/still_credit.py"),
+        Path("python/vera_timeline_agent/text_plus_template.py"),
+        Path("python/vera_timeline_agent/wall_countdown.py"),
+        Path("packages/contracts/src/wall-countdown-v2.ts"),
         Path("packages/contracts/src/compiler-core.ts"),
         Path("packages/contracts/src/compiler-core-v2.ts"),
         Path("pyproject.toml"),

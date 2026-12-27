@@ -6,7 +6,7 @@ import { accountFixture } from "./account-fixture.js";
 
 let h: Awaited<ReturnType<typeof accountFixture>>, browser: Browser;
 beforeAll(async () => {
-  h = await accountFixture();
+  h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, { editor: "Sam Lee", outsider: "Sam Lee" });
   await h.addResearcher();
   browser = await chromium.launch({ headless: true, ...(process.platform === "darwin" ? { channel: "chrome" } : {}) });
 }, 60_000);
@@ -16,12 +16,18 @@ const sizes = [{ width: 1280, height: 800 }, { width: 1024, height: 768 }];
 const settingsPath = () => "/authoring/projects/" + h.projectId + "/settings";
 const stored = async () => (await (await h.request(settingsPath())).json() as { settings: Record<string, unknown> | null }).settings ?? {};
 const title = async () => (await (await h.request("/authoring/projects/" + h.projectId)).json() as { project: { title: string } }).project.title;
-async function open(who: string, viewport: typeof sizes[number]): Promise<{ context: BrowserContext; page: Page; errors: string[]; writes: string[] }> {
+async function signedInContext(who: string, viewport: typeof sizes[number]) {
   const context = await browser.newContext({ viewport });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+  return context;
+}
+async function open(who: string, viewport: typeof sizes[number], setup?: (page: Page) => Promise<void>):
+Promise<{ context: BrowserContext; page: Page; errors: string[]; writes: string[] }> {
+  const context = await signedInContext(who, viewport);
   const page = await context.newPage(), errors: string[] = [], writes: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", request => { if (["PATCH", "PUT"].includes(request.method())) writes.push(request.url()); });
+  await setup?.(page);
   await page.goto(h.origin + "/next/?project=" + h.projectId);
   await page.locator('#next-frame[data-state="ready"]').waitFor();
   return { context, page, errors, writes };
@@ -71,6 +77,27 @@ it.each(sizes)("a Producer saves every setting that has data, at $width x $heigh
     expect(await page.locator("[data-r34rt-sub]").innerText()).toContain(pace + " wpm manual");
     await card(page, "pace").evaluate(el => el.scrollIntoView({ block: "end" }));
     await capture(page, "pace-saved");
+
+    const jumpCuts = card(page, "jumpcuts").getByRole("checkbox", { name: "Allow jump cuts", exact: true });
+    await page.locator('[data-set-sub="jumpcuts"]').click();
+    await expect.poll(() => jumpCuts.isEnabled()).toBe(true);
+    expect(await jumpCuts.isChecked()).toBe(false);
+    expect(await stored()).not.toHaveProperty("allowJumpCuts");
+    // Straight after Presenter image.
+    expect(await card(page, "presenter").evaluate(el => el.nextElementSibling?.getAttribute("data-sub"))).toBe("jumpcuts");
+    await capture(page, "jump-cuts-off");
+    await jumpCuts.check(); await saved(page, "jumpcuts");
+    expect((await stored()).allowJumpCuts).toBe(true);
+    await capture(page, "jump-cuts-on");
+    // The choice is still there after the page is loaded again.
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.locator("[data-gear]").click();
+    await section(page, "script");
+    await expect.poll(() => jumpCuts.isChecked()).toBe(true);
+    await card(page, "jumpcuts").getByRole("button", { name: "Reset Allow jump cuts to default" }).click(); await saved(page, "jumpcuts");
+    expect(await jumpCuts.isChecked()).toBe(false);
+    expect(await stored()).not.toHaveProperty("allowJumpCuts");
 
     await section(page, "video");
     const still = card(page, "still").locator("input"), seconds = size.width === 1280 ? 5.5 : 6;
@@ -218,6 +245,34 @@ it.each([{ width: 1024, height: 768, nav: 168 }, { width: 1100, height: 800, nav
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]);
   } finally { await context.close(); }
+}, 60_000);
+
+it.each(["editor", "researcher", "viewer"])("shows %s whether jump cuts are allowed, read-only, and the server refuses a change", async role => {
+  const change = async (who: string, value: boolean | null) => {
+    const { settingsRevision } = await (await h.request(settingsPath())).json() as { settingsRevision: number };
+    return h.request(settingsPath(), who, { method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseSettingsRevision: settingsRevision, clientMutationId: crypto.randomUUID(), setting: "allowJumpCuts", value }) });
+  };
+  expect((await change("owner", true)).status).toBe(200);
+  try {
+    for (const size of sizes) {
+      const { context, page, writes, errors } = await open(role, size);
+      try {
+        await page.locator("[data-gear]").click();
+        await page.locator('[data-set-sub="jumpcuts"]').click();
+        const box = card(page, "jumpcuts").getByRole("checkbox", { name: "Allow jump cuts", exact: true });
+        await expect.poll(() => box.isChecked()).toBe(true);
+        expect(await box.isDisabled()).toBe(true);
+        expect(await card(page, "jumpcuts").getByRole("button").count()).toBe(0);
+        await box.click({ force: true });
+        expect(await box.isChecked()).toBe(true);
+        await capture(page, role + "-jump-cuts");
+        expect(writes).toEqual([]); expect(errors).toEqual([]);
+      } finally { await context.close(); }
+    }
+    for (const value of [false, null]) expect((await change(role, value)).status).toBe(403);
+    expect((await stored()).allowJumpCuts).toBe(true);
+  } finally { expect((await change("owner", null)).status).toBe(200); }
 }, 60_000);
 
 it.each(["editor", "researcher", "viewer"])("shows %s the real values read-only and the server refuses a rename", async role => {
@@ -466,22 +521,240 @@ it("keeps the panel open and what was typed when the Producer role is taken away
   } finally { await change("editor"); await context.close(); }
 }, 90_000);
 
+const memberPath = (who: string) => `/authoring/projects/${h.projectId}/members/${h.actors[who]!.principalId}`;
+const accessPath = () => `/authoring/projects/${h.projectId}/access`;
+
+it("keeps the denied project message on an account sign-in host", async () => {
+  const context = await signedInContext("outsider", sizes[0]!);
+  try {
+    const page = await context.newPage();
+    await page.goto(h.origin + "/next/?project=" + h.projectId);
+    await page.locator('#next-frame[data-state="error"]').waitFor();
+    expect(await page.locator("#next-status").innerText()).toBe("Could not load the project. Open it in an authorized browser.");
+  } finally { await context.close(); }
+}, 30_000);
+
+it("manages local members by code and rechecks refusals without presence", async () => {
+  const { context, page, errors } = await open("owner", sizes[0]!, async page => {
+    await page.route("**/authoring/account", async route => {
+      const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+      const account = await response.json() as Record<string, unknown>;
+      await route.fulfill({ response, json: { ...account, scriptPresence: false } });
+    });
+  });
+  const body = page.locator("[data-set-body]");
+  const input = body.getByLabel("Member code", { exact: true });
+  const add = body.getByRole("button", { name: "Add member", exact: true });
+  const code = (who: string) => h.actors[who]!.principalId;
+  const row = (who: string) => who === "owner"
+    ? body.locator(".ps-person").filter({ has: page.getByLabel(`Role for ${code(who)}`, { exact: true }) })
+    : body.getByRole("listitem", { name: `Sam Lee · ${code(who)}`, exact: true });
+  const group = (role: string) => body.getByRole("list", { name: new RegExp("^" + role + " · ") });
+  const remove = row("outsider").getByRole("button", { name: "Remove", exact: true });
+  const ownerActor = h.actors.owner!, editorActor = h.actors.editor!;
+  let promoted = false;
+  try {
+    const memberCode = code("outsider");
+
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    expect(await body.getByLabel("Email address to invite").count()).toBe(0);
+    await input.fill(memberCode);
+    await add.click();
+    await row("outsider").and(group("Viewers").locator("li")).waitFor();
+    expect(await body.getByText("Member added.", { exact: true }).isVisible()).toBe(true);
+    expect(await input.inputValue()).toBe("");
+
+    await row("outsider").getByRole("combobox").selectOption("editor");
+    await row("outsider").getByRole("button", { name: "Change role", exact: true }).click();
+    await row("outsider").and(group("Editors").locator("li")).waitFor();
+    expect(await row("outsider").getByRole("combobox").inputValue()).toBe("editor");
+    for (const who of ["editor", "outsider"]) {
+      const duplicate = row(who).and(group("Editors").locator("li"));
+      expect(await duplicate.locator("code").innerText()).toBe(code(who));
+      expect(await duplicate.locator("code").isVisible()).toBe(true);
+    }
+    const confirmation = page.waitForEvent("dialog");
+    const cancelling = remove.click();
+    const prompt = await confirmation;
+    await prompt.dismiss();
+    await cancelling;
+    expect(prompt.message()).toBe("Remove this member’s access immediately?");
+    expect(await row("outsider").count()).toBe(1);
+    page.once("dialog", prompt => { void prompt.accept(); });
+    await remove.click();
+    await row("outsider").waitFor({ state: "detached" });
+    expect(await row("editor").count()).toBe(1);
+    expect((await h.request(accessPath(), "outsider")).status).toBe(403);
+
+    const owner = row("owner");
+    await owner.getByRole("combobox").selectOption("viewer");
+    const lastProducer = page.waitForResponse(response => response.url().endsWith(memberPath("owner")) &&
+      response.request().method() === "PATCH");
+    await owner.getByRole("button", { name: "Change role", exact: true }).click();
+    expect((await lastProducer).status()).toBe(403);
+    await body.getByText("Access could not be changed. Keep at least one Producer; use a known member code.", { exact: true }).waitFor();
+    expect(await owner.and(group("Producers").locator("li")).count()).toBe(1);
+
+    // Lose authority only after the browser sends a member write with its old role.
+    await page.route("**" + memberPath("outsider"), async route => {
+      await h.auth.changeMembership(h.projectId, ownerActor, editorActor.principalId, "producer");
+      promoted = true;
+      await h.auth.changeMembership(h.projectId, editorActor, ownerActor.principalId, "editor");
+      await route.continue();
+    }, { times: 1 });
+    const refused = page.waitForResponse(response => response.url().endsWith(memberPath("outsider")) &&
+      response.request().method() === "PATCH");
+    await input.fill(memberCode);
+    await add.click();
+    expect((await refused).status()).toBe(403);
+    await body.getByText("Only Producers manage members.", { exact: true }).waitFor();
+    expect(await body.getByLabel("Member code", { exact: true }).count()).toBe(0);
+    expect(await body.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
+    expect((await h.request(accessPath(), "outsider")).status).toBe(403);
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+    if (promoted) {
+      await h.auth.changeMembership(h.projectId, editorActor, ownerActor.principalId, "producer");
+      await h.auth.changeMembership(h.projectId, ownerActor, editorActor.principalId, "editor");
+    }
+  }
+}, 60_000);
+
+it.each([true, false])("checks a committed member grant with a lost response (roster available: %s)", async available => {
+  const { context, page } = await open("owner", sizes[0]!);
+  const id = h.actors.outsider!.principalId;
+  const member = page.getByRole("listitem", { name: `Sam Lee · ${id}`, exact: true });
+  let grantStatus: number | undefined;
+  try {
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    await page.getByRole("list", { name: "Producers · 1", exact: true }).waitFor();
+    await page.route("**" + memberPath("outsider"), async route => {
+      const response = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
+      grantStatus = response.status();
+      if (!available) await page.route(`**/authoring/projects/${h.projectId}/members`,
+        read => read.fulfill({ status: 503 }), { times: 1 });
+      await route.abort("failed");
+    }, { times: 1 });
+    await page.getByLabel("Member code", { exact: true }).fill(id);
+    await page.getByRole("button", { name: "Add member", exact: true }).click();
+    await expect.poll(() => grantStatus).toBe(200);
+    await page.getByText(available ? "Member added." : "Couldn’t confirm the access change. Reopen Members to check.",
+      { exact: true }).waitFor({ timeout: 5000 });
+    expect((await h.request(accessPath(), "outsider")).status).toBe(200);
+    if (!available) {
+      expect(await member.count()).toBe(0);
+      await section(page, "general");
+      await section(page, "members");
+    }
+    await member.waitFor({ timeout: 5000 });
+  } finally {
+    await context.close();
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, id, null);
+  }
+}, 30_000);
+
+it("refreshes the reopened Members section when its pending grant completes", async () => {
+  const { context, page } = await open("owner", sizes[0]!);
+  const id = h.actors.outsider!.principalId;
+  const member = page.getByRole("listitem", { name: `Sam Lee · ${id}`, exact: true });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await page.route("**" + memberPath("outsider"), async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    await page.getByLabel("Member code", { exact: true }).fill(id);
+    const started = page.waitForRequest(request => request.url().endsWith(memberPath("outsider")));
+    await page.getByRole("button", { name: "Add member", exact: true }).click();
+    await started;
+    await section(page, "general");
+    await section(page, "members");
+    await page.getByRole("list", { name: "Producers · 1", exact: true }).waitFor();
+    expect(await member.count()).toBe(0);
+    const grant = page.waitForResponse(response => response.url().endsWith(memberPath("outsider")));
+    release();
+    expect((await grant).status()).toBe(200);
+    await member.waitFor({ timeout: 5000 });
+  } finally {
+    release();
+    await context.close();
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, id, null);
+  }
+}, 30_000);
+
+it("keeps local member controls off when the signed-in host reports catalog membership", async () => {
+  const { context, page, errors } = await open("owner", sizes[0]!, async page => {
+    // Exercise the browser's catalog capability with the disposable account host.
+    await page.route("**/authoring/account", async route => {
+      const response = await h.request("/authoring/account");
+      const account = await response.json() as Record<string, unknown>;
+      await route.fulfill({ status: response.status, json: { ...account, membershipManagedByCatalog: true, scriptPresence: false } });
+    });
+    const accessPath = `/authoring/projects/${h.projectId}/access`;
+    await page.route("**" + accessPath, async route => {
+      const response = await h.request(accessPath);
+      const access = await response.json() as Record<string, unknown>;
+      await route.fulfill({ status: response.status, json: { ...access, admissionGeneration: "1" } });
+    });
+  });
+  try {
+    await page.locator("[data-gear]").click();
+    await section(page, "members");
+    const body = page.locator("[data-set-body]");
+    await body.getByRole("list", { name: "Producers · 1", exact: true }).waitFor();
+    expect(await body.getByLabel("Email address to invite").count()).toBe(1);
+    expect(await body.getByLabel("Member code", { exact: true }).count()).toBe(0);
+    expect(await body.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally { await context.close(); }
+}, 60_000);
+
+async function enrollLocalBrowser(page: Page, local: typeof h) {
+  await page.goto(local.origin + "/next/");
+  await page.evaluate(async code => {
+    const enrolled = await fetch("/authoring/session", { method: "POST", headers: { "X-VERA-Authoring": "1", "x-vera-launch": code }, body: "{}" });
+    localStorage.setItem("vera.authoring.sessionProof", (await enrolled.json() as { sessionProof: string }).sessionProof);
+  }, local.host.authoringLaunchCode!);
+}
+
+it("shows the enrolled browser's member code when a local project refuses access", async () => {
+  const local = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
+  const context = await browser.newContext({ viewport: sizes[0]! });
+  try {
+    const page = await context.newPage();
+    const url = local.origin + "/?project=" + local.projectId;
+    await local.auth.changeMembership(local.projectId, local.actors.owner!, local.actors.editor!.principalId, null);
+    await page.goto(url);
+    await page.locator('#next-frame[data-state="error"]').waitFor();
+    expect(await page.getByText(/^Member code: /u).count()).toBe(0);
+
+    await enrollLocalBrowser(page, local);
+    await page.goto(url);
+    await page.locator('#next-frame[data-state="error"]').waitFor();
+    expect(await page.locator("#next-status").innerText()).toContain("ask a Producer for access");
+    expect(await page.getByText(`Member code: ${local.actors.editor!.principalId}`, { exact: true }).isVisible()).toBe(true);
+  } finally { await context.close(); await local.stop(); }
+}, 60_000);
+
 it("lists the members to a local Producer", async () => {
   const local = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, { owner: "Olive", editor: "Edda", viewer: "Vic" }, true);
   // The local browser is the Editor's identity; make that person a Producer.
   await local.auth.changeMembership(local.projectId, local.actors.owner!, local.actors.editor!.principalId, "producer");
   const context = await browser.newContext({ viewport: sizes[0]! }), page = await context.newPage();
   try {
-    await page.goto(local.origin + "/next/");
-    await page.evaluate(async code => {
-      const enrolled = await fetch("/authoring/session", { method: "POST", headers: { "X-VERA-Authoring": "1", "x-vera-launch": code }, body: "{}" });
-      localStorage.setItem("vera.authoring.sessionProof", (await enrolled.json() as { sessionProof: string }).sessionProof);
-    }, local.host.authoringLaunchCode!);
+    await enrollLocalBrowser(page, local);
     await page.goto(local.origin + "/next/?project=" + local.projectId);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     await page.locator("[data-gear]").click();
     await section(page, "members");
     await expect.poll(() => page.locator("[data-set-body] .ps-about").first().innerText()).toBe("3 members · 2 can write the script");
     expect((await page.locator(".ps-person-name").allInnerTexts()).length).toBe(3);
+    expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
   } finally { await context.close(); await local.stop(); }
 }, 60_000);

@@ -43,7 +43,14 @@ from vera_timeline_agent.media_preparation_support import (
     sound_ends_too_early,
     sound_starts_too_early,
 )
-from vera_timeline_agent.music_input import inspect_music, music_event_id
+from vera_timeline_agent.music_input import (
+    SOUND_LANES,
+    assign_sound_lanes,
+    highest_sound_lane,
+    inspect_music,
+    music_event_id,
+    spare_sound_track,
+)
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from vera_timeline_agent.ordinary_pdf_package import (
@@ -67,6 +74,12 @@ from vera_timeline_agent.package_cache import (
     clone_or_copy,
     source_stamp,
 )
+from vera_timeline_agent.page_spotlight_package import (
+    SpotlightPackageError,
+    check_page_spotlights,
+    is_spotlight_event,
+    spotlight_files,
+)
 from vera_timeline_agent.placeholder_slate import (
     render_placeholder_slate,
     transparent_graphic_carrier,
@@ -78,6 +91,7 @@ from vera_timeline_agent.presenter_warning_validation import (
     speech_over_narration_spans,
     validate_temporary_presenter_report,
 )
+from vera_timeline_agent.production_notes import NOTE_COLOR, is_note_event, note_title
 from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
 from vera_timeline_agent.source_audio_endpoint import endpoint_plan, endpoint_wav
 from vera_timeline_agent.still_credit import (
@@ -87,9 +101,24 @@ from vera_timeline_agent.still_credit import (
     credit_text,
     render_credit,
 )
+from vera_timeline_agent.text_plus_template import (
+    TemplateValidationError,
+    validate_text_plus_template,
+)
 from vera_timeline_agent.transition_delivery_v2 import (
     TransitionRefusal,
     validate_signed_transitions,
+)
+from vera_timeline_agent.wall_countdown import MAX_MANIFEST_BYTES, countdown_frames
+from vera_timeline_agent.youtube_page_package import (
+    PagePackageError,
+    check_page_events,
+    check_page_size,
+    is_page_event,
+    page_composition,
+    page_digest,
+    page_key,
+    page_paths,
 )
 
 BUILD_DIRECTORY = "Builds"
@@ -105,6 +134,7 @@ ENCODED_BARS_FILENAME = "encoded-bars.json"
 ENCODED_BARS_SCHEMA_VERSION = "encoded-bars-evidence/v1"
 VIEW_SCHEMA_VERSION = "resolve-native-view/v2"
 VERIFICATION_SCHEMA_VERSION = "v2-package-verification/v1"
+AWAITING_RESOLVE_CHECK = "awaiting_resolve_check"
 _HASH_PREFIX = "sha256:"
 _MAX_SAFE = 2**53 - 1
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -301,21 +331,31 @@ class _CompilerJSONEncoder(json.JSONEncoder):
         )(o, 0)
 
 
-_PDF_GEOMETRY = frozenset({"ordinaryPdfDeliveries", "ordinaryPdfComposite"})
+# Page positions sit between pixels, and saved fades last part of a second.
+_PDF_DECIMALS = frozenset({"x", "y", "width", "height"})
+_YOUTUBE_DECIMALS = _PDF_DECIMALS | {"textRight", "fadeInSeconds", "fadeOutSeconds"}
+_DECIMALS = {
+    "ordinaryPdfDeliveries": _PDF_DECIMALS,
+    "ordinaryPdfComposite": _PDF_DECIMALS,
+    "youtubePresentation": _YOUTUBE_DECIMALS,
+    "youtubePages": _YOUTUBE_DECIMALS,
+    "youtubePageComposite": _YOUTUBE_DECIMALS,
+}
+_NO_DECIMALS: frozenset[str] = frozenset()
 
 
 def _compiler_json_values(
-    value: object, *, key: str | None = None, pdf: bool = False
+    value: object, *, key: str | None = None, decimals: frozenset[str] = _NO_DECIMALS
 ) -> object:
     if isinstance(value, dict):
         return {
             name: _compiler_json_values(
-                nested, key=name, pdf=pdf or name in _PDF_GEOMETRY
+                nested, key=name, decimals=decimals or _DECIMALS.get(name, _NO_DECIMALS)
             )
             for name, nested in value.items()
         }
     if isinstance(value, list):
-        return [_compiler_json_values(nested, pdf=pdf) for nested in value]
+        return [_compiler_json_values(nested, decimals=decimals) for nested in value]
     if isinstance(value, float):
         if key in {"fullGainDb", "gainDb"} and value == -0.1:
             return value
@@ -323,11 +363,8 @@ def _compiler_json_values(
             value
         )
         presenter_crop_coordinate = key in {"centerX", "centerY"} and 0 <= value <= 1
-        # An evaluated PDF camera sits between page pixels.
-        pdf_coordinate = (
-            pdf and key in {"x", "y", "width", "height"} and math.isfinite(value)
-        )
-        if image_motion_decimal or presenter_crop_coordinate or pdf_coordinate:
+        page_decimal = key in decimals and math.isfinite(value)
+        if image_motion_decimal or presenter_crop_coordinate or page_decimal:
             # JS canonicalJson writes integral 1.0 as 1.
             return int(value) if value.is_integer() and abs(value) < 1e21 else value
         if not math.isfinite(value) or not value.is_integer() or abs(value) > _MAX_SAFE:
@@ -750,7 +787,10 @@ def _validate_inputs(
         raise _error(
             "timeline settings differ across manifest, report, and dependencies"
         )
-    if manifest.get("tracks") != dependencies.get("tracks"):
+    if manifest.get("tracks") != [
+        *cast(list[JsonObject], dependencies.get("tracks")),
+        *_added_sound_tracks(document, dependencies, manifest),
+    ]:
         raise _error("manifest tracks differ from compiler dependencies")
     if manifest.get("roles") != dependencies.get("roles"):
         raise _error("manifest roles differ from compiler dependencies")
@@ -967,6 +1007,40 @@ def _validate_manifest_semantics(
         check_pdf_events(manifest, dependencies)
     except (PdfPackageError, KeyError, TypeError) as error:
         raise _error(f"ordinary PDF pictures refused: {error}") from error
+    # Never deliver the bare clip where the writer asked for its page.
+    try:
+        check_page_events(authored_visuals, dependencies, manifest)
+    except (PagePackageError, KeyError, TypeError) as error:
+        raise _error(f"YouTube page refused: {error}") from error
+    narrated: list[tuple[str, str | None, int, int]] = [
+        (
+            event["provenance"]["blockId"],
+            None,
+            event["recordRange"]["startFrame"],
+            event["recordRange"]["endFrame"],
+        )
+        for event in manifest["events"]
+        if event["kind"] == "narration"
+    ]
+    timeline_rate = _fraction(
+        manifest["timeline"]["frameRate"], "timeline rate", positive=True
+    )
+    try:
+        check_page_spotlights(
+            authored_visuals,
+            document,
+            dependencies,
+            manifest,
+            lambda anchor: _word_pin_frame(
+                {"kind": "word", "anchor": anchor},
+                document,
+                dependencies,
+                narrated,
+                timeline_rate,
+            ),
+        )
+    except (SpotlightPackageError, KeyError, TypeError) as error:
+        raise _error(f"page highlights refused: {error}") from error
     page_descriptors = {
         item["payloadId"]: item
         for item in dependencies.get("occurrenceResolutions", [])
@@ -993,7 +1067,11 @@ def _validate_manifest_semantics(
 
     tracks = _unique_by_id(manifest.get("tracks"), "track")
     dependency_tracks = _unique_by_id(dependencies.get("tracks"), "dependency track")
-    if tracks != dependency_tracks:
+    added_tracks = {
+        track["id"]: track
+        for track in _added_sound_tracks(document, dependencies, manifest)
+    }
+    if tracks != dependency_tracks | added_tracks:
         raise _error("manifest and dependencies track maps differ")
     slots: set[tuple[str, int]] = set()
     for track_record in tracks.values():
@@ -1096,6 +1174,12 @@ def _validate_manifest_semantics(
     events_by_track: defaultdict[str, list[JsonObject]] = defaultdict(list)
     root_events: list[JsonObject] = []
     visual_source_ids: set[str] = set()
+    authored_walls = {
+        (block["id"], block["payload"]["payloadId"]): block["payload"]["source"]["text"]
+        for block in document["activeDraft"]["blocks"]
+        if block["type"] == "visual_only"
+        and block["payload"]["pictureKind"] == "wall_of_text"
+    }
     authored_quotes = {
         (block["id"], overlay["id"]): overlay["quoteBox"]
         for block in document["activeDraft"]["blocks"]
@@ -1150,6 +1234,7 @@ def _validate_manifest_semantics(
         for span in document.get("rowAudioSpans", [])
         if span.get("role", "music") != "music"
     }
+    sound_lanes = _sound_lanes(document, dependencies, manifest)
     for event in events.values():
         event_id = cast(str, event["eventId"])
         event_kind = cast(str, event["kind"])
@@ -1177,6 +1262,18 @@ def _validate_manifest_semantics(
                 raise _error(
                     f"primary visual event {event_id} is outside a root or child track"
                 )
+        elif event_kind == "wall_of_text":
+            owner = event["provenance"]
+            text = authored_walls.pop((owner["blockId"], owner["payloadId"]), None)
+            if (
+                text is None
+                or text != event["wallOfText"]["text"]
+                or track_id != root_id
+            ):
+                raise _error(
+                    f"Wall of Text {event_id} differs from its authored placement"
+                )
+            root_events.append(event)
         elif event_kind in {
             "overlay_visual",
             "quote_box",
@@ -1279,26 +1376,22 @@ def _validate_manifest_semantics(
                 raise _error(f"source audio {event_id} is outside a configured track")
         elif event_kind in {"music", "row_audio"}:
             expected_role = "music" if event_kind == "music" else role
-            lanes = {"music": 5, "ambience": 6, "effects": 7, "dialogue": 8}
-            if expected_role not in lanes or (
+            if expected_role not in SOUND_LANES or (
                 event_kind == "row_audio" and expected_role == "music"
             ):
                 raise _error("unsupported row audio role")
-            expected_lane = lanes[expected_role]
-            if (
-                track_id != roles.get(f"{expected_role}TrackId")
-                or role != expected_role
-                or event_track.get("index") != expected_lane
-            ):
-                raise _error(
-                    f"{expected_role} event {event_id} must use dedicated "
-                    f"audio A{expected_lane}"
-                )
+            if role != expected_role:
+                raise _error(f"{expected_role} event {event_id} has another role")
             if track_id == roles.get("narrationTrackId") or track_id in roles.get(
                 "sourceAudioTrackIds", []
             ):
                 raise _error(
-                    "music A5 must be distinct from narration and source audio"
+                    "Sound tracks must be distinct from narration and source audio"
+                )
+            if event_track.get("index") != sound_lanes[event_id]:
+                raise _error(
+                    f"{expected_role} event {event_id} is not on the free track "
+                    f"VERA picks for it (A{sound_lanes[event_id]})"
                 )
         elif event_kind == "script_marker":
             if track_id != roles.get("markerTrackId") or role != "marker":
@@ -1322,7 +1415,14 @@ def _validate_manifest_semantics(
             if event_kind in {"primary_visual", "overlay_visual"}:
                 visual_source_ids.add(source_id)
         elif (
-            event_kind in {"placeholder", "quote_box", "lower_third", "still_credit"}
+            event_kind
+            in {
+                "placeholder",
+                "quote_box",
+                "lower_third",
+                "still_credit",
+                "wall_of_text",
+            }
             and source_id is not None
         ):
             raise _error(
@@ -1332,15 +1432,6 @@ def _validate_manifest_semantics(
         if event_kind in {"primary_visual", "overlay_visual"}:
             provenance = cast(JsonObject, event.get("provenance"))
             payload = authored_visuals.get(cast(str, provenance.get("payloadId")))
-            # Never deliver the bare clip where the writer asked for its page.
-            presentation = (payload or {}).get("youtubePresentation")
-            if "youtubePageComposite" in event or (
-                isinstance(presentation, dict) and presentation.get("enabled") is True
-            ):
-                raise _error(
-                    f"visual event {event_id} plays inside a YouTube page, "
-                    "which this Resolve package cannot include yet"
-                )
             authored_source = (payload or {}).get("source", {})
             selected_page = (
                 authored_source
@@ -1382,11 +1473,31 @@ def _validate_manifest_semantics(
                     f"visual event {event_id} selected Page identity differs "
                     "from frozen occurrence"
                 )
+            # A Page delivered as a single raster needs explicit still motion.
+            # The composite already carries the drawn framing and cues.
+            if (
+                selected_page is not None
+                and "ordinaryPdfComposite" not in event
+                and (
+                    payload is None
+                    or (payload.get("pageCues") and not is_spotlight_event(event))
+                    or "imageMotion" not in payload
+                )
+            ):
+                raise _error(
+                    f"visual event {event_id} has Page framing or cues that Prep "
+                    "Media did not resolve"
+                )
             expected_bars_intent: JsonObject | None = None
             if hide_encoded_bars and payload is not None:
                 picture_kind = payload.get("pictureKind")
                 framing = payload.get("framingPolicy")
-                if framing is not None:
+                if is_page_event(event):
+                    expected_bars_intent = {
+                        "mode": "keep",
+                        "reason": "explicit_framing",
+                    }
+                elif framing is not None:
                     expected_bars_intent = {
                         "mode": "keep",
                         "reason": (
@@ -1639,6 +1750,12 @@ def _validate_manifest_semantics(
 
     if authored_lower_thirds:
         raise _error("an authored lower third is absent from the build")
+    if authored_walls:
+        raise _error("an authored Wall of Text is absent from the build")
+    if dependencies.get("wallOfTextCountdown"):
+        _validate_wall_countdowns(events, tracks, dependencies, authored_visuals)
+    elif any(event.get("wallOfText", {}).get("countdown") for event in events.values()):
+        raise _error("Wall of Text countdown has no frozen project setting")
     if authored_quotes:
         raise _error("an authored quote box is absent from the build")
     if music_matches:
@@ -1768,7 +1885,7 @@ def _validate_manifest_semantics(
     del visual_source_ids  # kept explicit above for media-input classification.
 
 
-def _music_word_target(
+def _word_target(
     anchor: JsonObject, document: JsonObject
 ) -> tuple[JsonObject, JsonObject]:
     block = next(
@@ -1798,10 +1915,10 @@ def _music_word_target(
                 == token["value"].encode("utf-16-le", errors="surrogatepass")
             ):
                 return block, token
-    raise _error("music timeline pin needs a current exact spoken word")
+    raise _error("timeline pin needs a current exact spoken word")
 
 
-def _music_pin_frame(
+def _word_pin_frame(
     point: JsonObject,
     document: JsonObject,
     dependencies: JsonObject,
@@ -1809,16 +1926,16 @@ def _music_pin_frame(
     rate: Fraction,
 ) -> int:
     if point["kind"] == "frame":
-        return _safe_frame(point["frame"], "music timeline pin")
+        return _safe_frame(point["frame"], "timeline pin")
     anchor = point.get("anchor")
     block_id = point["blockId"] if anchor is None else anchor["blockId"]
     row = next((row for row in rows if row[0] == block_id), None)
     if row is None:
-        raise _error("music timeline pin refers to a row without compiled timing")
+        raise _error("timeline pin refers to a row without compiled timing")
     if anchor is None:
         return row[2] if point["edge"] == "start" else row[3]
 
-    block, token = _music_word_target(anchor, document)
+    block, token = _word_target(anchor, document)
     maps = [
         timing
         for key in ("narrationTimingMaps", "narrationBoundaryEvidence")
@@ -1832,7 +1949,7 @@ def _music_pin_frame(
         != "sha256:" + hashlib.sha256(block["text"].encode("utf-8")).hexdigest()
         or maps[0].get("precision") in {"sentence_only", "estimated"}
     ):
-        raise _error("music timeline pin lacks current word timing")
+        raise _error("timeline pin lacks current word timing")
     timing = maps[0]
     word: JsonObject = next(
         (mark for mark in timing["tokens"] if mark["tokenId"] == anchor["tokenId"]), {}
@@ -1840,7 +1957,7 @@ def _music_pin_frame(
     if any(word.get(key) != token[key] for key in ("startOffset", "endOffset")) or (
         word.get("quotedText") != token["value"]
     ):
-        raise _error("music timeline pin lacks current word timing")
+        raise _error("timeline pin lacks current word timing")
     if anchor["affinity"] == "before":
         time = word.get("onset" if "verification" in timing else "startTime")
     else:
@@ -1851,11 +1968,89 @@ def _music_pin_frame(
         ):
             time = None
     if time is None:
-        raise _error("music timeline pin lacks evidence for the selected word edge")
-    frame = row[2] + math.ceil(_fraction(time, "music word time") * rate)
+        raise _error("timeline pin lacks evidence for the selected word edge")
+    frame = row[2] + math.ceil(_fraction(time, "pinned word time") * rate)
     if not row[2] <= frame <= row[3]:
-        raise _error("music word pin falls outside its narration row")
+        raise _error("word pin falls outside its narration row")
     return frame
+
+
+def _open_sound_lanes(dependencies: JsonObject) -> dict[int, bool]:
+    """Which of A5-A8 may hold a sound, and whether the build has to add it."""
+    roles = cast(JsonObject, dependencies.get("roles"))
+    tracks = cast(list[JsonObject], dependencies.get("tracks"))
+    ids = {track.get("id") for track in tracks}
+    taken = {
+        roles.get("narrationTrackId"),
+        *cast(list[str], roles.get("sourceAudioTrackIds", [])),
+    }
+    lanes: dict[int, bool] = {}
+    for role, index in SOUND_LANES.items():
+        own = roles.get(f"{role}TrackId")
+        there = [
+            track.get("id")
+            for track in tracks
+            if track.get("kind") == "audio" and track.get("index") == index
+        ]
+        if there:
+            if there == [own] and own not in taken:
+                lanes[index] = False
+        elif own is None and spare_sound_track(index)["id"] not in ids:
+            lanes[index] = True
+    return lanes
+
+
+def _sound_lanes(
+    document: JsonObject, dependencies: JsonObject, manifest: JsonObject
+) -> dict[str, int | None]:
+    """Recompute every sound's track from the signed ranges, not the signed tracks."""
+    order = {
+        span["id"]: position
+        for position, span in enumerate(document.get("rowAudioSpans", []))
+    }
+    sounds = sorted(
+        (
+            event
+            for event in cast(list[JsonObject], manifest.get("events"))
+            if event.get("kind") in {"music", "row_audio"}
+            and event.get("trackRole") in SOUND_LANES
+        ),
+        key=lambda event: order.get(event["music"]["spanId"], len(order)),
+    )
+    lanes = _open_sound_lanes(dependencies)
+    for event in sounds:
+        role = event["trackRole"]
+        # Every label in use keeps its own signed track, wherever its sounds land.
+        if lanes.get(SOUND_LANES[role]) is not False:
+            raise _error(
+                f"{role} event {event['eventId']} must have its dedicated audio "
+                f"A{SOUND_LANES[role]}"
+            )
+    picked = assign_sound_lanes(
+        [
+            (
+                SOUND_LANES[event["trackRole"]],
+                event["recordRange"]["startFrame"],
+                event["recordRange"]["endFrame"],
+            )
+            for event in sounds
+        ],
+        list(lanes),
+    )
+    return {event["eventId"]: lane for event, lane in zip(sounds, picked, strict=True)}
+
+
+def _added_sound_tracks(
+    document: JsonObject, dependencies: JsonObject, manifest: JsonObject
+) -> list[JsonObject]:
+    """The exact tracks a build adds because sounds overlap."""
+    lanes = _open_sound_lanes(dependencies)
+    used = set(_sound_lanes(document, dependencies, manifest).values())
+    return [
+        spare_sound_track(index)
+        for index, added in sorted(lanes.items())
+        if added and index in used
+    ]
 
 
 def _validate_music_event(
@@ -2039,7 +2234,7 @@ def _validate_music_event(
         for endpoint in ("timelineIn", "timelineOut"):
             point = timing.get(endpoint)
             if point is not None and point["kind"] == "word":
-                _music_word_target(point["anchor"], document)
+                _word_target(point["anchor"], document)
         timing = {
             "sourceInFrame": timing["sourceInFrame"],
             "sourceOutFrame": timing["sourceOutFrame"],
@@ -2051,7 +2246,7 @@ def _validate_music_event(
     )
     if timing is not None:
         fixed = {
-            key: _music_pin_frame(value, document, dependencies, rows, rate)
+            key: _word_pin_frame(value, document, dependencies, rows, rate)
             if key in {"timelineIn", "timelineOut"}
             else _safe_frame(value, "music source trim")
             for key, value in timing.items()
@@ -2149,7 +2344,6 @@ def _validate_music_event(
         acknowledged = settings.get("narrationOverlapAcknowledged") is True
         policy = (
             settings.get("overlapPolicy") == "allow_overlap"
-            and "researchClipAudio" in span["source"]
             and "narrationOverlapAcknowledged" not in settings
             and (treatment is not None or not legacy_speech)
         )
@@ -2283,6 +2477,20 @@ def _validate_report_semantics(
     )
     if sorted(warned_speech) != sorted(expected_speech):
         raise _error("speech placed over narration must carry exactly one warning")
+    # Every frozen production note is either one marker or one named warning.
+    accounted = [
+        event["marker"]["supportingItemId"]
+        for event in events.values()
+        if is_note_event(event)
+    ] + [
+        diagnostic["entity"]["id"]
+        for diagnostic in diagnostics
+        if diagnostic["code"] == "PRODUCTION_NOTE_OMITTED"
+    ]
+    if sorted(accounted) != sorted(
+        note["threadId"] for note in dependencies.get("productionNotes", [])
+    ):
+        raise _error("production notes must each have exactly one marker or warning")
     manual_completion_count = len(temporary_presenter_events)
     for event_id, event in events.items():
         result = results[event_id]
@@ -3096,10 +3304,139 @@ def _source_sound_samples(
     return sum(cast(list[int], counts))
 
 
-def _fusion_title_carrier(event_id: str, timeline: JsonObject) -> _InputArtifact:
+def _validate_wall_countdowns(
+    events: Mapping[str, JsonObject],
+    tracks: Mapping[str, JsonObject],
+    dependencies: JsonObject,
+    authored_visuals: Mapping[str, JsonObject],
+) -> None:
+    asset = dependencies.get("wallOfTextCountdown")
+    pictures = [
+        event
+        for event in events.values()
+        if event["kind"] in {"primary_visual", "overlay_visual", "placeholder"}
+    ]
+    for title in (
+        event for event in events.values() if event["kind"] == "wall_of_text"
+    ):
+        cut = title["recordRange"]["startFrame"]
+        plan = title["wallOfText"].get("countdown")
+        visible = sorted(
+            (
+                e
+                for e in pictures
+                if e["recordRange"]["startFrame"] < cut <= e["recordRange"]["endFrame"]
+            ),
+            key=lambda e: tracks[e["trackId"]]["index"],
+            reverse=True,
+        )
+        expected = None
+        if asset and visible:
+            predecessor = visible[0]
+            owner = authored_visuals.get(predecessor["provenance"]["payloadId"], {})
+            if (
+                predecessor["recordRange"]["endFrame"] == cut
+                and predecessor["kind"] != "placeholder"
+                and predecessor["sourceRange"] is not None
+                and owner.get("pictureKind") == "clip"
+            ):
+                index = tracks[predecessor["trackId"]]["index"]
+                start = max(
+                    predecessor["recordRange"]["startFrame"],
+                    max(
+                        (
+                            e["recordRange"]["endFrame"]
+                            for e in pictures
+                            if tracks[e["trackId"]]["index"] > index
+                            and e["recordRange"]["endFrame"] <= cut
+                        ),
+                        default=0,
+                    ),
+                )
+                duration = min(cut - start, asset["frameCount"])
+                expected = {
+                    "predecessorEventId": predecessor["eventId"],
+                    "recordRange": {"startFrame": cut - duration, "endFrame": cut},
+                    "sourceRange": {
+                        "startFrame": asset["frameCount"] - duration,
+                        "endFrame": asset["frameCount"],
+                    },
+                    "trackIndex": max(
+                        t["index"] for t in tracks.values() if t["kind"] == "video"
+                    )
+                    + 1,
+                }
+        if plan != expected:
+            raise _error(
+                "Wall of Text countdown differs from the frozen clip tail placement"
+            )
+
+
+def _wall_countdown_paths(
+    manifest: JsonObject,
+    dependencies: JsonObject,
+    media_paths: Mapping[str, Path],
+) -> dict[str, tuple[str, str]]:
+    if not any(e.get("wallOfText", {}).get("countdown") for e in manifest["events"]):
+        return {}
+    asset = dependencies["wallOfTextCountdown"]
+    directory = f"Media/Countdown/{_id_component(asset['assetId'], 'countdown asset')}"
+    key = "countdown:manifest.json"
+    path = media_paths.get(key)
+    if path is None:
+        raise _error("Frozen countdown sequence is missing from the package inputs")
+    _require_path_components_no_symlink(path, "countdown manifest")
+    _require_regular(path, "countdown manifest")
+    try:
+        with path.open("rb") as stream:
+            frames = countdown_frames(
+                stream.read(MAX_MANIFEST_BYTES + 1),
+                asset,
+                manifest["document"]["projectId"],
+            )
+    except (OSError, ValueError) as error:
+        raise _error(f"Invalid frozen countdown sequence: {error}") from error
+    files = {key: (asset["contentHash"], f"{directory}/manifest.json")}
+    for name, length, digest in frames:
+        key = f"countdown:{name}"
+        frame = media_paths.get(key)
+        if frame is None:
+            raise _error(f"Frozen countdown lacks frame {name}")
+        _require_path_components_no_symlink(frame, f"countdown frame {name}")
+        _require_regular(frame, f"countdown frame {name}")
+        if frame.stat().st_size != length:
+            raise _error(f"Frozen countdown frame {name} has a different length")
+        files[key] = (digest, f"{directory}/{name}")
+    return files
+
+
+def _wall_title_template() -> _InputArtifact:
+    try:
+        template = validate_text_plus_template()
+    except TemplateValidationError as error:
+        raise _error(
+            f"Wall of Text needs the pinned editable Text+ template: {error}"
+        ) from error
+    return _InputArtifact(
+        "wall-title:template",
+        template.asset_path,
+        "Media/WallOfText/TextPlus.drb",
+        "sha256:" + template.sha256,
+        "template",
+    )
+
+
+def _fusion_title_carrier(
+    event_id: str,
+    timeline: JsonObject,
+    *,
+    opaque: bool = False,
+) -> _InputArtifact:
     try:
         name = native_image_motion.native_still_stem(event_id)
-        raw = transparent_graphic_carrier(timeline["width"], timeline["height"])
+        raw = transparent_graphic_carrier(
+            timeline["width"], timeline["height"], opaque=opaque
+        )
     except ValueError as error:
         raise _error(f"invalid Fusion title carrier: {error}") from error
     return _InputArtifact(
@@ -3149,6 +3486,47 @@ def _pdf_artifact(event: JsonObject) -> _InputArtifact:
     )
 
 
+def _check_page_size(event: JsonObject, picture: Path) -> None:
+    try:
+        with picture.open("rb") as stream:
+            check_page_size(event, stream.read(24))
+    except (PagePackageError, OSError) as error:
+        raise _error(f"YouTube page refused: {error}") from error
+
+
+def _page_composition_artifact(
+    event: JsonObject, prepared: Mapping[str, _Preparation], timeline: JsonObject
+) -> _InputArtifact:
+    """The Fusion composition that places this clip on its page."""
+    preparation = next(
+        item
+        for item in prepared.values()
+        if _compiler_hash(item.record["binding"]) == event["preparationBindingHash"]
+    )
+    video = next(
+        item
+        for item in cast(JsonObject, preparation.record["deliveredProbe"])["streams"]
+        if item.get("codec_type") == "video"
+    )
+    try:
+        raw = page_composition(
+            event,
+            (video["width"], video["height"]),
+            (timeline["width"], timeline["height"]),
+        ).encode()
+    except PagePackageError as error:
+        raise _error(f"YouTube page refused: {error}") from error
+    path = page_paths(event)[1]
+    return _InputArtifact(
+        f"composition:{event['eventId']}",
+        Path("."),
+        path,
+        _hash_bytes(raw),
+        "composition",
+        raw,
+    )
+
+
 def _verify_background_asset(
     path: Path, expected_hash: str, preparation: _Preparation
 ) -> None:
@@ -3164,6 +3542,7 @@ def _verify_background_asset(
 
 def _media_artifacts(
     manifest: JsonObject,
+    dependencies: JsonObject,
     prepared: Mapping[str, _Preparation],
     media_paths: Mapping[str, Path],
     timing: _PackageSubtimings | None = None,
@@ -3337,11 +3716,19 @@ def _media_artifacts(
                 raise _error(f"source audio {event_id} must use the #174 WAV sidecar")
             expected_hashes[f"event:{event_id}"] = (expected, "Narration", "audio")
 
-    pdf_paths: dict[str, str] = {}
+    fixed_paths: dict[str, str] = {}
     for event in filter(is_pdf_event, events.values()):
         for key, (digest, relative) in pdf_files(event).items():
             expected_hashes[key] = (digest, "Pdf", "pdf")
-            pdf_paths[key] = relative
+            fixed_paths[key] = relative
+    for key, (digest, relative) in _wall_countdown_paths(
+        manifest, dependencies, media_paths
+    ).items():
+        expected_hashes[key] = (digest, "Countdown", "countdown")
+        fixed_paths[key] = relative
+    page_events = [event for event in events.values() if is_page_event(event)]
+    for event in page_events:
+        expected_hashes[page_key(event)] = (page_digest(event), "Page", "page")
     if set(media_paths) != set(expected_hashes):
         missing = sorted(set(expected_hashes) - set(media_paths))
         extra = sorted(set(media_paths) - set(expected_hashes))
@@ -3362,9 +3749,19 @@ def _media_artifacts(
             )
         if actual != expected_hash:
             raise _error(f"media hash mismatch for {key}: {expected_hash} != {actual}")
-        if key in pdf_paths:
-            relative = pdf_paths[key]
+        if key in fixed_paths:
+            relative = fixed_paths[key]
             artifacts[key] = _InputArtifact(key, source_path, relative, actual, kind)
+            continue
+        if kind == "page":
+            # Two cuts of one clip each carry the page, as each needs its own name.
+            for event in page_events:
+                if page_key(event) == key:
+                    _check_page_size(event, source_path)
+                    relative = page_paths(event)[0]
+                    artifacts[f"{key}:{event['eventId']}"] = _InputArtifact(
+                        key, source_path, relative, actual, kind
+                    )
             continue
         suffix = _suffix(source_path)
         if key.startswith(("source:", "original:")):
@@ -3438,6 +3835,9 @@ def _media_artifacts(
                 "pdf",
                 raw,
             )
+    for event in page_events:
+        composition = _page_composition_artifact(event, prepared, manifest["timeline"])
+        artifacts[composition.key] = composition
     for event in events.values():
         if event["kind"] in {"quote_box", "lower_third"}:
             carrier = _fusion_title_carrier(event["eventId"], manifest["timeline"])
@@ -3445,6 +3845,14 @@ def _media_artifacts(
         elif event["kind"] == "still_credit":
             credit = _still_credit_artifact(event, manifest["timeline"])
             artifacts[credit.key] = credit
+        elif event["kind"] == "wall_of_text":
+            carrier = _fusion_title_carrier(
+                event["eventId"], manifest["timeline"], opaque=True
+            )
+            artifacts[carrier.key] = carrier
+    if any(event["kind"] == "wall_of_text" for event in events.values()):
+        template = _wall_title_template()
+        artifacts[template.key] = template
     by_binding = {
         _compiler_hash(item.record["binding"]): item for item in prepared.values()
     }
@@ -3668,6 +4076,25 @@ def _authored_marker_title(
     raise _error(f"authored marker {origin} has no nonblank title line")
 
 
+def _production_note_text(event: JsonObject, dependencies: JsonObject) -> str:
+    """The note a marker event carries, checked against the frozen notes."""
+    marker = cast(JsonObject, event["marker"])
+    notes = [
+        note
+        for note in dependencies.get("productionNotes", [])
+        if note["threadId"] == marker["supportingItemId"]
+    ]
+    if (
+        len(notes) != 1
+        or notes[0]["status"] != "attached"
+        or notes[0]["note"] != marker["text"]
+    ):
+        raise _error(
+            f"production note {marker['supportingItemId']} differs from its frozen note"
+        )
+    return cast(str, marker["text"])
+
+
 def _delivery_view(
     manifest: JsonObject,
     dependencies: JsonObject,
@@ -3708,7 +4135,13 @@ def _delivery_view(
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = PICTURES_KIND
-        elif kind in {"placeholder", "quote_box", "lower_third", "still_credit"}:
+        elif kind in {
+            "placeholder",
+            "quote_box",
+            "lower_third",
+            "still_credit",
+            "wall_of_text",
+        }:
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = "still"
@@ -3782,6 +4215,19 @@ def _delivery_view(
         }
         if kind == "script_marker":
             marker = cast(JsonObject, event["marker"])
+            if is_note_event(event):
+                text = _production_note_text(event, dependencies)
+                markers.append(
+                    {
+                        "id": event_id,
+                        "frame": record_start,
+                        "color": NOTE_COLOR,
+                        "name": note_title(text),
+                        "note": text,
+                        "provenance": event,
+                    }
+                )
+                continue
             marker_prefix = (
                 f"music-warning:{manifest['document']['documentId']}:"
                 f"{marker['supportingItemId']}:"
@@ -3844,6 +4290,7 @@ def _delivery_view(
             "quote_box",
             "lower_third",
             "still_credit",
+            "wall_of_text",
             "narration",
         }:
             source_range = {
@@ -3979,7 +4426,14 @@ def _validate_delivery_view(
         event["eventId"]
         if is_pdf_event(event)
         or event["kind"]
-        in {"placeholder", "quote_box", "lower_third", "still_credit", "source_audio"}
+        in {
+            "placeholder",
+            "quote_box",
+            "lower_third",
+            "still_credit",
+            "wall_of_text",
+            "source_audio",
+        }
         else cast(JsonObject, event["provenance"])["sourceId"]
         for event in cast(list[JsonObject], manifest["events"])
         if event["kind"] != "script_marker"
@@ -4003,7 +4457,7 @@ def _validate_delivery_view(
     quote_ids = {
         event["eventId"]
         for event in manifest["events"]
-        if event["kind"] in {"quote_box", "lower_third", "still_credit"}
+        if event["kind"] in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
     }
     pdf_artifacts = {
         cast(str, event["eventId"]): _pdf_artifact(event)
@@ -4113,7 +4567,18 @@ def _validate_delivery_view(
     }
     for event in cast(list[JsonObject], manifest["events"]):
         event_id = cast(str, event["eventId"])
-        if event["kind"] == "still_credit":
+        if event["kind"] == "wall_of_text":
+            carrier = _fusion_title_carrier(event_id, manifest["timeline"], opaque=True)
+            source = sources[event_id]
+            if (
+                source["contentHash"] != carrier.content_hash
+                or source["path"] != carrier.relative_path
+            ):
+                raise _error(
+                    "Wall of Text carrier differs from its full-frame black background"
+                )
+            artifact_map[carrier.key] = carrier
+        elif event["kind"] == "still_credit":
             credit = _still_credit_artifact(event, manifest["timeline"])
             source = sources[event_id]
             if (
@@ -4302,25 +4767,15 @@ def _otio_track_order(tracks: list[JsonObject]) -> list[JsonObject]:
 
 
 def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
-    """Pad sparse native lanes so OTIO imports quote boxes on V4 and music on A5."""
+    """Pad sparse native lanes so OTIO imports quote boxes on V4 and sound on A5-A8."""
     tracks = cast(list[JsonObject], view["tracks"])
     kinds = {event["kind"] for event in view["events"]}
     ids = {track["id"] for track in tracks}
     padding: list[JsonObject] = []
+    highest_sound = highest_sound_lane(view)
     for event_kind, kind, prefix, target in (
-        ("music", "audio", "A", 5),
-        (
-            "row_audio",
-            "audio",
-            "A",
-            8
-            if any(
-                event.get("kind") == "row_audio"
-                and event.get("v2Event", {}).get("trackRole") == "dialogue"
-                for event in view["events"]
-            )
-            else 7,
-        ),
+        ("music", "audio", "A", max(5, highest_sound)),
+        ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
         (
@@ -4493,6 +4948,15 @@ def _plain_otio(value: Any) -> Any:
     return value
 
 
+def _as_otio_reads(event: JsonObject) -> JsonObject:
+    """OTIO's own parser can change the last digit of a page position."""
+    if not is_page_event(event):
+        return event
+    held = otio.schema.Gap(metadata={"event": event})
+    read = otio.adapters.read_from_string(held.to_json_string(), "otio_json")
+    return cast(JsonObject, _plain_otio(read.metadata["event"]))
+
+
 def _time_frames(value: Any, rate: Fraction, label: str) -> int:
     try:
         frames = value.rescaled_to(_otio_rate(rate)).to_frames()
@@ -4566,7 +5030,7 @@ def _make_encoded_bars_evidence(
     source_records = _unique_by_id(manifest.get("sources"), "source")
     manifest_events = cast(list[JsonObject], manifest["events"])
     has_native_otio_route = any(
-        event.get("kind") == "music"
+        event.get("kind") in {"music", "row_audio"}
         or (
             isinstance(event.get("pictureTreatment"), dict)
             and "imageMotion" in event["pictureTreatment"]
@@ -5427,7 +5891,7 @@ def _verify_otio(
                 or vera.get("source_range") != source_range
                 or vera.get("gain_db") != expected["gainDb"]
                 or vera.get("picture_treatment") != expected["pictureTreatment"]
-                or vera.get("v2_event") != expected["v2Event"]
+                or vera.get("v2_event") != _as_otio_reads(expected["v2Event"])
                 or vera.get("music_treatment") != expected.get("musicTreatment")
             ):
                 raise _error(f"OTIO event {event_id} differs from delivery view")
@@ -5562,6 +6026,38 @@ def _copy_artifact(
         )
 
 
+def _spotlight_artifacts(
+    dependencies: JsonObject, manifest: JsonObject, pages: Mapping[str, Path]
+) -> dict[str, _InputArtifact]:
+    """Each page's highlighted pictures and their recipe, drawn from its own bytes."""
+    inputs = {
+        item["payloadId"]: item for item in dependencies.get("pageSpotlights", [])
+    }
+    artifacts: dict[str, _InputArtifact] = {}
+    for event in filter(is_spotlight_event, manifest["events"]):
+        given = inputs[event["provenance"]["payloadId"]]
+        page = pages[event["provenance"]["sourceId"]].read_bytes()
+        try:
+            files = spotlight_files(event, given, page)
+        except (SpotlightPackageError, OSError) as error:
+            raise _error(f"page highlights refused: {error}") from error
+        for path, raw in files.items():
+            key = f"spotlight:{path}"
+            artifacts[key] = _InputArtifact(
+                key, Path("."), path, _hash_bytes(raw), "spotlight", raw
+            )
+    return artifacts
+
+
+def _package_status(manifest: JsonObject) -> str:
+    """The interchange file leaves these compositions out, so it is not ready."""
+    waits = any(
+        is_page_event(event) or is_spotlight_event(event)
+        for event in manifest["events"]
+    )
+    return AWAITING_RESOLVE_CHECK if waits else "ready_to_import"
+
+
 def _build_staging(
     staging: Path,
     *,
@@ -5627,7 +6123,7 @@ def _build_staging(
     dep_build = cast(JsonObject, dependencies["build"])
     receipt = {
         "schemaVersion": VERIFICATION_SCHEMA_VERSION,
-        "status": "ready_to_import",
+        "status": _package_status(manifest),
         "buildId": build_id,
         "manifestId": manifest["id"],
         "reportId": report["id"],
@@ -5715,7 +6211,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     if (
         set(receipt) != receipt_keys
         or receipt.get("schemaVersion") != VERIFICATION_SCHEMA_VERSION
-        or receipt.get("status") != "ready_to_import"
+        or receipt.get("status") not in {"ready_to_import", AWAITING_RESOLVE_CHECK}
     ):
         raise _error("package verification receipt has an unsupported shape or status")
     _receipt_identity(receipt, {}, "buildId", build_id, "build id")
@@ -5766,6 +6262,8 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     if _canonical_json(view) != view_raw:
         raise _error("delivery view is not canonical JSON")
     _validate_inputs(document, dependencies, manifest, report)
+    if receipt["status"] != _package_status(manifest):
+        raise _error("package status differs from what the package can deliver")
     if (
         manifest.get("buildId") != build_id
         or receipt.get("manifestId") != manifest.get("id")
@@ -5893,6 +6391,26 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     }
     if any(files_hashes.get(path) != digest for path, digest in pdf_fills.items()):
         raise _error("packaged PDF boundary picture differs")
+    packaged_pages: dict[str, str] = {}
+    for event in filter(is_page_event, manifest["events"]):
+        picture, _ = page_paths(event)
+        composition = _page_composition_artifact(event, prepared, manifest["timeline"])
+        packaged_pages[picture] = page_digest(event)
+        packaged_pages[composition.relative_path] = composition.content_hash
+    if any(files_hashes.get(path) != digest for path, digest in packaged_pages.items()):
+        raise _error("packaged YouTube page or its composition differs")
+    for event in filter(is_page_event, manifest["events"]):
+        _check_page_size(event, project_root / page_paths(event)[0])
+    packaged_highlights = {
+        item.relative_path: item.content_hash
+        for item in _spotlight_artifacts(
+            dependencies,
+            manifest,
+            {key: project_root / source["path"] for key, source in sources.items()},
+        ).values()
+    }
+    if any(files_hashes.get(p) != digest for p, digest in packaged_highlights.items()):
+        raise _error("packaged page highlights differ")
     replaced = replaced_source_ids(manifest)
     manifest_sources = _unique_by_id(manifest.get("sources"), "manifest source")
     for source_id, source in manifest_sources.items():
@@ -5934,7 +6452,13 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             )
     for event in cast(list[JsonObject], manifest.get("events", [])):
         event_id = cast(str, event["eventId"])
-        if event["kind"] in {"quote_box", "lower_third", "still_credit", "placeholder"}:
+        if event["kind"] in {
+            "quote_box",
+            "lower_third",
+            "still_credit",
+            "wall_of_text",
+            "placeholder",
+        }:
             view_source = sources.get(event_id)
             if view_source is None:
                 raise _error(
@@ -6022,6 +6546,33 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
     expected_inventory.update(source["path"] for source in sources.values())
     expected_inventory.update(packaged_pdf.values())
     expected_inventory.update(pdf_fills)
+    if any(event["kind"] == "wall_of_text" for event in manifest["events"]):
+        template = _wall_title_template()
+        expected_inventory.add(template.relative_path)
+        if files_hashes.get(template.relative_path) != template.content_hash:
+            raise _error(
+                "The packaged Text+ template differs from the pinned editable title"
+            )
+    if any(
+        event.get("wallOfText", {}).get("countdown") for event in manifest["events"]
+    ):
+        asset = dependencies["wallOfTextCountdown"]
+        directory = f"Media/Countdown/{asset['assetId']}"
+        countdown_paths = {
+            f"countdown:{PurePosixPath(path).name}": project_root / path
+            for path in files_hashes
+            if str(PurePosixPath(path).parent) == directory
+        }
+        for digest, relative in _wall_countdown_paths(
+            manifest, dependencies, countdown_paths
+        ).values():
+            expected_inventory.add(relative)
+            if files_hashes.get(relative) != digest:
+                raise _error(
+                    "A packaged countdown frame differs from the frozen sequence"
+                )
+    expected_inventory.update(packaged_pages)
+    expected_inventory.update(packaged_highlights)
     expected_inventory.update(
         item.relative_path
         for key, item in artifacts.items()
@@ -6180,7 +6731,15 @@ def _build_v2_package(
     prepared = _validate_preparations(
         document, dependencies, manifest, report, preparation_paths
     )
-    artifacts = _media_artifacts(manifest, prepared, media_paths, timing, cache)
+    artifacts = _media_artifacts(
+        manifest, dependencies, prepared, media_paths, timing, cache
+    )
+    pages = {
+        key.removeprefix("source:"): item.origin
+        for key, item in artifacts.items()
+        if key.startswith("source:")
+    }
+    artifacts |= _spotlight_artifacts(dependencies, manifest, pages)
     encoded_bars_evidence = _make_encoded_bars_evidence(
         manifest,
         dependencies,

@@ -54,6 +54,12 @@
         "$ref": "#/$defs/NarrationTokenTimingMapV2"
       }
     },
+    "missingResolveTransitions": {
+      "description": "Build computer's frozen inventory evidence for previously seen transition effects now missing.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["Cross Dissolve", "Edge Wipe"] }
+    },
     "rowAudioLowAttenuationDb": {
       "description": "Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.",
       "type": "number",
@@ -95,10 +101,28 @@
         "$ref": "#/$defs/YouTubePageInputV1"
       }
     },
+    "pageSpotlights": {
+      "description": "Verified highlight geometry for pages with saved word cues. Absent when no page has any.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PageSpotlightInputV1"
+      }
+    },
     "presenterAlignmentResolutions": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/PresenterAlignmentResolutionV1"
+      }
+    },
+    "wallOfTextCountdown": {
+      "description": "Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assetId", "contentHash", "frameCount"],
+      "properties": {
+        "assetId": { "$ref": "#/$defs/EntityId" },
+        "contentHash": { "$ref": "#/$defs/ContentHash" },
+        "frameCount": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       }
     },
     "lowerThirdTemplateRevision": {
@@ -124,6 +148,13 @@
       "type": "array",
       "uniqueItems": true,
       "items": { "$ref": "#/$defs/QuoteBoxTemplateBindingV2" }
+    },
+    "productionNotes": {
+      "description": "Production-note comments frozen with the build, oldest first. Absent means the build was not told about notes; an empty array means there are none.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FrozenProductionNoteV2"
+      }
     },
     "narrationBoundaryEvidence": {
       "type": "array",
@@ -250,6 +281,65 @@
     },
     "ContentHash": {
       "$ref": "script-document-v2.schema.json#/$defs/ContentHash"
+    },
+    "FrozenProductionNoteV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["threadId", "note", "anchor", "status"],
+      "properties": {
+        "threadId": { "$ref": "#/$defs/EntityId" },
+        "note": {
+          "description": "The whole comment. Comments are limited to 20,000 bytes when they are saved.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "status": { "enum": ["attached", "stale"] },
+        "anchor": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId", "startTokenId", "endTokenId"],
+              "properties": {
+                "kind": { "const": "text" },
+                "blockId": { "$ref": "#/$defs/EntityId" },
+                "startTokenId": { "$ref": "#/$defs/EntityId" },
+                "endTokenId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId", "cardId"],
+              "properties": {
+                "kind": { "const": "card" },
+                "blockId": { "$ref": "#/$defs/EntityId" },
+                "cardId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "blockId"],
+              "properties": {
+                "kind": { "const": "block" },
+                "blockId": { "$ref": "#/$defs/EntityId" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "afterBlockId", "beforeBlockId"],
+              "properties": {
+                "kind": { "const": "between_blocks" },
+                "afterBlockId": { "$ref": "#/$defs/EntityId" },
+                "beforeBlockId": { "$ref": "#/$defs/EntityId" }
+              }
+            }
+          ]
+        }
+      }
     },
     "QuoteBoxTemplateBindingV2": {
       "type": "object",
@@ -1497,6 +1587,29 @@
             "$ref": "#/$defs/OrdinaryPdfSegmentV1"
           }
         }
+      }
+    },
+    "HighlightAppearanceV1": {
+      "description": "The project's highlight look when the page was prepared.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dimPercent", "featherPageUnits"],
+      "properties": {
+        "dimPercent": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "featherPageUnits": { "type": "integer", "minimum": 0, "maximum": 40 }
+      }
+    },
+    "PageSpotlightInputV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payloadId", "revision", "appearance"],
+      "properties": {
+        "payloadId": { "$ref": "#/$defs/EntityId" },
+        "revision": {
+          "description": "The complete vera.page-revision.v1 record. Its own hash covers every field, and the script pins that hash.",
+          "type": "object"
+        },
+        "appearance": { "$ref": "#/$defs/HighlightAppearanceV1" }
       }
     },
     "YouTubePageInputV1": {

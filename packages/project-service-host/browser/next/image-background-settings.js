@@ -25,10 +25,22 @@ const kind = settingKind({
 export const sameBackground = (a, b) => (a === null || b === null || (validBackground(a) && validBackground(b))) && kind.same(a, b);
 export const backgroundPatch = kind.patch;
 export const readBackgroundView = kind.read;
-export const createImageBackgroundSettings = options => createSettingController(kind, options);
+const defaultColor = "#2f353e";
+
+// The project stores a color only while Solid color is in effect. As in r7, the chosen one waits
+// here behind Black and Blurred copy, for as long as this page is open, until a reset.
+export function createImageBackgroundSettings(options) {
+  const controller = createSettingController(kind, options);
+  let color = defaultColor;
+  controller.subscribe(state => {
+    const value = displayedValue(state);
+    if (value?.mode === "solid") color = value.color;
+    else if (state.phase === "saving" && state.intended === null) color = defaultColor;
+  });
+  return { ...controller, solidColor: () => color };
+}
 
 const optionLabels = { black: "Black (default)", blurred_copy: "Blurred copy of the image", solid: "Solid color" };
-const inactiveColor = "#2f353e";
 
 export function mountImageBackgroundCard(parent, controller) {
   const h = builder(parent.ownerDocument);
@@ -60,7 +72,7 @@ export function mountImageBackgroundCard(parent, controller) {
         input.disabled = !enabled;
       }
       color.disabled = !enabled || value?.mode !== "solid";
-      const next = value?.mode === "solid" ? value.color : inactiveColor;
+      const next = value?.mode === "solid" ? value.color : controller.solidColor();
       if (color.value !== next) color.value = next;
       hex.textContent = next;
     },

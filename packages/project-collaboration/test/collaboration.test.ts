@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { PageAuthoringService, ProjectDocumentError } from "@vera/project-documents";
+import { pageWriteRestorations } from "../../project-documents/src/page-authoring.js";
 import { buildBaseHistory, ids } from "../../contracts/test/page-revision-scenario.js";
 import { applyRowEditV2, findYouTubePresentationOwnerV2 } from "@vera/contracts/authoring-v2";
 import { presentationTimeBase } from "@vera/contracts/research-presentation-timing";
@@ -36,6 +37,148 @@ function narrationOf(item: CollaborationClient, row: string): NarrationBlockV2 {
   if (!block || block.type !== "narration") throw new Error("Missing narration fixture");
   return block;
 }
+
+describe("#1193 retained draft client", () => {
+  const stored: RetainedRestoreDraft = {
+    id: "stored", restoreRevision: 1, root: { document: { text: "previous draft" } },
+  };
+
+  it("reports failed reads independently of live sync and retries only storage", async () => {
+    const load = vi.fn<() => Promise<RetainedRestoreDraft[]>>()
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockRejectedValueOnce(new Error("read failed again"))
+      .mockResolvedValueOnce([stored]);
+    const save = vi.fn();
+    const item = client({ restoreDraftStore: { load, save } });
+    const send = vi.fn();
+    const remote = new Y.Doc();
+    const observed: unknown[] = [];
+    item.onChange(() => observed.push(item.restoreDraftReadState));
+    try {
+      item.attach({ send, close: () => undefined });
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) }));
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+      expect(observed).toContain("failed");
+      expect(item.state).toBe("synced");
+      expect(item.failure).toBeUndefined();
+      expect(item.retainedRestoreDrafts).toEqual([]);
+      send.mockClear();
+      observed.length = 0;
+      item.retryRestoreDraftLoad();
+      expect(item.restoreDraftReadState).toBe("loading");
+      item.retryRestoreDraftLoad();
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+      expect(observed).toEqual(["loading", "failed"]);
+      expect(load).toHaveBeenCalledTimes(2);
+      item.retryRestoreDraftLoad();
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+      expect(item.retainedRestoreDrafts).toEqual([stored]);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+      expect(item.state).toBe("synced");
+      expect(send).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+    } finally { remote.destroy(); }
+  });
+
+  it("distinguishes a synchronous read failure, an empty successful read and an absent store", async () => {
+    const load = vi.fn<() => RetainedRestoreDraft[]>()
+      .mockImplementationOnce(() => { throw new Error("unavailable"); })
+      .mockReturnValueOnce([]);
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const observed: unknown[] = [];
+    item.onChange(() => observed.push(item.restoreDraftReadState));
+    expect(item.restoreDraftReadState).toBe("loading");
+    await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("failed"));
+    expect(observed).toContain("failed");
+    item.retryRestoreDraftLoad();
+    await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+    expect(item.retainedRestoreDrafts).toEqual([]);
+    item.retryRestoreDraftLoad();
+    expect(load).toHaveBeenCalledTimes(2);
+    const noStore = client();
+    noStore.retryRestoreDraftLoad();
+    expect(noStore.restoreDraftReadState).toBe("idle");
+  });
+
+  it("merges a delayed load with the current retained draft exactly once", async () => {
+    let complete!: (drafts: RetainedRestoreDraft[]) => void;
+    const load = vi.fn(() => new Promise<RetainedRestoreDraft[]>((resolve) => { complete = resolve; }));
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const remote = new Y.Doc();
+    try {
+      item.attach({ send: () => undefined, close: () => undefined });
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) }));
+      item.doc.getMap("fixture").set("local", "in flight");
+      item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote), restoreRevision: 1 }));
+      await vi.waitFor(() => expect(item.hasPendingRestoreDraft).toBe(false));
+      const current = item.retainedRestoreDrafts[0]!;
+      complete([stored, { ...current, root: {} }]);
+      await vi.waitFor(() => expect(item.restoreDraftReadState).toBe("ready"));
+      expect(item.retainedRestoreDrafts).toEqual([stored, current]);
+      expect(item.hasKeptOfflineRestoreDraft).toBe(false);
+    } finally { remote.destroy(); }
+  });
+
+  it.each([false, true])("ignores a completed read after destroy (reject: %s)", async (reject) => {
+    let finish!: () => void;
+    const load = vi.fn(() => new Promise<RetainedRestoreDraft[]>((resolve, fail) => {
+      finish = () => reject ? fail(new Error("late failure")) : resolve([stored]);
+    }));
+    const item = client({ restoreDraftStore: { load, save: vi.fn() } });
+    const notify = vi.fn();
+    item.onChange(notify);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    item.destroy();
+    notify.mockClear();
+    finish();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(item.retainedRestoreDrafts).toEqual([]);
+    expect(item.restoreDraftReadState).toBe("loading");
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it.each(["restore_epoch_mismatch", "script_locked", "broadcast"] as const)(
+    "rejects waiters for locally retained edits (%s), but permits a fresh live sync", async (reason) => {
+      let finish!: () => void;
+      const item = client({ restoreDraftStore: {
+        load: () => [stored],
+        save: () => new Promise<void>((resolve) => { finish = resolve; }),
+      } });
+      const remote = new Y.Doc();
+      const transport = { send: () => undefined, close: () => undefined };
+      const update = encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote) });
+      const result = () => item.whenSynced().then(() => "resolved", (error: Error) => error.message);
+      try {
+        item.attach(transport);
+        item.receive(update);
+        await expect(item.whenSynced()).resolves.toBeUndefined();
+        item.doc.getMap("fixture").set("local", "in flight");
+        const before = [result(), result()];
+        if (reason === "broadcast") {
+          item.receive(encodeMessage({ type: "update", update: Y.encodeStateAsUpdate(remote), restoreRevision: 1 }));
+        } else {
+          item.receive(encodeMessage({ type: "refused", body: { seq: 1, code: reason } }));
+        }
+        expect(item.hasPendingRestoreDraft).toBe(true);
+        const pending = result();
+        const refusal = reason === "broadcast" ? "restore_epoch_mismatch" : reason;
+        const settled = vi.fn();
+        void Promise.all([...before, pending]).then(settled);
+        // The server has refused the edit, even before local persistence completes.
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith([refusal, refusal, refusal]));
+        finish();
+        await vi.waitFor(() => expect(item.hasPendingRestoreDraft).toBe(false));
+        item.attach(transport);
+        item.receive(update);
+        expect(await Promise.all([...before, pending])).toEqual([refusal, refusal, refusal]);
+        await expect(item.whenSynced()).resolves.toBeUndefined();
+        expect(item.retainedRestoreDrafts).toHaveLength(2);
+      } finally { remote.destroy(); }
+    },
+  );
+});
 
 describe("live collaboration", () => {
   // The first harness otherwise pays for cold PGlite startup and six migrations.
@@ -1079,6 +1222,38 @@ describe("live collaboration", () => {
         forged.destroy();
         await h.collaboration.closeWriteSession(h.projectId, session.writeSessionId!);
       }
+      if (delay === 0) {
+        // A collaborator really saves more than sixteen pages of intervening
+        // history. The cue and its owner remain unchanged throughout.
+        const next = structuredClone(first.document);
+        const section = next.activeDraft.blocks[0]!;
+        if (section.type !== "section") throw new Error("Missing section fixture");
+        let expectedRevision = first.revision;
+        for (let i = 0; i < 257; i++) {
+          section.title = "Peer save " + i;
+          section.version++;
+          const receipt = await h.documents.putDocument(h.projectId, h.editor, {
+            expectedRevision, clientMutationId: randomUUID(), document: next,
+          });
+          expect(receipt.revision).toBe(++expectedRevision);
+        }
+        await h.collaboration.flush(h.projectId);
+        await settle(la);
+        const later = await head();
+        expect(later.revision).toBeGreaterThanOrEqual(first.revision + 257);
+        expect(payloadOf(later.document)).toEqual(payloadOf(first.document));
+        // A plausible inverse of the text prune with an invented cue ID
+        // enters the same history-proof path, but has no authoritative match.
+        const invented = structuredClone(saved.document);
+        payloadOf(invented).pageCues![0]!.id = randomUUID();
+        expect(pageWriteRestorations(later.document, invented).restorations.get(occurrenceId))
+          .toMatchObject({ kind: "cue_history" });
+        const db = await h.pool.connect();
+        try {
+          await expect(h.documents.assertLivePageWrites(db, h.projectId, later.document, invented))
+            .rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+        } finally { db.release?.(); }
+      }
       a.undo(); await settle(la);
       expect(a.state).toBe("synced");
       expect(payloadOf((await head()).document)).toEqual(payloadOf(saved.document));
@@ -1111,6 +1286,65 @@ describe("live collaboration", () => {
       expect(a.state).toBe("synced");
       expect(payloadOf((await head()).document)).toEqual(payloadOf(second.document));
     } finally { await h.hub.close(); }
+  }, 120_000);
+
+  it("#2274 retains a refused Undo and queued typing, then saves fresh typing after recovery", async () => {
+    const h = await harness(["hello world", "peer row"]);
+    const [row, other] = h.rowIds as [string, string];
+    let complete!: () => void;
+    const save = vi.fn(() => new Promise<void>(resolve => { complete = resolve; }));
+    const a = client({ restoreDraftStore: { load: () => [], save } }), b = client();
+    const guard = vi.spyOn(h.documents, "assertLivePageWrites");
+    try {
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      const lb = await link(h.hub, h.projectId, h.editor, b);
+      await settle(la, lb);
+      editRow(a, row, text => text + " accepted");
+      await settle(la, lb);
+      expect(rowText(b, row)).toBe("hello world accepted");
+      guard.mockClear();
+      // The real host rejection/transaction rollback, at the same guard
+      // that refuses a Page history proof. The next frame is already queued.
+      guard.mockRejectedValueOnce(new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" }));
+      a.undo();
+      await Promise.resolve();
+      editRow(a, other, text => text + " queued");
+      await settle(la, lb);
+      expect(a.failure).toBe("update_refused");
+      expect(a.hasPendingRestoreDraft).toBe(true);
+      expect(a.isDocumentReady).toBe(false);
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(rowText(b, row)).toBe("hello world accepted");
+      expect(rowText(b, other)).toBe("peer row");
+      expect(a.retainedRestoreDrafts).toHaveLength(1);
+      const retained = a.retainedRestoreDrafts[0]!;
+      expect(retained.reason).toBe("update_refused");
+      const retainedDocument = retained.root.document as unknown as ScriptDocumentV2;
+      expect(retainedDocument.activeDraft.blocks.find(block => block.id === other))
+        .toMatchObject({ id: other, text: "peer row queued" });
+
+      // Another collaborator can save while this client retains its draft.
+      editRow(b, other, text => text + " saved by peer");
+      await settle(lb);
+      complete();
+      await vi.waitFor(() => expect(a.state).toBe("offline"));
+      const reconnected = await link(h.hub, h.projectId, h.owner, a);
+      await settle(reconnected, lb);
+      expect(a.state).toBe("synced");
+      expect(rowText(a, row)).toBe("hello world accepted");
+      expect(rowText(a, other)).toBe("peer row saved by peer");
+      expect(a.undoManager.canUndo()).toBe(false);
+      editRow(a, row, text => text + " typed next");
+      await settle(reconnected, lb);
+      expect(a.state).toBe("synced");
+      expect(a.hasAcknowledgedDocument).toBe(true);
+      expect(rowText(b, row)).toBe("hello world accepted typed next");
+      const saved = await h.documents.getDocument(h.projectId, h.owner);
+      expect(saved.document.activeDraft.blocks).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: row, text: "hello world accepted typed next" }),
+        expect.objectContaining({ id: other, text: "peer row saved by peer" }),
+      ]));
+    } finally { guard.mockRestore(); await h.hub.close(); }
   }, 30_000);
 
   it.each([0, 60_000])("restores a deleted exact Page through live Undo (delay %i)", async delay => {
@@ -1347,6 +1581,56 @@ describe("live collaboration", () => {
     await h.hub.close();
   });
 
+  it("#1184 sends edits kept from an earlier visit once, beside what others wrote, and only as their writer", async () => {
+    const h = await harness(["hello world", "second row"]);
+    const [row, other] = h.rowIds as [string, string];
+    const online = client(), before = client();
+    const owner = await link(h.hub, h.projectId, h.owner, online);
+    const first = await link(h.hub, h.projectId, h.editor, before);
+    await settle(owner, first);
+    expect(before.unsentUpdate()).toBeUndefined();
+    first.drop();
+    editRow(before, row, text => text + " offline");
+    const kept = before.unsentUpdate()!;
+    editRow(online, row, text => "Oh " + text);
+    editRow(online, other, text => text + " too");
+    await settle(owner);
+
+    // Somebody else's page could not send them even if it had them.
+    const stranger = client();
+    const intruding = await link(h.hub, h.projectId, h.owner, stranger);
+    await settle(owner, intruding);
+    const again = client();
+    const returned = await link(h.hub, h.projectId, h.editor, again);
+    await settle(owner, returned);
+    expect(again.adopt({ ...kept, restoreRevision: kept.restoreRevision + 1 })).toBe(false);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    expect(again.adopt(kept)).toBe(true);
+    expect(again.hasUnsyncedChanges).toBe(true);
+    await settle(owner, returned);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    expect(rowText(online, other)).toBe("second row too");
+    // Taking them twice, or the first page coming back as well, repeats nothing.
+    expect(again.adopt(kept)).toBe(true);
+    expect(again.hasUnsyncedChanges).toBe(false);
+    const second = await link(h.hub, h.projectId, h.editor, before);
+    await settle(owner, returned, second);
+    expect(before.hasUnsyncedChanges).toBe(false);
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    // They are not this visit's edits to undo.
+    expect(again.undoManager.canUndo()).toBe(false);
+
+    first.drop();
+    second.drop();
+    editRow(before, row, text => text + " secret");
+    expect(stranger.adopt(before.unsentUpdate()!)).toBe(true);
+    await settle(owner, intruding);
+    expect(stranger.failure).toBe("client_identity_conflict");
+    expect(rowText(online, row)).toBe("Oh hello world offline");
+    await h.hub.close();
+  });
+
   it.each([false, true])("#1095 keeps offline edits across Restore (first storage write fails: %s)", async (failFirstWrite) => {
     const h = await harness();
     const row = h.rowIds[0]!;
@@ -1376,6 +1660,7 @@ describe("live collaboration", () => {
       editor.drop();
       editRow(offline, row, (text) => text.replace("hello", "goodbye"));
       const draftRoot = offline.read();
+      const waiter = offline.whenSynced().then(() => "resolved", (error: Error) => error.message);
 
       const { documentRevision: revision, documentDigest: digest, liveSequence } = online.status!;
       const restored = await h.documents.restoreCheckpoint(h.projectId, h.owner, checkpointId, {
@@ -1419,6 +1704,8 @@ describe("live collaboration", () => {
       offline.retry();
       expect(rowText(offline, row)).toBe("hello world");
       expect(offline.hasAcknowledgedDocument).toBe(true);
+      expect(await waiter).toBe("restore_epoch_mismatch");
+      await expect(offline.whenSynced()).resolves.toBeUndefined();
       expect(offline.retainedRestoreDrafts).toEqual(savedDrafts);
       expect(offline.hasKeptOfflineRestoreDraft).toBe(true);
       resumed.drop();
@@ -1449,7 +1736,9 @@ describe("live collaboration", () => {
       await settle(editor);
       editor.drop();
       editRow(offline, row, (text) => text + " offline");
+      const waiter = offline.whenSynced();
       await settle(await link(h.hub, h.projectId, h.editor, offline));
+      await expect(waiter).resolves.toBeUndefined();
       expect(offline.state).toBe("synced");
       expect(rowText(offline, row)).toBe("hello world offline");
       expect(offline.retainedRestoreDrafts).toEqual([]);

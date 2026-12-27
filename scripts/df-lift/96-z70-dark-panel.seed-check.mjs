@@ -198,8 +198,9 @@ export default {
       await assertChrome(root, viewport, false);
       assert.equal(await root.locator("h3").innerText(), "EV24 Lower third · fields");
       assert.ok(await root.isVisible() && await body.isVisible());
-      for (const label of ["Country", "Year", "Override top line", "Override bottom line"]) {
-        const control = body.locator('[aria-label="' + label + '"]');
+      // S17's own names: Country, Year and both Override boxes take theirs from their labels.
+      for (const control of [body.getByRole("combobox", { name: "Country", exact: true }), body.getByRole("spinbutton", { name: "Year", exact: true }),
+        ...["Override top line", "Override bottom line"].map(title => body.getByRole("checkbox", { name: "Override", exact: true }).and(body.locator('[title="' + title + '"]')))]) {
         assert.equal(await control.count(), 1);
         assert.ok(await control.isVisible() && await control.isDisabled());
       }

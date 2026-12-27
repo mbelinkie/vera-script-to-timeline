@@ -234,6 +234,21 @@ function attachment(document: ScriptDocumentV2, anchor: CommentAnchorV2): Commen
   return { anchor: structuredClone(anchor), status: "attached", tokens: [], quotedText: null };
 }
 
+/** Where an attachment's own target is in another saved version of the script, or null.
+ * Words and cards keep their IDs when a split or join moves them to another row. */
+export function commentAnchorInDocumentV2(
+  document: ScriptDocumentV2, { anchor, tokens }: Pick<CommentAttachmentV2, "anchor" | "tokens">,
+): CommentAnchorV2 | null {
+  const found = (candidate: CommentAnchorV2) => {
+    const target = attachment(document, candidate);
+    return target && sameAuthoringJsonV2(target.tokens, tokens) ? target.anchor : null;
+  };
+  const own = found(anchor);
+  if (own || anchor.kind !== "text" && anchor.kind !== "card") return own;
+  const moved = document.activeDraft.blocks.flatMap(({ id }) => found({ ...anchor, blockId: id }) ?? []);
+  return moved.length === 1 ? moved[0]! : null;
+}
+
 function capturedAttachment(document: ScriptDocumentV2, op: Anchored): CommentAttachmentV2 | null {
   if (op.anchorCapture && op.anchorCapture.projectId !== document.projectId) return null;
   const target = attachment(document, op.anchor);

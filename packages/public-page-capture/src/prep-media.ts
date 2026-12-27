@@ -21,6 +21,8 @@ import type {
 import { isDeepStrictEqual } from "node:util";
 import { pagePlacementProblem, selectedPageIdentity, type SelectedPageIdentity } from "@vera/contracts/authoring-v2-page";
 
+import { resolveHighlightAppearance, type HighlightAppearance } from "@vera/contracts/highlight-appearance";
+import type { PageRevision } from "@vera/contracts/page-revision";
 import { readPinnedLocalCapture, readPinnedResearchPage, type ResearchPageReadPort,
   type ResearchPdfPageReadPort, type ResearchPdfInspector } from "./authoring-capture.js";
 import { readResearchPdfPagePin, type ResearchPdfPagePinV1,
@@ -62,8 +64,12 @@ export interface WebpageCaptureResult {
   /** Explicitly selected and verified original; the registered raster remains
    * the unchanged Page identity, not a fallback rendering for this pin. */
   readonly ordinaryPdfDelivery?: OrdinaryPdfSpotlightDelivery;
+  /** The verified geometry behind this page's saved word cues (#169). */
+  readonly spotlight?: { readonly revision: PageRevision; readonly appearance: HighlightAppearance };
   readonly researchPdf?: { readonly path: string; readonly pin: ResearchPdfPagePinV1;
     readonly manifest: ResearchPdfPageManifestV1 };
+  /** Digest of the saved source this was verified for. The address itself may contain a credential. */
+  readonly authoredSourceDigest?: string;
 }
 
 export interface WebpagePrepMediaOptions {
@@ -106,6 +112,8 @@ export interface WebpagePrepMediaOptions {
       readonly local?: { readonly saved: PdfCropAuthority["saved"]; readonly service: PdfCropAuthority["service"] };
     }>;
   };
+  /** The project's current highlight look. Required once a page has word cues; never assumed. */
+  readonly highlightAppearance?: HighlightAppearance;
   readonly suppliedPictures?: Pick<SuppliedPictureReadOptions, "authorization" | "references" | "store"> & {
     readonly captureIds: ReadonlySet<string>;
   };
@@ -416,6 +424,7 @@ async function prepareUrl(
 export async function preparePublicWebpageVisuals(
   authored: ScriptDocumentV2,
   options: WebpagePrepMediaOptions,
+  scope: "all" | "capture_handoff" = "all",
 ): Promise<WebpagePrepMediaOutcome> {
   if (authored.projectId !== options.projectId || options.reference.projectId !== options.projectId ||
       options.reference.resourceId !== authored.id ||
@@ -468,16 +477,19 @@ export async function preparePublicWebpageVisuals(
     if (payload.pictureKind !== "capture") return;
     const source = payload.source;
     if (source.kind === "research_saved_page") {
+      if (scope === "capture_handoff") return; // Saved Research pages use the ordinary PDF delivery path.
       captures.push({ ...await prepareSavedPage(payload, source, ordinary?.plan), owner });
       if (ordinary) usedOrdinaryPdf.add(payload.payloadId);
       return;
     }
+    const sourceDigest = digest(canonicalJson(source as unknown as JsonValue));
     if (source.kind === "research_page_revision" || (source.kind === "capture_revision" && source.identity)) {
       const problem = pagePlacementProblem(payload, options.projectId);
       if (problem) throw new Error(problem);
       const reference = { ...options.reference, occurrenceId: payload.payloadId };
       let identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
       let bytes: Buffer;
+      let spotlight: WebpageCaptureResult["spotlight"];
       if (source.kind === "research_page_revision") {
         const validateGroups = (revision: Awaited<ReturnType<typeof readPinnedResearchPage>>["revision"]) => {
           const groups = new Set(revision.groups.map(group => group.id));
@@ -516,6 +528,10 @@ export async function preparePublicWebpageVisuals(
         const verified = await readPinnedResearchPage(options.researchPages, source);
         bytes = verified.bytes;
         validateGroups(verified.revision);
+        if (payload.pageCues?.length) {
+          if (!options.highlightAppearance) throw new Error("The project's highlight settings are unavailable.");
+          spotlight = { revision: verified.revision, appearance: resolveHighlightAppearance(options.highlightAppearance) };
+        }
       } else {
         if (!options.pinnedLocal || !source.identity) throw new Error("Exact local Page read is unavailable.");
         identity = source.identity;
@@ -544,7 +560,8 @@ export async function preparePublicWebpageVisuals(
       captures.push({ payloadId: payload.payloadId, label: "Pinned Page", status: still.reused ? "reused" : "ready",
         reason: null, rasterPath: still.path, captureId: identity.captureId,
         revisionId: "revisionId" in identity ? identity.revisionId : null, artifactDigest: identity.rasterDigest,
-        selectedPage: identity, owner, ...(delivery && { ordinaryPdfDelivery: delivery }) });
+        selectedPage: identity, owner, authoredSourceDigest: sourceDigest, ...(delivery && { ordinaryPdfDelivery: delivery }),
+        ...(spotlight && { spotlight }) });
       return;
     }
     if (source.kind === "capture_revision" && options.suppliedPictures?.captureIds.has(source.captureId)) {
@@ -565,7 +582,7 @@ export async function preparePublicWebpageVisuals(
     // occurrence already requested this URL. #39 deduplicates capture jobs;
     // the verified disk cache deduplicates bytes.
     const result = await prepareUrl(payload as VisualPayload & { source: CaptureUrl }, options, store);
-    captures.push(result);
+    captures.push({ ...result, owner, authoredSourceDigest: sourceDigest });
     if ((result.status === "ready" || result.status === "reused") && result.captureId && result.revisionId) {
       payload.source = { kind: "capture_revision", captureId: result.captureId, revisionId: result.revisionId };
     } else {
@@ -578,18 +595,23 @@ export async function preparePublicWebpageVisuals(
     }
   };
   for (const block of document.activeDraft.blocks) {
+    // The compiler uses the accepted Resolve cut, not this row's visuals.
+    if (scope === "capture_handoff" && "resolveCut" in block && block.resolveCut) continue;
     if (block.type === "visual_only") {
       const owner = { kind: "visual_only_block", blockId: block.id } as const;
       await preparePayload(block.payload, owner);
       for (const visual of block.additionalVisuals ?? []) {
-        if (selectedPageIdentity(visual.payload)) await preparePayload(visual.payload, owner);
+        if (selectedPageIdentity(visual.payload) || (scope === "capture_handoff" && visual.payload.source.kind === "url")) await preparePayload(visual.payload, owner);
       }
     }
     if (block.type === "narration" && block.state === "active") {
       for (const slot of block.primaryVisualSequence?.slots ?? []) {
         if (slot.kind === "content" && slot.payload.kind === "visual") await preparePayload(slot.payload, { kind: "primary_slot", sequenceId: block.primaryVisualSequence!.id, slotId: slot.id });
       }
-      for (const overlay of block.overlayEvents) await preparePayload(overlay.payload, { kind: "overlay_event", blockId: block.id, overlayEventId: overlay.id });
+      for (const overlay of block.overlayEvents) {
+        if (scope === "capture_handoff" && (overlay.quoteBox || overlay.lowerThird || overlay.table)) continue;
+        await preparePayload(overlay.payload, { kind: "overlay_event", blockId: block.id, overlayEventId: overlay.id });
+      }
     }
   }
   if (options.researchPdf && [...options.researchPdf.pins.keys()].some(id => !usedPdfPins.has(id)))
