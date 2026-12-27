@@ -10,7 +10,7 @@ import re
 import stat
 import tempfile
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from http.client import HTTPException
@@ -67,6 +67,38 @@ class _Response:
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args: Any, **kwargs: Any) -> None:
         return None
+
+
+def _built_research_clips(document: dict[str, Any]) -> Iterator[dict[str, Any] | None]:
+    """Clips a build would show. Waiting and stashed visuals are not built."""
+    for row in document["activeDraft"]["blocks"]:
+        if row["type"] == "visual_only":
+            for visual in (row, *row.get("additionalVisuals", [])):
+                yield visual.get("researchClip")
+        elif row["type"] == "narration" and row["state"] == "active":
+            yield (row.get("attachedFootage") or {}).get("clip", {}).get("researchClip")
+            slots = (row.get("primaryVisualSequence") or {}).get("slots", [])
+            for owner in (*slots, *row.get("overlayEvents", [])):
+                yield owner.get("payload", {}).get("researchClip")
+
+
+def refuse_plain_research_clips(document: dict[str, Any]) -> None:
+    """Stop before any download or narration; the wording matches the compiler's."""
+    for clip in _built_research_clips(document):
+        if not clip or clip.get("transcriptEvidence") != "none":
+            continue
+        source = clip["source"]
+        title = clip.get("title") or source.get("title") or "Untitled clip"
+        reason = (
+            "Its original is a file on someone's Mac, and builds can't use those "
+            "files yet."
+            if "localFile" in source
+            else "It has no transcript, and builds can't use clips like that yet."
+        )
+        raise ValueError(
+            f'RESEARCH_MEDIA_UNRESOLVED: The clip "{title}" can\'t be built yet. '
+            f"{reason} Move it to the Stash to build the rest of the script."
+        )
 
 
 def acquire_research_cut(

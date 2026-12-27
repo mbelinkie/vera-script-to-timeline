@@ -384,11 +384,14 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       meta.append(makeElement(document, "span", "visual-card__source-state",
         `Frames ${range.startFrame}–${end} (end exclusive)`));
     }
-    const inspect = makeElement(document, "button", "visual-card__inspect-footage",
-      binding && range ? "Refine clip" : "Inspect footage");
-    inspect.type = "button";
-    inspect.dataset.inspectFootage = "";
-    meta.append(inspect);
+    // The inspector reads transcript evidence, which a plain Research clip does not have.
+    if (researchClip.transcriptEvidence !== "none") {
+      const inspect = makeElement(document, "button", "visual-card__inspect-footage",
+        binding && range ? "Refine clip" : "Inspect footage");
+      inspect.type = "button";
+      inspect.dataset.inspectFootage = "";
+      meta.append(inspect);
+    }
   }
   if (researchClip && !payload?.frameBinding && !options.frameBinding) {
     meta.append(makeElement(document, "span", "visual-card__source-state", "Research · Playback unavailable"));

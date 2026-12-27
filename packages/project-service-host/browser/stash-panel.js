@@ -464,14 +464,15 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
   }
 
   function loggedRange(snapshot) {
-    const range = snapshot?.loggedSelection;
+    const range = snapshot?.transcriptEvidence === "none"
+      ? { exportStartMs: snapshot.startMs, exportEndMs: snapshot.endMs } : snapshot?.loggedSelection;
     if (!Number.isFinite(range?.exportStartMs) || !Number.isFinite(range?.exportEndMs)) return "Logged range unavailable";
     return `Logged range ${(range.exportStartMs / 1000).toFixed(3)}–${(range.exportEndMs / 1000).toFixed(3)} s`;
   }
 
   async function previewStashClip(snapshot, opener) {
-    if (!snapshot || !loadClip) {
-      status.textContent = `${snapshot?.video?.title ?? "This clip"} · ${loggedRange(snapshot)} · Playback unavailable here.`;
+    if (!snapshot?.video || !loadClip) {
+      status.textContent = `${snapshot?.video?.title ?? snapshot?.title ?? snapshot?.source?.title ?? "This clip"} · ${loggedRange(snapshot)} · Playback unavailable here.`;
       return;
     }
     const started = generation;

@@ -42,6 +42,7 @@ from .prep_media_pages import (
     page_occurrences,
     prepare_page_captures,
 )
+from .prep_media_research import refuse_plain_research_clips
 from .prep_media_research_still import (
     KeptStillReader,
     ResearchStillError,
@@ -464,6 +465,7 @@ def prepare_project(
     ):
         if raw_document[document_key] != frozen[frozen_key]:
             raise ValueError("Compiler inputs belong to a different frozen script")
+    refuse_plain_research_clips(raw_document)
     authored_digest = _compiler_hash(raw_document)
     freeze_quote_box_inputs(raw_document, dependencies)
     freeze_lower_third_inputs(raw_document, dependencies)

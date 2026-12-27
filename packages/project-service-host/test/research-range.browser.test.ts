@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -219,7 +220,7 @@ it("clears a failed preparation after retrying a supported one-frame sound lead"
     if (row?.type !== "narration") throw new Error("Expected the saved narrated use");
     const slot = row.primaryVisualSequence?.slots[0];
     if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected the saved visual");
-    expect(slot.payload.researchClip?.loggedSelection).toMatchObject({ exportStartMs: 134_000, exportEndMs: 142_000 });
+    expect(transcriptResearchClipV2(slot.payload.researchClip)?.loggedSelection).toMatchObject({ exportStartMs: 134_000, exportEndMs: 142_000 });
     expect(slot.payload.selectedSourceRange).toBeUndefined();
     expect(await f.head()).toEqual(saved);
   }, f => f.media("missing"));
