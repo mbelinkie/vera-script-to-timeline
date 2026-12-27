@@ -60,6 +60,7 @@ from .research_cut_binding import (
 from .research_music import locate_research_music
 from .still_credit import freeze_still_credit_inputs
 from .v2_package import _compiler_hash
+from .wall_countdown import MAX_MANIFEST_BYTES, countdown_frames, has_wall_of_text
 
 Json = dict[str, Any]
 
@@ -69,6 +70,56 @@ def _plain(path: Path) -> Path:
     if ".." in path.parts or any(part.is_symlink() for part in (path, *path.parents)):
         raise ValueError("Prep Media paths must be local and cannot use symlinks")
     return path
+
+
+def _bind_countdown(
+    document: Json, settings: Json | None, dependencies: Json, media_paths: Json
+) -> None:
+    if not has_wall_of_text(document):
+        return
+    if settings is not None:
+        if (
+            settings.get("schemaVersion") != "authoring-project-settings/v2"
+            or settings.get("projectId") != document["projectId"]
+            or settings.get("settingsHash") != dependencies["document"]["settingsHash"]
+        ):
+            raise ValueError("Countdown settings belong to a different frozen project")
+        descriptor = settings.get("wallOfTextCountdown")
+        if descriptor is None:
+            dependencies.pop("wallOfTextCountdown", None)
+            return
+    else:
+        descriptor = dependencies.get("wallOfTextCountdown")
+        if descriptor is None:
+            return
+
+    def locator(name: str, default: Path | None = None) -> Path:
+        value = media_paths.get(f"countdown:{name}", default)
+        if not isinstance(value, (str, Path)) or not Path(value).is_absolute():
+            raise ValueError(f"Prep Media requires a local countdown path for {name}")
+        path = _plain(Path(value))
+        if not path.is_file():
+            raise ValueError(f"Prep Media could not find countdown file {name}")
+        return path
+
+    try:
+        manifest_path = locator("manifest.json")
+        with manifest_path.open("rb") as manifest:
+            frames = countdown_frames(
+                manifest.read(MAX_MANIFEST_BYTES + 1), descriptor, document["projectId"]
+            )
+        for name, length, digest in frames:
+            frame = locator(name, manifest_path.with_name(name))
+            if frame.stat().st_size != length or "sha256:" + hash_file(frame) != digest:
+                raise ValueError(
+                    f"Countdown frame {name} differs from its frozen manifest"
+                )
+            media_paths[f"countdown:{name}"] = str(frame)
+        dependencies["wallOfTextCountdown"] = {
+            key: descriptor[key] for key in ("assetId", "contentHash", "frameCount")
+        }
+    except (KeyError, TypeError, OSError) as error:
+        raise ValueError(f"Invalid frozen countdown inputs: {error}") from error
 
 
 def _label(snapshot: Json) -> str:
@@ -489,6 +540,9 @@ def prepare_project(
 
     preparations = companion("preparation-paths.json")
     media_paths = companion("media-paths.json")
+    settings_path = _companion(input_root, "settings.json")
+    settings = read_json_object(settings_path) if settings_path is not None else None
+    _bind_countdown(raw_document, settings, dependencies, media_paths)
     verify_ordinary_pdf_artifacts(dependencies, media_paths, (media_root,))
     kept_stills = _research_still_occurrences(raw_document)
     page_handoff = _companion(input_root, HANDOFF_FILE)
