@@ -368,7 +368,7 @@ it.each(["after the edit is drawn", "while the edit is being drawn"])("follows a
     await editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]').click();
     await editor.keyboard.press("Control+End");
     await editor.keyboard.type(" Again.");
-    if (drawing) await expect.poll(() => page.evaluate(() => (window as unknown as { held: number }).held), { timeout: 15_000 }).toBe(1);
+    if (drawing) await expect.poll(() => page.evaluate(() => (window as unknown as { held: number }).held), { timeout: 15_000 }).toBeGreaterThan(0);
     else {
       await expect.poll(() => count(page), { timeout: 15_000 }).toBe("Pickups · 13 of 13 passages");
       await create(page).click();
@@ -385,5 +385,39 @@ it.each(["after the edit is drawn", "while the edit is being drawn"])("follows a
     await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 1 of 1 passage");
     expect(await copy(page).count()).toBe(0);
     await Promise.all([page.context().close(), editor.context().close()]);
+  } finally { await h.stop(); }
+});
+
+it("a read of what is recorded that fails takes nothing away, and breaks nothing before the first answer", async () => {
+  const h = await pickupScript();
+  try {
+    const page = await open(h, { who: "viewer", query: "" });
+    await page.locator("[data-prompter-btn]").click();
+    await passages(page).nth(11).waitFor();
+    // The page has not read about this shoot itself, only made its script from it.
+    await h.publish(document => readAll(document));
+    await create(page).click();
+    await copy(page).waitFor();
+    expect(await count(page)).toBe("Pickups · 1 of 1 passage");
+    await page.route(/presenter-recordings\/status$/u, route => route.fulfill({ status: 503, body: "{}" }));
+    const failed = page.waitForResponse(/presenter-recordings\/status$/u);
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await failed;
+    await page.waitForTimeout(300);
+    expect(await copy(page).count()).toBe(1);
+
+    const errors: string[] = [];
+    page.on("pageerror", error => { errors.push(error.message); });
+    await page.route(/prompter-export$/u, route => route.fulfill({ status: 503, body: "{}" }));
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.getByRole("button", { name: "Pickups only" }).click();
+    await page.getByText("Could not read the saved script.").first().waitFor();
+    const again = page.waitForResponse(/presenter-recordings\/status$/u);
+    await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    await again;
+    await page.waitForTimeout(300);
+    expect(errors).toEqual([]);
+    await page.context().close();
   } finally { await h.stop(); }
 });

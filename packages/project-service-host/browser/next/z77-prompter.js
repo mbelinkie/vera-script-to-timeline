@@ -481,8 +481,10 @@ export function mountPrompter(ctx) {
   // A new shoot changes what is left to record without changing the script. What is shown is compared with the answer
   // itself: a shoot can follow a colleague's edit so closely that one answer brings both, after the edit was drawn alone.
   function catchUp() {
+    // A read that failed is no answer: it still holds the one before.
+    if (disposed || !pickupsMode() || !shownPickups || recording()?.failed) return;
     const now = needs();
-    if (!disposed && pickupsMode() && shownPickups?.revision === now.at && JSON.stringify(shownPickups.needed) !== now.list) void prepare(false);
+    if (shownPickups.revision === now.at && JSON.stringify(shownPickups.needed) !== now.list) void prepare(false);
   }
   const follow = () => {
     stopReading();
