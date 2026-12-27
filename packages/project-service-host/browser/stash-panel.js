@@ -463,6 +463,8 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
     return formNode;
   }
 
+  const clipTitle = (snapshot) => snapshot?.video?.title ?? snapshot?.title ?? snapshot?.source?.title;
+
   function loggedRange(snapshot) {
     const range = snapshot?.transcriptEvidence === "none"
       ? { exportStartMs: snapshot.startMs, exportEndMs: snapshot.endMs } : snapshot?.loggedSelection;
@@ -472,7 +474,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
 
   async function previewStashClip(snapshot, opener) {
     if (!snapshot?.video || !loadClip) {
-      status.textContent = `${snapshot?.video?.title ?? snapshot?.title ?? snapshot?.source?.title ?? "This clip"} · ${loggedRange(snapshot)} · Playback unavailable here.`;
+      status.textContent = `${clipTitle(snapshot) ?? "This clip"} · ${loggedRange(snapshot)} · Playback unavailable here.`;
       return;
     }
     const started = generation;
@@ -679,7 +681,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
         for (let parent = entry.parentRowId; parent && depth < item.entries.length; parent = parents.get(parent)) depth++;
         li.style.setProperty("--stash-depth", String(Math.min(depth, 5)));
         const row = entry.row;
-        const label = row.text ?? row.title ?? row.researchClip?.video?.title ?? row.researchClip?.title ?? "Saved visual";
+        const label = row.text ?? row.title ?? clipTitle(row.researchClip) ?? "Saved visual";
         const actionButton = (kind, caption) => {
           const button = make(doc, "button", caption);
           button.type = "button";
@@ -736,7 +738,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
           const memberList = make(doc, "ul");
           memberList.dataset.stashGroupMembers = entry.group.id;
           for (const member of members) {
-            const memberRow = make(doc, "li", member.row.text ?? member.row.title ?? member.row.researchClip?.title ?? "Saved row");
+            const memberRow = make(doc, "li", member.row.text ?? member.row.title ?? clipTitle(member.row.researchClip) ?? "Saved row");
             memberRow.dataset.stashGroupMemberId = member.rowId;
             memberList.append(memberRow);
           }
@@ -780,7 +782,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
         if (entry.kind === "note" && row.attachedFootage?.clip) {
           const clip = row.attachedFootage.clip;
           const clipSnapshot = clip.researchClip;
-          const strip = make(doc, "div", `Attached footage · ${clipSnapshot?.video?.title ?? clip.payload?.displayName ?? "Saved clip"} · ${loggedRange(clipSnapshot)}`);
+          const strip = make(doc, "div", `Attached footage · ${clipTitle(clipSnapshot) ?? clip.payload?.displayName ?? "Saved clip"} · ${loggedRange(clipSnapshot)}`);
           strip.className = "stash-attached-footage";
           strip.draggable = !readonly;
           li.append(strip);
@@ -866,7 +868,7 @@ export function mountStashPanel({ root, script, actions, getDocument, onOpen, re
           const remove = make(doc, "button", entry.group ? "Delete group" : "Delete saved item");
           remove.type = "button";
           const attachedClip = row.attachedFootage?.clip;
-          const attachedTitle = attachedClip?.researchClip?.video?.title ?? attachedClip?.payload?.displayName;
+          const attachedTitle = clipTitle(attachedClip?.researchClip) ?? attachedClip?.payload?.displayName;
           remove.addEventListener("click", () => void runMutation(() => actions.deleteSaved(entry.rowId),
             attachedTitle ? `Deleted note and ${attachedTitle} from Stash.` : "Deleted from Stash.",
             "The item was not deleted. See script status."));

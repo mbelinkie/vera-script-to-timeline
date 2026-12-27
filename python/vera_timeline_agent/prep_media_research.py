@@ -93,7 +93,8 @@ def refuse_plain_research_clips(document: dict[str, Any]) -> None:
             "Its original is a file on someone's Mac, and builds can't use those "
             "files yet."
             if "localFile" in source
-            else "It has no transcript, and builds can't use clips like that yet."
+            else "It was placed without a transcript, and builds can't use clips like "
+            "that yet."
         )
         raise ValueError(
             f'RESEARCH_MEDIA_UNRESOLVED: The clip "{title}" can\'t be built yet. '

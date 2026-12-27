@@ -20,5 +20,5 @@ export function researchClipTitleV2(clip: ResearchClipRecordV2): string {
 export function plainResearchClipBuildRefusalV2(clip: ResearchPlainClipSnapshotV2): string {
   return `The clip "${researchClipTitleV2(clip)}" can't be built yet. ${clip.source.localFile
     ? "Its original is a file on someone's Mac, and builds can't use those files yet."
-    : "It has no transcript, and builds can't use clips like that yet."} Move it to the Stash to build the rest of the script.`;
+    : "It was placed without a transcript, and builds can't use clips like that yet."} Move it to the Stash to build the rest of the script.`;
 }

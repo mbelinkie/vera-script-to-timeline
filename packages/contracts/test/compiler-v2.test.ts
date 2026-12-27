@@ -4835,7 +4835,7 @@ describe("Research snapshot readiness (issue 367 phase 3)", () => {
       }
     }
     expect(compileTimelineV2(visualOnlyDocument(plainOccurrence(731600, plainPlayerClip())), deps)).toMatchObject({
-      ok: false, diagnostics: [{ message: expect.stringContaining('"Untitled clip" can\'t be built yet. It has no transcript') as string }] });
+      ok: false, diagnostics: [{ message: expect.stringContaining('"Untitled clip" can\'t be built yet. It was placed without a transcript') as string }] });
   });
 
   it("continues to refuse active unresolved Research footage even when a separate clip is parked in Stash", () => {

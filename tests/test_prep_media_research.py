@@ -1088,6 +1088,6 @@ def test_prepare_refuses_before_any_download_or_narration(tmp_path: Path) -> Non
     def never(*_: Any, **__: Any) -> None:
         pytest.fail("Nothing may be fetched or spoken for a refused build")
 
-    with pytest.raises(ValueError, match='"Untitled clip" can\'t be built yet'):
+    with pytest.raises(ValueError, match="placed without a transcript"):
         prepare_project(script, tmp_path, project, acquire=never, narration=never)
     assert list(project.iterdir()) == []

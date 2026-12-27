@@ -65,6 +65,9 @@ describe("a Research clip without transcript evidence", () => {
       { ...row, payload: { ...row.payload, pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId: researchId(9) } } },
     ];
     for (const claim of claims) expect(codes(script(claim))).not.toEqual([]);
+    const { payload, visualOnlyTiming, researchClip } = plainOccurrence(720450);
+    const extra = { payload, visualOnlyTiming, researchClip: researchClip!, frameBinding: binding };
+    expect(codes(script({ ...row, additionalVisuals: [extra] }))).not.toEqual([]);
     for (const index of [0, 1, 2]) {
       const { note, payloads } = narrated(plainLibraryClip());
       payloads[index]!.frameBinding = binding;
