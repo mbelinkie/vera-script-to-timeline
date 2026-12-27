@@ -745,11 +745,11 @@ export function createEdits({ document, status, remount }) {
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
       const wallCopy = command.kind === "set_wall_of_text_copy";
-      if (wallCopy) focus = { ...focus, ifActive: document.activeElement };
+      const drawFocus = wallCopy ? { ...focus, ifActive: document.activeElement } : focus;
       const result = await owner.visual(rowId, command, label, focus, expectedCopy);
       if (owner !== writer) return result;
       if (result.ok) onSaved?.();
-      if (result.ok || !wallCopy) await redraw(focus);
+      if (result.ok || !wallCopy) await redraw(drawFocus);
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
