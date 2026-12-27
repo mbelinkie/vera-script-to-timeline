@@ -412,7 +412,7 @@ function members({ h, add, settings, actorId, readOnly }) {
   const list = h("div", "ps-roster");
   const feedback = h("span", "ps-note", { role: "status" });
   const management = settings.canManageMembers ? createMemberControls({
-    feedback, changeMember: settings.changeMember,
+    feedback, changeMember: settings.changeMember, reportAdd: settings.reportMemberAdd,
     classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
   }) : null;
   if (management) {
@@ -457,12 +457,13 @@ function members({ h, add, settings, actorId, readOnly }) {
     }
   }
   const stop = management && settings.onRosterChange(loadRoster);
+  const stopFeedback = management && settings.onMemberAddFeedback(message => { feedback.textContent = message; });
   if (!readOnly) void loadRoster();
   add(list);
   const releaseOwnership = management ? undefined :
     mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
   const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; stop?.(); releaseOwnership?.(); join?.release(); };
+  return () => { live = false; stop?.(); stopFeedback?.(); releaseOwnership?.(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

@@ -8,7 +8,8 @@ const outcomeFeedback = new Map([
   ["different", "The current roster doesn’t show this access change."],
 ]);
 
-export function createMemberControls({ feedback, changeMember, refresh, classes = {} }) {
+export function createMemberControls({ feedback, changeMember, refresh, classes = {},
+  reportAdd = message => { feedback.textContent = message; } }) {
   const form = node("form", "");
   const label = node("label", "Member code");
   const code = node("input", "", { required: true, autocomplete: "off" });
@@ -64,11 +65,11 @@ export function createMemberControls({ feedback, changeMember, refresh, classes 
     try {
       const message = outcomeFeedback.get(await changeMember(code.value.trim(), selected.value));
       if (message) {
-        feedback.textContent = message;
+        reportAdd(message);
         return;
       }
-      code.value = ""; feedback.textContent = "Member added."; await refresh?.("add");
-    } catch { feedback.textContent = "Couldn’t add this member. Ask them for their signed-in member code."; }
+      code.value = ""; reportAdd("Member added."); await refresh?.("add");
+    } catch { reportAdd("Couldn’t add this member. Ask them for their signed-in member code."); }
     finally { add.disabled = false; }
   };
   return { form, code, roleControls };

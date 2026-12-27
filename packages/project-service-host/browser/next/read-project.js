@@ -140,8 +140,13 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     [metadata, saved] = await read();
   }
   if (!metadata.ok || !saved.ok) {
-    const error = refuse((metadata.ok ? saved : metadata).status);
-    if (error.reason === "no-access" && identity.mode === "local") {
+    // If either read lost its account session, never include the earlier identity.
+    const status = [metadata.status, saved.status].includes(401) ? 401 : (metadata.ok ? saved : metadata).status;
+    const error = refuse(status);
+    if (error.reason === "no-access" && identity.mode === "account" && identity.membershipManagedByCatalog !== true &&
+        typeof identity.actorId === "string" && projectIdPattern.test(identity.actorId)) {
+      error.memberCode = identity.actorId;
+    } else if (error.reason === "no-access" && identity.mode === "local") {
       try {
         const account = await get("/authoring/account?memberCode=1");
         if (account.ok) {
