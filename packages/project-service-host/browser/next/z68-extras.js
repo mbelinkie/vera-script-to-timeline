@@ -241,7 +241,7 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     event.preventDefault();
     pick(views[(views.indexOf("script") + step) % 3]);
   });
-  wireStashSize(root, preferences);
   root.setAttribute("data-z68-extras", "");
+  wireStashSize(root, preferences);
   return root;
 }

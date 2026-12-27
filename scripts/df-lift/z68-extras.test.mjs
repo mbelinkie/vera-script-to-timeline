@@ -238,7 +238,8 @@ test("nothing from the script: TL1107's empty view", () => {
     assert.equal(root.querySelectorAll("[data-xsec]").length, 0);
     assert.equal(root.one("[data-empty]").textContent, "Nothing from the script is in Stash" +
       "Rows, visuals and quotes you stash from the script show here, grouped by the section they came from, so you can put them back.");
-    assert.equal(root.one("[data-strel]").getAttribute("aria-label"), "Stash text size, 100 percent on top of the Authoring size");
+    assert.equal(root.one("[data-strel]").getAttribute("aria-label"), "Stash text size, 100% of the Authoring size");
+    assert.equal(root.one("[data-strel]").getAttribute("aria-valuetext"), null);
   }
 });
 

@@ -28,7 +28,7 @@
   grid-template-columns: minmax(0, 1fr);
 }
 /* The return chip can shrink rather than forcing the whole card track wider. */
-#next-doc-body #z20-script [data-z35-return] [data-df-node="0.1.2"] {
+#next-doc-body[data-view-enlarged] #z20-script [data-z35-return] [data-df-node="0.1.2"] {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -40,7 +40,7 @@
 #next-doc-body[data-view-thumbnails] [data-view-thumbnail-body] {
   display: grid;
   gap: 6px;
-  align-items: start;
+  align-items: normal;
   min-width: 0;
 }
 #next-doc-body[data-view-thumbnails] [data-view-thumbnail-body] > [data-view-thumbnail] {

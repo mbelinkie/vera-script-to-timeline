@@ -175,6 +175,7 @@ test("only the Stash size is live; unrelated controls retain their inert behavio
     for (const more of root.querySelectorAll("[data-more]")) assert.equal(more.getAttribute("aria-haspopup"), "menu");
     const slider = root.one("[data-strel]");
     assert.equal(slider.getAttribute("aria-label"), "Stash text size, 100 percent on top of the Authoring size");
+    assert.equal(slider.getAttribute("aria-valuetext"), null);
     assert.equal(slider.fire("keydown", { key: "ArrowRight" }).defaultPrevented, false);
     assert.equal(slider.fire("keydown", { key: "Tab" }).defaultPrevented, false);
     assert.equal(slider.fire("pointerdown").defaultPrevented, false);
@@ -190,6 +191,7 @@ test("only the Stash size is live; unrelated controls retain their inert behavio
     assert.equal(slider.value, "160");
     slider.fire("dblclick");
     assert.equal(slider.value, "100");
+    assert.equal(slider.getAttribute("aria-valuetext"), null);
     assert.equal(root.one("[data-tree]").style.zoom, "");
     assert.deepEqual(saved, before);
     assert.equal(root.one("[data-hidedone]").checked, false);

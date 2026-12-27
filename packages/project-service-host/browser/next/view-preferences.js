@@ -84,8 +84,11 @@ export function syncStashSize(root, { stash }) {
   const value = String(stash);
   if (slider.value !== value) slider.value = value;
   slider.setAttribute("value", value);
-  slider.setAttribute("aria-label", "Stash text size, " + value + " percent on top of the Authoring size");
-  slider.setAttribute("aria-valuetext", value + "% of the Authoring size");
+  const extras = root.hasAttribute("data-z68-extras");
+  slider.setAttribute("aria-label", "Stash text size, " + value + (extras ? "% of the Authoring size" : " percent on top of the Authoring size"));
+  // At the approved default the native range and its label already convey 100%.
+  if (stash === viewDefaults.stash) slider.removeAttribute("aria-valuetext");
+  else slider.setAttribute("aria-valuetext", value + "% of the Authoring size");
   tree.style.zoom = stash === 100 ? "" : String(stash / 100);
 }
 

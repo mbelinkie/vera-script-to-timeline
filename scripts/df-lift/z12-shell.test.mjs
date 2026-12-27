@@ -326,9 +326,11 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
       library.setSelectionRange(1, 4, "backward");
       preferences.set("size", 80);
       assert.equal(root.style.zoom, "0.8");
+      assert.equal(root.hasAttribute("data-view-enlarged"), false);
       assert.equal(panel.style["--view-authoring-scale"], "0.8");
       preferences.set("size", 150);
       assert.equal(root.style.zoom, "1.5");
+      assert.equal(root.hasAttribute("data-view-enlarged"), true);
       assert.equal(panel.style["--view-authoring-scale"], "1.5");
       assert.equal(slots.get("rowMount"), root);
       assert.equal(slots.get("sidePanel"), panel);

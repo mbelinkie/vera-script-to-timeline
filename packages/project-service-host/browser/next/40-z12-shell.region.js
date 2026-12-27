@@ -43,6 +43,8 @@ export default {
       if (!mounted || !ctx.viewPreferences) return;
       const { size, thumbs, stash } = ctx.viewPreferences.get();
       mounted.rowMount.style.zoom = size === 100 ? "" : String(size / 100);
+      if (size > 100) mounted.rowMount.setAttribute("data-view-enlarged", "");
+      else mounted.rowMount.removeAttribute("data-view-enlarged");
       mounted.rowMount.style.setProperty("--view-thumbnail-scale", String(thumbs / 100));
       applyThumbnailGeometry(mounted.rowMount, thumbs);
       mounted.panel.style.setProperty("--view-stash-scale", String(stash / 100));
