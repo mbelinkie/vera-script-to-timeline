@@ -196,34 +196,35 @@ test("Z58 shows a discussion in r36's words from the saved thread only", () => {
 });
 
 function attributedThread() {
-  const actedAt = new Date().toISOString();
+  const at = minute => new Date(2026, 11, 15, 9, minute).toISOString();
   return {...done, messages: [
-    {...msg("a1", "Same"), actorId: "opaque", authorLabel: "  Dana  ", timeLabel: "Tue 09:02"},
+    {...msg("a1", "Same"), actorId: "opaque", authorLabel: "  dana  ", timeLabel: "Tue 09:02"},
     {...msg("a2", "Same"), actorId: "opaque", authorLabel: "Jonah", timeLabel: null},
     {...msg("a3", "Same"), authorLabel: 17, timeLabel: " Thu 09:10 "},
     {...msg("a4", "Same"), authorLabel: "actor-a4", timeLabel: {}},
   ], history: [
-    {kind: "create", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label", authorLabel: "Dana", actedAt},
-    {kind: "reopen", actorId: "not-a-label", actedAt}, {kind: "reply", actorId: "not-a-label"},
+    {kind: "create", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label", authorLabel: "dana", actedAt: at(10)},
+    {kind: "reopen", actorId: "not-a-label", actedAt: at(15)}, {kind: "reply", actorId: "not-a-label"},
     {kind: "reply", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"},
-    {kind: "resolve", actorId: "not-a-label", authorLabel: "Jonah", actedAt},
+    {kind: "resolve", actorId: "not-a-label", authorLabel: "mira", actedAt: at(20)},
   ]};
 }
 
-test("Z58 keeps optional attribution on the exact message, including history fallback", () => {
+test("Z58 keeps optional attribution on the exact message, including history fallback", t => {
+  t.mock.timers.enable({apis: ["Date"], now: new Date(2026, 11, 15, 9, 20)});
   const thread = attributedThread();
   const view = {...raw, threads: [thread, text]};
   const before = structuredClone(view);
   const people = [
-    {system: false, body: "Same", authorLabel: "Dana", timeLabel: "Tue 09:02"},
-    {system: false, body: "Same", authorLabel: "Jonah"},
+    {system: false, body: "Same", authorLabel: "@dana", timeLabel: "Tue 09:02"},
+    {system: false, body: "Same", authorLabel: "@Jonah"},
     {...unattributed("Same"), timeLabel: "Thu 09:10"},
     unattributed("Same"),
   ];
   assert.deepEqual(discussionView(view, head, "done").entries, [
-    people[0], {system: true, body: "Resolved.", authorLabel: "Dana", timeLabel: "Just now"},
-    {...unattributed("Reopened.", true), timeLabel: "Just now"}, ...people.slice(1),
-    {system: true, body: "Resolved.", authorLabel: "Jonah", timeLabel: "Just now"},
+    people[0], {system: true, body: "Resolved.", authorLabel: "@dana", timeLabel: "Tue 09:10"},
+    {...unattributed("Reopened.", true), timeLabel: "Tue 09:15"}, ...people.slice(1),
+    {system: true, body: "Resolved.", authorLabel: "@mira", timeLabel: "Just now"},
   ]);
   assert.deepEqual(discussionView(view, head, "text").entries, discussionView(raw, head, "text").entries);
   for (const history of [undefined, thread.history.slice(0, 3), [...thread.history, {kind: "reply", actorId: "extra"}]]) {
@@ -390,9 +391,10 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
   }
 });
 
-test("Z58 renders saved attribution, status times and the last resolver in the lifted slots at both sizes", () => {
+test("Z58 renders saved attribution, status times and the last resolver in the lifted slots at both sizes", t => {
+  t.mock.timers.enable({apis: ["Date"], now: new Date(2026, 11, 15, 9, 20)});
   const thread = attributedThread();
-  thread.messages[0].authorLabel = "<img src=x onerror=alert(1)>";
+  thread.messages[1].authorLabel = "<img src=x onerror=alert(1)>";
   for (const viewport of ["1280x800", "1024x768"]) {
     for (const [resolved, draft] of [[false, ""], [false, "A reply"], [true, ""]]) {
       const saved = {...thread, resolved, history: resolved ? thread.history : thread.history.slice(0, -1)};
@@ -401,17 +403,17 @@ test("Z58 renders saved attribution, status times and the last resolver in the l
       view.entries.push({system: false, body: "Same"});
       const root = renderDiscussion(doc, viewport, view, draft);
       const people = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-person");
-      assert.deepEqual(people.map(words), [["<img src=x onerror=alert(1)>", "Tue 09:02", "Same"],
-        ["Jonah", "Same"], ["Unknown author", "Thu 09:10", "Same"], ["Unknown author", "Same"], ["Same"]]);
+      assert.deepEqual(people.map(words), [["@dana", "Tue 09:02", "Same"],
+        ["@<img src=x onerror=alert(1)>", "Same"], ["Unknown author", "Thu 09:10", "Same"], ["Unknown author", "Same"], ["Same"]]);
       assert.deepEqual(people.map(n => n.children.map(child => child.attrs["data-df-node"])),
         [["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.1"]]);
       assert.deepEqual(people.slice(0, 3).map(n => n.children[0].children.map(child => child.attrs["data-df-node"])),
         [["0.0.0", "0.0.1"], ["0.0.0"], ["0.0.0", "0.0.1"]]);
       assert.ok(!walk(root).some(n => n.tag === "img" || Object.keys(n.attrs ?? {}).some(key => /^on/u.test(key))));
       const system = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-system");
-      const before = [["Dana", "Just now", "Resolved."], ["Unknown author", "Just now", "Reopened."]];
-      assert.deepEqual(system.map(words), resolved ? [...before, ["Jonah", "Just now", "Resolved."]] : before);
-      assert.deepEqual(find(root, "data-cmt-status").map(words), resolved ? [["Resolved by Jonah · Just now"]] : []);
+      const before = [["@dana", "Tue 09:10", "Resolved."], ["Unknown author", "Tue 09:15", "Reopened."]];
+      assert.deepEqual(system.map(words), resolved ? [...before, ["@mira", "Just now", "Resolved."]] : before);
+      assert.deepEqual(find(root, "data-cmt-status").map(words), resolved ? [["Resolved by @mira · Just now"]] : []);
     }
   }
 });

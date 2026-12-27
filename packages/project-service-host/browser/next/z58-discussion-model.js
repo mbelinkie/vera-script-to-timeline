@@ -24,6 +24,11 @@ function displayLabel(value) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+function discussionAuthor(name, actorId) {
+  const label = displayAuthor(name, actorId);
+  return label === "Unknown author" ? label : "@" + label;
+}
+
 // What deleting this message leaves: the server applies the same rule.
 function leavesBehind(thread, index) {
   if (!thread.messages.some((other, i) => i !== index && !other.deleted)) return "nothing";
@@ -32,7 +37,7 @@ function leavesBehind(thread, index) {
 
 function personEntry(message) {
   if (message.deleted) return {system: false, body: message.body, deleted: true};
-  const authorLabel = displayAuthor(message.authorLabel, message.actorId);
+  const authorLabel = discussionAuthor(message.authorLabel, message.actorId);
   const timeLabel = displayLabel(message.timeLabel) ?? commentTime(message.postedAt);
   return {system: false, body: message.body, authorLabel, ...(timeLabel === undefined ? {} : {timeLabel})};
 }
@@ -66,7 +71,7 @@ function entries(thread, history, actorId) {
     } else if (step?.kind === "resolve" || step?.kind === "reopen") {
       const timeLabel = commentTime(step.actedAt);
       result.push({system: true, body: step.kind === "resolve" ? "Resolved." : "Reopened.",
-        authorLabel: displayAuthor(step.authorLabel, step.actorId), ...(timeLabel === undefined ? {} : {timeLabel})});
+        authorLabel: discussionAuthor(step.authorLabel, step.actorId), ...(timeLabel === undefined ? {} : {timeLabel})});
     }
   }
   return next === messages.length ? result : messages;
@@ -139,7 +144,7 @@ export function discussionView(view, head, threadId, actorId) {
     resolveLabel: thread.resolved ? "Reopen" : "Resolve",
   };
   if (resolution) {
-    result.statusLabel = "Resolved by " + displayAuthor(resolution.authorLabel, resolution.actorId);
+    result.statusLabel = "Resolved by " + discussionAuthor(resolution.authorLabel, resolution.actorId);
     result.statusTimeLabel = commentTime(resolution.actedAt);
   }
   const type = typeOf(thread);
