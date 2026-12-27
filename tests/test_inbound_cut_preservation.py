@@ -15,6 +15,8 @@ from test_inbound_decisions import example
 from test_inbound_review import drag_c13
 from test_inbound_write import ROOT, bind, digest, expand, quiet_edges, uid
 from vera_timeline_agent.inbound_write import (
+    _clip,
+    _persist_wordless_boundary,
     _shortened_wordless_frames,
     _wordless_duration_ms,
     reconcile_script,
@@ -197,24 +199,9 @@ def row_event(manifest: Json, row: str, kind: str) -> Json:
     return found
 
 
-class _StaleWordlessDuration(AssertionError):
-    """Phase 1 of #2277: the accepted cut changes, but its row hold does not."""
-
-
 @pytest.mark.parametrize(
     "ripple",
-    [
-        pytest.param(
-            True,
-            id="ripple",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=_StaleWordlessDuration,
-                reason="#2277 phase 2 must persist the shortened row hold",
-            ),
-        ),
-        pytest.param(False, id="deliberate-gap"),
-    ],
+    [pytest.param(True, id="ripple"), pytest.param(False, id="deliberate-gap")],
 )
 @pytest.mark.slow
 def test_repeat_wordless_tail_trim(tmp_path: Path, ripple: bool) -> None:
@@ -310,16 +297,139 @@ def test_repeat_wordless_tail_trim(tmp_path: Path, ripple: bool) -> None:
     )
     gap = after_boundary - after_clip["recordRange"]["endFrame"]
     hold = after_block["visualOnlyTiming"]["durationOverrideMs"]
-    # Only this observed stale hold may xfail. Admission, compiler errors,
-    # changed source bounds or other unexpected assertions remain hard failures.
-    # Remove the exception and mark in phase 2, when the duration is persisted.
-    if ripple and (after_boundary, gap, hold) == (boundary, trim, 11500):
-        raise _StaleWordlessDuration(
-            f"narration starts at {after_boundary}, expected {boundary - trim}"
-        )
     assert after_boundary == boundary - (trim if ripple else 0)
     assert gap == (0 if ripple else trim)
     assert hold == (10500 if ripple else 11500)
+
+
+@pytest.mark.parametrize(
+    ("shift", "advance", "linked", "problem", "want"),
+    [
+        (0, 24, False, "", 4000),
+        (-30, 24, False, "", 4000),
+        (-30, 0, False, "", 5000),
+        (10, 12, False, "", 4500),
+        (0, 24, True, "", 4000),
+        (0, 24, True, "untrimmed-audio", 5000),
+        (0, 24, False, "different-successor", 5000),
+        (0, 24, False, "unreadable-anchor", 5000),
+        (0, 24, False, "missing-anchor", 5000),
+        (0, 24, False, "stale-anchor", 5000),
+        (0, 24, False, "inserted-row", 5000),
+        (0, 24, False, "changed-hold", 6000),
+        (0, 24, False, "different-final-cut", 5000),
+        (0, 24, False, "head-slip", 5000),
+        (0, 24, False, "stale-baseline-hold", 6000),
+    ],
+)
+def test_wordless_boundary_evidence(
+    shift: int, advance: int, linked: bool, problem: str, want: int
+) -> None:
+    origin = 100
+    video: Json = {
+        "eventId": "v",
+        "resolveItemId": "v",
+        "mediaId": "clip",
+        "trackKind": "video",
+        "trackIndex": 1,
+        "startFrame": origin,
+        "durationFrames": 120,
+        "sourceStartFrame": 0,
+        "sourceEndFrame": 120,
+    }
+    items = [video]
+    if linked:
+        items.append(dict(video, eventId="a", resolveItemId="a", trackKind="audio"))
+    voice = dict(
+        video,
+        eventId="n",
+        resolveItemId="n",
+        mediaId="voice",
+        trackKind="audio",
+        startFrame=origin + 120,
+    )
+    base: Json = {
+        "id": "w",
+        "type": "visual_only",
+        "payload": {"pictureKind": "intentional_placeholder"},
+        "visualOnlyTiming": {"kind": "visual_only", "durationOverrideMs": 5000},
+        "resolveCut": {"clips": [_clip(item, origin) for item in items]},
+    }
+    if problem == "stale-baseline-hold":
+        base["visualOnlyTiming"]["durationOverrideMs"] = 6000
+    narration = {"id": "n", "type": "narration"}
+    baseline = {"w": base, "n": narration}
+    prior = deepcopy(base)
+    if problem == "changed-hold":
+        prior["visualOnlyTiming"]["durationOverrideMs"] = 6000
+    block = deepcopy(prior)
+    saved = {
+        "w": {"startFrame": origin, "items": items},
+        "n": {"startFrame": origin + 120, "items": [voice]},
+    }
+    seen: Json = {}
+    final: list[Json] = []
+    for item in items:
+        length = 120 if item["eventId"] == "a" and problem == "untrimmed-audio" else 96
+        after = dict(
+            item,
+            startFrame=origin + shift,
+            durationFrames=length,
+            sourceEndFrame=length,
+        )
+        if problem == "head-slip":
+            after.update(sourceStartFrame=24, sourceEndFrame=120)
+        seen[item["eventId"]] = {
+            "eventId": item["eventId"],
+            "status": ["trimmed"],
+            "changes": {
+                field: {"before": item[field], "after": value}
+                for field, value in after.items()
+                if item[field] != value
+            },
+        }
+        final.append(_clip(after, origin + shift))
+    block["resolveCut"]["clips"] = final
+    if problem == "different-final-cut":
+        final[0]["durationFrames"] -= 1
+    next_start = origin + 120 + shift - advance
+    seen["n"] = {
+        "eventId": "n",
+        "status": ["moved"],
+        "changes": {"startFrame": {"before": voice["startFrame"], "after": next_start}},
+    }
+    if problem == "unreadable-anchor":
+        seen["n"]["cannotRead"] = ["startFrame"]
+    if problem == "missing-anchor":
+        del seen["n"]
+    if problem == "stale-anchor":
+        seen["n"]["changes"]["startFrame"]["before"] -= 1
+    changes: Json = {
+        "order": ["w", "n"],
+        "nowOrder": ["w", "n"],
+        "edited": {"w": {"v"}},
+        "moved": [],
+        "starts": {"w": origin + shift, "n": next_start},
+        "added": [],
+    }
+    if problem == "different-successor":
+        changes["nowOrder"] = ["w", "other", "n"]
+    if problem == "inserted-row":
+        changes["added"] = [{"kind": "new-row", "after": "w"}]
+    blocks = [block, deepcopy(narration)]
+    case = {
+        "baselineManifest": {
+            "timeline": {"frameRate": {"numerator": 24, "denominator": 1}}
+        },
+        "currentDocument": {"activeDraft": {"blocks": [deepcopy(prior), narration]}},
+    }
+    kinds = {item["eventId"]: "resolve_clip" for item in items} | {"n": "narration"}
+    untouched = deepcopy(block)
+    _persist_wordless_boundary(
+        case, block, prior, blocks, baseline, saved, seen, kinds, changes
+    )
+    untouched["visualOnlyTiming"]["durationOverrideMs"] = want
+    assert block == untouched
 
 
 @pytest.mark.parametrize(
