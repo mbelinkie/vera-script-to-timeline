@@ -58,7 +58,7 @@ describe.each(cases)("%s", (key, kind, next, unset) => {
     await controller.save();
     expect(JSON.parse(request.mock.calls[1]![1]!.body as string)).toEqual({ baseSettingsRevision: 1, setting: key, value: next, clientMutationId: id });
     expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: next } });
-    expect(controller.state().message).toMatch(/^Saved \d\d:\d\d/u);
+    expect(controller.state().message).toMatch(/^Saved (?:[1-9]|1[0-2]):[0-5]\d [ap]m(?: |$)/u);
   });
   it.each(["editor", "viewer", "researcher"])("never writes for %s", async role => {
     const { controller, request } = setup(role);

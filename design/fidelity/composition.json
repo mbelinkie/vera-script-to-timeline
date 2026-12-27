@@ -952,7 +952,7 @@
       "id": "script.row.menu.audio",
       "area": "menus-dialogs",
       "control": "Add audio at row",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2318",
       "sites": [
         "z57-stash-actions.js#renderRowMenu"
       ]

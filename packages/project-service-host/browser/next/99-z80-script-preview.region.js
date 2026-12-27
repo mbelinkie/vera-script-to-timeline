@@ -1,5 +1,6 @@
 import { caretOffset, placeCaret } from "./z50-typing.js";
 import { createPreviewPanel } from "./script-preview-panel.js";
+import { showsPrompter } from "./sidebar-navigation.js";
 
 // #1921: the script preview. ▶ Preview in the footer opens a panel under the sidebar's open tab, or in the page's corner
 // while the sidebar is closed. Opening, playing and closing never change the script.
@@ -209,8 +210,8 @@ export default {
       // The footer is drawn again with the script; whoever was on this button still is.
       if (onButton && (!document.activeElement || document.activeElement === document.body)) toggle()?.focus({ preventScroll: true });
       if (!panel) return;
-      // Sorting replaces the script and hides the footer, so there is nothing to follow or to close it with.
-      if (document.getElementById("next-sort-toolbar")) { close(); return; }
+      // Sorting and the Prompter page replace the script and hide the footer, so there is nothing to follow or to close it with.
+      if (document.getElementById("next-sort-toolbar") || showsPrompter(ctx.params)) { close(); return; }
       watch();
       const row = shown?.getAttribute("data-z20-block");
       if (row && !shown.isConnected) { shown = rowNode(row) ?? null; shown?.setAttribute("data-preview-row", ""); }
