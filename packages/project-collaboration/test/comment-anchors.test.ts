@@ -8,6 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CollaborationClient } from "../src/client.js";
 import { liveCommentAnchorResolver } from "../src/comment-anchors.js";
 import { captureLiveCommentAnchor, commentDocument } from "../src/comment-selection.js";
+import { ContributionEvidenceReader } from "../src/contribution-evidence.js";
 import { findDraftRowText } from "../src/tree.js";
 import { editRow, harness, link, narrationRow, settle } from "./helpers.js";
 
@@ -330,6 +331,16 @@ it.each(["immediate", "delayed", "typing", "50k", "citation"])("returns a real c
   const state = await readState();
   expect(state.history.at(-1)).toMatchObject({ kind: "complete_stash_return", threadId: original.threadId });
   expect(state.threads[0]?.attachment.anchorCapture).toEqual(await capture(client, fresh));
+  if (mode === "citation") {
+    const reader = new ContributionEvidenceReader(h.auth, new Uint8Array(32).fill(9));
+    const { boundaryToken, cutoff } = await reader.capture(h.projectId, h.viewer);
+    const history = await reader.readPage(h.projectId, h.viewer, {
+      boundaryToken, after: { ...cutoff, commentRevision: null },
+    });
+    expect(history).toMatchObject({ coverage: "complete", gaps: [] });
+    expect(history.records.map(({ changeKind, semanticId }) => ({ changeKind, semanticId })))
+      .toEqual([{ changeKind: "create", semanticId: original.threadId }]);
+  }
   const text = findDraftRowText(client.doc, returned.id)!;
   client.doc.transact(() => { text.delete(1, 1); text.insert(1, "l"); });
   await settle(connection);

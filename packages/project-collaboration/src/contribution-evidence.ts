@@ -399,7 +399,7 @@ function commentFact(row: CommentRow): ContributionFact | null {
 }
 
 /** Only the application event table counts for discussion. Verify actual gaps
- * against the bounded state history, which also includes internal replaces. */
+ * against the bounded state history, which also includes internal revisions. */
 async function commentHistory(db: SqlClient, projectId: string): Promise<{
   reason: ContributionGap["reason"];
   /** Zero when the history cannot be read. */
@@ -897,7 +897,7 @@ export class ContributionEvidenceReader {
       }
       for (let i = from; i <= to; i++) {
         const kind = history.kindAt(i);
-        if (kind !== "replace_document" && kind !== "undo_document") {
+        if (kind !== "replace_document" && kind !== "undo_document" && kind !== "complete_stash_return") {
           gap(page, "comment", i, "missing_history");
           return;
         }
