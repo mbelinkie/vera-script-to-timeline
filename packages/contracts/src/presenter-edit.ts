@@ -308,8 +308,8 @@ function isSameSoundTake(sound: Take, clip: Take, offsetMs: number): boolean {
     if (reading.words.length !== other.words.length ||
         !reading.words.every(({ wordId }, index) => wordId === other.words[index]!.wordId) ||
         !sameSpokenWords(reading.evidence.said.words.join(" "), other.evidence.said.words.join(" "))) return false;
-    const words = reading.evidence.words.filter((word) => word.timing === "measured");
-    const pairedWords = other.evidence.words.filter((word) => word.timing === "measured");
+    const words = reading.evidence.words.flatMap((word) => word.timing === "measured" ? [word] : []);
+    const pairedWords = other.evidence.words.flatMap((word) => word.timing === "measured" ? [word] : []);
     if (!words.length || !pairedWords.length) return true;
     // The clip's times are on its own clock. Compare positions on the recorder's clock.
     const tolerance = 2 * Math.max(reading.frameMs, other.frameMs);
