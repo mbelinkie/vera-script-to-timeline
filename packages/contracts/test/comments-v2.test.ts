@@ -409,6 +409,17 @@ describe("bounded sequential S03 comments", () => {
       }, tokens: [{ id: placed.tokens[0]!.id, value: "blue" }] } });
     expect(state.threads[0]!.attachment).not.toHaveProperty("parkedStashRangeV1");
     expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+
+    const restash = applyRowEditV2(copied.document, 2, {
+      kind: "stash_rows", rowIds: [placed.id], bundleId: id(503),
+    });
+    expect(restash).toMatchObject({ ok: true, reversibleStashCopyId: placed.id });
+    const reparked = apply(state, { id: "restash-copy", actorId, kind: "replace_document",
+      document: restash.document, stashReturnV1: true, reversibleStashCopyIdsV2: [placed.id] });
+    expect(reparked.threads[0]!.attachment.status).toBe("stale");
+    const undone = apply(reparked, { id: "undo-restash-copy", actorId, kind: "undo_document",
+      document: { ...copied.document, rowEditRevision: 4 }, undoOfOperationId: "restash-copy" });
+    expect(undone.threads).toEqual(state.threads);
   });
 
   it("keeps live captures stale while parked and requires a verified live park before note-copy return", () => {

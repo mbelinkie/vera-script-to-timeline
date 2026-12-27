@@ -706,7 +706,10 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           const copyId = saved.anchor.kind === "text" ? saved.anchor.blockId : undefined;
           if (copyId && op.reversibleStashCopyIdsV2?.includes(copyId) &&
               (!saved.anchorCapture || op.liveStashParkThreadsV1?.includes(thread.id)) &&
-              reparkStashCopy(state.document, document, saved, copyId)) continue;
+              reparkStashCopy(state.document, document, saved, copyId)) {
+            if (!saved.anchorCapture) saved.orphanedByDocumentOperationId = op.id;
+            continue;
+          }
           if (op.stashWordPlacementsV2 && saved.parkedStashRangeV1) {
             const returned = followWordPlacement(state.document, document, saved, op.stashWordPlacementsV2, op.id);
             if (returned) {
