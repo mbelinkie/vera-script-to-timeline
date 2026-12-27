@@ -3,6 +3,7 @@ import { z20Blocks } from "./z20-model.js";
 import { spokenBoundary } from "./narration-data.js";
 import { projectReturnCards } from "./z35-data.js";
 import { hasApproximateTimes } from "./approximate-times.js";
+import { localVideoId, localVideoSeconds } from "./z46-local-files-model.js";
 
 const identity = value => typeof value === "string" && value.length > 0;
 const text = value => typeof value === "string" ? value.trim() : "";
@@ -84,7 +85,7 @@ export function footageCommentAnchorId({ kind, placementId, payloadId }) {
 
 // The saved script surface only. Attached hidden owners, Stash and audio are
 // never card sources. Each placement owns its own range, even for one pin.
-export function footageOccurrences(document, commentCounts = new Map()) {
+export function footageOccurrences(document, commentCounts = new Map(), localFiles) {
   // Validates duplicate active row identity before any mount; r36 names rows by their words.
   const names = new Map(z20Blocks(document).map(block => [block.id, block.name]));
   const blocks = document.activeDraft.blocks;
@@ -98,6 +99,8 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     if (seen.has(key)) throw new Error("Duplicate footage placement identity");
     seen.add(key);
     const selected = selectedRange(payload, pin, binding, range);
+    const fileId = kind === "visual_only" && localVideoId({ payload, researchClip: pin, frameBinding: binding });
+    const localVideo = fileId && localFiles?.file(fileId);
     const title = text(payload.displayName) || text(pin?.video?.title) ||
       text(payload.source?.description) || "Footage";
     const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || title;
@@ -106,7 +109,8 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
       kind, cue, ordinal, cutaway, title, transcript, selected, clipKey: clipKey(pin),
-      selectedSeconds: selectedSeconds(selected, pin, binding),
+      selectedSeconds: localVideo?.kind === "video" ? localVideoSeconds(localVideo, selected) : selectedSeconds(selected, pin, binding),
+      ...(localVideo?.kind === "video" ? { localVideoId: fileId, hasLocalPicture: localVideo.hasPicture } : {}),
       needSeconds: kind === "primary" ? needSeconds(row, id, blocks) : null,
       clipId: clipKey(pin) ? pin.clipId : null, clipVersion: clipKey(pin) ? pin.clipVersion : null,
       audioPolicy: ["mute", "quiet", "full"].includes(payload.audioPolicy) ? payload.audioPolicy : null,

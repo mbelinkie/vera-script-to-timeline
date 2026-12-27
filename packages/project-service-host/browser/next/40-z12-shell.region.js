@@ -2,6 +2,7 @@ import { createPageScroller } from "./page-scroller.js";
 import { createBodyRow, showSidebar } from "./body-row.js";
 import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
 import { sidebarClosed } from "./sidebar-navigation.js";
+import { localFileStore } from "./z46-local-files-store.js";
 
 export default {
   id: "z12-shell",
@@ -96,7 +97,7 @@ export default {
     const redrawRuntime = () => {
       const latest = ctx.edits?.state()?.document ?? saved.head.document;
       if (!latest || !mounted) return;
-      const { main, sub, aria } = runtimeText(latest, saved.runtimePace);
+      const { main, sub, aria } = runtimeText(latest, saved.runtimePace, localFileStore(saved));
       const button = mounted.footer.querySelector("[data-r34rt]");
       const update = (selector, value) => {
         // Update only the inner span of each lifted text binding; keep the button,

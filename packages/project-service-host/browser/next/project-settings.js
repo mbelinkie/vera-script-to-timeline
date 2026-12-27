@@ -101,7 +101,7 @@ export function catalogRename(actorId, request = fetch) {
  * onTitle and onPace hear only values the server has confirmed.
  * sharedCatalog: the VERA catalog owns the project's name, so the field saves it there, as actorId.
  */
-export function createProjectSettings({ onTitle, onPace, onCountdown, script, sharedCatalog = false, actorId, onClosed, ...options }) {
+export function createProjectSettings({ onTitle, onPace, onCountdown, script, localFiles, sharedCatalog = false, actorId, onClosed, ...options }) {
   // Shared by every setting below, and changed in place by setAccess.
   const access = options;
   const settings = {
@@ -172,7 +172,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
       Object.assign(access, { role, headers, archived });
       if (moved) emit({});
     },
-    script,
+    script, localFiles,
     /** The roster, for Producers only: the server refuses it to everyone else. */
     async members() {
       const roster = await get("/members");
