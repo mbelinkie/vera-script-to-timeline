@@ -239,9 +239,10 @@ it("enables the first keyboard Build after the notice acknowledgement settles", 
   await studio(["First line."], async ({ open }) => {
     await settings(h);
     const dana = await open("owner");
-    const { promise: release, resolve } = Promise.withResolvers<void>();
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
     const alex = await open("editor", "", page => page.route("**/build-requests/*/seen", async route => {
-      await release;
+      await held;
       await route.continue();
     }));
     try {
@@ -257,7 +258,7 @@ it("enables the first keyboard Build after the notice acknowledgement settles", 
       expect(await build.isDisabled()).toBe(true);
       expect(await button(alex, "Close").isEnabled()).toBe(true);
       expect(await readRequest(h)).toMatchObject({ status: "sent", jobId: null });
-      resolve();
+      release();
 
       await expect.poll(() => build.isEnabled()).toBe(true);
       const started = alex.waitForResponse("**/build-requests/*/start");
@@ -265,7 +266,7 @@ it("enables the first keyboard Build after the notice acknowledgement settles", 
       expect((await started).status()).toBe(202);
       await expect.poll(() => readRequest(h)).toMatchObject({ status: "building", jobStatus: "queued" });
     } finally {
-      resolve();
+      release();
     }
   }, h);
 }, 45_000);
