@@ -275,6 +275,9 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
     const still = { itemId: randomUUID(), itemVersion: 1, researchProjectId: researchCandidate().projectId, title: "Harbor reference still", credit: "Synthetic fixture", topics: [] };
     const catalog = { ...researchCatalog!, members: (projectId: string) => Promise.resolve(projectId === researchCandidate().projectId ? [{ userId: researchCandidate().createdBy!, displayName: "Synthetic Researcher" }] : []), stills: (projectId: string) => Promise.resolve({ stills: projectId === still.researchProjectId ? [still] : [], nextOffset: null }),
+      still: () => Promise.resolve({ researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: 1, sourceId: randomUUID(),
+        title: still.title, credit: still.credit, original: { versionId: "synthetic-still", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp", width: 1, height: 1 },
+        provenance: { kind: "url", sourceUrl: "https://offline.example.invalid/still.webp", pageUrl: "https://offline.example.invalid/article", inputSha256: "a".repeat(64) } }),
       stillThumbnail: (projectId: string, itemId: string, itemVersion: number) => {
         if (projectId !== still.researchProjectId || itemId !== still.itemId || itemVersion !== still.itemVersion) return Promise.reject(Error("Still unavailable"));
         return Promise.resolve({ mimeType: "image/webp" as const, bytes: new Uint8Array(Buffer.from("UklGRhwAAABXRUJQVlA4TBAAAAAvAAAAAAcQBSxg/wMR0f8A", "base64")) });
@@ -344,6 +347,37 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
       await picker.getByRole("button", { name: "Cancel" }).click();
       await picker.waitFor({ state: "detached" });
       expect(await saved(h)).toEqual(beforeStillCancel);
+      // Chosen, a still waits in the row; a clip chosen for selected words goes on exactly those words.
+      await add.click();
+      await menu.locator('[data-z51-action="pick:still"]').click();
+      await picker.getByRole("button", { name: "Choose Harbor reference still" }).click();
+      await expect.poll(waiting, poll).toMatchObject([{ payload: { pictureKind: "image", researchStill: { itemId: still.itemId, title: still.title } } }]);
+      await undo(page);
+      await expect.poll(waiting, poll).toEqual([]);
+      const covered = async () => {
+        const row = (await saved(h)).document.activeDraft.blocks.find(block => block.id === rowId);
+        if (row?.type !== "narration") throw new Error("Missing row");
+        return row.primaryVisualSequence!.slots.map(slot => slot.kind !== "content" ? slot.kind : slot.payload.kind !== "visual" ? slot.payload.kind :
+          [slot.payload.researchClip?.clipId ?? slot.payload.researchStill?.itemId, slot.boundaryBefore.kind]);
+      };
+      const original = await covered();
+      for (const [type, chosen] of [["clip", researchCandidate().id], ["still", still.itemId]] as const) {
+        await caret(page, rowId, 0, "Choose a new".length);
+        await prose(page, rowId).dispatchEvent("mouseup");
+        await page.locator('[data-cmt-selbtn="visual"]').click();
+        await page.locator(`[data-z51-selection-menu] [data-z51-action="select:${type}"]`).click();
+        await picker.waitFor();
+        if (type === "clip") await picker.getByRole("checkbox", { name: "Show used" }).check();
+        await picker.locator(`[data-z51-choose-${type}]`).first().click();
+        await expect.poll(covered, poll).toEqual([[chosen, "row_start"], "on_camera"]);
+        await reload(page);
+        expect(await covered()).toEqual([[chosen, "row_start"], "on_camera"]);
+        // A reloaded page has nothing to undo, so put the script back as it was for the next choice.
+        await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: (await saved(h)).revision,
+          clientMutationId: randomUUID(), document: beforeStillCancel.document });
+        await reload(page);
+        expect(await covered()).toEqual(original);
+      }
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 120_000);
@@ -431,3 +465,124 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 120_000);
+
+// Every source-free type r36 draws, from both places it draws them, on words the author can still see.
+it("#2226 Add a visual saves each source-free type on the selected words and from + Visual, and undoes in one step", async () => {
+  await studio(["One two three four five six"], async ({ h, rows, open }) => {
+    const page = await openCard(open, "editor"), id = rows[0]!;
+    const row = async () => {
+      const found = (await saved(h)).document.activeDraft.blocks.find(block => block.id === id);
+      if (found?.type !== "narration") throw new Error("Missing row");
+      return found;
+    };
+    const kindOf = (payload: { kind: string; pictureKind?: string }) => payload.pictureKind ?? payload.kind;
+    /** What fills each word, as [kind, first word]. */
+    const cover = async () => {
+      const found = await row();
+      return found.primaryVisualSequence!.slots.map(slot => {
+        const word = slot.kind === "content" && slot.boundaryBefore.kind === "spoken_word" ? slot.boundaryBefore.anchor.quotedWord : null;
+        return [slot.kind === "content" ? kindOf(slot.payload) : slot.kind, word];
+      });
+    };
+    const waiting = async () => ((await row()).unattachedVisuals ?? []).map(visual => kindOf(visual.payload));
+    const select = async (from: number, to: number) => {
+      await caret(page, id, from, to);
+      await prose(page, id).dispatchEvent("mouseup");
+      await page.locator('[data-cmt-selbtn="visual"]').click();
+    };
+    const menu = page.locator("[data-menu-pop]");
+    const before = await cover(), last = "One two three ".length, end = "One two three four five six".length;
+    for (const [type, kind, drawn] of [["placeholder", "intentional_placeholder", "placeholder"], ["needfind", "unresolved_visual", "need-to-find"], ["capture", "unresolved_visual", "web-capture"], ["undefined", "undefined", "undefined"]] as const) {
+      await select(last, end);
+      await menu.locator(`[data-z51-action="select:${type}"]`).click();
+      await expect.poll(cover, poll).toEqual([["on_camera", null], [kind, "four"]]);
+      await expect.poll(() => page.locator(`[data-z32-kind="${drawn}"]`).count(), poll).toBe(1);
+      expect((await row()).text).toBe("One two three four five six");
+      await undo(page);
+      await expect.poll(cover, poll).toEqual(before);
+    }
+    // On Camera takes words back from the visual that covers them.
+    await select(last, end);
+    await menu.locator('[data-z51-action="select:placeholder"]').click();
+    await expect.poll(cover, poll).toEqual([["on_camera", null], ["intentional_placeholder", "four"]]);
+    await select("One two three four ".length, end);
+    await menu.locator('[data-z51-action="select:oc"]').click();
+    await expect.poll(cover, poll).toEqual([["on_camera", null], ["intentional_placeholder", "four"], ["on_camera", "five"]]);
+    await reload(page);
+    expect(await page.locator("[data-z30-card]").count()).toBeGreaterThan(0);
+    expect(await page.locator('[data-z32-kind="placeholder"]').count()).toBe(1);
+
+    const add = page.locator(`[data-addvisual="${id}"]`);
+    await add.click();
+    expect(await menu.locator("[role=menuitem]").evaluateAll(items => items.map(item => item.getAttribute("data-z51-action")).filter(action => action === null))).toEqual([]);
+    await page.keyboard.press("Escape");
+    for (const [type, kind] of [["placeholder", "intentional_placeholder"], ["needfind", "unresolved_visual"], ["capture", "unresolved_visual"]] as const) {
+      await add.click();
+      await menu.locator(`[data-z51-action="add:${type}"]`).click();
+      await expect.poll(waiting, poll).toEqual([kind]);
+      await undo(page);
+      await expect.poll(waiting, poll).toEqual([]);
+    }
+    // A type that must cover words asks for them, then saves on them.
+    await add.click();
+    await menu.locator('[data-z51-action="range:undefined"]').click();
+    await page.locator("[data-z51-range-pick]").waitFor();
+    await select(0, "One two".length);
+    await expect.poll(cover, poll).toEqual([["undefined", null], ["on_camera", "three"], ["intentional_placeholder", "four"], ["on_camera", "five"]]);
+    await add.click();
+    await menu.locator('[data-z51-action="add:capture"]').click();
+    await expect.poll(waiting, poll).toEqual(["unresolved_visual"]);
+    await reload(page);
+    expect(await waiting()).toEqual(["unresolved_visual"]);
+    expect(await page.locator('[data-z32-kind="web-capture"]').count()).toBe(1);
+  });
+}, 180_000);
+
+it("#2226 a visuals-only card can be renamed, commented on and stashed, each saved and undone in one step", async () => {
+  const root = await mkdtemp(join(tmpdir(), "vera-card-wordless-"));
+  try {
+    const seed = await createPresentationSeed(root);
+    const { researchCatalog, ...infrastructure } = seed.infrastructure;
+    await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+      undefined, undefined, { ...infrastructure, accountResearchCatalog: () => researchCatalog }, seed.document), async ({ h, open }) => {
+      const original = seed.document.activeDraft.blocks.find(block => block.type === "visual_only")!;
+      if (original.type !== "visual_only") throw new Error("Missing visuals-only row");
+      const page = await openCard(open, "editor"), rowId = original.id, card = footage(page, rowId);
+      const row = async () => (await saved(h)).document.activeDraft.blocks.find(block => block.id === rowId);
+      await card.hover();
+      await card.locator("[data-vmore]").click();
+      const labels = await page.locator("[data-menu-pop] [role=menuitem]").evaluateAll(items =>
+        items.map(item => item.getAttribute("data-z51-action")));
+      expect(labels).toEqual(["rename", "trim", "stash", "comment"]);
+      await page.keyboard.press("Escape");
+
+      await action(page, rowId, "rename");
+      await page.locator("[data-r20renin]").fill("Wordless alias");
+      await page.locator("[data-r20rensave]").click();
+      await expect.poll(row, poll).toMatchObject({ payload: { displayName: "Wordless alias" }, researchClip: original.researchClip });
+      await reload(page);
+      await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Wordless alias");
+      await action(page, rowId, "rename");
+      await page.locator("[data-r20renin]").fill("");
+      await page.locator("[data-r20rensave]").click();
+      await expect.poll(async () => { const now = await row(); return now?.type === "visual_only" ? now.payload.displayName ?? null : undefined; }, poll).toBeNull();
+      await undo(page);
+      await expect.poll(row, poll).toMatchObject({ payload: { displayName: "Wordless alias" } });
+
+      await action(page, rowId, "comment");
+      await page.locator("[data-cmt-composer]").fill("About this picture");
+      await page.locator("[data-cmt-post]").click();
+      await expect.poll(async () => (await (await h.request(`/authoring/projects/${h.projectId}/comments`)).json() as { threads: unknown }).threads, poll)
+        .toMatchObject([{ attachment: { status: "attached", anchor: { kind: "card", blockId: rowId, cardId: original.payload.payloadId } } }]);
+
+      await action(page, rowId, "stash");
+      const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows).find(item => item.type === "visual_only");
+      await expect.poll(parked, poll).toMatchObject({ payload: { payloadId: original.payload.payloadId }, researchClip: original.researchClip,
+        visualOnlyTiming: original.visualOnlyTiming });
+      expect(await row()).toBeUndefined();
+      await undo(page);
+      await expect.poll(row, poll).toMatchObject({ payload: { payloadId: original.payload.payloadId } });
+      expect(await parked()).toBeUndefined();
+    });
+  } finally { await rm(root, { recursive: true, force: true }); }
+}, 180_000);
