@@ -1,7 +1,6 @@
 import { instantiate } from "./dfz-footer.generated.js";
 
-import { selectedRange, selectedSeconds } from "./z31-footage-model.js";
-import { localVideoId, localVideoSeconds } from "./z46-local-files-model.js";
+import { localVideoId, localVideoSeconds, selectedRange, selectedSeconds } from "./z31-footage-model.js";
 import { localFileStore } from "./z46-local-files-store.js";
 
 const nf = (n) => n.toLocaleString("en-US");

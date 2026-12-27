@@ -7,7 +7,6 @@ import { holdPanelPlace } from "./body-row.js";
 import { leaveForProjects, leavingText } from "./project-closure.js";
 import { warnForUnsentComments } from "./comment-work.js";
 import { createCardPictures } from "./card-pictures.js";
-import { localFileStore } from "./z46-local-files-store.js";
 import { startCatchUp } from "./catch-up.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -119,7 +118,6 @@ function openSettings(options, loading) {
   const project = () => savedProject ?? loading;
   projectSettings = createProjectSettings({ ...options, onClosed: leaveProject,
     script: () => edits.state()?.document ?? project()?.head.document,
-    localFiles: () => localFileStore(mountedReceipt),
     onTitle: title => { const saved = project(); if (saved) saved.project.title = title;
       if (location.pathname === "/") document.title = `${title} · VERA Authoring`; },
     onCountdown: () => frame.dispatchEvent(new CustomEvent("vera-countdown")),

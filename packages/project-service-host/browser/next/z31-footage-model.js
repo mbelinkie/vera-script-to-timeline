@@ -3,13 +3,24 @@ import { z20Blocks } from "./z20-model.js";
 import { spokenBoundary } from "./narration-data.js";
 import { projectReturnCards } from "./z35-data.js";
 import { hasApproximateTimes } from "./approximate-times.js";
-import { localVideoId, localVideoSeconds } from "./z46-local-files-model.js";
 
 const identity = value => typeof value === "string" && value.length > 0;
 const text = value => typeof value === "string" ? value.trim() : "";
 const frame = value => Number.isSafeInteger(value) && value >= 0;
+const positive = value => Number.isSafeInteger(value) && value > 0;
 const clipKey = pin => identity(pin?.researchProjectId) && identity(pin?.clipId)
   ? JSON.stringify([pin.researchProjectId, pin.clipId]) : null;
+
+export function localVideoId({ payload, researchClip, frameBinding }) {
+  return !researchClip && !frameBinding && payload?.pictureKind === "clip" &&
+    payload.source?.kind === "media_reference" ? payload.source.mediaReferenceId : null;
+}
+
+/** Add file places a whole video. A file's duration cannot time an arbitrary subrange. */
+export function localVideoSeconds(file, range) {
+  return file?.kind === "video" && positive(file.durationMs) && positive(file.frameCount) &&
+    range?.startFrame === 0 && range.durationFrames === file.frameCount ? file.durationMs / 1000 : null;
+}
 
 // Source frame rate and media descriptors are not in the authorized saved
 // receipt. Never translate frames into seconds using a project/default fps.

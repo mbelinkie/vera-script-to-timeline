@@ -6,17 +6,6 @@ import { gapKey } from "./z57-placement-model.js";
 const KIND = { video: "Video", picture: "Picture", sound: "Sound" };
 const count = value => Number.isSafeInteger(value) && value > 0;
 
-export function localVideoId({ payload, researchClip, frameBinding }) {
-  return !researchClip && !frameBinding && payload?.pictureKind === "clip" &&
-    payload.source?.kind === "media_reference" ? payload.source.mediaReferenceId : null;
-}
-
-/** Add file places a whole video. A file's duration cannot time an arbitrary subrange. */
-export function localVideoSeconds(file, range) {
-  return file?.kind === "video" && count(file.durationMs) && count(file.frameCount) &&
-    range?.startFrame === 0 && range.durationFrames === file.frameCount ? file.durationMs / 1000 : null;
-}
-
 export function clock(milliseconds) {
   const total = Math.max(0, Math.round(milliseconds / 1000));
   const parts = [Math.floor(total / 3600), Math.floor(total / 60) % 60, total % 60];

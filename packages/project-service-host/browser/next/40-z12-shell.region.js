@@ -28,7 +28,10 @@ export default {
   },
   mount(ctx) {
     let mounted, saved = ctx.savedProject;
+    const settings = saved.projectSettings;
+    if (settings) settings.localFiles = () => localFileStore(saved);
     ctx.defer(() => {
+      if (settings) delete settings.localFiles;
       mounted?.row.remove();
       mounted?.footer.remove();
       ctx.slots.delete("rowMount");

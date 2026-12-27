@@ -1,7 +1,7 @@
 import { shouldMountLibrary } from "./sidebar-navigation.js";
 import { localFileStore, releaseLocalFiles } from "./z46-local-files-store.js";
 import { mountLocalFiles } from "./z46-local-files.js";
-import { localVideoId } from "./z46-local-files-model.js";
+import { localVideoId } from "./z31-footage-model.js";
 
 // #85: Mac install only. The host answers "available: false" anywhere else and nothing is drawn.
 const writer = saved => saved?.headerContext?.mode === "local" && ["editor", "producer"].includes(saved.headerContext.role);
