@@ -727,9 +727,10 @@ export function createEdits({ document, status, remount }) {
       return result;
     },
     /** Cancel the draft and read the writer's current copy before restoring focus. */
-    refreshWallCopy(rowId, focus) {
-      writer?.discardRefusedWallCopy(rowId);
-      return redraw({ ...focus, ifActive: document.activeElement });
+    async refreshWallCopy(rowId, focus) {
+      const owner = writer, target = { ...focus, ifActive: document.activeElement };
+      await owner?.cancelWallCopy(rowId);
+      if (owner && owner === writer) await redraw(target);
     },
     /**
      * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.

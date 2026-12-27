@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chromium, type Page, type Route } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, savedTexts, studio, type Fixture } from "./next-live-studio.js";
+import { caret, narration, savedTexts, status, studio, type Fixture } from "./next-live-studio.js";
 
 async function localStudio(work: (page: Page, h: Fixture, spoken: string, empty: string) => Promise<void>,
   beforeLoad?: (page: Page) => Promise<void>) {
@@ -162,6 +162,81 @@ it("keeps refused Wall of Text copy out of a later narration write after Cancel"
     await page.reload();
     await card.locator("summary").click();
     expect(await copyField(page).inputValue()).toBe("");
+  });
+}, 60_000);
+
+it.each([false, true])("reads back a cancelled Wall of Text save whose reply was lost (landed: %s)", async landed => {
+  await localStudio(async (page, h, spoken, empty) => {
+    await page.locator(`[data-addvisual="${empty}"]`).click();
+    await page.getByRole("menuitem", { name: "Wall of Text", exact: true }).click();
+    const card = wallCard(page), summary = card.locator("summary");
+    const save = card.getByRole("button", { name: "Save", exact: true });
+    await summary.click();
+    await copyField(page).fill("Previously saved copy");
+    await save.click();
+    await focusedSummary(page);
+
+    const writes: unknown[] = [];
+    page.on("request", request => {
+      if (request.method() === "PUT" && request.url().endsWith("/document")) writes.push(request.postDataJSON());
+    });
+    await summary.click();
+    await copyField(page).fill("Copy with a lost reply");
+    await page.evaluate(() => sessionStorage.setItem("loseNextWallReply", "yes"));
+    await save.click();
+    await expect.poll(() => card.getByRole("status").textContent()).toMatch(/save/iu);
+    const sent = writes.length;
+
+    // A newer save must be adopted in full. In the landed case it is also
+    // newer than the revision that proves the original mutation succeeded.
+    const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = head.document.activeDraft.blocks[1];
+    expect(row?.type === "visual_only" && row.payload.source).toEqual({ kind: "wall_of_text",
+      text: landed ? "Copy with a lost reply" : "Previously saved copy" });
+    head.document.title = "A collaborator's title";
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: head.revision,
+      clientMutationId: randomUUID(), document: head.document });
+
+    const read = page.waitForResponse(res => res.request().method() === "GET" && res.url().endsWith("/document"));
+    await card.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect((await read).ok()).toBe(true);
+    await page.waitForFunction('import("/next/app.js").then(app => app.currentEdits()?.settled)');
+    await focusedSummary(page);
+    if (landed) expect(await status(page)).toContain("Your Wall of Text copy was already saved.");
+    else expect(await status(page)).toBe("");
+    expect(writes).toHaveLength(sent);
+    await expect.poll(() => copyField(page).inputValue()).toBe(landed ? "Copy with a lost reply" : "Previously saved copy");
+
+    await page.evaluate(() => sessionStorage.setItem("loseNextNarrationReply", "yes"));
+    await caret(page, spoken, "Narration".length);
+    await page.keyboard.type("!");
+    await expect.poll(() => savedTexts(h)).toEqual(["Narration!", "visual_only"]);
+    await expect.poll(() => writes.length).toBe(sent + 2);
+    await page.waitForFunction('import("/next/app.js").then(app => app.currentEdits()?.settled)');
+    expect(writes.at(-1)).toEqual(writes.at(-2));
+    expect(writes.at(-1)).toMatchObject({ document: { title: "A collaborator's title" } });
+    await page.reload();
+    await summary.click();
+    expect(await copyField(page).inputValue()).toBe(landed ? "Copy with a lost reply" : "Previously saved copy");
+  }, async page => {
+    await page.addInitScript(deliver => {
+      const fetchNormally = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if (init?.method === "PUT" && String(input).endsWith("/document")) {
+          if (sessionStorage.getItem("loseNextWallReply") === "yes") {
+            sessionStorage.removeItem("loseNextWallReply");
+            if (deliver) await fetchNormally(input, init);
+            throw new TypeError("Lost the Wall of Text save response");
+          }
+          if (sessionStorage.getItem("loseNextNarrationReply") === "yes") {
+            sessionStorage.removeItem("loseNextNarrationReply");
+            await fetchNormally(input, init);
+            throw new TypeError("Lost the narration save response");
+          }
+        }
+        return fetchNormally(input, init);
+      };
+    }, landed);
   });
 }, 60_000);
 
