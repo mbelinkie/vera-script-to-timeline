@@ -42,10 +42,12 @@ it.each([[1280, 800], [1024, 768]])("simplifies the preview, copied and download
     expect(await download.count()).toBe(0);
     expect(await copy.count()).toBe(0);
     await create(page).press("Enter");
+    await copy.waitFor();
+    expect(await drawn()).toBe(simplified);
     await copy.press("Enter");
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await drawn());
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(simplified);
     const [file] = await Promise.all([page.waitForEvent("download"), download.press("Enter")]);
-    expect(await readFile(await file.path(), "utf8")).toBe(await drawn());
+    expect(await readFile(await file.path(), "utf8")).toBe(simplified);
 
     await page.getByRole("button", { name: /^Pickups only/u }).press("Enter");
     await expect.poll(() => page.locator("[data-z77-prompter]").getAttribute("data-z77-prompter")).toBe("pickups");
