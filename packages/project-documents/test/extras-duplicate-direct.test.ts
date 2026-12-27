@@ -89,10 +89,10 @@ describe("duplicate within Stash", () => {
     expect(result.document.stash![0]).toEqual(original);
     const copy = result.document.stash![1]!;
     expect(copy.id).not.toBe(original.id);
-    expect(copy.rows[0]!.id).toBe(id(100000));
+    expect(copy.rows[0].id).toBe(id(100000));
     expect(copy.originalGap).toEqual(original.originalGap);
     expect(copy.supportingItems[0]!.id).not.toBe(original.supportingItems[0]!.id);
-    expect(result.document.stashOutline!.map(entry => entry.rowId)).toEqual([original.rows[0]!.id, copy.rows[0]!.id]);
+    expect(result.document.stashOutline!.map(entry => entry.rowId)).toEqual([original.rows[0].id, copy.rows[0].id]);
     valid(result.document);
   });
 });
