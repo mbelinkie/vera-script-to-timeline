@@ -276,8 +276,8 @@ it("#2226 Add visual opens the authorized Library picker, cancel is inert and ch
     const still = { itemId: randomUUID(), itemVersion: 1, researchProjectId: researchCandidate().projectId, title: "Harbor reference still", credit: "Synthetic fixture", topics: [] };
     const catalog = { ...researchCatalog!, members: (projectId: string) => Promise.resolve(projectId === researchCandidate().projectId ? [{ userId: researchCandidate().createdBy!, displayName: "Synthetic Researcher" }] : []), stills: (projectId: string) => Promise.resolve({ stills: projectId === still.researchProjectId ? [still] : [], nextOffset: null }),
       still: () => Promise.resolve({ researchProjectId: still.researchProjectId, itemId: still.itemId, itemVersion: 1, sourceId: randomUUID(),
-        title: still.title, credit: still.credit, original: { versionId: "synthetic-still", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp", width: 1, height: 1 },
-        provenance: { kind: "url", sourceUrl: "https://offline.example.invalid/still.webp", pageUrl: "https://offline.example.invalid/article", inputSha256: "a".repeat(64) } }),
+        title: still.title, credit: still.credit, original: { versionId: "synthetic-still", sha256: "a".repeat(64), byteCount: 34, mimeType: "image/webp" as const, width: 1, height: 1 },
+        provenance: { kind: "url" as const, sourceUrl: "https://offline.example.invalid/still.webp", pageUrl: "https://offline.example.invalid/article", inputSha256: "a".repeat(64) } }),
       stillThumbnail: (projectId: string, itemId: string, itemVersion: number) => {
         if (projectId !== still.researchProjectId || itemId !== still.itemId || itemVersion !== still.itemVersion) return Promise.reject(Error("Still unavailable"));
         return Promise.resolve({ mimeType: "image/webp" as const, bytes: new Uint8Array(Buffer.from("UklGRhwAAABXRUJQVlA4TBAAAAAvAAAAAAcQBSxg/wMR0f8A", "base64")) });
