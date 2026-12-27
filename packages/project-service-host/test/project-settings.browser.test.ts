@@ -45,35 +45,40 @@ async function capture(page: Page, name: string) {
   await page.screenshot({ path: join(folder, `settings-${size.width}x${size.height}-${name}.png`) });
 }
 
+async function mockResearchSession(page: Page, who: string, session: Record<string, unknown>) {
+  await page.route("**/authoring/account", async route => {
+    const response = await h.request("/authoring/account", who);
+    const account = await response.json() as Record<string, unknown>;
+    await route.fulfill({ status: response.status,
+      json: { ...account, membershipManagedByCatalog: true, scriptPresence: false } });
+  });
+  const accessPath = `/authoring/projects/${h.projectId}/access`;
+  await page.route("**" + accessPath, async route => {
+    const response = await h.request(accessPath, who);
+    const access = await response.json() as Record<string, unknown>;
+    await route.fulfill({ status: response.status, json: { ...access, admissionGeneration: "1" } });
+  });
+  await page.route("**/api/session", route => route.fulfill({ json: {
+    authenticated: true, registered: true, csrfToken: "research-test", ...session,
+  } }));
+}
+
 it.each(sizes)("shows the signed-in account and only its available email at $width x $height (#2324)", async size => {
-  for (const [who, displayName, email, canManage] of [
-    ["owner", "Alex Rivera", "alex@example.test", true],
-    ["editor", "Sam Lee", undefined, false],
+  for (const [who, displayName, accountFields, canManage] of [
+    ["owner", "Alex Rivera", { email: "alex@example.test" }, true],
+    ["editor", "Sam Lee", { email: null }, false],
+    ["editor", "Sam Lee", {}, false],
   ] as const) {
-    const { context, page } = await open(who, size, async page => {
-      await page.route("**/authoring/account", async route => {
-        const response = await h.request("/authoring/account", who);
-        const account = await response.json() as Record<string, unknown>;
-        await route.fulfill({ status: response.status,
-          json: { ...account, membershipManagedByCatalog: true, scriptPresence: false } });
-      });
-      const accessPath = `/authoring/projects/${h.projectId}/access`;
-      await page.route("**" + accessPath, async route => {
-        const response = await h.request(accessPath, who);
-        const access = await response.json() as Record<string, unknown>;
-        await route.fulfill({ status: response.status, json: { ...access, admissionGeneration: "1" } });
-      });
-      await page.route("**/api/session", route => route.fulfill({ json: {
-        authenticated: true, user: { id: h.actors[who]!.principalId, displayName, email },
-        plannedDowntime: { canManage, notice: null },
-      } }));
-    });
+    const { context, page } = await open(who, size, page => mockResearchSession(page, who, {
+      user: { id: h.actors[who]!.principalId, displayName, ...accountFields },
+      plannedDowntime: { canManage, notice: null },
+    }));
     try {
       await page.locator("[data-acct-btn]").click();
       const menu = page.getByRole("menu", { name: displayName });
       expect(await menu.getByText(displayName, { exact: true }).isVisible()).toBe(true);
       const emailLine = menu.locator('[data-df-node="0.0.1"]');
-      if (email) expect(await emailLine.innerText()).toBe(email);
+      if (accountFields.email) expect(await emailLine.innerText()).toBe(accountFields.email);
       else expect(await emailLine.count()).toBe(0);
       expect(await menu.getByText("Planned downtime notice…").count()).toBe(0);
       expect(await menu.getByRole("menuitem", { name: /Sign out/ }).isVisible()).toBe(true);
