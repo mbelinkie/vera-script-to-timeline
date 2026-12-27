@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import { presenterEdit } from "@vera/contracts/presenter-edit";
@@ -16,6 +17,10 @@ import { nudgedAnalysis, type PresenterImport, presenterScriptInput } from "../s
 import { accountFixture } from "./account-fixture.js";
 
 vi.setConfig({ testTimeout: 180_000, hookTimeout: 60_000 });
+vi.mock(import("node:fs"), async (load) => {
+  const actual = await load();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const python = process.env.VERA_PROOF_PYTHON ?? join(repository, ".venv", "bin", "python");
@@ -221,6 +226,30 @@ it("recognizes an unchanged original after its modification time changes", async
     expect(t.named(await t.view(), "pickups.wav").available).toBe(false);
     expect(t.runs()).toBe(1);
   } finally { await t.stop(); }
+});
+
+it("retries the original's checksum after a temporary read error", async () => {
+  const t = await importHost();
+  try {
+    await t.pick("pickups.wav");
+    const before = t.named(await t.until({ "pickups.wav": "done" }), "pickups.wav");
+    const original = join(t.originals, "pickups.wav");
+    const { atime, mtimeMs } = await stat(original);
+    await utimes(original, atime, new Date(mtimeMs + 10_000));
+    await t.h.restart();
+
+    const read = vi.mocked(createReadStream);
+    read.mockImplementationOnce(() => {
+      const stream = new Readable({ read() { this.destroy(Object.assign(new Error("Temporary read error"), { code: "EIO" })); } });
+      return stream as ReturnType<typeof createReadStream>;
+    });
+    expect(t.named(await t.view(), "pickups.wav").available).toBe(false);
+    expect(t.named(await t.view(), "pickups.wav")).toMatchObject({ available: true, published: before.published });
+    expect(t.runs()).toBe(1);
+  } finally {
+    vi.mocked(createReadStream).mockReset();
+    await t.stop();
+  }
 });
 
 it("moves the sound without touching a choice, and can go back", async () => {

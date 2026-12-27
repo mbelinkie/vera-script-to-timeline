@@ -475,7 +475,11 @@ export class PresenterImport {
     const key = originalKey(path, facts.sha256, now);
     const cached = this.checkedOriginals.get(file);
     if (cached?.key === key) return cached.available;
-    const available = verifyOriginal(path, facts.sha256, key);
+    const available = verifyOriginal(path, facts.sha256, key).then((result) => {
+      // A failed read can be retried. Leave any newer check in the cache.
+      if (result === undefined && this.checkedOriginals.get(file)?.available === available) this.checkedOriginals.delete(file);
+      return result ?? false;
+    });
     this.checkedOriginals.set(file, { key, available });
     return available;
   }
@@ -767,13 +771,14 @@ function originalKey(path: string, sha256: string, stat: NonNullable<ReturnType<
   return JSON.stringify([path, sha256, stat.dev, stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs]);
 }
 
-async function verifyOriginal(path: string, sha256: string, key: string): Promise<boolean> {
+async function verifyOriginal(path: string, sha256: string, key: string): Promise<boolean | undefined> {
   try {
     const hash = createHash("sha256");
     for await (const block of createReadStream(path)) hash.update(block as Buffer);
     const after = sizeAndTime(path);
-    return after !== null && originalKey(path, sha256, after) === key && `sha256:${hash.digest("hex")}` === sha256;
-  } catch { return false; }
+    if (!after || originalKey(path, sha256, after) !== key) return undefined;
+    return `sha256:${hash.digest("hex")}` === sha256;
+  } catch { return undefined; }
 }
 
 // --- Routes ------------------------------------------------------------------
