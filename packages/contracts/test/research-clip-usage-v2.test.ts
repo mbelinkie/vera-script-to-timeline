@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deriveResearchClipOverlapUsageV2, indexResearchClipUsageV2, insertResearchClipBrowserV2,
-  listSavedResearchClipOccurrencesV2, resetResearchClipOccurrenceV2, savedResearchTrimEvidenceKeyV2,
+  hasTranscriptSnapshotV2, listSavedResearchClipOccurrencesV2, resetResearchClipOccurrenceV2, savedResearchTrimEvidenceKeyV2,
   trimResearchClipOccurrenceV2, type ResearchSourceIntervalV2,
 } from "../src/authoring-v2.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
@@ -14,6 +14,8 @@ import {
 
 const clipId = researchId(710001);
 const projectId = researchId(710002);
+const transcriptOccurrences = (document: ScriptDocumentV2) =>
+  listSavedResearchClipOccurrencesV2(document).filter(hasTranscriptSnapshotV2);
 
 function assertValid(document: ScriptDocumentV2): void {
   const checked = validateScriptDocumentV2(document);
@@ -41,7 +43,7 @@ describe("Research clip usage derived from the saved document", () => {
     const saved = JSON.parse(JSON.stringify(doc)) as ScriptDocumentV2;
     assertValid(saved);
     const before = structuredClone(saved);
-    const pictureUses = listSavedResearchClipOccurrencesV2(saved);
+    const pictureUses = transcriptOccurrences(saved);
     expect(pictureUses).toHaveLength(mixed ? 1 : 0);
     expect(indexResearchClipUsageV2(saved)).toEqual([{
       researchProjectId: snapshot.researchProjectId, clipId: snapshot.clipId,
@@ -156,7 +158,7 @@ describe("Research clip usage derived from the saved document", () => {
     assertValid(doc);
     const before = structuredClone(doc);
 
-    const occurrences = listSavedResearchClipOccurrencesV2(doc);
+    const occurrences = transcriptOccurrences(doc);
     const [usage] = indexResearchClipUsageV2(doc);
     expect(occurrences.map(({ surface, location }) => [surface, location.rowId, location.kind, location.placementId]))
       .toEqual([
@@ -226,7 +228,7 @@ describe("Research clip usage derived from the saved document", () => {
     mirrorPayload.selectedSourceRange = { startFrame: 28, durationFrames: 20 };
     mirrorPayload.sourceUsage = { sourceInFrame: 28 };
     assertValid(doc);
-    const independent = listSavedResearchClipOccurrencesV2(doc).filter((item) => item.location.rowId === mirror.id);
+    const independent = transcriptOccurrences(doc).filter((item) => item.location.rowId === mirror.id);
     expect(independent.map((item) => [item.location.kind, item.location.placementId, item.selectedSourceRange])).toEqual([
       ["primary", mirrorSlot.id, mirrorPayload.selectedSourceRange],
       ["attached", mirror.attachedFootage!.clip.id, mirror.attachedFootage!.clip.visualOnlyTiming.selectedSourceRange],
@@ -355,7 +357,7 @@ describe("Research clip usage derived from the saved document", () => {
       [nested.id, "primary"], [nested.id, "overlay"],
     ]);
     const assertParkedOrder = (rowIds: string[]): void => {
-      const occurrences = listSavedResearchClipOccurrencesV2(doc);
+      const occurrences = transcriptOccurrences(doc);
       expect(occurrences.map((item) => item.surface)).toEqual(["stash", "stash", "stash", "stash"]);
       expect(occurrences.map((item) => item.location.rowId)).toEqual(rowIds);
       expect(indexResearchClipUsageV2(doc)[0]?.stashUses).toEqual(occurrences.map((item) => item.location));
@@ -457,7 +459,7 @@ function twoTrimmedUses() {
   const { doc } = researchStashFixture(false);
   doc.activeDraft.blocks = [researchOccurrence(910100), researchOccurrence(910200)];
   assertValid(doc);
-  const uses = listSavedResearchClipOccurrencesV2(doc);
+  const uses = transcriptOccurrences(doc);
   const first = uses[0]!;
   const second = uses[1]!;
   const evidence = new Map([
@@ -545,7 +547,7 @@ describe("Research footage overlap on the original video clock", () => {
     const clearOut = trimResearchClipOccurrenceV2(researchOccurrence(911300), { edge: "clear_out" });
     doc.activeDraft.blocks = [unresolved, full, clearOut];
     assertValid(doc);
-    const [a, b, c] = listSavedResearchClipOccurrencesV2(doc);
+    const [a, b, c] = transcriptOccurrences(doc);
     const candidate = revisedCandidate(500, 600);
     expect(deriveResearchClipOverlapUsageV2(doc, candidate).script)
       .toEqual({ count: null, confirmedUses: [a!.location, b!.location] });
@@ -566,7 +568,7 @@ describe("Research footage overlap on the original video clock", () => {
     doc.stashOutline?.unshift({ rowId: second.id, kind: "note", parentRowId: null, sectionId: null });
     doc.activeDraft.blocks = [researchOccurrence(912300, false)];
     assertValid(doc);
-    const parked = listSavedResearchClipOccurrencesV2(doc).filter(o => o.surface === "stash");
+    const parked = transcriptOccurrences(doc).filter(o => o.surface === "stash");
     expect(parked.map(o => o.location.rowId)).toEqual([second.id, note.id]);
     expect(parked[1]?.location.placementId).toBe(clip.id);
     const candidate = revisedCandidate(6000, 7000);

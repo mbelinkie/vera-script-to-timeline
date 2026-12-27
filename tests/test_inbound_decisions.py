@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.review_target_cli import (
     DEFAULT_ROOT,
     judge_inbound,
@@ -53,6 +54,44 @@ def test_conflict_and_passage() -> None:
         "canReconcile"
     ]
     assert inbound_review(*example("C07"), {"r5": "Accept Resolve"})["canReconcile"]
+
+
+@pytest.mark.parametrize("guard", ["enabledUnread", "unreadable", "turnedOff"])
+def test_gap_conflict_preserves_native_read_guards(guard: str) -> None:
+    case, history = example("C04")
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    key = card["rows"][0]
+    first = reconcile_script(original, case, {key: "Accept Resolve"}, history)
+    old_ids = {b["id"] for b in case["currentDocument"]["activeDraft"]["blocks"]}
+    case["currentDocument"] = json.loads(first)
+    (row,) = [
+        b
+        for b in case["currentDocument"]["activeDraft"]["blocks"]
+        if b["id"] not in old_ids
+    ]
+    row["payload"]["source"]["text"] = "Edited"
+    item = case["observation"]["rows"][-1]["items"][0]
+    if guard == "enabledUnread":
+        case["observation"]["enabledUnread"] = True
+        item["enabled"] = None
+    elif guard == "unreadable":
+        item["mediaId"] = None
+    else:
+        item["enabled"] = False
+    (card,) = inbound_review(case, {**history, "deferred": [key]})["cards"]
+    assert card["rows"] == [key] and card["carriedOver"]
+    if guard == "enabledUnread":
+        assert not card["blocked"]
+        assert "doesn't say which clips" in card["cannotAccept"]
+        assert card["choices"] == ["Keep current script", "Defer"]
+    else:
+        assert card["blocked"] and not card["choices"]
+        assert ("fully report" if guard == "unreadable" else "turned off") in card[
+            "blockedReason"
+        ]
+    with pytest.raises(ValueError):
+        inbound_review(case, history, {key: "Accept Resolve"})
 
 
 def test_deferred_passage_survives_rebuild_but_stays_with_its_timeline(
