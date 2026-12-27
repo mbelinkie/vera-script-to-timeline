@@ -161,6 +161,8 @@ export function mountFootagePlacement(ctx, list, owned) {
     if (!edits?.writable || !currentCard(root, card)) { release(); return; }
     view.clearTimeout(pressTimer); pressTimer = null;
     acquire();
+    // selectionchange can still be on its way when the button is pressed from the keyboard.
+    rememberSelection();
     const chooser = footageChoices(model(), catalog(), card, selected);
     if (!chooser) { release(); return; }
     claimOverlay(document, close);
