@@ -34,6 +34,7 @@ import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
+import { presenterRecordingStatusV2 } from "@vera/contracts/presenter-recording-status";
 import { withClashingPassage } from "./prompter-collision-fixture.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
@@ -643,6 +644,56 @@ describe("saved prompter export HTTP boundary", () => {
     const sidecar: unknown = JSON.parse(pair.sidecarJson);
     expect(sidecar).toHaveProperty("settings", { ...settings, includeNonSpokenAnnotations: false });
     expect(projects).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads what still needs recording for a pickup script, of exactly the version on the page (#2012)", async () => {
+    const status = { projectId, script: { documentId: saved.document.id, revision: 7, digest: view.digest }, lastShotOn: null,
+      ...presenterRecordingStatusV2({ document: saved.document, recordings: [], readings: [] }) };
+    let recording: unknown = status, code = 200;
+    const projects = vi.fn((request: Request) => {
+      expect(request.method).toBe("GET");
+      expect(request.headers.get("authorization")).toBe(`Bearer ${privateToken}`);
+      return Promise.resolve(request.url.endsWith("/presenter-recordings/status") ? Response.json(recording, { status: code }) : Response.json(view));
+    });
+    const { authorized } = await authoringRequests(projects);
+    const asked = { ...body, settings: { ...settings, includeNonSpokenAnnotations: true }, pickups: { includeContext: true, choices: {} } };
+    const response = await authorized(path, asked);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const script = await response.json() as { text: string; canCreate: boolean; needed: unknown[]; passages: { id: string; entries: { kind: string }[] }[] };
+    expect(script).toMatchObject({ projectId, revision: 7, digest: view.digest, canCreate: true });
+    expect(script.passages).toHaveLength(status.entries.length);
+    expect(script.passages[0]!.entries[0]!.kind).toBe("never_recorded");
+    // The page compares these with its own read, so they are that read's, unchanged.
+    expect(JSON.stringify(script.needed)).toBe(JSON.stringify(status.entries));
+    expect(script.text).toContain("hello");
+    expect(projects.mock.calls.map(([request]) => new URL(request.url).pathname)).toEqual([
+      `/v1/projects/${projectId}/document`, `/v1/projects/${projectId}/presenter-recordings/status`]);
+    // Leaving every passage out makes nothing.
+    const none = await authorized(path, { ...asked, pickups: { includeContext: true, choices: Object.fromEntries(script.passages.map(({ id }) => [id, { excluded: true }])) } });
+    expect(await none.json()).toMatchObject({ canCreate: false, text: "" });
+
+    const id = script.passages[0]!.id, reads = projects.mock.calls.length;
+    for (const pickups of [null, {}, { includeContext: true }, { includeContext: 1, choices: {} }, { includeContext: true, choices: [] },
+      { includeContext: true, choices: {}, text: "x" }, { includeContext: true, choices: { x: {} } }, { includeContext: true, choices: { [id]: { words: "x" } } },
+      { includeContext: true, choices: { [id]: { before: -1 } } }, { includeContext: true, choices: { [id]: { after: 1e6 } } }, { includeContext: true, choices: { [id]: { excluded: 1 } } }]) {
+      expect((await authorized(path, { ...asked, pickups })).status, JSON.stringify(pickups)).toBe(400);
+    }
+    expect((await authorized(path, { ...asked, settings })).status).toBe(400);
+    expect((await authorized(path, { ...asked, settings: { ...asked.settings, includeBeatNumbers: true } })).status).toBe(400);
+    expect(projects.mock.calls.length).toBe(reads);
+
+    // A row whose status can't be read is named, never left out silently.
+    const rowId = status.entries[0]!.rowId;
+    recording = { ...status, unreadableRowIds: [rowId], entries: status.entries.filter(entry => entry.rowId !== rowId), sentences: status.sentences.filter(sentence => sentence.rowId !== rowId) };
+    expect(await (await authorized(path, asked)).json()).toMatchObject({ unlisted: 1,
+      warnings: expect.arrayContaining([{ code: "PICKUP_ROW_UNREADABLE", blockId: rowId, message: expect.stringContaining("isn’t in this list") as string }]) as unknown[] });
+    recording = { ...status, script: { ...status.script, revision: 8 } };
+    const later = await authorized(path, asked);
+    expect([later.status, await later.json()]).toEqual([409, { error: "saved_script_changed" }]);
+    [recording, code] = [{ error: "private detail" }, 403];
+    const refused = await authorized(path, asked);
+    expect([refused.status, await refused.json()]).toEqual([403, { error: "saved_script_unavailable" }]);
   });
 
   it("refuses missing enrollment, other origins/sites, wrong paths and forged input before any saved read", async () => {
@@ -1577,7 +1628,8 @@ function fakeResearchCatalog() {
 }
 
 async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429",
-  omitMembers = false, separateSavedHead = false, youtubePresentation?: YouTubePresentationHostPort) {
+  omitMembers = false, separateSavedHead = false, youtubePresentation?: YouTubePresentationHostPort,
+  saveFootageReplacement?: Parameters<typeof createAuthoringHandler>[7]) {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "work_beside_script" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "work_beside_script" || action === "edit_document")
@@ -1593,7 +1645,8 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   if (omitMembers) delete catalog.members;
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog, authorizeTimelineProject,
-  }, false, authorizeTimelineProject, media, undefined, undefined, separateSavedHead ? readSavedHead : undefined, youtubePresentation);
+  }, false, authorizeTimelineProject, media, saveFootageReplacement, undefined,
+  separateSavedHead ? readSavedHead : undefined, youtubePresentation);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "PUT" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
@@ -3137,9 +3190,10 @@ process.stdin.on("end", () => {
   }, 10000);
 
   it("refuses forged or stale Footage replacement and checks both authorizations before resolving any media", async () => {
+    const saveFootageReplacement = vi.fn(() => Promise.reject(new Error("Unexpected Footage save")));
     const h = await researchBrowserRequests({
       projectId: TIMELINE_PROJECT, mediaRoot: "/unused", python: "/unused", cwd: "/unused",
-    });
+    }, undefined, false, false, undefined, saveFootageReplacement);
     const { doc: document } = researchStashFixture(false);
     document.projectId = TIMELINE_PROJECT;
     const row = researchOccurrence(886500, false);
@@ -3173,6 +3227,7 @@ process.stdin.on("end", () => {
       timelineProjectId: TIMELINE_PROJECT, expectedRevision: head.revision, expectedDigest: head.digest,
       clientMutationId: randomUUID(), originalRevision: 0, undoProof: forged,
     } })).status).toBe(409);
+    expect(saveFootageReplacement).not.toHaveBeenCalled();
   });
 
   function insertionFixture() {

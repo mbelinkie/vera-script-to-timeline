@@ -43,7 +43,7 @@ export function activeCommentCount(panelView) {
 }
 
 // Counts the row shows. `null` is unknown, never guessed.
-// Show contributions has no read route yet (#356), so its count stays unknown.
+// Show contributions stays unknown until this person's catch-up has been read (#793).
 export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = undefined) {
   const recording = recordingRead(savedProject);
   return {
@@ -51,7 +51,7 @@ export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = un
       libraryBadgeCount(hiddenLibraryCounts),
     stash: savedStashCount(savedProject?.head?.document),
     comments: activeCommentCount(savedProject?.commentPanelView),
-    contributions: null,
+    contributions: savedProject?.catchUp?.state.pendingCount ?? null,
     ...(recording && { recording: recording.count }),
   };
 }

@@ -1,3 +1,4 @@
+/* global AbortController, Response, structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit, modeAudioTimingEdit, pickedAudioModeEdit, pickedAudioWord } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";
@@ -105,7 +106,7 @@ test("word picking keeps exactly three points and resolves current narration tok
   assert.deepEqual(scriptAudioTimingEdit(document, saved, "timelineOut", pick), { kind: "timing", timing: {
     timelineOut: point(row.tokens[1], "after"), sourceInFrame: 2, sourceOutFrame: 25 } });
   assert.equal(scriptAudioTimingEdit(document, saved, "timelineOut", { ...pick, text: "stale" }), null);
-  assert.equal(scriptAudioTimingEdit(document, saved, "timelineOut", { ...pick, selection: { start: 3, end: 3 } }), null);
+  assert.deepEqual(pickedAudioWord(document, "timelineOut", { ...pick, selection: { start: 3, end: 3 } }), point(row.tokens[0], "after"));
   assert.equal(scriptAudioTimingEdit(document, saved, "timelineOut", { ...pick, selection: { start: 4, end: 7 } }), null);
   const range = { ...saved, timing: { timelineIn: point(row.tokens[0], "before"), timelineOut: point(row.tokens[0], "after"), sourceInFrame: 2 } };
   assert.deepEqual(scriptAudioTimingEdit({ ...doc, rowAudioSpans: [range] }, range, "timelineOut", pick), {

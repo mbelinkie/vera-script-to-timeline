@@ -48,6 +48,7 @@ from .timeline_baseline import (
     compose,
     finished_row_audio_treatment,
     load_baseline,
+    read_record,
     swapped_document,
 )
 from .timeline_mixed import (
@@ -73,6 +74,7 @@ from .timeline_update_baseline import (
     discard_baseline,
     mark_started,
     publish,
+    read_started,
     rehearse_baseline,
     unfinished_update,
     write_baseline,
@@ -266,7 +268,7 @@ def update_once(
             if first:
                 # Before the clips are matched to the baseline: a half-finished
                 # update can leave markers that cannot be matched at all.
-                refuse_half_updated(seen)
+                refuse_half_updated(seen, manager.GetCurrentProject())
             return (
                 manager,
                 timeline,
@@ -275,8 +277,68 @@ def update_once(
                 seen,
             )
 
-        def refuse_half_updated(seen: Mapping[str, Any]) -> None:
-            stopped = unfinished_update(baseline, native.fingerprint(seen))
+        def setup_recovery(setup: Mapping[str, Any]) -> str:
+            if setup.get("saved") is False:
+                return (
+                    "No archive or update bin was attempted. Preserve your work "
+                    "and retry after Resolve can save the project."
+                )
+            return (
+                f"The unfinished setup is archive {setup.get('archiveName')!r} "
+                f"(ID {setup.get('archiveId')!r}) and bin {setup.get('binName')!r} "
+                f"(ID {setup.get('binId')!r}). VERA will not create another copy. "
+                "Only if there is no later work to keep and the project has not "
+                "been saved since setup, close without saving and reopen. Otherwise, "
+                "preserve your work. If the setup is still present "
+                "(for example with Live Save), use a fresh Build instead."
+            )
+
+        def refuse_half_updated(seen: Mapping[str, Any], project: Any) -> None:
+            fingerprint = native.fingerprint(seen)
+            note = read_started(baseline)
+            if note is not None and note.get("timelineId") == saved["timelineId"]:
+                setup = note.get("setup")
+                # A durable pre-save intent cannot have created any setup objects.
+                # After save, exact inventories are needed to prove rollback:
+                # even a failed native import may have created an unrecorded item.
+                try:
+                    discarded = isinstance(setup, dict) and (
+                        (
+                            setup.get("saved") is False
+                            and setup.get("archiveId") is None
+                            and setup.get("binId") is None
+                            and setup.get("media") == {}
+                            and setup.get("editsStarted") is False
+                        )
+                        or (
+                            (
+                                setup.get("editsStarted") is False
+                                or note.get("before") == fingerprint
+                            )
+                            and native.setup_absent(project, setup)
+                        )
+                    )
+                except native.NativeUpdateError as error:
+                    raise NeedsAction(
+                        f"could not verify the unfinished setup: {error}"
+                    ) from error
+                if discarded:
+                    clear_started(baseline)
+                    if read_started(baseline) is not None:
+                        raise NeedsAction(
+                            "the discarded update note could not be cleared"
+                        )
+                elif (
+                    isinstance(setup, dict)
+                    and setup.get("editsStarted") is False
+                    and note.get("before") != fingerprint
+                ):
+                    raise NeedsAction(
+                        "the earlier setup stopped before editing any clip, "
+                        "but the original timeline has since changed. "
+                        + setup_recovery(setup)
+                    )
+            stopped = unfinished_update(baseline, fingerprint)
             if stopped is not None:
                 raise NeedsAction(
                     "an earlier update from this folder stopped partway and this "
@@ -735,6 +797,9 @@ def update_once(
         moved_rows: Sequence[Mapping[str, str]] = ()
         baseline_saved = True
         applied_notes: NoteChanges | None = None
+        retained_media_paths = set(
+            (read_record(baseline.root) or {}).get("retainedMediaPaths", [])
+        )
 
         def finish(
             attempt: Mapping[str, Any] | None, archive: str | None, status: str
@@ -763,6 +828,8 @@ def update_once(
             )
             if status == "updated" and applied_notes:
                 report["noteChanges"] = applied_notes.lines
+            if retained_media_paths:
+                report["retainedMediaPaths"] = sorted(retained_media_paths)
             publish(output / "update-report.json", report)
             emit(planning.render_report(report))
             return report
@@ -852,14 +919,96 @@ def update_once(
         checked: dict[str, Any] = shape["checked"]
 
         stamp = archive_name.rsplit(" archive ", 1)[1]
-        if archive_name in native.timeline_names(project) or not manager.SaveProject():
-            raise BuildJobError(
-                "Resolve could not save the project or the archive name is "
-                "already in use; wait a second and run the update again"
+        bin_name = f"VERA update {stamp}"
+        note = read_started(baseline)
+        if note is not None and "setup" not in note:
+            raise NeedsAction(
+                "an earlier update has no recorded setup IDs; build the timeline "
+                "afresh rather than guessing which archive and media bin it made"
             )
+        if note is None:
+            try:
+                timeline_inventory = native.timeline_inventory(project)
+                bin_inventory = native.update_bin_inventory(project)
+                prior_pool = native.pool_inventory(project)
+            except native.NativeUpdateError as error:
+                raise NeedsAction(
+                    f"could not read the setup inventory: {error}"
+                ) from error
+            if (
+                archive_name in timeline_inventory.values()
+                or bin_name in bin_inventory.values()
+            ):
+                raise BuildJobError(
+                    "the archive or update bin name is already in use; "
+                    "wait a second and run the update again"
+                )
+            setup = {
+                "plan": frozen["hash"],
+                "archiveName": archive_name,
+                "archiveId": None,
+                "binName": bin_name,
+                "binId": None,
+                "priorTimelineIds": sorted(timeline_inventory),
+                "priorBinIds": sorted(bin_inventory),
+                "priorPool": prior_pool,
+                "saved": False,
+                "editsStarted": False,
+                "media": {},
+            }
+        else:
+            setup = note["setup"]
+            if not isinstance(setup, dict):
+                raise NeedsAction("the unfinished update setup record is invalid")
+            if setup.get("plan") != frozen["hash"]:
+                raise NeedsAction(
+                    "an earlier update has an unfinished setup; retry its "
+                    "same script and selected rows. " + setup_recovery(setup)
+                )
+            archive_name = setup["archiveName"]
+            bin_name = setup["binName"]
+
+        # Until this retry can edit clips, preserve the previous attempt's
+        # report location rather than pointing at an unfinished setup folder.
+        journal_output = output
+        if note is not None and setup.get("editsStarted") is True:
+            previous_output = note.get("output")
+            if isinstance(previous_output, str) and Path(previous_output).is_absolute():
+                journal_output = Path(previous_output)
+
+        def checkpoint() -> None:
+            mark_started(baseline, journal_output, native.fingerprint(before), setup)
+
         try:
-            archive = native.duplicate_archive(project, timeline, archive_name)
-            archive_uid = archive.GetUniqueId()
+            # SaveProject is also a Resolve write. Persist the intended names
+            # and plan first; each returned object ID is checkpointed below.
+            checkpoint()
+            # A retained setup was preceded by a successful save. Do not
+            # persist its partial writes just to attempt a retry.
+            if note is None:
+                if not manager.SaveProject():
+                    raise native.NativeUpdateError("Resolve could not save the project")
+                setup["saved"] = True
+                checkpoint()
+            elif setup.get("saved") is not True:
+                raise native.NativeUpdateError(
+                    "the earlier setup has no confirmed save"
+                )
+            if setup["archiveId"] is None:
+                archive = native.duplicate_archive(
+                    project, timeline, archive_name, setup["priorTimelineIds"]
+                )
+                archive_uid = native.identity(archive.GetUniqueId())
+                setup["archiveId"] = archive_uid
+                checkpoint()
+            else:
+                archive_uid = native.identity(setup["archiveId"])
+            archive = native.timeline_by_uid(project, archive_uid)
+            if archive.GetName() != archive_name or archive_uid == saved["timelineId"]:
+                raise native.NativeUpdateError(
+                    "the recorded archive cannot be identified"
+                )
+            native.select(project, timeline)
             archive_before = native.snapshot(archive)
             if not native.same_content(archive_before, before):
                 raise native.NativeUpdateError("the archive copy differs")
@@ -867,18 +1016,27 @@ def update_once(
                 raise native.NativeUpdateError(
                     "making the archive changed the timeline"
                 )
-            media = native.import_sources(project, f"VERA update {stamp}", paths)
+            media = native.import_sources(project, bin_name, paths, setup, checkpoint)
             # Handles do not survive closing the project; keep the IDs.
             media_ids = {key: item.GetMediaId() for key, item in media.items()}
+            retained_media_paths.update(
+                receipt["path"]
+                for key, receipt in setup["media"].items()
+                if Path(receipt["path"]) != paths[key]
+            )
             native.select(project, timeline)
-            mark_started(baseline, output, native.fingerprint(before))
+            # Distinguish a setup-only failure from any possible clip edit.
+            journal_output = output
+            setup["editsStarted"] = True
+            checkpoint()
         except Exception as error:
             # VERA has not edited a clip, but Resolve is not as it was found.
             raise UncertainResult(
                 "the archive copy or the new pictures could not be set up "
                 f"({error}). VERA did not edit any clip. Check in Resolve that "
                 f"the open timeline is the original, not {archive_name!r}, "
-                "before working on or running the update again"
+                "before working on or running the update again. "
+                + setup_recovery(setup)
             ) from error
 
         uid_by_event = uids_after(edits)
@@ -905,6 +1063,7 @@ def update_once(
                     changed_events=changed_events,
                     items=native.live_items(timeline),
                     archive_name=archive_name,
+                    retained_media_paths=sorted(retained_media_paths),
                 )
                 clear_started(baseline)
             except Exception as error:
