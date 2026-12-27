@@ -14,7 +14,7 @@ import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort }
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
-  type AcceptedSourceAuthority, type BuildRequestEmailOptions, type IndependentEvidenceInspector,
+  BuildRequestEmailDelivery, type AcceptedSourceAuthority, type BuildRequestEmailOptions, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
   ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService,
   ProjectBuildRequestService, takeBackForProducerEdit } from "@vera/project-builds";
@@ -427,9 +427,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     // Preview refuses typed changes that are accepted but not yet saved and, when the
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const live = hub = new CollaborationHub(collaboration);
-    buildRequests = new ProjectBuildRequestService(pool, auth, documents,
+    const emailOptions = infrastructure.accountMode?.sessions && infrastructure.buildRequestEmail;
+    buildRequests = new ProjectBuildRequestService(auth, documents,
       (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId),
-      infrastructure.accountMode?.sessions ? infrastructure.buildRequestEmail : undefined);
+      emailOptions ? new BuildRequestEmailDelivery(pool, auth, emailOptions) : undefined);
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
       requests: buildRequests,

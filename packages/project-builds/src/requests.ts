@@ -1,8 +1,8 @@
-import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
+import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
 import { ProjectDocumentError, type ProjectDocumentService } from "@vera/project-documents";
 
 import { validProjectUuid } from "./pairing.js";
-import { BuildRequestEmailDelivery, type BuildRequestEmailOptions, type EmailEvent, type EmailState } from "./request-email.js";
+import type { BuildRequestEmailDelivery, EmailEvent, EmailState } from "./request-email.js";
 import { BuildServiceError, retrySerializable, safeNumber, type BuildStatus, type SavedHeadBuildGuard } from "./submission.js";
 
 type User = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -82,17 +82,12 @@ function videoLink(input: unknown): string {
 }
 
 export class ProjectBuildRequestService {
-  private readonly email?: BuildRequestEmailDelivery;
-
   constructor(
-    pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly documents: ProjectDocumentService,
     private readonly savedHead: SavedHeadBuildGuard,
-    email?: BuildRequestEmailOptions,
-  ) {
-    if (email) this.email = new BuildRequestEmailDelivery(pool, auth, email);
-  }
+    private readonly email?: BuildRequestEmailDelivery,
+  ) {}
 
   notify(projectId: string, request: ReturnType<typeof view>, event: EmailEvent): void {
     if (!request.emailStatus && !["taken_back", "approved", "needs_changes"].includes(request.status)) {
