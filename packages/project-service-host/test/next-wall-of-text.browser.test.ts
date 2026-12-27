@@ -125,7 +125,7 @@ it.each(["refused write", "lost receipt"])("adds and edits a Wall of Text while 
     expect(writes).toHaveLength(2);
   }, async page => {
     await page.addInitScript(() => {
-      const fetchNormally = window.fetch;
+      const fetchNormally = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const response = await fetchNormally(input, init);
         if (init?.method === "PUT" && response.url.endsWith("/document") &&
