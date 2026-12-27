@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createResearchClient, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { createResearchClipOccurrenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
-import type { ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { ResearchFrameBindingV2, ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { researchCandidate, researchId, researchNote, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import type { QaHostInfrastructure } from "../src/serve.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
@@ -26,11 +26,24 @@ export const presentationSeedClock: Omit<ResearchCutTranscriptClock, "mediaSha25
 };
 const clock = presentationSeedClock;
 const tokenId = researchId(168304);
+const lastTokenId = researchId(168308);
 
-export function presentationSeedDocument(binding: ResearchFrameBindingV2): ScriptDocumentV2 {
+export function presentationSeedHighlights(): YouTubePresentationV2["groups"] {
+  const { transcriptVersionId, trackId, trackVersion } = clock;
+  const on = { ref: { transcriptVersionId, trackId, trackVersion, tokenId }, text: "Again", ordinal: 0 };
+  const off = { ref: { transcriptVersionId, trackId, trackVersion, tokenId: lastTokenId }, text: "Today", ordinal: 1 };
+  return [
+    { id: researchId(168320), on, off, fadeInSeconds: 0.1, fadeOutSeconds: 0.1,
+      boxes: [{ id: researchId(168321), x: 120, y: 280, width: 410, height: 260 }] },
+    { id: researchId(168322), on, fadeInSeconds: 0.3, fadeOutSeconds: 0.3,
+      boxes: [{ id: researchId(168323), x: 680, y: 580, width: 430, height: 200 }] },
+  ];
+}
+
+export function presentationSeedDocument(binding: ResearchFrameBindingV2, highlights = false): ScriptDocumentV2 {
   const row = createResearchClipOccurrenceV2({
     rowId, payloadId, orderKey: "clip", candidate, frameBinding: binding,
-    selectedRange: { startFrame: 1, endFrame: 3 },
+    selectedRange: { startFrame: 1, endFrame: highlights ? 7 : 3 },
   });
   row.payload.audioPolicy = "full";
   const narration = researchNote(168310);
@@ -46,7 +59,7 @@ export function presentationSeedDocument(binding: ResearchFrameBindingV2): Scrip
   return document;
 }
 
-export function presentationSeedCatalog(clips: { id: string }[] = [candidate]): NonNullable<QaHostInfrastructure["researchCatalog"]> {
+export function presentationSeedCatalog(clips: { id: string }[] = [candidate], highlights = false): NonNullable<QaHostInfrastructure["researchCatalog"]> {
   const project = "/api/projects/" + candidate.projectId;
   // Use the real Research client and its clock/word matching, not a
   // precomputed presentation projection or browser-injected timing.
@@ -70,8 +83,12 @@ export function presentationSeedCatalog(clips: { id: string }[] = [candidate]): 
             { id: candidate.selection.firstSegmentId, trackId: clock.trackId, startMs: 1000, endMs: 2000, text: "First cue" },
             { id: candidate.selection.lastSegmentId, trackId: clock.trackId, startMs: 2000, endMs: 4000, text: "Second cue" },
           ],
-          tokens: [{ id: tokenId, segmentId: candidate.selection.lastSegmentId,
-            startMs: 2010, endMs: 2040, text: "Again", alignmentStatus: "acoustic" }],
+          tokens: [
+            { id: tokenId, segmentId: candidate.selection.lastSegmentId,
+              startMs: 2010, endMs: 2040, text: "Again", alignmentStatus: "acoustic" },
+            ...(highlights ? [{ id: lastTokenId, segmentId: candidate.selection.lastSegmentId,
+              startMs: 2180, endMs: 2210, text: "Today", alignmentStatus: "acoustic" }] : []),
+          ],
         },
       }));
     }
@@ -98,7 +115,7 @@ export function presentationSeedPorts(document: ScriptDocumentV2) {
   return { youtubePresentationSelection, youtubePresentationCapture };
 }
 
-export async function createPresentationSeed(root: string): Promise<{
+export async function createPresentationSeed(root: string, highlights = false): Promise<{
   document: ScriptDocumentV2;
   infrastructure: Pick<QaHostInfrastructure, "researchMedia" | "researchCatalog" | "youtubePresentationSelection" | "youtubePresentationCapture">;
 }> {
@@ -108,8 +125,10 @@ export async function createPresentationSeed(root: string): Promise<{
   const version = join(mediaRoot, "Research Clips", candidate.id, String(candidate.version));
   await mkdir(version, { recursive: true });
   await rename(proof.folder, join(version, proof.digest.replace("sha256:", "")));
-  const document = presentationSeedDocument(proof.binding);
+  const document = presentationSeedDocument(proof.binding, highlights);
   const researchMedia = { projectId, mediaRoot, python: proof.python,
     cwd: fileURLToPath(new URL("../../../", import.meta.url)), exportRoot: join(root, "unused-export") };
-  return { document, infrastructure: { researchMedia, researchCatalog: presentationSeedCatalog(), ...presentationSeedPorts(document) } };
+  return { document, infrastructure: {
+    researchMedia, researchCatalog: presentationSeedCatalog(undefined, highlights), ...presentationSeedPorts(document),
+  } };
 }

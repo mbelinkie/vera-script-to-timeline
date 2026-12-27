@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import { selectText } from "./df-lift/select-text.mjs";
 import { assertApprovedRevisionFrame, clipBreakerMeasurementFailures, isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
 import { revealWhole } from "./df-lift/measure-region.mjs";
+import { AppSession, seedId, startHost } from "./seed-design-script.mjs";
 
 import {
   REPOSITORY_ROOT,
@@ -191,7 +192,8 @@ export async function startSeededApp(seedRun, { viewer: wantViewer = false, edit
 /** Which app hosts the selected regions need: the classic app at / or the seeded /next/. */
 export function appHostsFor(regions) {
   const states = regions.filter((region) => region.app).map((region) => region.app.state);
-  return { classic: states.some((state) => state !== "next-project"), next: states.includes("next-project") };
+  return { classic: states.some((state) => state !== "next-project" && state !== "youtube-presentation"),
+    next: states.includes("next-project"), ...(states.includes("youtube-presentation") ? { youtube: true } : {}) };
 }
 
 export { nextProjectUrl };
@@ -803,6 +805,9 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     await page.locator("#new-project-title").fill(region.app.title);
     await page.locator("#new-project-form button[type=submit]").click();
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
+  } else if (region.app.state === "youtube-presentation") {
+    await page.goto(nextProjectUrl(app, undefined, "/"), { waitUntil: "load" });
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: NEXT_READY_TIMEOUT_MS });
   } else if (region.app.state === "next-project") {
     await page.goto(nextProjectUrl(app, plan?.query, region.app.entryPath), { waitUntil: "load" });
     await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: NEXT_READY_TIMEOUT_MS });
@@ -849,6 +854,29 @@ async function enrollAppStorage(browser, app) {
     const page = await context.newPage();
     await page.goto(`${app.origin}/#launch=${app.launchCode}`);
     await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64, null, { timeout: 60_000 });
+    if (app.presentationHighlights) {
+      const document = app.presentationDocument;
+      const { projectId, title } = document;
+      const row = document.activeDraft.blocks.find(block => block.type === "visual_only");
+      const session = new AppSession(page, app.origin);
+      await session.request("/authoring/projects", "POST", {
+        projectId, title, clientRequestId: seedId("youtube-presentation-create", projectId), document,
+      });
+      // Project creation cannot supply authored presentation state. Use the trusted
+      // save route to pin the capture and validate the saved geometry and timing.
+      for (const edit of [{ kind: "set_enabled", enabled: true },
+        { kind: "set_authored", frames: [], groups: app.presentationHighlights }]) {
+        const head = await session.request(`/authoring/projects/${projectId}/document`);
+        const savedRow = head.document.activeDraft.blocks.find(block => block.id === row.id);
+        await session.request("/authoring/youtube-presentation", "POST", {
+          timelineProjectId: projectId, clientMutationId: seedId(edit.kind, projectId),
+          expectedRevision: head.revision, expectedDigest: head.digest,
+          expectedRowEditRevision: head.document.rowEditRevision ?? 0,
+          command: { kind: "edit_youtube_presentation", rowId: row.id, payloadId: row.payload.payloadId, expectedRowVersion: savedRow.version,
+            expectedSequenceVersion: null, expectedSlotVersion: null, edit },
+        });
+      }
+    }
     return await context.storageState();
   } finally {
     await context.close();
@@ -1197,6 +1225,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   let app;
   let appStorage;
+  let youtubeApp;
+  let youtubeStorage;
   let nextApp;
   let nextStorage;
   let twoBedApp;
@@ -1213,6 +1243,11 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       app = await startAppHost({ clipBreaker: work.some(({ groups }) => groups.some(group =>
         group.regions.some(region => isClipBreakerState(region.app?.state)))) });
       appStorage = await enrollAppStorage(browser, app);
+    }
+    if (verification.pass && hosts.youtube) {
+      youtubeApp = await startHost({ VERA_FIDELITY_YOUTUBE_PRESENTATION: "highlights" });
+      youtubeApp.projectId = youtubeApp.presentationDocument.projectId;
+      youtubeStorage = await enrollAppStorage(browser, youtubeApp);
     }
     if (verification.pass && hosts.next) {
       const { requestedRoleAccounts, withF19Seed } = await import("./df-lift/measure-seed.mjs");
@@ -1275,6 +1310,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   } finally {
     await browser.close();
     await app?.stop();
+    await youtubeApp?.stop();
     await nextApp?.stop();
     await twoBedApp?.stop();
     await f19App?.stop();
@@ -1399,7 +1435,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       const onNext = region.app?.state === "next-project";
       const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
       const { isF19Capture } = await import("./df-lift/z36-range-update.measure-state.mjs");
-      const [regionApp, regionStorage] = !onNext ? [app, appStorage]
+      const [regionApp, regionStorage] = region.app?.state === "youtube-presentation" ? [youtubeApp, youtubeStorage]
+        : !onNext ? [app, appStorage]
         : isF19Capture(region) ? [f19App, f19Storage]
         : isZ23AudioVisualOnly(region) ? [twoBedApp, twoBedStorage] : [nextApp, nextStorage];
       let appResult;

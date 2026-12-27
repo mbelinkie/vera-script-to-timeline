@@ -1380,7 +1380,7 @@
         "entry": "default"
       },
       "state": "s16-youtube.default",
-      "note": "Capture extent and End framing. Whole screen for the reference book; S16 YouTube composite is measured only on its own feature.",
+      "note": "The r2 reference documents capture extent and End framing. The app comparison opens the live editor with overlapping synthetic highlights and a box mid-draw.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -1388,7 +1388,36 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": {
+        "state": "youtube-presentation",
+        "selector": ".yt-editor:has(.yt-viewport__draft:not([hidden])):has([data-highlight-id][data-edge=\"end\"])",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-z31-row][data-z31-placement][data-z31-payload]" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Edit presentation" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": ".youtube-timeline__toolbar button:has-text(\"Add highlight\")" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Today" }
+          },
+          {
+            "action": "pointer-preview",
+            "target": { "selector": ".yt-viewport__canvas[data-mode=\"draw\"]" },
+            "x": 0.46,
+            "y": 0.46,
+            "dx": 30,
+            "dy": 34
+          }
+        ]
+      }
     },
     {
       "id": "s17.1a",
