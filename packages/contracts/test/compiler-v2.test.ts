@@ -4765,7 +4765,8 @@ describe("pure v2 compiler", () => {
   });
 });
 
-import { researchCandidate, researchOccurrence, researchId } from "./issue-367-fixture.js";
+import { plainLibraryClip, plainOccurrence, plainPlayerClip, researchCandidate, researchMirroredNote, researchNestedNote,
+  researchOccurrence, researchId } from "./issue-367-fixture.js";
 import { insertLoggedResearchClipV2 } from "../src/research-clip-commands.js";
 
 describe("Research snapshot readiness (issue 367 phase 3)", () => {
@@ -4807,6 +4808,43 @@ describe("Research snapshot readiness (issue 367 phase 3)", () => {
     expect(ready.ok).toBe(false);
     if (!ready.ok) expect(ready.diagnostics.map((d) => d.code)).toContain("RESEARCH_MEDIA_UNRESOLVED");
     expect(doc).toEqual(original);
+  });
+
+  it("refuses a clip without transcript evidence in plain words wherever a build would show it", () => {
+    const nested = (part: "slot" | "overlay") => {
+      const note = researchNestedNote(731000);
+      const slot = note.primaryVisualSequence!.slots[0]!;
+      if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected a base visual");
+      if (part === "slot") {
+        slot.payload.researchClip = plainLibraryClip();
+        note.overlayEvents = [];
+      } else {
+        slot.payload = { kind: "on_camera", presenterChoiceId: null };
+        note.overlayEvents[0]!.payload.researchClip = plainLibraryClip();
+      }
+      return note;
+    };
+    const attached = researchMirroredNote(731200, false);
+    attached.attachedFootage!.clip.researchClip = plainLibraryClip();
+    const mirror = attached.primaryVisualSequence!.slots[0]!;
+    if (mirror.kind !== "content" || mirror.payload.kind !== "visual") throw new Error("Expected the mirror");
+    mirror.payload.researchClip = plainLibraryClip();
+    const { payload, visualOnlyTiming, researchClip } = plainOccurrence(731300);
+    const stacked: VisualOnlyBlockV2 = { ...intentionalSlateBlock(), additionalVisuals: [{ payload, visualOnlyTiming, researchClip: researchClip! }] };
+    const deps = visualOnlyDependencies();
+    deps.build.forcePreviewVisuals = true;
+    for (const row of [plainOccurrence(731400), nested("slot"), nested("overlay"), attached, stacked]) {
+      const doc = visualOnlyDocument(plainOccurrence(731500));
+      doc.activeDraft.blocks = [row];
+      expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+      for (const result of [compileTimelineV2(doc, deps), needs(doc, deps)]) {
+        expect(result).toMatchObject({ ok: false, diagnostics: [{ code: "RESEARCH_MEDIA_UNRESOLVED", entityId: row.id,
+          message: 'The clip "Boats leave" can\'t be built yet. Its original is a file on someone\'s Mac, and builds can\'t ' +
+            "use those files yet. Move it to the Stash to build the rest of the script." }] });
+      }
+    }
+    expect(compileTimelineV2(visualOnlyDocument(plainOccurrence(731600, plainPlayerClip())), deps)).toMatchObject({
+      ok: false, diagnostics: [{ message: expect.stringContaining('"Untitled clip" can\'t be built yet. It was placed without a transcript') as string }] });
   });
 
   it("continues to refuse active unresolved Research footage even when a separate clip is parked in Stash", () => {
