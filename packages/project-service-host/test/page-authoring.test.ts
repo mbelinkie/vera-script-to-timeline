@@ -5,8 +5,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { applyPageEdit, createPage, pageHead, pinNewPlacement } from "@vera/contracts/page-revision";
-import { createResearchClient, pageSource } from "@vera/contracts/research-clip-client";
+import { applyPageEdit, createPage, pageHead } from "@vera/contracts/page-revision";
+import { createResearchClient } from "@vera/contracts/research-clip-client";
 import type { SavedPage } from "@vera/contracts/saved-page";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
 import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
@@ -90,29 +90,36 @@ it("forwards the frozen project's explicit Spotlight settings to the leased buil
     region: { id: randomUUID(), kind: "box", shape: "box", box: { x: 20, y: 20, width: 60, height: 20 } } }, at);
   if (!added.ok) throw new Error("Expected a saved highlight group");
   const { revision } = added;
-  const exactPageRaster = vi.fn().mockResolvedValue({ revision, bytes });
-  const researchFor = vi.fn().mockResolvedValue({ exactPageRaster });
-  const { document } = JSON.parse(readFileSync(new URL(
-    "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url,
-  ), "utf8")) as { document: ScriptDocumentV2 };
-  document.id = randomUUID();
-  document.projectId = randomUUID();
-  const row = document.activeDraft.blocks[0];
-  const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
-  if (row?.type !== "narration" || slot?.kind !== "content" || slot.payload.kind !== "visual")
-    throw new Error("Expected a narrated visual");
-  const word = row.tokens[0]!;
-  slot.payload = { kind: "visual", payloadId: slot.payload.payloadId, pictureKind: "capture", audioPolicy: "mute",
-    source: pageSource(randomUUID(), revision), sourceUsage: null, framingPolicy: "contain",
-    pageFraming: { startPercent: 0, endPercent: 100, target: { kind: "auto" } },
-    pagePin: pinNewPlacement(added.history, { placementId: slot.payload.payloadId, cuedGroupIds: [groupId] }),
-    pageCues: [{ id: randomUUID(), anchor: { blockId: row.id, tokenId: word.id, affinity: "before",
-      quotedWord: word.value, anchorVersion: 1 }, changes: [{ groupId, direction: "on" }] }] };
-  const h = await accountFixture(false, undefined, undefined, undefined, undefined, { researchFor },
-    undefined, undefined, false, undefined, undefined, undefined, document);
+  const researchFor = vi.fn().mockResolvedValue({
+    latestPage: vi.fn().mockResolvedValue(revision),
+    exactPageRaster: vi.fn().mockResolvedValue({ revision, bytes }),
+  });
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, { researchFor });
   try {
     const { projectId } = h;
     const owner = h.actors.owner!;
+    const row = h.document.activeDraft.blocks[0];
+    const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+    if (row?.type !== "narration" || slot?.kind !== "content" || slot.payload.kind !== "visual")
+      throw new Error("Expected a narrated visual");
+    const occurrenceId = slot.payload.payloadId;
+    const word = row.tokens[0]!;
+    const sessionId = await h.auth.openWriteSession(projectId, owner);
+    const place = async (command: PageForwardCommand) => {
+      const current = await h.documents.getDocument(projectId, owner);
+      const response = await h.request(`/authoring/projects/${projectId}/document/page-authoring/operations`,
+        "owner", { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": sessionId },
+          body: JSON.stringify({ occurrenceId, expectedRevision: current.revision, expectedDigest: current.digest,
+            clientMutationId: randomUUID(), command }) });
+      expect(response.status, await response.text()).toBe(200);
+    };
+    await place({ kind: "insert_research", target: { researchProjectId: randomUUID(), sourceId: revision.sourceId,
+      pageId: revision.pageId, revision: revision.revision, revisionHash: revision.revisionHash },
+      framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } } });
+    await place({ kind: "cues", expectedPin: { revision: revision.revision, revisionHash: revision.revisionHash,
+      placementVersion: 1, cuedGroupIds: [] }, cues: [{ id: randomUUID(), anchor: { blockId: row.id, tokenId: word.id,
+        affinity: "before", quotedWord: word.value, anchorVersion: 1 }, changes: [{ groupId, direction: "on" }] }] });
+    researchFor.mockClear();
     const head = await h.documents.getDocument(projectId, owner);
     const settingsId = randomUUID();
     const appearance = { dimPercent: 31, featherPageUnits: 17 };
@@ -160,7 +167,7 @@ it("forwards the frozen project's explicit Spotlight settings to the leased buil
     expect(response.ok, JSON.stringify(manifest)).toBe(true);
     expect(manifest).toMatchObject({ settingsRevision: 2, pageInputs: { handoff: {
       contentHash: head.document.liveContentHash,
-      captures: [{ payloadId: slot.payload.payloadId, rasterDigest: revision.capture.rasterDigest,
+      captures: [{ payloadId: occurrenceId, rasterDigest: revision.capture.rasterDigest,
         spotlight: { revision, appearance } }],
     } } });
     expect(researchFor).toHaveBeenLastCalledWith(owner);
