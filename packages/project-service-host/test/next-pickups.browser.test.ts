@@ -340,6 +340,46 @@ it.each([1400, 1024])("opens the five on-camera pickups from Recording and retur
   await page.context().close();
 });
 
+it("retries a failed Recording shortcut preview before allowing Create", async () => {
+  const page = await open(chosen, { query: "&panel=recording" });
+  await page.locator('[data-z75-filter="picture"]').click();
+  await page.getByRole("menuitemradio", { name: "On camera" }).click();
+  const requests: unknown[] = [];
+  await page.route(/prompter-export$/u, async route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) await route.abort();
+    else await route.continue();
+  });
+  await page.getByRole("button", { name: "Pickup script", exact: true }).click();
+  await page.getByText("Could not read the saved script.", { exact: false }).first().waitFor();
+  expect(await create(page).isDisabled()).toBe(true);
+  await page.getByRole("button", { name: "Retry preview" }).click();
+  await expect.poll(() => count(page)).toBe("Pickups · 5 of 12 passages");
+  expect(requests).toHaveLength(3);
+  expect(requests.every(body => !Object.hasOwn(body as object, "make"))).toBe(true);
+  await create(page).click();
+  await copy(page).click();
+  expect(await copied(page)).not.toContain("[VO] The final maintenance report arrived");
+  expect(requests.at(-1)).toMatchObject({ make: true });
+  await page.context().close();
+});
+
+it("keeps the Recording shortcut selection and return filter across reload", async () => {
+  const page = await open(chosen, { query: "&panel=recording" });
+  await page.locator('[data-z75-filter="picture"]').click();
+  await page.getByRole("menuitemradio", { name: "On camera" }).click();
+  await page.getByRole("button", { name: "Pickup script", exact: true }).click();
+  await expect.poll(() => count(page)).toBe("Pickups · 5 of 12 passages");
+  await page.reload();
+  await expect.poll(() => count(page)).toBe("Pickups · 5 of 12 passages");
+  await page.getByRole("button", { name: "← Back to script" }).click();
+  await page.getByRole("button", { name: "Picture: On camera" }).waitFor();
+  expect(await page.locator(".z75-count").innerText()).toBe("5 of 12");
+  await page.locator("[data-prompter-btn]").click();
+  await expect.poll(() => count(page)).toBe("Pickups · 12 of 12 passages");
+  await page.context().close();
+});
+
 it("calls the Recording shortcut Prompter script before the first shoot and opens the full script", async () => {
   const page = await open(unshot, { query: "&panel=recording" });
   await page.getByRole("button", { name: "Prompter script", exact: true }).click();

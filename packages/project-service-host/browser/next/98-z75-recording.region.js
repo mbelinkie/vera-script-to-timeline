@@ -53,7 +53,8 @@ export default {
     if (!showing(ctx)) return;
 
     const kept = ctx.carry?.(() => reader);
-    const reader = kept ?? { filters: {}, selected: null, place: null };
+    const filters = view.history.state?.recordingFilters ?? view.history.state?.recordingPrompter?.filters;
+    const reader = kept ?? { filters: { ...filters }, selected: null, place: null };
     const boxes = document.createElement("div");
     boxes.className = "z75-words";
     boxes.setAttribute("aria-hidden", "true");
@@ -68,8 +69,9 @@ export default {
     shortcut.addEventListener("click", () => {
       const status = read.status;
       if (!status || ctx.edits?.state()?.restoreLocked) return;
-      openRecordingPrompter(saved, view, ctx.frame, status.nothingRecorded ? { mode: "full" } : {
-        mode: "pickups", entries: new Set(filterEntries(status.entries, reader.filters).map(recordingRangeKey)),
+      const filters = { ...reader.filters };
+      openRecordingPrompter(saved, view, status.nothingRecorded ? { mode: "full", filters } : {
+        mode: "pickups", filters, entries: filterEntries(status.entries, filters).map(recordingRangeKey),
       });
     });
     labelShortcut();

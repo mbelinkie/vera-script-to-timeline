@@ -3,7 +3,7 @@ import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWa
 import { entryRange } from "./z75-recording.js";
 import { plural, recordingRangeKey } from "./z75-recording-model.js";
 import { recordingRead } from "./recording-read.js";
-import { takeRecordingPrompter } from "./sidebar-navigation.js";
+import { openAddress } from "./sidebar-navigation.js";
 import { drawNothingLeft, drawPickups, nothingChosen, placeNodes } from "./z77-pickups.js";
 import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest, readNoMore, readToo, unlabeledPassages } from "./z77-pickups-model.js";
 
@@ -12,8 +12,8 @@ import { checkedPickups, chosenCount, otherWarnings, passageCount, pickupRequest
 const preferences = new WeakMap();
 export function mountPrompter(ctx) {
   const { document, frame } = ctx, view = document.defaultView;
-  const shortcut = takeRecordingPrompter(frame);
-  let initialEntries = shortcut?.entries;
+  const shortcut = view.history.state?.recordingPrompter;
+  let initialEntries = shortcut?.entries && new Set(shortcut.entries);
   let saved = ctx.savedProject;
   const projectId = saved.project.projectId;
   const remembered = preferences.get(frame);
@@ -72,6 +72,7 @@ export function mountPrompter(ctx) {
   const create = button("Create prompter script", () => {
     if (create.getAttribute("aria-disabled") !== "true") void prepare(true);
   }, "z77-create");
+  const retryPreview = button("Retry preview", () => { create.focus(); void prepare(false); }, "z77-quiet");
   create.setAttribute("aria-describedby", "s04-create-note");
   const noteText = span("", "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.");
   const lastMade = span(""), note = span("z77-note-line", noteText, lastMade);
@@ -119,6 +120,7 @@ export function mountPrompter(ctx) {
   };
   const clearReady = () => {
     prepared = null;
+    retryPreview.remove();
     for (const node of ready) node.remove();
     create.after(note);
     facts.replaceChildren();
@@ -421,10 +423,13 @@ export function mountPrompter(ctx) {
       if (!isCurrent()) return;
       root.dataset.z77Prompter = "unavailable";
       // The script has only moved on: the page stays where it is until the newer one is read. Nothing older can be copied.
-      if (error.status !== 409) clearText();
-      if (pickups) shownPickups = null;
-      create.removeAttribute("data-off");
-      setCreate(true); // Retry the real saved read, not a cached or partial response.
+      if (make && error.status !== 409) setCreate(true);
+      else {
+        if (error.status !== 409) clearText();
+        if (pickups) shownPickups = null;
+        create.removeAttribute("data-off");
+        create.after(retryPreview);
+      }
       note.remove();
       setStatus(error.status === 409 ? "The saved script changed. Finish saving and try again." :
         "Could not read the saved script. Check your access and try again.", true);
@@ -473,8 +478,9 @@ export function mountPrompter(ctx) {
     // History, open over the script before, opens again. Going to a passage is going to the script.
     if (!item && view.history.state?.under) url.searchParams.set("float", view.history.state.under);
     const at = head();
-    if (!saved.openView) { view.location.assign(url.href); return; }
-    const shown = await saved.openView(url.href);
+    const state = !item && shortcut ? { recordingFilters: shortcut.filters } : undefined;
+    if (!saved.openView) { openAddress(saved, view, url.href, state); return; }
+    const shown = await saved.openView(url.href, { state });
     if (shown && !item && shortcut) frame.querySelector(".z75-prompter")?.focus({ preventScroll: true });
     if (!shown || !item || !samePrompterHead(at, head())) return;
     const entry = item.passage && entryRange(document, ctx.edits?.state?.()?.document ?? saved.head.document, {
