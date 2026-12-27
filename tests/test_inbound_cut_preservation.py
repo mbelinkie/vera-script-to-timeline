@@ -317,6 +317,7 @@ def test_repeat_wordless_tail_trim(tmp_path: Path, ripple: bool) -> None:
         (0, 24, False, "stale-anchor", 5000),
         (0, 24, False, "inserted-row", 5000),
         (0, 24, False, "changed-hold", 6000),
+        (0, 24, False, "changed-hold-same-frame", 4999),
         (0, 24, False, "different-final-cut", 5000),
         (0, 24, False, "head-slip", 5000),
         (0, 24, False, "stale-baseline-hold", 6000),
@@ -362,6 +363,8 @@ def test_wordless_boundary_evidence(
     prior = deepcopy(base)
     if problem == "changed-hold":
         prior["visualOnlyTiming"]["durationOverrideMs"] = 6000
+    if problem == "changed-hold-same-frame":
+        prior["visualOnlyTiming"]["durationOverrideMs"] = 4999
     block = deepcopy(prior)
     saved = {
         "w": {"startFrame": origin, "items": items},
@@ -443,6 +446,7 @@ def test_wordless_boundary_evidence(
         (120, 96, 120, 120, None),
         (120, 0, 120, 0, None),
         (144, 120, 120, 96, 120),
+        (144, 110, 120, 96, None),  # More than the trim, without overlap.
         (120, 96, 130, 96, None),
         (120, 130, 120, 96, None),
     ],
