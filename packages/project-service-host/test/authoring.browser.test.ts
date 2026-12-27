@@ -28,7 +28,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
-  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
+  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, applyProjectPresenterRecordingsMigration,
 } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
@@ -152,6 +152,7 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
     await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);

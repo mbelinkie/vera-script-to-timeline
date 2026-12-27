@@ -1705,23 +1705,23 @@ export function createAuthoringHandler(
         const read = (part: string) => projects(new Request(`${origin}/v1/projects/${prompterRoute[1]}/${part}`, {
           method: "GET", headers: { authorization },
         }));
-        // The document read also saves anything still pending, so the recording status is read after it.
-        const saved = await read("document"), recording = (pickups || make) && saved.ok ? await read("presenter-recordings/status") : undefined;
-        const refused = [saved, recording].find((response) => response && !response.ok);
-        if (refused) {
-          // Preserve the permission/not-found status without reflecting a
-          // possibly sensitive project API error body to the browser.
-          const status = [401, 403, 404].includes(refused.status) ? refused.status : 503;
-          return prompterReply({ error: "saved_script_unavailable" }, status);
-        }
+        // Preserve permission/not-found status without reflecting project API errors.
+        const refused = (response: Response) => prompterReply({ error: "saved_script_unavailable" },
+          [401, 403, 404].includes(response.status) ? response.status : 503);
+        const saved = await read("document");
+        if (!saved.ok) return refused(saved);
         const expected = { projectId: prompterRoute[1]!, revision: body.expectedRevision as number, digest: body.expectedDigest };
         const view = await saved.json() as DocumentView;
-        const status = await recording?.json() as PresenterStatusView | undefined;
+        const full = pickups ? undefined : prepareSavedPrompter(view, expected, settings);
+        if (full && (!make || full.status !== 200)) return prompterReply(full.body, full.status);
+        // The document read also saves anything still pending. Match the separate status read to that head.
+        const recording = await read("presenter-recordings/status");
+        if (!recording.ok) return refused(recording);
+        const status = await recording.json() as PresenterStatusView;
         if (make && (status?.script?.revision !== expected.revision || status.script.digest !== expected.digest)) {
           return prompterReply({ error: "saved_script_changed" }, 409);
         }
-        const result = pickups ? prepareSavedPickups(view, status, expected, pickups) :
-          prepareSavedPrompter(view, expected, settings);
+        const result = pickups ? prepareSavedPickups(view, status, expected, pickups) : full!;
         if (result.status !== 200) return prompterReply(result.body, result.status);
         const output = result.body, pickup = "passages" in output ? output : null;
         if (!make || pickup?.canCreate === false) {
