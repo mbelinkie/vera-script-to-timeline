@@ -172,6 +172,11 @@ async function assertSummary(page, viewport, evidence) {
   assert.equal(await footageDetail.locator('[data-z31-kind="visual_only"]').count(), 1);
   assert.equal(await footageDetail.locator('[data-z31-kind="visual_only"]').getAttribute("data-z31-row"), footageId);
   assert.equal(await footageDetail.locator('[contenteditable=true], [tabindex="0"], [data-vmore], [data-rowmenu]').count(), 0);
+  // Bring the opened Footage row into view for the full-window receipt.
+  await footage.evaluate(node => {
+    const scroller = node.ownerDocument.getElementById("next-page-scroller");
+    scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+  });
   await captureComposition(page, "sorting", viewport, path.join(evidence, "summary-footage"));
   await page.keyboard.press("Escape");
   assert.equal(await footageDetail.count(), 0);

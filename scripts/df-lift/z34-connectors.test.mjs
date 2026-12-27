@@ -449,6 +449,15 @@ test("Sorting inspection only annotates and connects its exact read-only row", (
     /Invalid inspection annotation root/);
   assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", { inspectionRowId: other.id }),
     /Invalid inspection annotation root/);
+  // Independently corrupt each identity boundary while leaving the other correct.
+  f.root.setAttribute("data-z56-detail", other.id);
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", options), /Invalid inspection annotation root/);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "viewer", options), /Invalid or populated/);
+  f.root.setAttribute("data-z56-detail", f.block.id);
+  f.root.firstElementChild.setAttribute("data-z20-block", other.id);
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", options), /Invalid inspection annotation root/);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "viewer", options), /Invalid or populated/);
+  f.root.firstElementChild.setAttribute("data-z20-block", f.block.id);
   const annotations = mountAnnotations(f.root, receipt, "1280x800", options);
   for (const cap of f.root.querySelectorAll("[data-z22-cap]")) cap.box = { left: 20, top: 20, width: 22, height: 14 };
   assert.equal(f.prose.textContent, f.text);
