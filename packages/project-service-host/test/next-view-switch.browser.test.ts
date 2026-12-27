@@ -104,6 +104,8 @@ it("opens and saves the script while Research startup requests never answer", as
     await caret(page, rows[0]!, 13);
     await page.keyboard.type(" here");
     await expect.poll(() => savedTexts(h), { timeout: 5_000 }).toEqual(["Opening words here"]);
+    await page.locator(row2 + "[data-r32hist-btn]").click({ timeout: 5_000 });
+    await page.locator("[data-z62-history]").waitFor({ timeout: 5_000 });
     await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor({ timeout: 50_000 });
     await opening;
     expect(await row.innerText()).toBe("Opening words here");

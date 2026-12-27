@@ -237,11 +237,14 @@ async function remount(scriptDocument, restore) {
   const scroller = document.getElementById("next-page-scroller");
   const view = views.take();
   const scrollTop = view?.scrollTop ?? scroller?.scrollTop ?? 0;
-  const library = !view && activeLoad?.library;
+  const samePanel = !view?.changed.has("panel");
+  const library = samePanel && activeLoad?.library;
   const { revision, digest } = edits.state() ?? savedProject.head;
   const project = { ...(view?.project ?? savedProject), ...(library || {}),
     head: { ...savedProject.head, document: scriptDocument, revision, digest } };
-  const load = view ? beginView(project) : activeLoad;
+  // History and Sorting keep the Library's initial read when the sidebar stays open.
+  const newViewLoad = view && !(samePanel && savedProject.libraryPending);
+  const load = newViewLoad ? beginView(project) : activeLoad;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
@@ -257,7 +260,7 @@ async function remount(scriptDocument, restore) {
       load.libraryMounted = settled;
     }
     restorePanel();
-    if (view) void finishLoad(load, settled).catch(() => { if (activeLoad === load) failProject(); });
+    if (newViewLoad) void finishLoad(load, settled).catch(() => { if (activeLoad === load) failProject(); });
   } catch {
     // The address already names the view: load it, as before #1982.
     if (view) location.reload();
