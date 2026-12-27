@@ -4549,17 +4549,26 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     const enabled = await readPresentation();
     expect(enabled.status).toBe(200);
-    expect(await enabled.json()).toMatchObject({
+    const projection = await enabled.json() as import("../src/youtube-presentation-projection.js").YouTubePresentationProjection;
+    expect(projection).toMatchObject({
       saved: { enabled: true, ...pins, player: { measured }, topComment: measuredComment, frames: [], groups: [] }, canDisable: true, canEnable: false,
       captureStatus: "unavailable", resolution: { status: "ready" },
       framings: [
         { key: "whole_player" },
-        { key: "video", crop: { x: expect.closeTo(-213.333), y: expect.closeTo(112), width: expect.closeTo(1706.667) } },
+        { key: "video" },
         { key: "details", crop: { x: 0, y: 890, width: 1280 } },
-        { key: "top_comment", crop: { x: expect.closeTo(-102.857), y: expect.closeTo(1654.857), width: expect.closeTo(1118.857) } },
+        { key: "top_comment" },
       ],
       videoCenterY: 592,
     });
+    const video = projection.framings[1]?.crop;
+    expect(video?.x).toBeCloseTo(-213.333);
+    expect(video?.y).toBeCloseTo(112);
+    expect(video?.width).toBeCloseTo(1706.667);
+    const comment = projection.framings[3]?.crop;
+    expect(comment?.x).toBeCloseTo(-102.857);
+    expect(comment?.y).toBeCloseTo(1654.857);
+    expect(comment?.width).toBeCloseTo(1118.857);
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
       trackVersion: clock.trackVersion, tokenId }, text: "Again", ordinal: 0 };
     const frame = { id: researchId(990003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" };
