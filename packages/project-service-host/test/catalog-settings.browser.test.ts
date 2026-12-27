@@ -185,6 +185,7 @@ const newKeyword = (page: Page) => keywords(page).getByRole("textbox", { name: "
 
 it("#2254 adds shared keywords, refuses duplicates and reloads descriptions and language-specific phrases", async () => {
   const fake = keywordCatalog(), page = await fake.open("administrator");
+  const idempotencyKey: unknown = expect.any(String);
   try {
     await section(page, "script");
     const row = keywords(page), quick = newKeyword(page), add = row.getByRole("button", { name: "Add", exact: true });
@@ -194,7 +195,7 @@ it("#2254 adds shared keywords, refuses duplicates and reloads descriptions and 
     await quick.fill("  Rip current  ");
     await add.click();
     await expect.poll(() => list.innerText()).toBe("Rip current");
-    expect(fake.writes[0]).toEqual({ label: "Rip current", idempotencyKey: expect.any(String) });
+    expect(fake.writes[0]).toEqual({ label: "Rip current", idempotencyKey });
 
     await quick.fill("RIP   CURRENT");
     await quick.press("Enter");
@@ -229,7 +230,7 @@ it("#2254 adds shared keywords, refuses duplicates and reloads descriptions and 
     await expect.poll(() => form.count()).toBe(0);
     const saved = { label: "Storm surge", description: "Water pushed ashore by a storm.",
       aliases: [{ phrase: "marejada ciclónica", language: "es" }, { phrase: "Storm surges", language: "mul" }],
-      idempotencyKey: expect.any(String) };
+      idempotencyKey };
     const [unconfirmed, replayed] = fake.writes.slice(-2);
     expect(unconfirmed).toEqual(saved);
     expect(replayed).toEqual(unconfirmed);
