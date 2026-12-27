@@ -770,6 +770,12 @@ it.each(["direct", "inline", "sorting"] as const)("#1279 reattaches a live word 
         attachment: { status: "attached", quotedText: "blue", anchor: {
           kind: "text", blockId: placed.id, startTokenId: blue.id, endTokenId: blue.id,
         } } });
+      await openList(viewer.page);
+      await expect.poll(() => panel(viewer.page).getByRole("heading", { name: "Active (1)", exact: true }).isVisible(), wait).toBe(true);
+      await panel(viewer.page).locator(`[data-comment-thread="${thread.id}"]`).click();
+      await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+        .toContain("Return this exact word discussion");
+      expect([...editor.errors, ...viewer.errors]).toEqual([]);
       return;
     }
     // A different Stash item with identical text must not steal the thread.
