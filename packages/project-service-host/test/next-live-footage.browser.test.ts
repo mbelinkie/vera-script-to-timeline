@@ -751,7 +751,8 @@ it("navigates every Library quote use with keyboard and read-only access (#2245)
     };
     // Observe the actual landing animation, without replacing scrolling or animation.
     const observe = (target: Page) => target.evaluate(() => {
-      const animate = Element.prototype.animate;
+      // Save the original implementation; the wrapper forwards its actual receiver.
+      const animate = Object.getOwnPropertyDescriptor(Element.prototype, "animate")!.value as Element["animate"];
       Element.prototype.animate = function (...args: Parameters<typeof animate>) {
         const id = this.getAttribute("data-z33-card");
         if (id) document.documentElement.setAttribute("data-test-quote-landing", id);
