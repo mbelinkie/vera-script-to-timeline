@@ -31,6 +31,37 @@ def _clip(item: Json, start: int) -> Json:
     return result
 
 
+def _identity(case: Mapping[str, Any], first: Json) -> str:
+    return f"{case['currentDocument']['id']}:{first['resolveItemId']}"
+
+
+def gap_row_starts(
+    case: Mapping[str, Any], added: Sequence[Json], blocks: Sequence[Json]
+) -> dict[str, int]:
+    """Where Resolve puts each gap row the script already has.
+
+    An edited row counts, and so does one whose card is kept or deferred: a
+    later clip in the same gap still has to follow it.
+    """
+    present = {block["id"] for block in blocks}
+    first: dict[str, Json] = {}
+    for entry in added:
+        if entry["kind"] != "new-row":
+            continue
+        item = entry["item"]
+        held = first.setdefault(entry["owner"], item)
+        if (item["startFrame"], item["resolveItemId"]) < (
+            held["startFrame"],
+            held["resolveItemId"],
+        ):
+            first[entry["owner"]] = item
+    starts = {
+        str(uuid5(NAMESPACE_URL, _identity(case, item))): item["startFrame"]
+        for item in first.values()
+    }
+    return {row: start for row, start in starts.items() if row in present}
+
+
 def _wordless(case: Mapping[str, Any], entries: list[Json]) -> Json:
     # Linked picture and sound in one gap are one new row with every clip.
     items = [e["item"] for e in entries]
@@ -44,7 +75,7 @@ def _wordless(case: Mapping[str, Any], entries: list[Json]) -> Json:
         .get("frameRate", {"numerator": 24, "denominator": 1})
     )
     duration = Fraction((end - start) * rate["denominator"], rate["numerator"])
-    identity = f"{case['currentDocument']['id']}:{first['resolveItemId']}"
+    identity = _identity(case, first)
     return {
         "type": "visual_only",
         "id": str(uuid5(NAMESPACE_URL, identity)),

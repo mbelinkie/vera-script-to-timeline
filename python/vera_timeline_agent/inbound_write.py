@@ -11,7 +11,13 @@ from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from .observe_timeline_cli import _source_length
-from .review_gap_row import GAP_ROW_CONFLICT, _clip, _wordless, gap_row_state
+from .review_gap_row import (
+    GAP_ROW_CONFLICT,
+    _clip,
+    _wordless,
+    gap_row_starts,
+    gap_row_state,
+)
 from .review_target_rules import (
     _events_by_row,
     _kinds,
@@ -954,6 +960,8 @@ def reconcile_script(
     kinds = _kinds(case["baselineManifest"])
     changes = resolve_changes(case, history)
     starts = changes["starts"]
+    # Later clips in a gap go after the rows accepted from it earlier.
+    starts.update(gap_row_starts(case, changes["added"], blocks))
     held = _as_held(saved, changes["handed"], changes["given"])
     structural = False
     replayed = 0
@@ -984,9 +992,6 @@ def reconcile_script(
             if state == "conflict":
                 raise ValueError(GAP_ROW_CONFLICT)
             if state == "same":
-                # Keep its existing position, but let later gap insertions
-                # find this previously accepted row in chronological order.
-                starts[block["id"]] = start
                 replayed += 1
                 continue
             _insert(blocks, [block], start, starts)

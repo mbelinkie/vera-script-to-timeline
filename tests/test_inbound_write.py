@@ -1036,9 +1036,10 @@ def test_gap_metadata_only_replay_preserves_bytes_and_review_pin() -> None:
         )
 
 
+@pytest.mark.parametrize("edited_since", [True, False])
 @pytest.mark.parametrize("choice", ["Keep current script", "Defer"])
 def test_gap_conflict_does_not_prevent_accepting_deferred_gap(
-    tmp_path: Path, choice: str
+    tmp_path: Path, choice: str, edited_since: bool
 ) -> None:
     from vera_timeline_agent.review_memory import last_review, remember_review
 
@@ -1056,23 +1057,26 @@ def test_gap_conflict_does_not_prevent_accepting_deferred_gap(
     row = next(
         b for b in case["currentDocument"]["activeDraft"]["blocks"] if b["id"] == key
     )
-    row["payload"]["source"]["text"] = "Edited since acceptance"
+    if edited_since:
+        row["payload"]["source"]["text"] = "Edited since acceptance"
     before = deepcopy(row)
     edited = json.dumps(case["currentDocument"]).encode()
     answers = {"r4b": choice, "r4c": "Accept Resolve"}
     review = inbound_review(case, history, answers)
     assert review["canReconcile"]
-    assert review["cards"][0]["state"] == "both_conflict"
+    assert (review["cards"][0]["state"] == "both_conflict") == edited_since
     assert review["cards"][1]["carriedOver"]
     second = reconcile_script(edited, case, answers, history)
     blocks = json.loads(second)["activeDraft"]["blocks"]
     assert len({b["id"] for b in blocks}) == len(blocks)
     assert len(blocks) == len(case["currentDocument"]["activeDraft"]["blocks"]) + 1
+    second_key = uid(f"{case['currentDocument']['id']}:second-gap")
+    ids = [b["id"] for b in blocks]
+    # The later clip follows the row accepted earlier, whatever its card says now.
+    assert ids.index(second_key) == ids.index(key) + 1
     assert _block(second, key) == dict(before, orderKey=_block(second, key)["orderKey"])
     assert (
-        _block(second, uid(f"{case['currentDocument']['id']}:second-gap"))[
-            "resolveCut"
-        ]["clips"][0]["mediaId"]
+        _block(second, second_key)["resolveCut"]["clips"][0]["mediaId"]
         == gap[1]["mediaId"]
     )
     remember_review(memory, review, case, history)
