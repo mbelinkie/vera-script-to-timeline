@@ -156,3 +156,7 @@
 .ps-closure-body { margin: 0; color: #c3c8d0; font: 400 12.5px/1.45 Inter, sans-serif; }
 .ps-closure-name { color: #f2efe8; overflow-wrap: anywhere; user-select: text; white-space: pre-wrap; }
 .ps-closure-actions { justify-content: flex-end; gap: 8px; }
+
+.ps-rights-chip { padding: 3px 7px; border-radius: 4px; font: 600 11px/1.2 Inter, sans-serif; }
+.ps-rights-chip[data-state="not_confirmed"] { background: #262117; color: #f4e1b9; }
+.ps-rights-chip[data-state="confirmed"] { background: #1a2a21; color: #bfe3c9; }
