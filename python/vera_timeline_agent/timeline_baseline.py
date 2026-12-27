@@ -9,7 +9,7 @@ baseline even when other rows were refused or left out of sync.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -44,6 +44,7 @@ class Baseline:
     updated_in_place: bool
     package: VerifiedPackageV2 | None = None
     earlier: Baseline | None = None
+    hand_music_ends: Mapping[str, int] = field(default_factory=dict)
 
 
 def compose(
@@ -163,6 +164,7 @@ def read_record(root: Path) -> dict[str, Any] | None:
     previous = record.get("previousBaseline")
     full = record.get("mode") == "full"
     retained = record.get("retainedMediaPaths", [])
+    music_ends = record.get("handMusicEnds", {})
     if (
         record.get("schemaVersion") != RECORD_SCHEMA
         or record.get("mode") not in (None, "full", MIXED_MODE)
@@ -181,6 +183,11 @@ def read_record(root: Path) -> dict[str, Any] | None:
             for path in retained
         )
         or len(set(retained)) != len(retained)
+        or not isinstance(music_ends, dict)
+        or any(
+            not uid or type(end) is not int or end < 0
+            for uid, end in music_ends.items()
+        )
         or not isinstance(previous, str)
         or not Path(previous).is_absolute()
     ):
@@ -284,6 +291,7 @@ def load_baseline(
             document,
             record is not None,
             package,
+            hand_music_ends=(record or {}).get("handMusicEnds", {}),
         )
     try:
         earlier = load_baseline(
@@ -347,4 +355,14 @@ def load_baseline(
         for key in ("timelineId", "timelineName", "resolveProjectId", "projectName")
     ):
         raise ValueError("update baseline is for a different Resolve timeline")
-    return Baseline(root, manifest, view, saved, document, True, package, earlier)
+    return Baseline(
+        root,
+        manifest,
+        view,
+        saved,
+        document,
+        True,
+        package,
+        earlier,
+        hand_music_ends=record.get("handMusicEnds", {}),
+    )

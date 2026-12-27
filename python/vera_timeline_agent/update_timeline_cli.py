@@ -396,6 +396,10 @@ def update_once(
         elif old_notes or new_notes or live_note_markers(before["markers"]):
             note_gap = "the script's timing changed and is not updated here"
         takes = {row["id"]: row["takes"] for row in before["items"]}
+        trimmed_music = planning.hand_trimmed_music(
+            baseline.view, saved, observation, baseline.hand_music_ends
+        )
+        hand_music_ends = {uid: end for uid, (_, end) in trimmed_music.items()}
 
         def make_plan(
             manifest: Mapping[str, Any],
@@ -433,6 +437,7 @@ def update_once(
                 takes=takes,
                 can_retime=can_retime,
                 changes=changes,
+                hand_music_ends=hand_music_ends,
             )
             return comparison, plans
 
@@ -651,12 +656,7 @@ def update_once(
                     observation,
                     chosen_comparison,
                     saved,
-                    preserved_trims={
-                        edit["resolveItemId"]
-                        for plan in chosen_plans
-                        for edit in plan["edits"]
-                        if edit.get("preserveTrim")
-                    },
+                    preserved_trims=hand_music_ends.keys(),
                 )
                 for plan in chosen_plans:
                     # A row that was not chosen and has no clip to change cannot
@@ -892,20 +892,36 @@ def update_once(
         )
         if evaluation.blockers:
             raise NeedsAction("; ".join(evaluation.blockers) + "; nothing was changed")
-        update_warnings = list(
-            dict.fromkeys(
-                warning
-                for plan in evaluation.plans
-                for warning in plan["warnings"]
-                if any(edit.get("preserveTrim") for edit in plan["edits"])
-            )
-        )
+        shape = evaluation.extra
+        starts = {
+            edit["resolveItemId"]: edit["startFrame"]
+            for edit in shape["batch"].ops
+            if edit.get("preserveTrim")
+        }
+        update_warnings = []
+        for row in shape["comparison"]["rows"]:
+            old_span, new_span = row["ownSpan"], row["ownNewSpan"]
+            if (
+                row["rowId"] in selected
+                and old_span is not None
+                and new_span is not None
+                and old_span[1] - old_span[0] != new_span[1] - new_span[0]
+                and any(
+                    (old_span[0] < end and start < old_span[1])
+                    or (new_span[0] < end and starts.get(uid, start) < new_span[1])
+                    for uid, (start, end) in trimmed_music.items()
+                )
+            ):
+                update_warnings.append(
+                    "The music still ends where you trimmed it in Resolve. "
+                    "The music may need a look after this change."
+                )
+                break
         for plan in plans:
             if plan["rowId"] in selected:
                 plan["refusal"] = None  # Refused alone, but these work together.
         chosen_rows = tuple(selected)
         moved_rows = evaluation.moved_along
-        shape = evaluation.extra
         structural = bool(shape["structural"])
         applied_notes = shape["notes"]
         if shape["full"]:
@@ -1114,8 +1130,10 @@ def update_once(
                     kept_note_markers=shape["kept_notes"],
                     uid_by_event=uid_by_event,
                     changed_events=changed_events,
-                    preserved_trims={
-                        edit["eventId"] for edit in edits if edit.get("preserveTrim")
+                    hand_music_ends={
+                        uid: hand_music_ends[uid]
+                        for uid in uid_by_event.values()
+                        if uid in hand_music_ends
                     },
                     items=native.live_items(timeline),
                     archive_name=archive_name,

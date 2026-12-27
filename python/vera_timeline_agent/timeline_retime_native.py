@@ -132,7 +132,7 @@ def precheck(
             "swap": op["swapPicture"],
             "restamp": True,
             "gone": op["replaceAudio"],
-            **({"keepSourceEnd": True} if op.get("preserveTrim") else {}),
+            **({"keepSourceEnd": True} if op.get("preserveTrim") and grow == 0 else {}),
         }
     for uid, delta in editor.items():
         if uid not in items:

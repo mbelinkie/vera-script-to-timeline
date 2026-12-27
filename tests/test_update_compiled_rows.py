@@ -7,6 +7,7 @@ one has, such as a view's own copy of the music settings.
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +18,8 @@ from test_update_rows_in_place import Finished
 from test_update_rows_in_place import (
     enable_unverified_row_updates as enable_unverified_row_updates,
 )
-from test_update_timeline_cli import ROWS, V212, Case, Item
-from vera_timeline_agent import timeline_baseline
+from test_update_timeline_cli import ROWS, V212, Case, Item, Media
+from vera_timeline_agent import timeline_baseline, timeline_update_native
 from vera_timeline_agent.build_jobs import NeedsAction
 from vera_timeline_agent.observe_timeline_cli import observe_current
 
@@ -199,6 +200,109 @@ def test_a_hand_trimmed_music_bed_keeps_its_end_and_the_report_says_to_check_it(
         if item["resolveItemId"] == bed.uid
     ]
     assert changes[0]["status"] == ["trimmed"]
+
+
+def test_a_hand_set_music_end_survives_a_matching_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(
+        tmp_path,
+        monkeypatch,
+        FOUR,
+        [(1, 10), (2, 5), (3, 10), (4, 10)],
+        bed=(1, 3, 60),
+    )
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    assert case.run("safe")["baselineComplete"]
+    assert bed.GetEnd() == 25
+    case.again(tmp_path / "next")
+    case.document, case.manifest, case.view = _compiled(
+        monkeypatch,
+        "build-3",
+        [(1, 10), (2, 14), (3, 10), (4, 10)],
+        bed=(1, 3, 60),
+    )
+    case.script.write_text(json.dumps(case.document))
+    report = case.run("safe")
+    assert report["status"] == "updated" and report["baselineComplete"]
+    assert bed.GetEnd() == 25
+    assert "music may need a look" in " ".join(report["warnings"]).lower()
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "start_row", "trimmed_end", "selected", "expected_start"),
+    [
+        (
+            [(1, 10), (2, 10), (3, 10), (4, 10), (5, 10)],
+            [(1, 14), (2, 10), (3, 14), (4, 10), (5, 10)],
+            2,
+            35,
+            [1, 3],
+            14,
+        ),
+        (FOUR, [(1, 10), (2, 14), (3, 6), (4, 10)], 1, 25, [2, 3], 0),
+        (FOUR, [(1, 14), (2, 10), (3, 6), (4, 10)], 1, 25, [1, 3], 0),
+    ],
+)
+def test_selected_length_changes_keep_and_report_the_hand_set_music_end(
+    before: Any,
+    after: Any,
+    start_row: int,
+    trimmed_end: int,
+    selected: list[int],
+    expected_start: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _finished(
+        tmp_path, monkeypatch, before, after, bed=(start_row, len(before) - 1, 60)
+    )
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + bed.GetEnd() - trimmed_end)
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == [
+        compiler.row_id(row) for row in selected
+    ]
+    assert (bed.GetStart(), bed.GetEnd()) == (expected_start, trimmed_end)
+    assert "music may need a look" in " ".join(report["warnings"]).lower()
+
+
+def test_a_script_edit_to_the_cue_end_conflicts_with_a_hand_trim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _compiled(monkeypatch, "build-1", FOUR, bed=(1, 3, 60), cue=30)
+    new = _compiled(
+        monkeypatch, "build-2", [*FOUR[:3], (4, 14)], bed=(1, 3, 60), cue=22
+    )
+    case = Finished(tmp_path, monkeypatch, old, new)
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    before = timeline_update_native.snapshot(case.timeline)
+    with pytest.raises(NeedsAction, match="script changes where the music ends"):
+        case.run(["1"])
+    assert timeline_update_native.snapshot(case.timeline) == before
+    assert case.resolve.saves == 0
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == [compiler.row_id(4)]
+    assert "script changes where the music ends" in report["rowsRefused"][0]["reason"]
+    assert bed.GetEnd() == 25
+
+
+def test_a_clip_cannot_move_into_a_hand_set_music_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _finished(tmp_path, monkeypatch, FOUR, [(1, 6), *FOUR[1:]], bed=(1, 3, 60))
+    bed = case.timeline.tracks["audio", 5][0]
+    assert bed.SetRightOffset(bed.GetRightOffset() + 5)
+    added = Item("editor-audio", 25, 2, Media("editor"))
+    added.timeline = case.timeline
+    case.timeline.tracks["audio", 5].append(added)
+    before = timeline_update_native.snapshot(case.timeline)
+    with pytest.raises(NeedsAction, match="two clips would sit on top"):
+        case.run(["1"])
+    assert timeline_update_native.snapshot(case.timeline) == before
+    assert case.resolve.saves == 0
 
 
 @pytest.mark.parametrize("lengths", [(10, 14, 10), (14, 10, 10), (10, 6, 10)])

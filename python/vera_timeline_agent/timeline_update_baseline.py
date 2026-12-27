@@ -118,7 +118,7 @@ def write_baseline(
     items: Mapping[str, tuple[str, int, Any]],
     archive_name: str,
     swapped: bool = False,
-    preserved_trims: Collection[str] = (),
+    hand_music_ends: Mapping[str, int],
     kept_note_markers: Sequence[Mapping[str, Any]] | None = None,
     retained_media_paths: Sequence[str] = (),
 ) -> None:
@@ -128,7 +128,7 @@ def write_baseline(
     ``swapped`` says the updated rows only had pictures swapped, so nothing moved.
     ``changed_events`` are the clips the update altered or placed. Every other
     clip keeps the record it had, at its new frame. For a preserved music trim,
-    record the script length so the hand trim is still recognizable next time.
+    record the script length and separately keep the hand-set timeline frame.
     """
     saved = baseline.saved
     earlier = {
@@ -139,7 +139,7 @@ def write_baseline(
         uid = uid_by_event.get(event["id"])
         if uid is not None and uid in earlier and event["id"] not in changed_events:
             prior = earlier[uid]
-            if event["id"] in preserved_trims:
+            if uid in hand_music_ends:
                 duration = event["recordRange"]["durationFrames"]
                 prior = {
                     **prior,
@@ -181,6 +181,7 @@ def write_baseline(
             "timelineName": saved["timelineName"],
             "timelineId": saved["timelineId"],
             "archiveTimeline": archive_name,
+            **({"handMusicEnds": dict(hand_music_ends)} if hand_music_ends else {}),
             **(
                 {"retainedMediaPaths": list(retained_media_paths)}
                 if retained_media_paths
