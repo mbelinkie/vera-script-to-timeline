@@ -532,7 +532,7 @@ it("lists the members to a local Producer", async () => {
 }, 60_000);
 
 it.each(sizes)("S18 project transition defaults save independently of the script at $width x $height", async size => {
-  const before = await (await h.request("/authoring/projects/" + h.projectId + "/document")).json();
+  const before: unknown = await (await h.request("/authoring/projects/" + h.projectId + "/document")).json();
   const write = async (who: string, value: unknown) => {
     const { settingsRevision } = await (await h.request(settingsPath())).json() as { settingsRevision: number };
     return h.request(settingsPath(), who, { method: "PATCH", headers: { "Content-Type": "application/json" },
