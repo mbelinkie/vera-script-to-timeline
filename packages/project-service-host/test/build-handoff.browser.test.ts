@@ -199,6 +199,10 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     expect(await dana.getByRole("link", { name: "Watch video" }).getAttribute("href")).toBe(videoUrl);
     expect(await button(dana, "Looks good").count()).toBe(0);
     expect(await button(dana, "Needs changes").count()).toBe(0);
+    await dana.goto(ready.text.split("Watch in VERA: ")[1]!);
+    await says(dialog(dana), "This request is closed.");
+    expect(await dana.getByRole("link", { name: "Watch video" }).getAttribute("href")).toBe(videoUrl);
+    expect(emails.filter(email => email.eventId === ready.eventId)).toEqual([ready]);
   }, h);
 }, 120_000);
 
