@@ -41,9 +41,9 @@ it("#2296 persists shot replacement evidence when the same revision edits narrat
     const combined = applyRowEditV2(replacement.document, replacement.document.rowEditRevision ?? 0, textEdit);
     expect(combined.ok).toBe(true);
     const save = (document: ScriptDocumentV2, expectedRevision: number, shotReplacement?: unknown) =>
-      h.request(`/authoring/projects/${h.projectId}/document`, "editor", { method: "PUT",
-        headers: { "content-type": "application/json", "x-vera-write-session": lease },
-        body: text({ document, expectedRevision, shotReplacement, clientMutationId: randomUUID() }),
+      fetch(`${h.origin}/v1/projects/${h.projectId}/document`, { method: "PUT",
+        headers: { "content-type": "application/json", authorization: h.bearers.editor! },
+        body: text({ document, expectedRevision, shotReplacement, clientMutationId: randomUUID(), writeSessionId: lease }),
       });
     const forged = await save(combined.document, before.revision, { ...command, payloadId: randomUUID() });
     expect(forged.status).toBe(400);
