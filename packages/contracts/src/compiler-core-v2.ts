@@ -583,19 +583,8 @@ function compileMusicSpans(document: ScriptDocumentV2, deps: CompilerDependencie
   return { sources: sources.filter(({ id }) => !left.has(id)), events: events.filter((event) => !unplaced.includes(event)), diagnostics, markers, tracks, unplaced, shortfalls };
 }
 
-/** Active walls have no build representation until the Wall of Text build is implemented. */
-function unsupportedWallOfText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
-  for (const [index, block] of document.activeDraft.blocks.entries()) {
-    if (block.type === "visual_only" && block.payload.pictureKind === "wall_of_text") {
-      return {
-        code: "WALL_OF_TEXT_BUILD_UNSUPPORTED",
-        message: "Wall of Text rows cannot be built yet. Move the row to Stash before building.",
-        jsonPath: `/activeDraft/blocks/${index}/payload`,
-        entityId: block.payload.payloadId,
-      };
-    }
-  }
-  return null;
+function hasWallOfText(document: ScriptDocumentV2): boolean {
+  return document.activeDraft.blocks.some(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
 }
 
 /** The first clip without transcript evidence that a build would show; waiting visuals are not built. */
@@ -1519,13 +1508,20 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       const rowEvents: TimelineEventV2[] = [];
       const block = row.block;
       const payload = row.visual?.payload ?? block.payload;
-      // The internal countdown planner retains the wall's timed interval but
-      // never emits a wall picture or requests source media for it.
       if (wallCountdownPlanning && payload.pictureKind === "wall_of_text") continue;
       const timing = row.visual?.visualOnlyTiming ?? block.visualOnlyTiming;
       const range = { startFrame: row.startFrame, endFrame: safe(BigInt(row.startFrame) + BigInt(row.durationFrames), "visual-only end") };
       const eventId = stableId(`event:${document.id}:visual_only:${block.id}:${payload.payloadId}`);
-      if (payload.pictureKind === "intentional_placeholder") {
+      if (payload.source.kind === "wall_of_text") {
+        rowEvents.push({
+          eventId, kind: "wall_of_text", trackId: dependencies.roles.primaryRootTrackId, trackRole: "primary_root",
+          recordRange: range, wallOfText: { text: payload.source.text },
+          provenance: { documentId: document.id, blockId: block.id, sequenceId: null, slotId: null,
+            payloadId: payload.payloadId, overlayEventId: null, sourceId: null, originalSourceHash: null,
+            deliveredSourceHash: null, timingMapHash: null, compilerVersion: dependencies.compiler.version },
+          sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null,
+        });
+      } else if (payload.pictureKind === "intentional_placeholder") {
         const text = payload.source.kind === "intentional_placeholder" ? payload.source.text : "";
         rowEvents.push({ eventId, kind: "placeholder", trackId: dependencies.roles.primaryRootTrackId, trackRole: "primary_root", recordRange: range, provenance: { documentId: document.id, blockId: block.id, sequenceId: null, slotId: null, payloadId: payload.payloadId, overlayEventId: null, sourceId: null, originalSourceHash: null, deliveredSourceHash: null, timingMapHash: null, compilerVersion: dependencies.compiler.version }, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null, pictureTreatment: { kind: "slate", purpose: "intentional", text } });
       } else {
@@ -2233,7 +2229,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
   for (const block of document.activeDraft.blocks) {
     if ("resolveCut" in block && block.resolveCut) continue;
     if (block.type === "visual_only") for (const visual of [block, ...block.additionalVisuals ?? []]) {
-      if (wallCountdownPlanning && visual.payload.pictureKind === "wall_of_text") continue;
+      if (visual.payload.pictureKind === "wall_of_text") continue;
       if (visual.payload.source.kind !== "intentional_placeholder" && visual.payload.source.kind !== "unresolved_visual") expectedPayloadIds.add(visual.payload.payloadId);
     }
     if (block.type === "narration" && block.state === "active") {
@@ -3218,7 +3214,7 @@ export function editMusicCueSettingsV2(
   return { ...edit, undoLabel: trim ? "Change source trim" : "Change fade" };
 }
 
-/** Shared frozen input validation; only the internal planner may accept active walls. */
+/** Shared frozen input validation for builds and standalone countdown planning. */
 function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput: unknown, wallCountdownPlanning = false):
   | Extract<CompileTimelineResultV2, { ok: false }>
   | { ok: true; document: ScriptDocumentV2; dependencies: CompilerDependenciesV2; documentDiagnostics: AuthoringDiagnosticV2[] } {
@@ -3229,10 +3225,6 @@ function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput:
   if (!validateDependencies(dependenciesInput)) return fail(...schemaDiagnostics(validateDependencies.errors, "DEPENDENCIES"));
   const document = documentInput as ScriptDocumentV2;
   const dependencies = dependenciesInput;
-  if (!wallCountdownPlanning) {
-    const wallProblem = unsupportedWallOfText(document);
-    if (wallProblem) return fail(wallProblem);
-  }
   const musicProblem = musicBindingProblem(document, dependencies);
   if (musicProblem) return fail(musicProblem);
   const unresolved = unresolvedResearchMedia(document);
@@ -3274,7 +3266,14 @@ function validateFrozenCompilerInputs(documentInput: unknown, dependenciesInput:
   return { ok: true, document, dependencies, documentDiagnostics: validDocument.diagnostics };
 }
 
-/** Derive in-memory countdown placements without enabling Wall of Text builds. */
+function countdownPictureBlockers({ events, diagnostics }: Pick<ReturnType<typeof resolvePlan>, "events" | "diagnostics">) {
+  // The compiler tolerates VISUAL_UNDEFINED only for a slot that emitted a forced-Preview slate.
+  const slatedSlots = new Set(events.filter(event => event.kind === "placeholder").map(event => event.provenance.slotId));
+  return diagnostics.filter(item => (item.severity === "blocking" || item.severity === "error")
+    && !(item.code === "VISUAL_UNDEFINED" && item.entity.id && slatedSlots.has(item.entity.id)));
+}
+
+/** Derive countdown placements from the frozen visible picture order. */
 export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: unknown, countdownAssetFrames: number): WallCountdownPlanResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput, true);
   if (!validated.ok) return validated;
@@ -3282,14 +3281,11 @@ export function planWallCountdownsV2(documentInput: unknown, dependenciesInput: 
   if (!Number.isSafeInteger(countdownAssetFrames) || countdownAssetFrames <= 0) {
     return fail({ code: "INVALID_COUNTDOWN_ASSET_DURATION", message: "Countdown asset duration must be a positive safe integer in project frames." });
   }
-  if (!unsupportedWallOfText(document)) return { ok: true, entries: [] };
+  if (!hasWallOfText(document)) return { ok: true, entries: [] };
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles, undefined, true);
-    // The compiler tolerates VISUAL_UNDEFINED only for a slot that emitted a forced-Preview slate.
-    const slatedSlots = new Set(resolved.events.filter(event => event.kind === "placeholder").map(event => event.provenance.slotId));
-    const blocking = resolved.diagnostics.filter(item => (item.severity === "blocking" || item.severity === "error")
-      && !(item.code === "VISUAL_UNDEFINED" && item.entity.id && slatedSlots.has(item.entity.id)));
+    const blocking = countdownPictureBlockers(resolved);
     if (blocking.length) return fail(...blocking.map(item => ({
       code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}),
     })));
@@ -3351,6 +3347,8 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
+    const walls = document.activeDraft.blocks.filter(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
+    const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
@@ -3358,6 +3356,38 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     attachPageSpotlights(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     const invalidTopology = resolved.diagnostics.find((item) => item.code === "TRACK_ROLE_COLLISION");
     if (invalidTopology) return refuse({ code: invalidTopology.code, message: invalidTopology.message, ...(invalidTopology.entity.id ? { entityId: invalidTopology.entity.id } : {}) });
+    if (walls.length) {
+      const asset = dependencies.wallOfTextCountdown;
+      if (asset) {
+        // Keep the ordinary build report when picture resolution has already
+        // explained why the predecessor cannot be trusted.
+        if (!pictureBlocked) {
+          const countdowns = planWallCountdownsV2(document, dependencies, asset.frameCount);
+          const placementIssue = (rowId: string, message: string, code: BuildDiagnosticV2["code"]) =>
+            resolved.diagnostics.push(diagnostic(code, message, entity("block", rowId, "wallOfTextCountdown")));
+          if (!countdowns.ok) {
+            for (const issue of countdowns.diagnostics) {
+              const affected = walls.filter(row => row.id === issue.entityId);
+              for (const row of affected.length ? affected : walls) {
+                placementIssue(row.id, "Wall of Text countdown: " + issue.message,
+                  issue.code === "TRACK_ROLE_COLLISION" ? issue.code : "SOURCE_MAPPING_MISMATCH");
+              }
+            }
+          } else {
+            const trackIndex = Math.max(0, ...dependencies.tracks.filter(track => track.kind === "video").map(track => track.index)) + 1;
+            for (const { wallRowId, wallPayloadId, predecessorEventId, recordRange, sourceRange } of countdowns.entries) {
+              const title = resolved.events.find(event => event.kind === "wall_of_text" && event.provenance.payloadId === wallPayloadId)?.wallOfText;
+              if (title) title.countdown = { predecessorEventId, recordRange, sourceRange, trackIndex };
+              else placementIssue(wallRowId, "A countdown placement has no compiled Wall of Text title.", "SOURCE_MAPPING_MISMATCH");
+            }
+          }
+        }
+      } else {
+        resolved.diagnostics.push(diagnostic("WALL_COUNTDOWN_NOT_SET",
+          "No Wall of Text countdown is set in Project settings. The build omits the countdown.",
+          entity("document", document.id, "wallOfTextCountdown"), undefined, ["none"], "warning"));
+      }
+    }
     const sourcesById = new Map<string, TimelineManifestV2["sources"][number]>();
     for (const map of [...dependencies.narrationTimingMaps, ...dependencies.narrationBoundaryEvidence ?? []]) if (map.audio) sourcesById.set(map.audio.narrationAssetId, { id: map.audio.narrationAssetId, narrationAudio: map.audio });
     for (const descriptor of dependencies.occurrenceResolutions) {
@@ -3490,7 +3520,8 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
         : temporaryPresenter ? "Temporary presenter still requires manual replacement when an accepted presenter source is available."
           : event.kind === "placeholder" && intentionalSlate ? `Intentional picture slate: ${slate?.text ?? ""}`
             : event.kind === "placeholder" ? `Blocked ${slate?.purpose === "undefined" ? "undefined visual" : "unresolved visual request"}; the preview slate is explicit and does not make this row build-ready.`
-              : "Compiled from frozen source bindings.";
+              : event.kind === "wall_of_text" ? "Saved copy and reading hold packaged for editable Text+ placement in Studio."
+                : "Compiled from frozen source bindings.";
       return { eventId: event.eventId, kind: event.kind, disposition, sourceId: event.provenance.sourceId, trackId: event.trackId, recordRange: event.recordRange, message };
     }), reportItemResults);
     if (!validateManifest(manifest)) return refuse(...schemaDiagnostics(validateManifest.errors, "MANIFEST"));
@@ -3758,8 +3789,6 @@ export function resolveMediaRequirementsV2(documentInput: unknown, input: MediaR
   if (!validation.valid) return { ok: false, diagnostics: validation.diagnostics.map((item) => ({ code: item.code, message: item.message, jsonPath: item.jsonPath, ...(item.entityId ? { entityId: item.entityId } : {}) })) };
   try {
     const document = documentInput as ScriptDocumentV2;
-    const wallProblem = unsupportedWallOfText(document);
-    if (wallProblem) return { ok: false, diagnostics: [wallProblem] };
     const unresolved = unresolvedResearchMedia(document);
     if (unresolved) return { ok: false, diagnostics: [unresolved] };
     const malformedText = malformedFrozenText(document);

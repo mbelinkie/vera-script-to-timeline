@@ -183,8 +183,12 @@ function regionReceipt(project) {
     projectSettings, sortTrial, commentAccount, catchUp, openComment, openView: views.open, openBuild: buildHandoff?.open,
     observeBuild: buildHandoff?.observe,
     openCommentThread: commentAccount?.active ? openCommentThread : undefined,
-    // Nothing is redrawn, so that a comment not posted yet can still be copied.
-    accessEnded: () => { commentAccount?.dispose(); void explainEnd(); },
+    accessEnded() {
+      // Leave the comment in place so any unposted text can still be copied.
+      commentAccount?.dispose();
+      if (projectSettings?.canManageMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
+      void explainEnd();
+    },
     refreshPresenceAccess(fresh) {
       // Archived while it was open here. A project opened while archived stays, to be looked at.
       const left = fresh.archived && !receipt.headerContext.archived && projectSettings?.closure &&
@@ -371,7 +375,8 @@ async function start() {
     // through its live script (#1979), opened above.
     const context = project.headerContext;
     if (context?.role) {
-      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId, archived: context.archived === true }, project);
+      openSettings({ projectId, headers: requestHeaders, role: context.role, sharedCatalog, actorId,
+        signedIn: !!accountAccess, archived: context.archived === true }, project);
       addEventListener("pagehide", event => { if (!event.persisted) projectSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
@@ -419,7 +424,7 @@ async function start() {
       if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
     });
   } catch (error) {
-    failProject(error?.reason ?? "unavailable");
+    failProject(error?.reason ?? "unavailable", error?.memberCode);
   }
 }
 
@@ -450,7 +455,7 @@ function signInButton() {
   return button;
 }
 
-function failProject(reason) {
+function failProject(reason, memberCode) {
   buildHandoff?.stop();
   buildHandoff = undefined;
   spelling.setAccess(null);
@@ -487,6 +492,11 @@ function failProject(reason) {
     home.href = "/?open=" + encodeURIComponent(params.get("project") ?? "");
     home.textContent = "Back to Authoring home";
     status.append(...(reason === "signed-out" ? [" ", signInButton()] : []), " ", home);
+  }
+  if (reason === "no-access" && memberCode) {
+    const code = document.createElement("span");
+    code.textContent = `Member code: ${memberCode}`;
+    status.append("\n", code);
   }
 }
 void start();
