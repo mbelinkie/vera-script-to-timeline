@@ -90,3 +90,19 @@ test("S18 modern occurrence choices prefer the qualified prefill and never inven
   entry.choices = [choice(24, false)];
   assert.equal(transitionChoice(projection, entry), null);
 });
+
+
+test("S18 authoring-only floating CSS does not prevent isolated read-only Review rows mounting", async () => {
+  const base = "../../packages/project-service-host/browser/next/";
+  const { default: rows } = await import(base + "50-z20-rows.region.js");
+  const { readOnlyReviewRegion } = await import(base + "review-rows.js");
+  const { orderedStyles } = await import(base + "region-runtime.js");
+  const shell = "z70-floating-shell.generated.css";
+  const shellOwner = { id: "z70-dark-panel", styleOrder: 170, styles: [shell], mount() {} };
+  const reviewRows = readOnlyReviewRegion(rows);
+  assert.deepEqual(orderedStyles([reviewRows]), rows.styles);
+  assert.equal(reviewRows.mount, rows.mount);
+  assert.ok(rows.sharedStyles.includes(shell), "authoring retains the registered shell dependency");
+  assert.throws(() => orderedStyles([rows]), /Invalid shared CSS: z20-rows/u);
+  assert.equal(orderedStyles([rows, shellOwner]).filter(file => file === shell).length, 1);
+});

@@ -9,6 +9,14 @@ import { createRegionRuntime } from "./region-runtime.js";
 import { drawDividers } from "./review-transitions.js";
 import { savedMusicBrackets } from "./z23-music-model.js";
 
+// Review mounts the rows as Viewer, without authoring gap controls or the
+// floating-panel region. Omit only that authoring-only shared dependency;
+// orderedStyles still validates every other dependency in the isolated stage.
+export function readOnlyReviewRegion(region) {
+  if (region.id !== "z20-rows" || !region.sharedStyles) return region;
+  return { ...region, sharedStyles: region.sharedStyles.filter(file => file !== "z70-floating-shell.generated.css") };
+}
+
 const NEIGHBORS = 1;
 const DORMANT = "Dormant · hidden in Resolve · preserved";
 
