@@ -90,6 +90,27 @@ test("a known condition cannot excuse an unrelated control or a capable control"
   assert.deepEqual(undo("true").predicate, { control: true, unavailable: false });
   assert.deepEqual(undo("false", "data-gear").predicate, { control: false, unavailable: true });
 });
+test("built audio actions may be inert only in actual diagnostic, read-only or unverified timing states", () => {
+  const trim = "audio.trim.no-verified-geometry", bed = "script.audio.bed-face.read-only";
+  const declared = { ...manifest, unavailableConditions: { [trim]: ["z70-dark-panel.js#button"], [bed]: ["z23-music-brackets.js#mountMusicBrackets"] } };
+  const transport = (timing, editable, disabled = true, control = "play") => collected({
+    "data-z70-unwired": "", "data-unavailable-condition": trim, "data-f": control, ...(disabled ? { disabled: "" } : {})
+  }, {
+    "[data-z70-dark-panel]": element({ "data-audit-audio-timing": timing, "data-audit-audio-editable": editable }),
+    '[data-f="transport"]': element({ "data-f": "transport" })
+  });
+  const face = (editable, id = "bed", wrapper = "bed") => collected({
+    "data-z23-unwired": "", "data-unavailable-condition": bed, "data-bed-face": id, "data-audit-audio-editable": editable
+  }, { "[data-bed-face-wrap]": element({ "data-bed-face-wrap": wrapper }) });
+  for (const item of [transport("diagnostic", "false"), transport("checking", "true"), transport("unverified", "true"), face("false")]) {
+    assert.equal(matchUnavailable([item], declared, "audio")[0].owner, null);
+  }
+  for (const item of [transport("ready", "true"), transport("diagnostic", "true"), transport("checking", "false"),
+    transport(undefined, "true"), transport("diagnostic", "false", false), transport("diagnostic", "false", true, "gear"),
+    face("true"), face(undefined), face("false", "bed", "other")]) {
+    assert.throws(() => matchUnavailable([item], declared, "audio"), /unproved unavailable condition/);
+  }
+});
 test("route witnesses require every role, route and size exactly once and positive DOM counts", () => {
   const all = routes();
   assertRuntimeRoutes(all);

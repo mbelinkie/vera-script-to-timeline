@@ -1,4 +1,4 @@
-import { debt, identifyUnavailable } from "./unavailable-control.js";
+import { condition, markUnavailable } from "./unavailable-control.js";
 import { createFloatingShell, inertClose } from "./z70-floating-shell.js";
 import { selectedLowerThird } from "./z72-lower-third-model.js";
 import { pinnedLowerThirdSchema } from "./z72-pinned-schema.js";
@@ -11,6 +11,8 @@ export function createFloatingPanel(document, viewport, cue) {
   const root = createFloatingShell(document, viewport, "Trim and timing · ♪ " + cue.title);
   root.setAttribute("data-z70-dark-panel", cue.id);
   root.setAttribute("data-z70-shell-tone", "audio-trim");
+  root.setAttribute("data-audit-audio-timing", "diagnostic");
+  root.setAttribute("data-audit-audio-editable", "false");
   // S17's second heading line names the source and its length. The saved cue
   // has no file name or measured file length, so say only what was saved.
   const source = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
@@ -37,16 +39,8 @@ function createTrimFooter(document) {
   const button = (f, label, aria, key) => {
     const control = element("button", { type: "button", "data-f": f, "aria-label": aria,
       "aria-pressed": "false", disabled: "", tabindex: "-1",
-      title: "Not available yet" });
-    identifyUnavailable(control, {
-      "step-back": debt("audio.trim.step-back"),
-      "play": debt("audio.trim.play"),
-      "step-fwd": debt("audio.trim.step-fwd"),
-      "prange": debt("audio.trim.prange"),
-      "loop": debt("audio.trim.loop"),
-      "set-in": debt("audio.trim.set-in"),
-      "set-out": debt("audio.trim.set-out")
-    }[f]);
+      title: "Playback needs verified audio timing" });
+    markUnavailable(control, "data-z70-unwired", condition("audio.trim.no-verified-geometry"));
     control.append(element("span", {}, label));
     if (key) {
       const cap = element("span", { "aria-hidden": "true", "data-z70-key": "" });
@@ -137,7 +131,9 @@ export function mountZ70(ctx, pinned = pinnedLowerThirdSchema) {
   ctx.defer(dispose);
   const renderMusic = () => {
     dispose();
-    owned = createFloatingPanel(ctx.document, ctx.viewport(), cue); owned = ctx.composeZ71Music?.(owned, cue) ?? owned;
+    owned = createFloatingPanel(ctx.document, ctx.viewport(), cue);
+    owned.setAttribute("data-audit-audio-editable", String(Boolean(selected)));
+    owned = ctx.composeZ71Music?.(owned, cue) ?? owned;
     if (selected) {
       owned.setAttribute("data-z70-audio-editable", "");
       const close = owned.querySelector('[data-f="fclose"]');

@@ -52,6 +52,16 @@ export function collectUnavailable(root = document) {
         fact("controller", section) === "false");
     };
     switch (id) {
+      case "audio.trim.no-verified-geometry": {
+        const panel = parent("[data-z70-dark-panel]");
+        const transport = parent('[data-f="transport"]');
+        const timing = fact("audio-timing", panel), editable = fact("audio-editable", panel);
+        return proof(button && has("data-z70-unwired") && !!panel && !!transport && ["step-back", "play", "step-fwd", "prange", "loop", "set-in", "set-out"].includes(attr("data-f")),
+          has("disabled") && (timing === "diagnostic" && editable === "false" ||
+            ["checking", "unverified"].includes(timing) && editable === "true"));
+      }
+      case "script.audio.bed-face.read-only": return proof(button && has("data-z23-unwired") && has("data-bed-face") &&
+        parent("[data-bed-face-wrap]")?.getAttribute("data-bed-face-wrap") === attr("data-bed-face"), fact("audio-editable") === "false");
       case "footer.pace.no-settings": return ctrl("data-r34rt");
       case "settings.project.archive.no-catalog": return project("archive");
       case "settings.project.delete.no-catalog": return project("delete");

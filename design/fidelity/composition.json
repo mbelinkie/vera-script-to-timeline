@@ -985,73 +985,10 @@
       ]
     },
     {
-      "id": "audio.trim.step-back",
-      "area": "menus-dialogs",
-      "control": "step-back",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
-      "sites": [
-        "z70-dark-panel.js#button"
-      ]
-    },
-    {
-      "id": "audio.trim.play",
-      "area": "menus-dialogs",
-      "control": "play",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
-      "sites": [
-        "z70-dark-panel.js#button"
-      ]
-    },
-    {
-      "id": "audio.trim.step-fwd",
-      "area": "menus-dialogs",
-      "control": "step-fwd",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
-      "sites": [
-        "z70-dark-panel.js#button"
-      ]
-    },
-    {
-      "id": "audio.trim.prange",
-      "area": "menus-dialogs",
-      "control": "prange",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
-      "sites": [
-        "z70-dark-panel.js#button"
-      ]
-    },
-    {
-      "id": "audio.trim.loop",
-      "area": "menus-dialogs",
-      "control": "loop",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
-      "sites": [
-        "z70-dark-panel.js#button"
-      ]
-    },
-    {
-      "id": "audio.trim.set-in",
-      "area": "menus-dialogs",
-      "control": "set-in",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
-      "sites": [
-        "z70-dark-panel.js#button"
-      ]
-    },
-    {
-      "id": "audio.trim.set-out",
-      "area": "menus-dialogs",
-      "control": "set-out",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
-      "sites": [
-        "z70-dark-panel.js#button"
-      ]
-    },
-    {
       "id": "prompter.simplify-camera-changes",
       "area": "menus-dialogs",
       "control": "Simplify brief camera changes (replaced in approved r3)",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2012",
+      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2319",
       "sites": [
         "z77-prompter.js#mountPrompter"
       ]
@@ -1180,15 +1117,6 @@
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2147",
       "sites": [
         "project-settings-sections.js#members"
-      ]
-    },
-    {
-      "id": "script.audio.bed-face",
-      "area": "script-body",
-      "control": "Open audio bed face",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1124",
-      "sites": [
-        "z23-music-brackets.js#mountMusicBrackets"
       ]
     },
     {
@@ -1751,6 +1679,12 @@
     ],
     "history.page.no-result": [
       "z62-history.js#renderHistory"
+    ],
+    "audio.trim.no-verified-geometry": [
+      "z70-dark-panel.js#button"
+    ],
+    "script.audio.bed-face.read-only": [
+      "z23-music-brackets.js#mountMusicBrackets"
     ]
   }
 }
