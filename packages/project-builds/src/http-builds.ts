@@ -180,7 +180,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         if (agentLease[5] !== undefined && request.method === "GET" && request.body === null) {
           const ordinal = Number(agentLease[5]);
           if (!Number.isSafeInteger(ordinal)) return invalid();
-          const frozen = await deps.status.frozenForAgent(credential, agentLease[2]!, epoch);
+          const frozen = await deps.status.frozenForAgent(credential, agentLease[2]!, epoch, { includePageInputs: false });
           const settings = checkedStoredSettings(JSON.parse(frozen.settingsJson), frozen.projectId).settings;
           const descriptor = settings.schemaVersion === "authoring-project-settings/v2" ? settings.wallOfTextCountdown : undefined;
           const document = JSON.parse(frozen.documentJson) as { activeDraft: { blocks: { type: string; payload?: { pictureKind: string } }[] } };

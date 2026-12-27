@@ -489,7 +489,8 @@ export class ProjectBuildStatusService {
   }
 
   /** Private manifest read for the ACTIVE, versioned, scoped transport lease. */
-  async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
+  async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number,
+    options: { includePageInputs?: boolean } = {}) {
     if (!validId(input.projectId) || !validId(jobId) || !validEpoch(epoch)) return invalid();
     const read = () => this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
@@ -537,8 +538,9 @@ export class ProjectBuildStatusService {
     const outcome = await read();
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
     const { manifest, submitter } = outcome;
+    if (options.includePageInputs === false || !this.preparePageInputs) return manifest;
     // The Research reader may need its own database connection.
-    const pageInputs = await this.preparePageInputs?.({
+    const pageInputs = await this.preparePageInputs({
       projectId: manifest.projectId, principal: { principalKind: "user", principalId: submitter },
       revision: manifest.documentRevision, digest: manifest.documentDigest,
       document: JSON.parse(manifest.documentJson) as ScriptDocumentV2,

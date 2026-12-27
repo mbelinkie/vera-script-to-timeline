@@ -156,12 +156,13 @@ it("forwards the frozen project's explicit Spotlight settings to the leased buil
       const claim = await fetch(`${base}/claim`, { method: "POST", headers });
       const { leaseEpoch } = await claim.json() as { leaseEpoch: number };
       expect(claim.ok).toBe(true);
-      return () => fetch(`${base}/leases/${leaseEpoch}/frozen`, { headers });
+      return (resource = "frozen") => fetch(`${base}/leases/${leaseEpoch}/${resource}`, { headers });
     };
 
     await saveSettings(1);
     const missing = await claimBuild();
     expect((await missing()).status).toBe(409);
+    expect((await missing("countdown/0")).status).toBe(404);
     expect(researchFor).not.toHaveBeenCalled();
 
     await saveSettings(2, appearance);
