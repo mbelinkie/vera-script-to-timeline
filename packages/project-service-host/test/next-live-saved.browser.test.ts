@@ -461,7 +461,6 @@ it("#2229 elsewhere placement can be held, cancelled, discarded or accepted with
       return { active: document.activeDraft.blocks.map(row => row.id),
         stash: document.stash?.flatMap(bundle => bundle.rows.map(row => row.id)) ?? [] };
     }, { timeout: 10_000 }).toEqual({ active: [rows[0], rows[2]], stash: [id] });
-    let parked = await saved();
     const more = a.locator(`[data-more="${id}"]`);
     await more.click();
     await a.locator('[data-sact="restore-extra"]').click();
@@ -470,7 +469,7 @@ it("#2229 elsewhere placement can be held, cancelled, discarded or accepted with
     await a.locator("[data-undo]").click();
     await shows(b, ["alpha one", "gamma three"]);
     await expect.poll(async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows.map(row => row.id))).toEqual([id]);
-    parked = await saved();
+    const parked = await saved();
     const elsewhere = async () => {
       await more.click();
       await a.locator('[data-sact="elsewhere"]').click();
