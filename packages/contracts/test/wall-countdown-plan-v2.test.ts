@@ -296,9 +296,9 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
     expectRefusal(document, dependencies, 72, "VISUAL_UNDEFINED");
     const ordinary = compileTimelineV2(document, dependencies);
     const configured = compileTimelineV2(document, withCountdown(dependencies, 72));
-    expect(ordinary).toMatchObject({ ok: true, report: { status: "blocked",
-      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "VISUAL_UNDEFINED" })]) } });
     if (!ordinary.ok) throw new Error(JSON.stringify(ordinary));
+    expect(ordinary.report.status).toBe("blocked");
+    expect(ordinary.report.diagnostics.map(item => item.code)).toContain("VISUAL_UNDEFINED");
     expect(configured).toMatchObject({ ok: true, report: { status: "blocked",
       diagnostics: ordinary.report.diagnostics.filter(item => item.code !== "WALL_COUNTDOWN_NOT_SET") } });
   });
@@ -352,13 +352,13 @@ describe("Wall countdown ambiguity and covered-cutaway regressions", () => {
   it("refuses two top-track pictures ending at the wall cut", () => {
     const { document, dependencies } = twoOverlays(3000, "same", 3000);
     expectRefusal(document, dependencies, 72, "TRACK_ROLE_COLLISION");
-    expect(compileTimelineV2(document, withCountdown(dependencies, 72))).toMatchObject({
-      ok: true, report: { status: "blocked", diagnostics: expect.arrayContaining([
-        expect.objectContaining({ code: "TRACK_ROLE_COLLISION",
-          message: expect.stringMatching(/countdown.*ambiguous/iu),
-          entity: { kind: "block", id: wall().id, path: "wallOfTextCountdown" } }),
-      ]) },
-    });
+    const configured = compileTimelineV2(document, withCountdown(dependencies, 72));
+    if (!configured.ok) throw new Error(JSON.stringify(configured));
+    expect(configured.report.status).toBe("blocked");
+    const diagnostic = configured.report.diagnostics.find(item =>
+      item.code === "TRACK_ROLE_COLLISION" && item.entity.path === "wallOfTextCountdown");
+    expect(diagnostic?.entity).toEqual({ kind: "block", id: wall().id, path: "wallOfTextCountdown" });
+    expect(diagnostic?.message).toMatch(/countdown.*ambiguous/iu);
   });
 
   it("refuses staggered same-track overlays that overlap inside the countdown range", () => {
