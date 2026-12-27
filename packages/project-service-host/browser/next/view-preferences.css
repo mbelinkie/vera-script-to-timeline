@@ -1,0 +1,100 @@
+/* r36 uses CSS zoom for all sidebar content, with inverse sizing so the
+   outer column remains at its approved physical width. Recording has a
+   separate approved width at the compact breakpoint. */
+#next-side-panel[data-view-scaled] {
+  --view-side-width: 340px;
+  zoom: var(--view-authoring-scale);
+  width: calc(var(--view-side-width) / var(--view-authoring-scale));
+  flex-basis: calc(var(--view-side-width) / var(--view-authoring-scale));
+}
+#next-side-panel[data-view-scaled][data-df-variant="1024x768"]:not([data-z75-panel]) {
+  --view-side-width: 300px;
+}
+#next-side-panel[data-view-scaled][data-df-variant="1024x768"][data-z75-panel] {
+  width: calc(var(--view-side-width) / var(--view-authoring-scale));
+  flex-basis: calc(var(--view-side-width) / var(--view-authoring-scale));
+}
+
+/* At large Authoring zoom the available CSS width shrinks. Give the card
+   column and its grid tracks a zero minimum, not the min-content width of a
+   chip or framing control, so the outer card border stays inside its row. */
+#next-doc-body #z20-script [data-rowid] {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+#next-doc-body #z20-script [data-rowid] > [data-next-card-slot] {
+  min-width: 0;
+  max-width: 100%;
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The return chip can shrink rather than forcing the whole card track wider. */
+#next-doc-body[data-view-enlarged] #z20-script [data-z35-return] [data-df-node="0.1.2"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Only renderer-owned picture slots participate; no generic lifted path
+   selector can accidentally resize a hold input, menu, or Library picture.
+   The connector scheduler measures the real r36 lane before measuring cards. */
+#next-doc-body[data-view-thumbnails] [data-view-thumbnail-body] {
+  display: grid;
+  gap: 6px;
+  align-items: normal;
+  min-width: 0;
+}
+#next-doc-body[data-view-thumbnails] [data-view-thumbnail-body] > [data-view-thumbnail] {
+  width: var(--view-thumbnail-stacked-width);
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+#next-doc-body[data-view-thumbnails="adaptive"] #z20-script[data-view-thumbnail-side]
+  [data-view-thumbnail-card]:not(:is([data-z31-cutaway], [data-z32-cutaway], [data-z33-cutaway])) > [data-view-thumbnail-body],
+#next-doc-body[data-view-thumbnails="adaptive"] #z20-script[data-view-thumbnail-side-cutaway]
+  [data-view-thumbnail-card]:is([data-z31-cutaway], [data-z32-cutaway], [data-z33-cutaway]) > [data-view-thumbnail-body] {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+#next-doc-body[data-view-thumbnails="adaptive"] #z20-script[data-view-thumbnail-side]
+  [data-view-thumbnail-card]:not(:is([data-z31-cutaway], [data-z32-cutaway], [data-z33-cutaway])) > [data-view-thumbnail-body] > [data-view-thumbnail],
+#next-doc-body[data-view-thumbnails="adaptive"] #z20-script[data-view-thumbnail-side-cutaway]
+  [data-view-thumbnail-card]:is([data-z31-cutaway], [data-z32-cutaway], [data-z33-cutaway]) > [data-view-thumbnail-body] > [data-view-thumbnail] {
+  width: var(--view-thumbnail-side-width);
+  flex: 0 0 auto;
+}
+#next-doc-body[data-view-thumbnails="zero"] [data-view-thumbnail] {
+  display: none;
+}
+#next-doc-body[data-view-thumbnails="zero"] [data-view-thumbnail-body] {
+  gap: 4px;
+}
+#next-doc-body[data-view-thumbnails="zero"] [data-z35-card-gap],
+#next-doc-body[data-view-thumbnails="zero"] [data-z35-gap] {
+  min-height: 6px;
+  height: 6px;
+}
+[data-view-thumbnail-preview] {
+  position: fixed;
+  z-index: 80;
+  box-sizing: border-box;
+  aspect-ratio: 16 / 9;
+  border: 1px solid #2a2f38;
+  border-radius: 5px;
+  overflow: hidden;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 55%);
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+}
+[data-view-thumbnail-preview] > span {
+  color: #e9ecef;
+  font: 700 12px/1.25 Inter, sans-serif;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  overflow-wrap: anywhere;
+  padding: 5px;
+}
