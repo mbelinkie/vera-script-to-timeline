@@ -340,6 +340,33 @@ def _insert(blocks: list[Json], passage: list[Json], start: int, starts: Json) -
     blocks[index:index] = passage
 
 
+def _shortened_wordless_frames(
+    *, old_boundary: int, new_boundary: int, old_tail: int, new_tail: int
+) -> int | None:
+    """Return a proved shorter row duration, not merely a shorter clip."""
+    if not (0 < new_tail < old_tail <= old_boundary):
+        return None
+    if not (new_tail <= new_boundary < old_boundary):
+        return None
+    if old_boundary - new_boundary > old_tail - new_tail:
+        return None
+    return new_boundary
+
+
+def _wordless_duration_ms(frames: int, rate: Json) -> int:
+    """Invert the compiler's ceil conversion for a positive record span."""
+    n, d = rate.get("numerator"), rate.get("denominator")
+    if type(frames) is not int or type(n) is not int or type(d) is not int:
+        raise ValueError("Invalid wordless duration or frame rate")
+    if not all(0 < v <= 2**53 - 1 for v in (frames, n, d)):
+        raise ValueError("Invalid wordless duration or frame rate")
+    denominator = 1000 * d
+    ms: int = frames * denominator // n
+    if not 0 < ms <= 2**53 - 1 or (ms * n + denominator - 1) // denominator != frames:
+        raise ValueError("Wordless duration cannot be represented exactly")
+    return ms
+
+
 def _wordless(case: Json, entries: list[Json]) -> Json:
     # Linked picture and sound in one gap are one new row with every clip.
     items = [e["item"] for e in entries]
