@@ -183,8 +183,8 @@ export default {
   async afterStates({ next, page, origin, saved: seed, report }) {
     // Every mutation is on an independent saved fixture, never the shared seed.
     for (const [width, height] of [[1280, 800], [1024, 768]]) {
-      const copyId = randomUUID(), copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
-      copy.id = randomUUID();
+      // Prepared as the seed's own project: the host edits only a script the caller may edit, and the copy isn't saved yet.
+      const copyId = randomUUID(), copy = { ...structuredClone(seed.document), id: randomUUID() };
       // The seed's only wordless rows are Research footage (cannot be saved by this host) and blank narration
       // rows holding one Research Still (cannot become wordless rows with several pictures). So add a blank
       // row before c3, the way the Add row control and "+ Visual" do, and give it three placeholder pictures.
@@ -202,6 +202,7 @@ export default {
         prepared = await command(prepared, { kind: "add_visual_to_wordless_row", rowId: blank.id, payloadId: randomUUID(),
           slotId: randomUUID(), visualType: "onscreen_placeholder" });
       }
+      prepared = JSON.parse(JSON.stringify(prepared).replaceAll(seed.document.projectId, copyId));
       await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: prepared.title, clientRequestId: randomUUID(), document: prepared });
       const path = `/authoring/projects/${copyId}/document`;
       const original = await fixture(page, path);

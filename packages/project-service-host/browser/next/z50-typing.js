@@ -14,7 +14,7 @@ export const selectionControl = target => target?.closest?.("[data-cmt-selbar], 
 const historyControl = target => target?.closest?.("[data-z62-history]");
 export const wallControl = target => target?.closest?.('[data-z32-kind="wall-of-text"]');
 // Row 2's controls, beside History, that open another view: a press must finish on the control it began on.
-const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn]";
+const viewControls = "[data-z11-tab], [data-z56-sort], [data-oback], [data-prompter-btn], [data-z30-card] [data-frame], [data-z35-return] [data-frame]";
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -429,6 +429,8 @@ export function createEdits({ document, status, remount }) {
       if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
       return owner.retry();
     },
+    resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
+    cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
     previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??
@@ -763,11 +765,42 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, done ?? label + " completed.");
       return result;
     },
+    async editLibraryLabel(card, action, label, { current = () => true, focus = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.editLibraryLabel(card, action, label, focus, () => writer === owner && current());
+      if (owner !== writer) return result;
+      if (result.refreshCatalog) {
+        // Research can take a while, and the writer may be elsewhere by now: never take their place.
+        const active = document.activeElement;
+        if (editableProse(active)) {
+          if (owner.live) owner.redrawSoon(true);
+          else typedSinceMount = true;
+        } else await redraw(!active || active === document.body || active.closest?.("#next-side-panel") ? focus : null);
+      }
+      await actionReceipt(owner, sequence, result, action === "add" ? "Label added." : "Label removed.");
+      return result;
+    },
+    /** Library picker shares the canonical drag queue and its single Undo. */
+    async placeFootage(intent, { current = () => true, undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(after);
+      if (writer === owner && result.ok && result.use) document.dispatchEvent(new document.defaultView.CustomEvent("vera:footage-jump", { detail: { use: result.use } }));
+      await actionReceipt(owner, sequence, result, "Footage added to script.");
+      return result;
+    },
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
     async drag(intent, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
-      const result = await writer.drag(intent, undoFocus);
-      await redraw(result.ok ? after : null);
+      const owner = writer, picker = intent?.kind === "library-picker";
+      const sequence = picker ? ++receiptSequence : null;
+      const result = await owner.drag(intent, undoFocus);
+      if (owner !== writer) return result;
+      await redraw(result.ok || result.committed ? after : null);
+      if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */
@@ -776,8 +809,8 @@ export function createEdits({ document, status, remount }) {
       receiptSequence += 1;
       return runWriting(from === "keyboard" ? activeRow() : null, async owner => {
         const result = await owner.undo(steps);
-        if ((result.ok || result.partial) && writer === owner) {
-          if (result.ok && from === "keyboard" && typedSinceMount && !writing?.composition && !writing?.cancelled && restoreTyping?.(result)) {
+        if ((result.ok || result.partial || result.refreshCatalog) && writer === owner) {
+          if (!result.refreshCatalog && result.ok && from === "keyboard" && typedSinceMount && !writing?.composition && !writing?.cancelled && restoreTyping?.(result)) {
             if (writing) writing.target = document.activeElement;
             typedSinceMount = false;
             pendingBlur = null;
@@ -795,7 +828,7 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.undoAction(token);
       if (owner !== writer) return result;
       // Toast Undo restores the action target without pulling the page back to it.
-      if (result.ok) await redraw(result.focus, { preventScroll: true });
+      if (result.ok || result.refreshCatalog) await redraw(result.focus, { preventScroll: true });
       await owner.settled();
       if (owner === writer && sequence === receiptSequence) {
         const state = owner.read();
@@ -810,7 +843,7 @@ export function createEdits({ document, status, remount }) {
       receiptSequence += 1;
       return runWriting(activeRow(), async owner => {
         const result = await owner.redo();
-        if ((result.ok || result.partial) && writer === owner) await redraw(result.focus);
+        if ((result.ok || result.partial || result.refreshCatalog) && writer === owner) await redraw(result.focus);
         return result;
       });
     }),
@@ -1030,8 +1063,9 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
 }
 
 // Page-owned: a native press can move focus out of prose before the browser
-// delivers its click. Hold gestures into or out of History and Wall of Text
-// and presses on the view controls, side panel and page capture. Let blur
+// delivers its click. Hold gestures into or out of History and Wall of Text,
+// and presses on the view and framing controls, side panel and page capture, whose
+// rows, labels, threads and buttons are drawn again too. Let blur
 // reconciliation run when the gesture finishes and focus has moved away.
 export function mountHistoryBlur(document, edits) {
   const view = document.defaultView;

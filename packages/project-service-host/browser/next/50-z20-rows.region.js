@@ -1,3 +1,4 @@
+import { mountThumbnailPreview } from "./view-thumbnails.js";
 import { mountSectionControls } from "./z20-section-controls.js";
 import { mountFirstRow } from "./z20-first-row.js";
 import { mountGapControls } from "./z20-gap-controls.js";
@@ -31,6 +32,7 @@ export default {
       dispose();
     });
     ctx.slots.set("z20Root", root);
+    if (ctx.viewPreferences) ctx.defer(mountThumbnailPreview(root, ctx.viewPreferences, () => ctx.compact.matches));
     // Its ▾ joins the divider controls mounted above, so it also closes before them.
     ctx.defer(mountSectionControls(root, ctx.savedProject.head.document, ctx.edits, role));
   },

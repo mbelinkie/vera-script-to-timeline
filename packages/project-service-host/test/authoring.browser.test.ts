@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { pins as presentationPins } from "./youtube-presentation-fixture.js";
 import { execFile as execFileCallback } from "node:child_process";
@@ -2554,7 +2555,7 @@ describe("browser authoring over the local project service", () => {
       expect(initial.slot?.frameBinding).toBeUndefined();
       const rootId = initial.root!.id;
       const slotId = initial.slot!.payloadId;
-      const selection = initial.root!.researchClip!.loggedSelection;
+      const selection = transcriptResearchClipV2(initial.root!.researchClip)!.loggedSelection;
       const transcriptVersionId = randomUUID();
       const transcriptClock = {
         schemaVersion: 1 as const, transcriptVersionId,
@@ -2567,7 +2568,7 @@ describe("browser authoring over the local project service", () => {
 
       const python = process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python");
       const media = await makeResearchBindingProofMedia(
-        directory, initial.root!.researchClip!, rootId, initial.root!.payload.payloadId, transcriptClock,
+        directory, transcriptResearchClipV2(initial.root!.researchClip)!, rootId, initial.root!.payload.payloadId, transcriptClock,
       );
       const mediaRoot = await realpath(directory);
       const exportRoot = join(mediaRoot, "exports");
@@ -3827,7 +3828,7 @@ describe("browser authoring over the local project service", () => {
       expect(before.visualOnlyTiming.systemPreservedDefaultHold).toBe(true);
       expect(before.visualOnlyTiming.durationOverrideMs).toBeGreaterThan(0);
       const mediaRoot = await realpath(await mkdtemp(join(directory, "bind-hold-")));
-      const media = await makeResearchBindingProofMedia(mediaRoot, before.researchClip!, before.id, before.payload.payloadId);
+      const media = await makeResearchBindingProofMedia(mediaRoot, transcriptResearchClipV2(before.researchClip)!, before.id, before.payload.payloadId);
       const exportRoot = join(mediaRoot, "exports");
       await mkdir(exportRoot);
       await cp(dirname(media.path), join(exportRoot, loggedClip.id), { recursive: true });

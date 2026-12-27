@@ -1,4 +1,5 @@
-import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { cardPayloadIdentity, cardAnchorPayload, cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";
+import { addressParams, rememberOpener, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createViewSwitch } from "./view-switch.js";
 import { mountSpelling } from "./spelling.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
@@ -178,6 +179,8 @@ async function explainEnd() {
 }
 
 let mountedReceipt;
+// The copy a redraw is about to make current: a region read that ends meanwhile must reach it too.
+let redrawing;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, catchUp, openComment, openView: views.open, openBuild: buildHandoff?.open,
@@ -238,6 +241,7 @@ async function remount(scriptDocument, restore) {
   const { revision, digest } = edits.state() ?? savedProject.head;
   const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
   const load = view ? beginView(project) : activeLoad;
+  redrawing = project;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
@@ -256,6 +260,7 @@ async function remount(scriptDocument, restore) {
     return;
   } finally {
     if (load) load.redraw = undefined;
+    redrawing = undefined;
   }
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
@@ -269,28 +274,36 @@ const showingComments = () => row2Tab(row2Selected(savedProject?.headerContext?.
 // Marked words open their thread, from whichever sidebar tab is showing (#1278).
 // `keepCaret` is a click in words being edited: it never moves focus or rebuilds the page. Showing
 // Comments redraws the script under it, so from another tab such a click only places the caret.
-const openCommentThread = (threadId, { keepCaret = false } = {}) =>
-  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret);
+const openCommentThread = (threadId, { keepCaret = false, cardAnchor } = {}) =>
+  keepCaret && !showingComments() ? false : openComment(undefined, threadId, keepCaret, cardAnchor);
 // Only the tab address enters browser history. Capture, proof and draft never do.
-function openComment(anchor, threadId, keepCaret = false) {
+function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   if (openingComment || !commentAccount?.active || !savedProject || !threadId && !commentAccount.canComment) return false;
   if (threadId && showingComments()) {
     // The discussion is already on the page: nothing to read, save or draw first.
-    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret}}));
+    frame.dispatchEvent(new CustomEvent("vera-open-thread", {detail:{threadId, keepCaret, cardAnchor}}));
     return true;
   }
+  const payloadId = anchor?.kind === "card" ? cardPayloadIdentity(cardAnchorPayload(savedProject.head.document, anchor)) : undefined;
+  if (anchor?.kind === "card" && !payloadId) return false;
+  // Close goes back to the card that opened the panel; its ⋯ stands in until it has a comment marker.
+  const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
+  if (!showingComments()) rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
+    "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
   openingComment = true;
   let project = savedProject;
   void (async () => {
     try {
       if (liveScript) { await liveScript.current(); project = savedProject; }
-      const capture = await commentAccount.capture(project.head, anchor);
+      if (payloadId && cardPayloadIdentity(cardAnchorPayload(project.head.document, anchor)) !== payloadId) throw Error("Stale card");
+      const capture = threadId ? null : await commentAccount.capture(project.head, anchor);
       if (!threadId && !capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId} : capture);
+      await showComments(project, threadId ? "vera-open-thread" : "vera-open-comment", threadId ? {threadId, cardAnchor} : capture);
     } catch {
       status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
+        anchor?.kind === "card" ? "Couldn’t capture this visual. Reload the project and try again." :
         "Couldn’t capture these words. Reload the project and select them again.";
       status.setAttribute("role", "alert");
     } finally { openingComment = false; }
@@ -309,6 +322,7 @@ async function showComments(project, event, detail) {
   // Someone else's save can have arrived while the panel opened.
   if (detail.anchor && detail.documentRevision !== savedProject.head.revision) detail = await liveScript?.freshComment(detail, commentAccount);
   if (!detail) throw Error("Stale selection");
+  if (detail.cardAnchor && !cardCommentThreads(cardCommentEvidence(savedProject.commentDiscussions.view, savedProject.head), savedProject.head, detail.cardAnchor).includes(detail.threadId)) throw Error("Stale card discussion");
   frame.dispatchEvent(new CustomEvent(event, {detail}));
 }
 
@@ -337,8 +351,18 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
     sessionGet = badgeGet = get;
+    async function refreshLibraryCatalog(scriptDocument) {
+      const owner = scriptWriter, actor = actorId, admission = admissionGeneration;
+      const current = () => scriptWriter === owner && actorId === actor && admissionGeneration === admission &&
+        !leaving && savedProject?.project.projectId === projectId;
+      if (!current()) return;
+      await runtime.refreshRead("z41-library-footage", {
+        project: () => savedProject, receipt: () => mountedReceipt, redrawing: () => redrawing, get: sessionGet, params,
+        document: scriptDocument, current,
+      });
+    }
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
-      libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
+      libraryCatalog: () => (savedProject ?? project).libraryFootage, refreshLibraryCatalog, ...live,
       onChange: state => {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);
@@ -406,6 +430,8 @@ async function start() {
         role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
       addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
     }
+    // The region runtime loads browser-local view preferences only from the
+    // verified actor in this receipt, never from the address or a pending read.
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncSpelling(project);

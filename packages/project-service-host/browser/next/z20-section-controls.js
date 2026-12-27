@@ -7,6 +7,7 @@ import { captureGap, resolveGap } from "./z20-gap-model.js";
 import { createZ20Block } from "./z20-row-frame.js";
 import { instantiate as plainHeading } from "./z20-section-viewer.generated.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
+import { cssZoom } from "./z34-connectors.js";
 
 const addMenuWidth = 236;
 const attr = (name, value) => `[${name}=${JSON.stringify(value)}]`;
@@ -268,8 +269,8 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
       const element = openMenu({ capture }, trigger, band, "More ways to add here", [{ key: "add", label: "Add section",
         sub: "Starts a new section at the next row. Sections become markers in Resolve." }], () => menuToEditor({ capture }));
       element.setAttribute("data-addsecmenu", "");
-      element.style.left = Math.max(8, Math.round(trigger.getBoundingClientRect().right -
-        band.getBoundingClientRect().left - addMenuWidth)) + "px";
+      const box = band.getBoundingClientRect(), zoom = cssZoom(band, box) || 1;
+      element.style.left = Math.max(8, Math.round((trigger.getBoundingClientRect().right - box.left) / zoom - addMenuWidth)) + "px";
     });
   }
 

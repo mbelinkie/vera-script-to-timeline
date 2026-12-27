@@ -84,7 +84,8 @@ function clipRequest(seed, entry) {
     video: {
       youtubeVideoId: entry.videoId,
       canonicalUrl: `https://www.youtube.com/watch?v=${entry.videoId}`,
-      title: entry.sourceFile,
+      // r36 draws the wordless rows' clips under their own titles, with no renamed card (#2226). Each is its file's only clip.
+      title: ["k1", "k2"].includes(entry.key) ? entry.title : entry.sourceFile,
       channel: "VERA design fixtures",
     },
     selection: {
