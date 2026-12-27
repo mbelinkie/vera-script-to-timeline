@@ -7,12 +7,12 @@ const manifest = {
     { id: "script.menu.other", control: "Other menu", issue: "https://github.com/mbelinkie/vera-script-to-timeline/issues/2226", sites: ["z30.js#render"] }],
   unavailableConditions: { "header.toolbar.undo.no-controller": ["z11-row2.js#renderRow2"] },
 };
-function element(attrs, visible = true, ancestors = {}, textContent = "") {
+function element(attrs, visible = true, ancestors = {}, textContent = "", tagName = "BUTTON") {
   return {
     attributes: Object.entries(attrs).map(([name, value]) => ({ name, value })),
     getAttribute: name => attrs[name] ?? null,
     getClientRects: () => visible ? [{}] : [],
-    tagName: "BUTTON", textContent,
+    tagName, textContent,
     closest: selector => ancestors[selector] ?? null,
   };
 }
@@ -44,11 +44,11 @@ test("runtime collection discovers new marker families, alternate wording and hi
   assert.deepEqual(actual[5].markers, ["aria-describedby"]);
 });
 const occurrence = (debt, condition = null) => ({ markers: ["data-z99-unwired"], debt, condition, tag: "button", visible: false });
-function collected(attrs, ancestors = {}, textContent = "") {
+function collected(attrs, ancestors = {}, textContent = "", tagName = "BUTTON") {
   const old = globalThis.getComputedStyle;
   globalThis.getComputedStyle = () => ({ visibility: "visible" });
   try {
-    return collectUnavailable({ querySelectorAll: () => [element(attrs, true, ancestors, textContent)] })[0];
+    return collectUnavailable({ querySelectorAll: () => [element(attrs, true, ancestors, textContent, tagName)] })[0];
   } finally {
     if (old) globalThis.getComputedStyle = old; else delete globalThis.getComputedStyle;
   }
@@ -149,4 +149,21 @@ test("CSS-only unavailable tooltip on a disabled control is discovered independe
   assert.equal(observed[0].debt, "script.card.menu");
   assert.deepEqual(observed[0].markers, ["css::after"]);
   assert.throws(() => matchUnavailable([observed[1]], manifest, "prompter"), /exactly one stable unavailable identity required/);
+});
+
+test("catalog controls are contextual only on a host without the catalog client", () => {
+  for (const [name, tag, attrs] of [
+    ["description", "TEXTAREA", {}], ["join-policy", "INPUT", {type: "checkbox"}],
+    ["ownership", "BUTTON", {type: "button"}]
+  ]) {
+    const id = "settings.catalog." + name + ".no-client";
+    const declared = {...manifest, unavailableConditions: {[id]: ["catalog-" + name + ".js#mount"]}};
+    const item = (controller, control = name, elementTag = tag) => collected({
+      "data-ps-na": "", "aria-disabled": "true", "data-unavailable-condition": id,
+      "data-catalog-control": control, ...attrs
+    }, {"[data-audit-catalog-client]": element({"data-audit-catalog-client": controller})}, "", elementTag);
+    assert.equal(matchUnavailable([item("false")], declared, "settings")[0].owner, null);
+    for (const invalid of [item("true"), item(undefined), item("false", "other"), item("false", name, "DIV")])
+      assert.throws(() => matchUnavailable([invalid], declared, "settings"), /unproved unavailable condition/);
+  }
 });

@@ -51,7 +51,16 @@ export function collectUnavailable(root = document) {
       return proof(button && section && el.textContent.trim() === (name === "archive" ? "Archive project…" : "Delete project…"),
         fact("controller", section) === "false");
     };
+    const catalog = (name, tag, type) => {
+      const section = parent("[data-audit-catalog-client]");
+      return proof(!!section && has("data-ps-na") && attr("aria-disabled") === "true" &&
+        attr("data-catalog-control") === name && el.tagName.toLowerCase() === tag &&
+        (!type || attr("type") === type), fact("catalog-client", section) === "false");
+    };
     switch (id) {
+      case "settings.catalog.description.no-client": return catalog("description", "textarea");
+      case "settings.catalog.join-policy.no-client": return catalog("join-policy", "input", "checkbox");
+      case "settings.catalog.ownership.no-client": return catalog("ownership", "button", "button");
       case "audio.trim.no-verified-geometry": {
         const panel = parent("[data-z70-dark-panel]");
         const transport = parent('[data-f="transport"]');

@@ -1511,6 +1511,15 @@
     "footer.pace.no-settings": [
       "footer.js#createFooter"
     ],
+    "settings.catalog.description.no-client": [
+      "catalog-description.js#mountCatalogDescription"
+    ],
+    "settings.catalog.join-policy.no-client": [
+      "catalog-join-policy.js#mountCatalogJoinPolicy"
+    ],
+    "settings.catalog.ownership.no-client": [
+      "catalog-ownership.js#mountCatalogOwnership"
+    ],
     "settings.project.archive.no-catalog": [
       "project-settings-sections.js#general"
     ],
