@@ -22,7 +22,11 @@ from vera_timeline_agent.build_agent_service import (
     _freeze_page_inputs,
 )
 from vera_timeline_agent.build_compile_stage import CompileStagePort
-from vera_timeline_agent.build_composition import BuildComposition, SnapshotRepository
+from vera_timeline_agent.build_composition import (
+    BuildComposition,
+    SnapshotRepository,
+    StagePort,
+)
 from vera_timeline_agent.build_jobs import NeedsAction, StageContext
 from vera_timeline_agent.build_media_stage import (
     MediaStageAuthorization,
@@ -388,7 +392,7 @@ def test_frozen_page_inputs_reach_verified_stage_receipts(tmp_path: Path) -> Non
         canonical_json_bytes({"assets": [{"blockId": block_id, "assetId": asset_id}]})
     )
     compiler = CompileStagePort()
-    ports = {
+    ports: dict[str, StagePort] = {
         "resolving_media": port,
         "compiling": compiler,
         "writing_interchange": PackageStagePort(narration_cache=cache),
