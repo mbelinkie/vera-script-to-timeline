@@ -2,7 +2,6 @@ import type { NarrationBlockV2, ScriptDocumentV2 } from "./generated/contracts-v
 import { deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2 } from "./authoring-v2-rows.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { commentQuoteV2 } from "./authoring-v2-stage-directions.js";
-import { replacedResearchShotV2 } from "./authoring-v2-visual-lifecycle.js";
 
 export type CommentAnchorV2 =
   | { kind: "text"; blockId: string; startTokenId: string; endTokenId: string }
@@ -85,6 +84,7 @@ export interface CommentThreadV2 {
 type Attribution = { id: string; actorId: string };
 type Anchored = { anchor: CommentAnchorV2; anchorCapture?: CommentAnchorCaptureV2 };
 type MessageInput = { messageId: string; body: string; mentionActorIds: string[] };
+export type ReplacedShotV2 = { blockId: string; slotId: string; payloadId: string };
 export type CommentOperationV2 = Attribution & (
   /** An omitted type is ordinary, which is how every comment saved before types existed reads. */
   | ({ kind: "create"; threadId: string; type?: CommentTypeV2 } & Anchored & MessageInput)
@@ -96,7 +96,7 @@ export type CommentOperationV2 = Attribution & (
   | { kind: "resolve"; threadId: string }
   | { kind: "reopen"; threadId: string }
   | ({ kind: "reattach"; threadId: string } & Anchored)
-  | { kind: "replace_document"; document: ScriptDocumentV2 }
+  | { kind: "replace_document"; document: ScriptDocumentV2; replacedShot?: ReplacedShotV2 }
   | { kind: "undo_document"; document: ScriptDocumentV2; undoOfOperationId: string }
 );
 type Written = Extract<CommentOperationV2, { kind: "create" | "reply" | "edit" }>;
@@ -197,7 +197,13 @@ function operationInput(value: unknown, replay = false): CommentRecordV2 {
   if (!names) throw new Error("Unsupported comment operation.");
   const capture = (op.kind === "create" || op.kind === "reattach") && Object.hasOwn(op, "anchorCapture");
   const typed = op.kind === "create" && Object.hasOwn(op, "type");
-  fields(op, names + (capture ? " anchorCapture" : "") + (typed ? " type" : ""));
+  const replacement = op.kind === "replace_document" && Object.hasOwn(op, "replacedShot");
+  fields(op, names + (capture ? " anchorCapture" : "") + (typed ? " type" : "") + (replacement ? " replacedShot" : ""));
+  if (replacement) {
+    const shot = record(op.replacedShot);
+    fields(shot, "blockId slotId payloadId");
+    if (![shot.blockId, shot.slotId, shot.payloadId].every(nonempty)) throw new Error("Invalid replaced shot.");
+  }
   if (typed && !isCommentTypeV2(op.type)) throw new Error("Unsupported comment type.");
   for (const key of ["id", "actorId", "threadId", "messageId", "body", "undoOfOperationId"]) {
     if (key in op && !nonempty(op[key])) throw new Error(`${key} must be nonempty.`);
@@ -389,8 +395,8 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           undoRevision !== beforeRevision + 1) throw new Error("Undo document is not the verified pre-edit image.");
       }
       next.document = document;
-      const oldRows = new Map(state.document.activeDraft.blocks.map(row => [row.id, row]));
       const newRows = new Map(document.activeDraft.blocks.map(row => [row.id, row]));
+      const replacedShot = op.kind === "replace_document" ? op.replacedShot : undefined;
       for (const thread of next.threads) {
         // Live text identity is evaluated against the authoritative CRDT, not the saved snapshots.
         if (thread.attachment.anchorCapture) continue;
@@ -436,12 +442,8 @@ function applyRecord(state: CommentStateV2, expectedRevision: number, input: Com
           current.quotedText !== thread.attachment.quotedText && !classificationOnly) {
           thread.attachment.status = "stale";
           if (op.kind === "replace_document") thread.attachment.orphanedByDocumentOperationId = op.id;
-          if (anchor.kind === "card") {
-            const before = oldRows.get(anchor.blockId), after = newRows.get(anchor.blockId);
-            if (before?.type === "narration" && after?.type === "narration") {
-              const replaced = replacedResearchShotV2(before, after, anchor.cardId);
-              if (replaced) thread.attachment.replacedShotPayloadId = replaced;
-            }
+          if (anchor.kind === "card" && replacedShot?.blockId === anchor.blockId && replacedShot.slotId === anchor.cardId) {
+            thread.attachment.replacedShotPayloadId = replacedShot.payloadId;
           }
         }
         else thread.attachment.quotedText = current.quotedText;

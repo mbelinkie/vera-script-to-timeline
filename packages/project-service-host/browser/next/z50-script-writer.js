@@ -73,6 +73,10 @@ const failedSave = "Couldn’t save the script. Your unsaved changes are still h
 // The host answered that this script cannot be saved: sending the same one again cannot help.
 const refusedSave = "VERA can’t save this script as it is. Your unsaved changes are only on this page. Copy anything you want to keep before you reload or close it.";
 const refusedStatuses = new Set([400, 413, 422]);
+const definiteShotRefusal = status => status >= 400 && status < 500 && status !== 408 && status !== 429;
+const staleShot = "The script changed. Choose the card’s type again.";
+const refusedShot = "The shot replacement was refused. Choose its type again.";
+const lockedShot = "The script is locked, so that change was not made.";
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
 const uncertainPlacement = "The Stash save outcome is unknown. Reload the saved script before editing again.";
 const uncertainRange = "The range change could not be confirmed. Reload the saved script before editing again.";
@@ -382,6 +386,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       let acknowledgedMutation = null;
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
+        if (pendingVisualSave?.command.kind === "replace_research_clip" && definiteShotRefusal(response.status)) {
+          refusal = response.status === 409 ? "A newer script was saved elsewhere. Reload before choosing the card’s type again."
+            : await shotRefusal(response);
+          pending = undefined;
+          pendingVisualSave = null;
+          failure = response.status === 409 ? "conflict" : null;
+          saveRefused = false;
+          return;
+        }
         if (response.status === 409) { pendingTrim = null; failure = "conflict"; return; }
         const receipt = response.ok ? await response.json() : null;
         if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") {
@@ -393,8 +406,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         acknowledgedMutation = pending;
         if (pendingVisualSave) {
-          undo.push(pendingVisualSave.entry);
-          redo.length = 0;
+          pendingVisualSave.accept();
           historyChanged();
           document = pending.document;
           pendingVisualSave = null;
@@ -409,13 +421,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         saveRefused = false;
         retryable = true;
       } finally {
-        if (pendingVisualSave && (failure === "conflict" ||
-            saveRefused && pendingVisualSave.command.kind === "replace_research_clip")) {
+        if (pendingVisualSave && failure === "conflict") {
           pending = undefined;
           pendingVisualSave = null;
         }
         saving = null;
-        if (retryable) retryLater();
+        // The paused shot gets its redraw through the mounted Try again action.
+        if (retryable && pendingVisualSave?.command.kind !== "replace_research_clip") retryLater();
         changed();
       }
       // Only the exact retried trim may receive a delayed action receipt.
@@ -623,6 +635,64 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const at = await live.settledHead();
     if (at) ({ document, revision, digest } = at);
     return !!at;
+  }
+  async function shotRefusal(response) {
+    if (response.status === 409) return staleShot;
+    const result = await response.json().catch(() => null);
+    return result?.error === "script_locked" ? lockedShot : result?.diagnostics?.[0]?.message ?? refusedShot;
+  }
+  async function saveLocalVisual(command, next, accept, shotReplacement) {
+    pendingVisualSave = { command, accept };
+    pending = { expectedRevision: revision, clientMutationId: newId(), document: next,
+      ...(shotReplacement && { shotReplacement }) };
+    retryUsed = false;
+    await save();
+    return document === next;
+  }
+  async function saveLiveShot(at, next, shotReplacement) {
+    const clientMutationId = newId();
+    const body = { expectedRevision: at.revision, clientMutationId, document: next,
+      liveHead: { digest: at.digest, liveSequence: at.liveSequence }, ...(shotReplacement && { shotReplacement }) };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await send(`/authoring/projects/${projectId}/document`, "PUT", body);
+        if (definiteShotRefusal(response.status)) return refuse(await shotRefusal(response));
+        if (!response.ok) continue;
+        const receipt = await response.json();
+        if (receipt?.projectId !== projectId || receipt.clientMutationId !== clientMutationId ||
+            receipt.revision !== at.revision + 1 || !savedDigest.test(receipt.digest)) continue;
+        await live.arrived(receipt.revision);
+        document = latest();
+        return { ok: true };
+      } catch { /* An uncertain answer is retried with the same save ID and basis. */ }
+    }
+    return refuse("The shot replacement could not be confirmed. Check the saved script before trying again.");
+  }
+  async function replaceLiveShot(basis, command, next, entry) {
+    const at = await live.settledHead();
+    if (!at || at.revision !== basis.revision || at.digest !== basis.digest) return refuse(staleShot);
+    const result = await saveLiveShot(at, next, command);
+    if (!result.ok) return result;
+    const row = script => script.activeDraft.blocks.find(block => block.id === command.blockId);
+    const before = row(entry.document), after = row(next);
+    live.recordSaved(entry.label, { focus: entry.focus, async replay(direction) {
+      const head = await live.settledHead();
+      if (!head) return refuse("Finish saving the script before changing shot history.");
+      const undoing = direction === "undo", current = row(head.document);
+      const [from, to] = undoing ? [after, before] : [before, after];
+      const sequence = current?.primaryVisualSequence;
+      // Cover the same words in this row while keeping any newer narration.
+      if (current?.state !== "active" || !sequence || sequence.id !== from.primaryVisualSequence.id ||
+          !same(sequence.slots, from.primaryVisualSequence.slots) ||
+          sequence.version >= Number.MAX_SAFE_INTEGER || current.version >= Number.MAX_SAFE_INTEGER)
+        return { ...refuse(staleShot), incompatible: true };
+      const edited = { ...current, version: current.version + 1,
+        primaryVisualSequence: { ...sequence, version: sequence.version + 1, slots: to.primaryVisualSequence.slots } };
+      return saveLiveShot(head, { ...head.document, activeDraft: { ...head.document.activeDraft,
+        blocks: head.document.activeDraft.blocks.map(block => block === current ? edited : block) } }, undoing ? null : command);
+    } });
+    historyChanged();
+    return { ok: true, focus: entry.focus, undoToken: undoEpoch };
   }
   const savedContent = script => {
     const { liveHeadSequence: _sequence, liveStateVector: _vector, liveContentHash: _hash, ...content } = script;
@@ -996,6 +1066,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   async function historyStep(from, to) {
     const entry = from.at(-1);
+    if (entry.shotReplacement) {
+      if (!await acknowledged()) return refuse("Finish saving the script before changing shot history.");
+      const { shotReplacement, label, focus } = entry;
+      const next = preservePresentation(entry.document, document);
+      const ok = await saveLocalVisual(shotReplacement, next, () => {
+        from.pop();
+        to.push({ document, label, focus, shotReplacement });
+      }, from === redo ? shotReplacement : null);
+      return { ok, focus, message: read().message };
+    }
     if (entry.page) {
       const result = await replayPage(entry, from === undo ? "undo" : "redo");
       if (result.ok) { from.pop(); to.push(entry); historyChanged(); changed(); }
@@ -2103,18 +2183,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if ((selected || rowAdd || typeChange) && (blocked() || !read().writable || next.id !== document.id || JSON.stringify(next) === JSON.stringify(document)))
           return refuse("The script changed or the visual edit made no change.");
         if (replacement) {
-          if (latest() !== document) return refuse("The script changed. Choose the card’s type again.");
+          if (latest() !== document) return refuse(staleShot);
           if (!dropped?.length) return refuse("The shot replacement could not be reviewed.");
           if (!confirmReplacement(dropped)) return { ok: false, message: "Change type canceled." };
+          if (live) return replaceLiveShot(typeChange.basis, replacement, next, { document, label, focus });
         }
         if ((wallCopy || replacement) && !live) {
           // A document PUT can be refused. Only install the candidate and its
           // Undo entry once its immutable mutation has a receipt.
-          pendingVisualSave = { command, entry: { document, label, focus } };
-          pending = { expectedRevision: revision, clientMutationId: newId(), document: next };
-          retryUsed = false;
-          await save();
-          return document === next ? { ok: true, focus, undoToken: undoEpoch }
+          const entry = { document, label, focus, shotReplacement: replacement };
+          const ok = await saveLocalVisual(command, next, () => {
+            undo.push(entry);
+            redo.length = 0;
+          }, replacement);
+          return ok ? { ok: true, focus, undoToken: undoEpoch }
             : { ok: false, message: read().message };
         }
         commit({ document, label, focus }, next);
@@ -2222,7 +2304,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const index = undo.length - steps;
         if (index < 0 || steps < 1 || blocked()) return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
-        if (!undo.slice(index).some(entry => entry.presentation || entry.range || entry.page)) return swap(undo, redo, index);
+        if (!undo.slice(index).some(entry => entry.presentation || entry.range || entry.page || entry.shotReplacement))
+          return swap(undo, redo, index);
         let result;
         const redoStart = redo.length;
         for (let i = 0; i < steps; i++) {
@@ -2262,7 +2345,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!result.ok) break;
         }
         const remaining = redo.length - start;
-        if (remaining > 1) redo.push({ label, batch: redo.splice(start) });
+        // An unconfirmed shot save still owns the top entry until its receipt.
+        if (remaining > 1 && !pendingVisualSave) redo.push({ label, batch: redo.splice(start) });
         changed();
         return { ...result, partial: !result.ok && remaining < batch.length };
       });

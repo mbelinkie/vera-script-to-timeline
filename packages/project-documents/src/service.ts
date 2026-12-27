@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type TrustedYouTubePresentationV2, type VisualSequenceEditCommandV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import type { ReplacedShotV2 } from "@vera/contracts/authoring-v2-comments";
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
 } from "@vera/contracts/authoring-v2-local-relink";
@@ -320,6 +321,41 @@ export interface PutDocumentInput {
   clientMutationId: string;
   document: ScriptDocumentV2;
   writeSessionId?: string;
+  shotReplacement?: unknown;
+}
+
+function verifiedShotReplacement(before: ScriptDocumentV2, after: ScriptDocumentV2, input: unknown): ReplacedShotV2 {
+  const value = requireObject(input);
+  const id = (key: string) => {
+    const original = value[key];
+    requireUuid(original);
+    return original as string;
+  };
+  const blockId = id("blockId"), slotId = id("slotId"), payloadId = id("payloadId");
+  const base = { kind: "replace_research_clip" as const, blockId, slotId, payloadId };
+  const { visualType } = value;
+  let command: Extract<VisualSequenceEditCommandV2, { kind: "replace_research_clip" }>;
+  if (visualType === "on_camera") {
+    command = { ...base, visualType };
+  } else if (visualType === "onscreen_placeholder" || visualType === "need_to_find" ||
+      visualType === "visual_undefined" || visualType === "web_capture") {
+    command = { ...base, visualType, newSlotId: id("newSlotId"), newPayloadId: id("newPayloadId") };
+  } else throw new ProjectDocumentInputError("Invalid shot replacement.");
+  if (fingerprint(value) !== fingerprint(command)) throw new ProjectDocumentInputError("Invalid shot replacement.");
+  const sequence = (document: ScriptDocumentV2) => {
+    const row = document.activeDraft.blocks.find(block => block.id === blockId);
+    return row?.type === "narration" ? row.primaryVisualSequence : undefined;
+  };
+  const prior = sequence(before);
+  const intended = prior && applyVisualSequenceEditV2(before, prior.version, command);
+  const saved = sequence(after);
+  // The occurrence and its coverage must match the command. Narration and
+  // row versions can also change in this revision.
+  if (!intended?.ok || !saved || saved.id !== prior?.id ||
+      fingerprint(sequence(intended.document)?.slots) !== fingerprint(saved.slots)) {
+    throw new ProjectDocumentInputError("The saved shot does not match the replacement.");
+  }
+  return { blockId, slotId, payloadId };
 }
 
 export interface ResearchChoiceInput {
@@ -1184,6 +1220,7 @@ export class ProjectDocumentService {
     verifiedPageCommand = false,
     trustedPresentationEdit = false,
     fromLive = false,
+    replacedShot?: ReplacedShotV2,
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
@@ -1218,7 +1255,7 @@ export class ProjectDocumentService {
     // Keep anchored comments in lockstep with the restored document as well
     // as ordinary PUTs; a comment failure rolls back revision, origin and head.
     await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
-      next.document, revision, actor);
+      next.document, revision, actor, replacedShot);
     return { projectId, clientMutationId: mutationId, revision,
       digest: next.digest, duplicateDelivery: false };
   }
@@ -2256,7 +2293,8 @@ export class ProjectDocumentService {
     const expected = requireRevision(input.expectedRevision);
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
     const document = checkedDocument(input.document, projectId);
-    const requestDigest = fingerprint({ expectedRevision: expected, document: document.document });
+    const requestDigest = fingerprint({ expectedRevision: expected, document: document.document,
+      ...(input.shotReplacement === undefined ? {} : { shotReplacement: input.shotReplacement }) });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
       const prior = await db.query<MutationRow>(
@@ -2301,8 +2339,10 @@ export class ProjectDocumentService {
         await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
       }
       assertFrozenResearchPinsOnPut(previousDocument, document.document);
+      const replacedShot = input.shotReplacement === undefined ? undefined
+        : verifiedShotReplacement(previousDocument, document.document, input.shotReplacement);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, document);
+        expected, actor, mutationId, requestDigest, document, undefined, false, false, false, replacedShot);
     }, sessionId);
   }
 

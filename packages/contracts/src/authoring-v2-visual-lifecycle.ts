@@ -9,7 +9,6 @@ import {
   type CoverageRefusalV2,
 } from "./authoring-v2-coverage.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
-import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { droppedVisualDetailsV2, retypeVisualPayloadV2 } from "./authoring-v2-visual-type.js";
 import type { DroppedVisualDetailV2, VisualSequenceEditCommandV2, VisualTypeChangeV2 } from "./authoring-v2.js";
 
@@ -287,32 +286,6 @@ export function replaceResearchClipV2(row: NarrationBlockV2, command: ReplaceRes
   bump(row);
   row.version += 1;
   return { slotIds: changedSlotIds, payloadIds: [payloadId, newPayloadId], dropped };
-}
-
-/** Recognize a replacement in a saved document pair for comment replay.
- * The row revision distinguishes the On Camera choice from ordinary Delete.
- */
-export function replacedResearchShotV2(before: NarrationBlockV2, after: NarrationBlockV2, slotId: string): string | undefined {
-  const prior = before.primaryVisualSequence;
-  const next = after.primaryVisualSequence;
-  if (!prior || !next || next.id !== prior.id || next.version !== prior.version + 1 ||
-      after.version !== before.version + 1 || after.text !== before.text || placedSlot(after, slotId)) return undefined;
-  const old = placedSlot(before, slotId)?.payload;
-  if (old?.kind !== "visual" || !old.researchClip) return undefined;
-  const base = { kind: "replace_research_clip" as const, blockId: before.id, slotId, payloadId: old.payloadId };
-  const matches = (command: ReplaceResearchClip) => {
-    const scratch = structuredClone(before);
-    return !isCoverageRefusalV2(replaceResearchClipV2(scratch, command)) &&
-      sameAuthoringJsonV2(scratch.primaryVisualSequence, next);
-  };
-  const candidate = next.slots[prior.slots.findIndex(slot => slot.id === slotId)];
-  if (candidate?.kind === "content" && candidate.payload.kind !== "on_camera" &&
-      !prior.slots.some(slot => slot.id === candidate.id)) {
-    const ids = { newSlotId: candidate.id, newPayloadId: candidate.payload.payloadId };
-    const types = ["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture"] as const;
-    if (types.some(visualType => matches({ ...base, ...ids, visualType }))) return old.payloadId;
-  }
-  return matches({ ...base, visualType: "on_camera" }) ? old.payloadId : undefined;
 }
 
 /** Delete (D100): On Camera fills the words; the row's last visual leaves Visual Undefined on them instead. */

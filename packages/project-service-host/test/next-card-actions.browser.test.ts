@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Page } from "playwright";
+import { chromium, type Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
 import { boundPrimaryFixture, researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, opened, prose, studio, type Fixture, type Studio } from "./next-live-studio.js";
+import { caret, narration, opened, prose, status, studio, type Fixture, type Studio } from "./next-live-studio.js";
 
 import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
 
@@ -49,22 +49,37 @@ const reload = async (page: Page) => {
 };
 const undo = (page: Page) => page.locator("[data-undo]").click();
 const poll = { timeout: 20_000 };
+const pinnedFixture = (doc: ReturnType<typeof boundPrimaryFixture>["doc"], local = false) =>
+  accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, local,
+    undefined, undefined, undefined, doc);
+
+async function chooseShotType(page: Page, slotId: string) {
+  const trigger = page.locator(`[data-vmore="${slotId}"]`);
+  await trigger.hover();
+  await trigger.click();
+  await page.locator('[data-menu-pop] [data-z51-action="type"]').click();
+}
+
+async function confirmShotType(page: Page, type: string, accept = true) {
+  const dialog = page.waitForEvent("dialog", { timeout: 10_000 });
+  const click = page.locator(`[data-menu-pop] [data-z51-action="change:${type}"]`).click();
+  const warning = await dialog;
+  const message = warning.message();
+  if (accept) await warning.accept(); else await warning.dismiss();
+  await click;
+  expect(message).toContain("The link to the logged Research clip");
+  expect(message).toContain("The trim (in and out points) was dropped");
+}
 
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
   "#2296 Editor replaces exactly one pinned shot and can undo and redo it at $width x $height", async viewport => {
     const { doc, row, slot } = boundPrimaryFixture();
     if (slot.payload.kind !== "visual") throw new Error("Missing pinned shot");
     const originalPayloadId = slot.payload.payloadId;
-    await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
-      undefined, undefined, undefined, doc), async ({ h, open }) => {
+    await opened(await pinnedFixture(doc), async ({ h, open }) => {
       const page = await open("editor", "&panel=comments", page => page.setViewportSize(viewport));
       const trigger = page.locator(`[data-vmore="${slot.id}"]`);
       const menu = page.locator("[data-menu-pop]");
-      const chooseType = async () => {
-        await trigger.hover();
-        await trigger.click();
-        await menu.locator('[data-z51-action="type"]').click();
-      };
       const documentRow = async () => {
         const found = (await saved(h)).document.activeDraft.blocks.find(block => block.id === row.id);
         if (found?.type !== "narration") throw new Error("Missing narration");
@@ -77,7 +92,8 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       await page.locator("[data-cmt-post]").click();
       await page.locator("[data-cmt-msgs]").getByText("Check this pinned shot").waitFor();
       await page.locator("[data-cmt-close]").click();
-      const comments = page.locator("[data-cmt-item]").filter({ hasText: "Check this pinned shot" });
+      const shotComment = (inPage: Page) => inPage.locator("[data-cmt-item]").filter({ hasText: "Check this pinned shot" });
+      const comments = shotComment(page);
       const orphans = page.locator('[data-cmt-grp="orph"]');
       const isOrphaned = async () => {
         await orphans.waitFor();
@@ -86,35 +102,25 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       };
       await comments.waitFor();
       const beforeCancel = await saved(h);
-      await chooseType();
+      await chooseShotType(page, slot.id);
       expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual([
         "On Camera", "Web Capture", "Onscreen Placeholder", "Need to Find", "Visual Undefined",
       ]);
       expect(await menu.innerText()).toContain("Still Image, Graphic and Footage need a source picked.");
-      const select = async (type: string, accept: boolean) => {
-        const dialog = page.waitForEvent("dialog", { timeout: 10_000 });
-        const click = menu.locator(`[data-z51-action="change:${type}"]`).click();
-        const warning = await dialog;
-        const message = warning.message();
-        if (accept) await warning.accept(); else await warning.dismiss();
-        await click;
-        expect(message).toContain('The link to the logged Research clip');
-        expect(message).toContain("The trim (in and out points) was dropped");
-      };
-      await select("needfind", false);
+      await confirmShotType(page, "needfind", false);
       await menu.waitFor({ state: "hidden" });
       expect(await saved(h)).toEqual(beforeCancel);
       const choices = [
-        ["capture", { kind: "visual", source: { kind: "unresolved_visual", wantedPictureKind: "capture" } }],
-        ["placeholder", { kind: "visual", pictureKind: "intentional_placeholder" }],
-        ["needfind", { kind: "visual", pictureKind: "unresolved_visual", source: { description: "Need to Find" } }],
-        ["undefined", { kind: "undefined" }],
-        ["oc", { kind: "on_camera" }],
+        ["capture", "web-capture", { kind: "visual", source: { kind: "unresolved_visual", wantedPictureKind: "capture" } }],
+        ["placeholder", "placeholder", { kind: "visual", pictureKind: "intentional_placeholder" }],
+        ["needfind", "need-to-find", { kind: "visual", pictureKind: "unresolved_visual", source: { description: "Need to Find" } }],
+        ["undefined", "undefined", { kind: "undefined" }],
+        ["oc", "on_camera", { kind: "on_camera" }],
       ] as const;
-      for (const [type, payload] of choices) {
+      for (const [type, drawn, payload] of choices) {
         const before = await saved(h);
-        await chooseType();
-        await select(type, true);
+        await chooseShotType(page, slot.id);
+        await confirmShotType(page, type);
         await expect.poll(async () => (await saved(h)).revision, poll).toBe(before.revision + 1);
         const changed = await documentRow();
         const replacement = changed.primaryVisualSequence?.slots[0];
@@ -125,6 +131,34 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         expect(changed.tokens).toEqual(row.tokens);
         expect(changed.unattachedVisuals).toEqual(row.unattachedVisuals);
         await isOrphaned();
+        const cardSelector = `[data-z32-kind="${drawn}"][data-z32-occurrence="${replacement.id}"]`;
+        if (type !== "oc") await page.locator(cardSelector).waitFor({ state: "visible" });
+        if (type === "needfind" || type === "oc") {
+          const reopened = await page.context().newPage();
+          try {
+            await reopened.setViewportSize(viewport);
+            await reopened.goto(page.url());
+            await reopened.locator('#next-frame[data-state="ready"]').waitFor();
+            if (type === "oc") {
+              const camera = reopened.locator(`[data-z30-card="${replacement.id}:0"]`);
+              await expect.poll(() => camera.getAttribute("data-z30-end"), poll).toBe(String(row.tokens.length));
+            } else {
+              await reopened.locator(cardSelector).waitFor({ state: "visible" });
+              const caps = prose(reopened, row.id).locator(`[data-z22-slot="${replacement.id}"]`);
+              await expect.poll(() => caps.evaluateAll(nodes => nodes.map(node => [
+                node.getAttribute("data-z22-cap"), node.getAttribute("data-z22-token"),
+              ])), poll).toEqual([["start", row.tokens[0]!.id], ["end", row.tokens.at(-1)!.id]]);
+            }
+            expect(await reopened.locator(`[data-vmore="${slot.id}"]`).count()).toBe(0);
+            const reopenedOrphans = reopened.locator('[data-cmt-grp="orph"]');
+            await reopenedOrphans.waitFor();
+            if (await reopenedOrphans.getAttribute("aria-expanded") === "false") await reopenedOrphans.click();
+            await expect.poll(() => shotComment(reopened).getAttribute("aria-label"), poll).toContain("Shot replaced");
+          } finally {
+            await reopened.close();
+            await page.bringToFront();
+          }
+        }
         await undo(page);
         await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([slot]);
         await expect.poll(() => orphans.count(), poll).toBe(0);
@@ -137,12 +171,140 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
           await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots, poll).toEqual([slot]);
         }
       }
-      await reload(page);
-      await expect.poll(async () => (await documentRow()).primaryVisualSequence?.slots[0], poll)
-        .toMatchObject({ payload: { kind: "on_camera" } });
-      await isOrphaned();
     });
   }, 180_000);
+
+it("#2296 refuses a confirmed shot choice held behind a second editor's saved choice", async () => {
+  const { doc, row, slot } = boundPrimaryFixture();
+  await opened(await pinnedFixture(doc), async ({ h, open }) => {
+    let release!: () => void;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    const first = await open("editor", "", async page => {
+      await page.route("**/document", async route => {
+        if (route.request().method() !== "PUT") return route.continue();
+        await released;
+        await route.continue();
+      });
+    });
+    try {
+      const second = await open("owner");
+      const before = await saved(h);
+      await chooseShotType(first, slot.id);
+      const held = first.waitForRequest(request => request.method() === "PUT" && request.url().endsWith("/document"), { timeout: 10_000 });
+      await confirmShotType(first, "needfind");
+      await held;
+      await chooseShotType(second, slot.id);
+      await confirmShotType(second, "placeholder");
+      await second.locator(`[data-z32-row="${row.id}"][data-z32-kind="placeholder"]`).waitFor();
+      const winner = await saved(h);
+      expect(winner.revision).toBe(before.revision + 1);
+      const refused = first.waitForResponse(response => response.request().method() === "PUT" && response.url().endsWith("/document"));
+      release();
+      expect((await refused).status()).toBe(409);
+      await expect.poll(() => status(first), poll).toContain("Choose the card’s type again");
+      await first.locator(`[data-z32-row="${row.id}"][data-z32-kind="placeholder"]`).waitFor();
+      expect(await first.locator("[data-undo]").isDisabled()).toBe(true);
+      expect(await saved(h)).toEqual(winner);
+    } finally { release(); }
+  });
+}, 90_000);
+
+it("#2296 Undo reattaches the shot comment and keeps a peer's newer words on the same row", async () => {
+  const { doc, row, slot } = boundPrimaryFixture();
+  await opened(await pinnedFixture(doc), async ({ h, open }) => {
+    const page = await open("editor", "&panel=comments"), peer = await open("owner");
+    const trigger = page.locator(`[data-vmore="${slot.id}"]`);
+    await trigger.hover();
+    await trigger.click();
+    await page.locator('[data-menu-pop] [data-z51-action="comment"]').click();
+    await page.locator("[data-cmt-composer]").fill("Keep this shot note");
+    await page.locator("[data-cmt-post]").click();
+    await page.locator("[data-cmt-msgs]").getByText("Keep this shot note").waitFor();
+    await page.locator("[data-cmt-close]").click();
+    await chooseShotType(page, slot.id);
+    await confirmShotType(page, "needfind");
+    await peer.locator(`[data-z32-row="${row.id}"][data-z32-kind="need-to-find"]`).waitFor();
+    await caret(peer, row.id, row.text.length);
+    await peer.keyboard.type(" today");
+    const current = async () => (await saved(h)).document.activeDraft.blocks.find(block => block.id === row.id);
+    await expect.poll(current, poll).toMatchObject({ text: row.text + " today" });
+    await expect.poll(() => prose(page, row.id).textContent(), poll).toBe(row.text + " today");
+    const orphans = page.locator('[data-cmt-grp="orph"]');
+    await orphans.waitFor();
+    if (await orphans.getAttribute("aria-expanded") === "false") await orphans.click();
+    const comment = page.locator("[data-cmt-item]").filter({ hasText: "Keep this shot note" });
+    await expect.poll(() => comment.getAttribute("aria-label"), poll).toContain("Shot replaced");
+    await undo(page);
+    await expect.poll(current, poll).toMatchObject({ text: row.text + " today", primaryVisualSequence: { slots: [slot] } });
+    await expect.poll(() => orphans.count(), poll).toBe(0);
+    await comment.waitFor();
+  });
+}, 90_000);
+
+it("#2296 a local Editor's lock refusal discards the choice, while an uncertain save retries the same mutation", async () => {
+  const { doc, row, slot } = boundPrimaryFixture();
+  const h = await pinnedFixture(doc, true);
+  try {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const path = `/v1/projects/${h.projectId}/script-lock`;
+      const lock = async (locked: boolean) => {
+        const response = await fetch(h.origin + path, { method: "PUT", body: JSON.stringify({ locked }),
+          headers: { authorization: h.bearers.owner!, "content-type": "application/json" } });
+        expect(response.status).toBe(200);
+      };
+      await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
+      await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
+      const bodies: unknown[] = [];
+      await page.route("**/document", async route => {
+        if (route.request().method() !== "PUT") return route.continue();
+        bodies.push(route.request().postDataJSON());
+        if (bodies.length === 1) await lock(true);
+        await route.continue();
+      });
+      await page.addInitScript(() => {
+        const request = window.fetch.bind(window);
+        let lost = false;
+        window.fetch = async (input, options) => {
+          const response = await request(input, options);
+          if (!lost && response.ok && options?.method === "PUT" && response.url.endsWith("/document")) {
+            lost = true;
+            return new Response(null, { status: 503 });
+          }
+          return response;
+        };
+      });
+      await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      const before = await saved(h);
+      await chooseShotType(page, slot.id);
+      const refused = page.waitForResponse(response => response.request().method() === "PUT" && response.url().endsWith("/document"));
+      await confirmShotType(page, "needfind");
+      expect(await (await refused).json()).toMatchObject({ error: "script_locked" });
+      await expect.poll(() => status(page), poll).toContain("The script is locked");
+      await lock(false);
+      const retry = page.getByRole("button", { name: "Try again", exact: true });
+      expect(await retry.count()).toBe(0);
+      expect(await saved(h)).toEqual(before);
+      expect(bodies).toHaveLength(1);
+      await chooseShotType(page, slot.id);
+      await confirmShotType(page, "placeholder");
+      await retry.click();
+      await page.locator(`[data-z32-row="${row.id}"][data-z32-kind="placeholder"]`).waitFor();
+      expect(bodies).toHaveLength(3);
+      expect(bodies[2]).toEqual(bodies[1]);
+      expect(bodies[1]).not.toMatchObject({ clientMutationId: (bodies[0] as { clientMutationId: string }).clientMutationId });
+      expect((await saved(h)).revision).toBe(before.revision + 1);
+      await undo(page);
+      await page.locator(`[data-vmore="${slot.id}"]`).waitFor({ state: "attached" });
+      expect((await saved(h)).revision).toBe(before.revision + 2);
+      await page.keyboard.press("ControlOrMeta+Shift+z");
+      await page.locator(`[data-z32-row="${row.id}"][data-z32-kind="placeholder"]`).waitFor();
+      expect((await saved(h)).revision).toBe(before.revision + 3);
+    } finally { await browser.close(); }
+  } finally { await h.stop(); }
+}, 90_000);
 
 async function withClip(work: (s: Studio) => Promise<void>) {
   const h = await accountFixture();

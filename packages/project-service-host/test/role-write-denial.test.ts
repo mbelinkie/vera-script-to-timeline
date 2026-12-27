@@ -12,6 +12,51 @@ type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const readOnly = ["researcher", "viewer"] as const;
 const text = (value: unknown) => JSON.stringify(value);
 
+it("#2296 persists shot replacement evidence when the same revision edits narration", async () => {
+  const { doc, row, slot } = boundPrimaryFixture();
+  if (slot.payload.kind !== "visual") throw new Error("Missing pinned clip");
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, undefined, doc);
+  try {
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const anchor = { kind: "card", blockId: row.id, cardId: slot.id };
+    const path = `/authoring/projects/${h.projectId}/comments`;
+    const commented = await h.request(path + "/operations", "editor", { method: "POST",
+      headers: { "content-type": "application/json" }, body: text({
+        expectedCommentRevision: 0, clientMutationId: randomUUID(),
+        operation: { kind: "create", threadId: randomUUID(), messageId: randomUUID(), body: "Discuss this shot",
+          mentionActorIds: [], anchor, anchorCapture: { projectId: h.projectId, documentRevision: before.revision, anchor } },
+      }) });
+    expect(commented.status, await commented.text()).toBe(200);
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const command = { kind: "replace_research_clip", blockId: row.id, slotId: slot.id,
+      payloadId: slot.payload.payloadId, visualType: "need_to_find", newSlotId: randomUUID(), newPayloadId: randomUUID() };
+    const answer = await h.request("/authoring/command", "editor", { method: "POST",
+      headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: text({ document: before.document, expectedSequenceVersion: row.primaryVisualSequence!.version, command }) });
+    const replacement = await answer.json() as { ok: boolean; document: ScriptDocumentV2 };
+    expect(replacement.ok).toBe(true);
+    const textEdit = { kind: "edit_narration_text", rowId: row.id,
+      startOffset: row.text.length, endOffset: row.text.length, insertedText: " today", editId: randomUUID() } as const;
+    const combined = applyRowEditV2(replacement.document, replacement.document.rowEditRevision ?? 0, textEdit);
+    expect(combined.ok).toBe(true);
+    const save = (document: ScriptDocumentV2, expectedRevision: number, shotReplacement?: unknown) =>
+      h.documents.putDocument(h.projectId, h.actors.editor!, { document, expectedRevision, shotReplacement,
+        clientMutationId: randomUUID(), writeSessionId: lease });
+    await expect(save(combined.document, before.revision, { ...command, payloadId: randomUUID() }))
+      .rejects.toMatchObject({ code: "invalid_request" });
+    await save(combined.document, before.revision, command);
+    const comments = async (): Promise<unknown> => (await h.request(path, "editor")).json();
+    expect(await comments()).toMatchObject({ threads: [{ attachment: { status: "stale", replacedShotPayloadId: slot.payload.payloadId } }] });
+    const restored = applyRowEditV2(before.document, before.document.rowEditRevision ?? 0, textEdit);
+    expect(restored.ok).toBe(true);
+    await save(restored.document, before.revision + 1);
+    expect(await comments()).toMatchObject({ threads: [{ attachment: { status: "attached", anchor: { cardId: slot.id } } }] });
+    expect((await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks[0])
+      .toMatchObject({ text: row.text + " today", primaryVisualSequence: { slots: [slot] } });
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("#2296 refuses Viewer, excluded row, unsupported type, stale revision, and forged Research replacement IDs", async () => {
   const { doc, row, slot } = boundPrimaryFixture();
   if (slot.payload.kind !== "visual") throw new Error("Missing pinned clip");

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
+import type { ReplacedShotV2 } from "@vera/contracts/authoring-v2-comments";
 import {
   applyCommentOperationV2,
   commentAnchorInDocumentV2,
@@ -293,6 +294,7 @@ export async function reconcileCommentsForDocumentRevision(
   db: SqlClient, projectIdInput: string, previousDocument: ScriptDocumentV2,
   previousDocumentRevision: number, nextDocument: ScriptDocumentV2,
   nextDocumentRevision: number, trustedActorId: string,
+  replacedShot?: ReplacedShotV2,
 ): Promise<void> {
   const projectId = requireUuid(projectIdInput);
   const actorId = requireUuid(trustedActorId);
@@ -308,11 +310,11 @@ export async function reconcileCommentsForDocumentRevision(
     const lastEdit = state.history.findLast((item) => item.kind === "replace_document" || item.kind === "undo_document");
     // Only the contract can verify the latest edit's exact preimage and next
     // row-edit revision. Every other save retains ordinary replacement semantics.
-    const undo = lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
+    const undo = !replacedShot && lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
       ...operation, kind: "undo_document", undoOfOperationId: lastEdit.id,
     }) : undefined;
     const result = undo?.ok ? undo : applyCommentOperationV2(state, state.revision, {
-      ...operation, kind: "replace_document",
+      ...operation, kind: "replace_document", ...(replacedShot && { replacedShot }),
     });
     if (!result.ok) throw unavailable();
     await persistCommentState(db, projectId, oldDocument.id, nextRevision, row, result.state, actorId);
