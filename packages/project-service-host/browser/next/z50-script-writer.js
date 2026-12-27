@@ -610,7 +610,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (live) {
         await live.arrived(receipt.revision);
         document = latest();
-        return { ok: true, document };
+        return { ok: true, document, savedPresentation: state };
       }
       historyChanged();
       document = next;
@@ -621,7 +621,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         entry.batch?.forEach(rebase);
       };
       [...undo, ...redo].forEach(rebase);
-      return { ok: true, document };
+      return { ok: true, document, savedPresentation: state };
     } catch {
       return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
     } finally {
@@ -891,7 +891,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const result = await savePresentation(card, projection, edit);
     // Turning the page back on can bring in measurements during replay.
     if (result.ok) entry.presentation = { ...entry.presentation,
-      expected: structuredClone(presentationOf(result.document, card)), desired: expected };
+      expected: structuredClone(result.savedPresentation), desired: expected };
     return result;
   }
 
