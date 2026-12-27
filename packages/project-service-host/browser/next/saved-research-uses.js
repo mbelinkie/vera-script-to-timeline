@@ -62,17 +62,20 @@ export function quoteReferences(document) {
   const references = [];
   for (const row of rows(document)) {
     if (row.type !== "narration") continue;
-    const tokens = (row.tokens ?? []).map(token => token.researchQuoteProvenance).filter(Boolean);
-    for (const p of tokens) references.push({ project: p.researchProjectId, item: p.researchQuoteId, use: p.useId, row: row.id });
+    const tokens = (row.tokens ?? []).filter(token => token.researchQuoteProvenance);
+    for (const token of tokens) {
+      const p = token.researchQuoteProvenance;
+      references.push({ project: p.researchProjectId, item: p.researchQuoteId, use: p.useId, row: row.id, tokenId: token.id });
+    }
     for (const event of row.overlayEvents ?? []) {
       const box = event.quoteBox;
       if (!box) continue;
-      const matches = tokens.filter(p => norm(p.researchQuoteId) === norm(box.researchQuoteId) &&
+      const matches = tokens.map(token => token.researchQuoteProvenance).filter(p => norm(p.researchQuoteId) === norm(box.researchQuoteId) &&
         norm(p.useId) === norm(box.researchQuoteUseId));
       const projects = new Set(matches.map(p => norm(p.researchProjectId)).filter(Boolean));
       // Never infer a legacy box from conflicting token identities.
       const project = box.researchProjectId ?? (projects.size === 1 ? [...projects][0] : projects.size > 1 ? "ambiguous" : undefined);
-      references.push({ project, item: box.researchQuoteId, use: box.researchQuoteUseId, row: row.id });
+      references.push({ project, item: box.researchQuoteId, use: box.researchQuoteUseId, row: row.id, eventId: event.id });
     }
   }
   return references;
