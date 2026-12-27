@@ -368,13 +368,13 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     },
     // Ordered pre-reads supply data needed by state styles and early mounts.
     // The shared scope is temporary for this load; neither it nor get enters the receipt.
-    async readRegions(savedProject, get, { background = false } = {}) {
+    async readRegions(savedProject, get, { background } = {}) {
       // Startup catalog reads may outlive the first mount and script redraws.
       const reading = Object.create(ctx, { savedProject: { value: savedProject } });
       const scope = new Map();
       try {
         for (const region of regions) {
-          if (Boolean(region.backgroundRead) === background) await region.read?.(reading, get, scope);
+          if (background === undefined || Boolean(region.backgroundRead) === background) await region.read?.(reading, get, scope);
         }
       } finally {
         scope.clear();

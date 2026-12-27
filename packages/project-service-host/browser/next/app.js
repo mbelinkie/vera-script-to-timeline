@@ -397,7 +397,7 @@ async function start() {
       project.libraryPending = true;
       void libraryRead.catch(() => {});
     }
-    await runtime.readRegions(project, sessionGet);
+    await runtime.readRegions(project, sessionGet, { background: false });
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
