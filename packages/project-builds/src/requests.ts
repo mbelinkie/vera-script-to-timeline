@@ -47,19 +47,24 @@ function verified(row: RequestRow): boolean {
   return row.status === "verified_native" && row.native_verified;
 }
 
+function emailUnconfirmed(state: EmailState): boolean {
+  return state === "pending" || state === "attempted";
+}
+
 function view(row: RequestRow, actor: string, role: string, names?: ReadonlyMap<string, string>) {
   const status = row.outcome ?? (row.video_url !== null ? "ready_to_watch" :
     row.started_at === null ? "sent" : verified(row) ?
       row.kind === "finished_video" ? "polishing" : "exporting" : "building");
-  const failedEmail = row.outcome === null && (actor === row.producer_id && role === "producer" && row.request_email === "attempted" ||
-    actor === row.editor_id && role === "editor" && row.video_email === "attempted");
+  const copyMessage = row.outcome === null && (
+    actor === row.producer_id && role === "producer" && emailUnconfirmed(row.request_email) ||
+    actor === row.editor_id && role === "editor" && emailUnconfirmed(row.video_email));
   return {
     id: row.id, producerId: row.producer_id, editorId: row.editor_id, kind: row.kind, note: row.note,
     producerName: names?.get(row.producer_id), editorName: names?.get(row.editor_id),
     checkpointId: row.id, sourceRevision: safeNumber(row.source_revision), sourceDigest: row.source_digest,
     status, jobId: row.job_id ?? row.reuse_job_id, jobStatus: row.status, reasonCode: row.reason_code,
     reusesTimeline: row.reuse_job_id !== null, updateFromJobId: row.update_from_job_id, videoUrl: row.video_url,
-    ...(failedEmail && { emailStatus: "copy_message" as const }),
+    ...(copyMessage && { emailStatus: "copy_message" as const }),
     unread: row.outcome === null && (role === "editor" && actor === row.editor_id && row.editor_seen_at === null ||
       role === "producer" && actor === row.producer_id && row.video_url !== null && row.producer_seen_at === null),
   };
@@ -93,8 +98,8 @@ export class ProjectBuildRequestService {
   async notify(projectId: string, user: User, request: ReturnType<typeof view>, event: EmailEvent) {
     if (!this.email) return request;
     try {
-      await sendBuildRequestEmail(this.auth, this.email, projectId.toLowerCase(), user, request, event);
-      return request;
+      const sent = await sendBuildRequestEmail(this.auth, this.email, projectId.toLowerCase(), user, request, event);
+      return sent ? { ...request, emailStatus: undefined } : request;
     } catch {
       return { ...request, emailStatus: "copy_message" as const };
     }

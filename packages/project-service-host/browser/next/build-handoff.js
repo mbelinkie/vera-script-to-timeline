@@ -95,7 +95,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
 
   function setRequest(next) {
     current = next?.id && next.id === current?.id
-      ? { producerName: current.producerName, editorName: current.editorName, emailStatus: current.emailStatus, ...next }
+      ? { producerName: current.producerName, editorName: current.editorName, ...next }
       : next;
     guard();
     drawBar();
@@ -391,7 +391,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       } else describe("Building");
     } else if (request.status === "ready_to_watch") {
       describe("Sent to " + producerOf(request));
-      if (request.emailStatus === "copy_message") actions(copyHandoff(request, "Your video is ready to watch in VERA."));
+      actions(copyHandoff(request, "Your video is ready to watch in VERA."));
     } else {
       describe(finished ? "Polish it in Resolve, then export the video." : "Export the rough cut.");
       const link = node("input", "", { type: "url", class: "ps-text", required: "", maxlength: "4096" });

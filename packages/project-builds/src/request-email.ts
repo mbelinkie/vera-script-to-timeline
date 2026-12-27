@@ -46,7 +46,7 @@ async function withDeadline<T>(work: (signal: AbortSignal) => Promise<T>): Promi
 export async function sendBuildRequestEmail(
   auth: ProjectAuthorizationService, options: BuildRequestEmailOptions, projectId: string,
   sender: User, request: EmailRequest, event: EmailEvent,
-): Promise<void> {
+): Promise<boolean> {
   const sentRequest = event === "request_sent";
   const column = sentRequest ? "request_email" : "video_email";
   const recipientId = sentRequest ? request.editorId : request.producerId;
@@ -58,7 +58,7 @@ export async function sendBuildRequestEmail(
     async (db) => (await db.query(
       `UPDATE stt_build_requests SET ${column}='attempted' WHERE project_id=$1 AND id=$2
        AND outcome IS NULL AND ${column}='pending' RETURNING id`, args)).rows.length > 0));
-  if (!claimed) return;
+  if (!claimed) return false;
 
   const to = await withDeadline(signal => options.accountEmailFor(recipientId, signal));
   if (!to || !/^[^\s\p{C}@<>,;]+@[^\s\p{C}@<>,;]+$/u.test(to)) throw new Error("account_email_unavailable");
@@ -88,4 +88,5 @@ export async function sendBuildRequestEmail(
   await retrySerializable(() => auth.withAuthorizedMutation(projectId, sender, "preview_build", async (db) => {
     await db.query(`UPDATE stt_build_requests SET ${column}='sent' WHERE project_id=$1 AND id=$2`, args);
   }));
+  return true;
 }

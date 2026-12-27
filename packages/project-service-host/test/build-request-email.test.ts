@@ -42,7 +42,9 @@ it("composes one request email to the assigned account across simultaneous retri
   const sent = await Promise.all([send(input), send(input)]);
   for (const response of sent) expect(response).toMatchObject({ status: 201, value: { status: "sent" } });
   await h.restart();
-  expect(await send(input)).toMatchObject({ status: 201, value: { status: "sent" } });
+  const replay = await send(input);
+  expect(replay).toMatchObject({ status: 201, value: { status: "sent" } });
+  expect(replay.value).not.toHaveProperty("emailStatus");
   const link = `${h.origin}/?project=${h.projectId}&buildRequest=${input.requestId}`;
   expect(emails).toEqual([{ eventId: `${h.projectId}/${input.requestId}/request_sent`, to: "editor+login@example.invalid",
     subject: "Dana asked you for a finished video",
@@ -54,9 +56,13 @@ it("composes one request email to the assigned account across simultaneous retri
   expect(sender).toHaveBeenCalledTimes(1);
 });
 
-it("offers Copy message on failure, keeps the handoff saved, and does not try again after restart", async () => {
+it("offers Copy message when acceptance is uncertain and preserves the attempt across restart", async () => {
   sender.mockClear();
-  sender.mockImplementationOnce(() => { throw new Error("Synthetic email failure"); });
+  sender.mockImplementationOnce(async (message) => {
+    await Promise.resolve();
+    emails.push(message);
+    throw new Error("Synthetic loss of the delivery response");
+  });
   const input = await draft("Use the other ending.");
   expect(await send(input)).toMatchObject({ status: 201, value: { status: "sent", emailStatus: "copy_message" } });
   await h.restart();
@@ -64,6 +70,7 @@ it("offers Copy message on failure, keeps the handoff saved, and does not try ag
   expect(await json()).toMatchObject({ status: 200, value: { request: { id: input.requestId, status: "sent", emailStatus: "copy_message" } } });
   expect((await json("", "editor")).value).not.toHaveProperty("request.emailStatus");
   expect(sender).toHaveBeenCalledTimes(1);
+  expect(emails.filter(email => email.eventId === `${h.projectId}/${input.requestId}/request_sent`)).toHaveLength(1);
   await takeBack(input.requestId);
 });
 
@@ -78,6 +85,7 @@ it.each(["taken back", "editor removed"])("does not send while the address looku
   const sending = send(input);
   await Promise.race([lookingUp, sending.then(() => { throw new Error("Expected a pending address lookup"); })]);
   try {
+    expect(await json()).toMatchObject({ status: 200, value: { request: { id: input.requestId, status: "sent" } } });
     if (outcome === "taken back") await takeBack(input.requestId);
     else await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, null);
   } finally {

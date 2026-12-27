@@ -134,6 +134,8 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await says(dialog(alex), "Export the rough cut.");
     await says(dialog(alex), note);
     await deliver(alex);
+    expect(await button(alex, "Copy message").isVisible()).toBe(true);
+    expect(await dialog(alex).innerText()).not.toContain("Use Copy message");
     await says(phase(dana), "Ready to watch");
     const ready = { eventId: `${h.projectId}/${first.id}/video_ready`, to: "dana@example.invalid",
       subject: "Your video is ready to watch",
