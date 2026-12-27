@@ -210,8 +210,8 @@ def _retime_row(
     saved_map: Mapping[str, Any],
     observation: Mapping[str, Any],
     kind_of_change: str | None,
-    hand_music_ends: Mapping[str, int],
-    edited_music_cues: Collection[str],
+    hand_music_ends: Mapping[str, int] | None = None,
+    edited_music_cues: Collection[str] = (),
 ) -> tuple[str | None, list[dict[str, Any]], list[str]]:
     """Per-clip moves, resizes and replacements for one row on 21.2."""
     row_id = row["rowId"]
@@ -247,7 +247,7 @@ def _retime_row(
         for old, new in zip(before[key], after[key], strict=True):
             saved = saved_items[old["id"]]
             uid = saved["resolveItemId"]
-            hand_end = hand_music_ends.get(uid)
+            hand_end = hand_music_ends.get(uid) if hand_music_ends else None
             if (
                 hand_end is not None
                 and old["v2Event"]["music"]["spanId"] in edited_music_cues
