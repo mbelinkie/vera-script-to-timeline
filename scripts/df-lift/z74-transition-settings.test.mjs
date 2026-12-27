@@ -106,3 +106,16 @@ test("S18 authoring-only floating CSS does not prevent isolated read-only Review
   assert.throws(() => orderedStyles([rows]), /Invalid shared CSS: z20-rows/u);
   assert.equal(orderedStyles([rows, shellOwner]).filter(file => file === shell).length, 1);
 });
+
+
+test("S18 History saved-stage row selection excludes authoring-only CSS without dropping rows", async () => {
+  const base = "../../packages/project-service-host/browser/next/";
+  const { default: rows } = await import(base + "50-z20-rows.region.js");
+  const { historyRowRegions } = await import(base + "history-visual-compare.js");
+  const { orderedStyles } = await import(base + "region-runtime.js");
+  const chosen = historyRowRegions([rows], [rows.id]);
+  assert.deepEqual(orderedStyles(chosen), rows.styles);
+  assert.equal(chosen[0].mount, rows.mount);
+  assert.ok(rows.sharedStyles.includes("z70-floating-shell.generated.css"));
+  assert.throws(() => historyRowRegions([rows], ["missing"]), /Missing shared review row region/u);
+});
