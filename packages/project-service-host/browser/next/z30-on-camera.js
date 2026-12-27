@@ -1,5 +1,6 @@
 import { showPresenterOnCards } from "./presenter-image.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
+import { markThumbnail } from "./view-thumbnails.js";
 import { insertCard } from "./z20-card-order.js";
 import * as wide from "./z30-oc-wide.generated.js";
 import * as tight from "./z30-oc-tight.generated.js";
@@ -52,6 +53,7 @@ export function renderCamera(document, viewport, card, viewer, rowId, rowName) {
   root.setAttribute("data-z30-framing", card.framing);
   root.setAttribute("data-z30-end", String(card.endTokenIndexExclusive));
   root.children[1].children[0].style.backgroundImage = 'url("' + PRESENTER[tight ? "tight" : "wide"] + '")';
+  markThumbnail(root, root.children[1], root.children[1].children[0], "design");
   for (const control of root.querySelectorAll("button")) control.setAttribute("data-z30-unwired", "");
   return root;
 }

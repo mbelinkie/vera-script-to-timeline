@@ -85,6 +85,8 @@ export function createReturn(document, viewport, item, templates, rowName) {
     root.setAttribute("data-z35-framing", item.framing);
     // r36's own drawing of the presenter at this framing (presenterPic), not sample media.
     thumb.style.backgroundImage = 'url("' + PRESENTER[item.framing === "tight" ? "tight" : "wide"] + '")';
+    // A compact return is a chip, not a full preview card in r36.
+    thumb.setAttribute("data-view-thumbnail", "design");
     for (const button of chip.querySelectorAll("button")) {
       const on = button.getAttribute("data-frame") === frame(item.framing);
       button.setAttribute("aria-pressed", String(on));
