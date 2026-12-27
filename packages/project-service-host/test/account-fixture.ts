@@ -36,7 +36,9 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
   problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string, displayNames?: Readonly<Record<string, string>>, localIdentity = false, researchReaders?: ResearchReaders,
   database?: { db: PGlite; pool: QaPgPool },
-  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector">,
+  accountInfrastructure?: Pick<QaHostInfrastructure, "accountResearchCatalog" | "researchMedia" | "youtubePresentationSelection" | "youtubePresentationCapture" | "presenterAvailability" | "acceptedSources" | "evidenceInspector"> & {
+    buildRequestEmail?: Omit<NonNullable<QaHostInfrastructure["buildRequestEmail"]>, "origin">;
+  },
   seed?: ScriptDocumentV2, localFiles?: LocalFilesConfig, previewVoice?: PreviewVoice,
   presenter?: { imports: PresenterImportConfig; edit: (document: ScriptDocumentV2) => void },
   contributionSigningKey?: Uint8Array) {
@@ -99,6 +101,8 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     const projectId = seed?.projectId ?? randomUUID();
     const researchMedia = qaAuthoring?.media?.(projectId);
     const port = await unusedLoopbackPort();
+    const origin = `http://127.0.0.1:${port}`;
+    const { buildRequestEmail, ...otherInfrastructure } = accountInfrastructure ?? {};
     const startHost = (migrate: boolean) => startQaServer({ deploymentMode: "development-qa", bindHost: "127.0.0.1", port,
       sourceSha: "a".repeat(40), databaseUrl: "postgresql://qa:synthetic@127.0.0.1:5432/vera_stt_qa_account",
       databaseName: "vera_stt_qa_account", databaseUser: "qa", identityFile, authoringToken: qaToken,
@@ -112,7 +116,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(countdownRoot && { countdownRoot }),
       ...(localFiles && { localFiles }),
       ...(presenter && { presenterImport: presenter.imports }),
-      ...accountInfrastructure,
+      ...otherInfrastructure, ...(buildRequestEmail && { buildRequestEmail: { ...buildRequestEmail, origin } }),
       ...(previewVoice && { previewVoice }),
       ...(contributionSigningKey && { contributionSigningKey }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
@@ -129,7 +133,6 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     } });
     let host = await startHost(true);
     setupHost = host;
-    const origin = `http://127.0.0.1:${port}`;
     const auth = new ProjectAuthorizationService(pool);
     const documents = new ProjectDocumentService(pool, auth);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,

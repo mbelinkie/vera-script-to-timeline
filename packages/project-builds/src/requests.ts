@@ -2,6 +2,7 @@ import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient } fr
 import { ProjectDocumentError, type ProjectDocumentService } from "@vera/project-documents";
 
 import { validProjectUuid } from "./pairing.js";
+import { sendBuildRequestEmail, type BuildRequestEmailOptions, type EmailEvent, type EmailState } from "./request-email.js";
 import { BuildServiceError, retrySerializable, safeNumber, type BuildStatus, type SavedHeadBuildGuard } from "./submission.js";
 
 type User = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -25,6 +26,8 @@ interface RequestRow {
   outcome: Outcome | null;
   editor_seen_at: Date | string | null;
   producer_seen_at: Date | string | null;
+  request_email: EmailState;
+  video_email: EmailState;
   status: BuildStatus | null;
   reason_code: string | null;
   native_verified: boolean;
@@ -48,12 +51,15 @@ function view(row: RequestRow, actor: string, role: string, names?: ReadonlyMap<
   const status = row.outcome ?? (row.video_url !== null ? "ready_to_watch" :
     row.started_at === null ? "sent" : verified(row) ?
       row.kind === "finished_video" ? "polishing" : "exporting" : "building");
+  const failedEmail = row.outcome === null && (actor === row.producer_id && role === "producer" && row.request_email === "attempted" ||
+    actor === row.editor_id && role === "editor" && row.video_email === "attempted");
   return {
     id: row.id, producerId: row.producer_id, editorId: row.editor_id, kind: row.kind, note: row.note,
     producerName: names?.get(row.producer_id), editorName: names?.get(row.editor_id),
     checkpointId: row.id, sourceRevision: safeNumber(row.source_revision), sourceDigest: row.source_digest,
     status, jobId: row.job_id ?? row.reuse_job_id, jobStatus: row.status, reasonCode: row.reason_code,
     reusesTimeline: row.reuse_job_id !== null, updateFromJobId: row.update_from_job_id, videoUrl: row.video_url,
+    ...(failedEmail && { emailStatus: "copy_message" as const }),
     unread: row.outcome === null && (role === "editor" && actor === row.editor_id && row.editor_seen_at === null ||
       role === "producer" && actor === row.producer_id && row.video_url !== null && row.producer_seen_at === null),
   };
@@ -79,7 +85,20 @@ export class ProjectBuildRequestService {
     private readonly auth: ProjectAuthorizationService,
     private readonly documents: ProjectDocumentService,
     private readonly savedHead: SavedHeadBuildGuard,
+    private readonly email?: BuildRequestEmailOptions,
   ) {}
+
+  // Called by the transport after the handoff commits and the Editor save
+  // fence is released. Email errors never become handoff errors.
+  async notify(projectId: string, user: User, request: ReturnType<typeof view>, event: EmailEvent) {
+    if (!this.email) return request;
+    try {
+      await sendBuildRequestEmail(this.auth, this.email, projectId.toLowerCase(), user, request, event);
+      return request;
+    } catch {
+      return { ...request, emailStatus: "copy_message" as const };
+    }
+  }
 
   async send(projectId: string, user: User, input: Record<string, unknown>) {
     const { requestId, editorId, kind, note, sourceRevision, sourceDigest, lockScript } = input;
@@ -124,9 +143,9 @@ export class ProjectBuildRequestService {
         const priorJobId = previous && verified(previous) ? previous.job_id ?? previous.reuse_job_id : null;
         const sameScript = previous?.source_digest === sourceDigest;
         await db.query("INSERT INTO stt_build_requests(project_id,id,producer_id,editor_id,kind,note," +
-          "source_revision,source_digest,reuse_job_id,update_from_job_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+          "source_revision,source_digest,reuse_job_id,update_from_job_id,request_email) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
         [projectId, id, actor, editor, kind, note, sourceRevision, sourceDigest,
-          sameScript ? priorJobId : null, sameScript ? null : priorJobId]);
+          sameScript ? priorJobId : null, sameScript ? null : priorJobId, this.email ? "pending" : null]);
         const row = (await db.query<RequestRow>(REQUEST + " AND r.id=$2", [projectId, id])).rows[0]!;
         if (lockScript && !await this.auth.holdScriptLock(db, projectId)) {
           await this.auth.changeScriptLock(db, projectId, actor, true);
@@ -195,7 +214,8 @@ export class ProjectBuildRequestService {
             "WHERE project_id=$1 AND id=$2 AND started_at IS NULL", args);
         } else if (command === "deliver") {
           if (!verified(row) || row.started_at === null || row.video_url !== null) return transition();
-          await db.query("UPDATE stt_build_requests SET video_url=$3 WHERE project_id=$1 AND id=$2", [...args, value]);
+          await db.query("UPDATE stt_build_requests SET video_url=$3,video_email=$4 WHERE project_id=$1 AND id=$2",
+            [...args, value, this.email ? "pending" : null]);
         } else {
           if (row.video_url === null) return transition();
           await db.query("UPDATE stt_build_requests SET outcome=$3,resolved_by=$4 WHERE project_id=$1 AND id=$2",

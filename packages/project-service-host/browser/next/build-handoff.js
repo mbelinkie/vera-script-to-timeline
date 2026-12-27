@@ -54,6 +54,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
   frame.after(dialog);
   let current, lastResult, confirmed, unavailable = false, busy = false, reading = false;
   let screen, shownBanner, source, submitKey, focusReturn;
+  let linkedRequest = new URL(location.href).searchParams.get("buildRequest");
   let mutation = 0;
   const producer = () => role() === "producer";
   const available = () => ["editor", "producer"].includes(role());
@@ -94,7 +95,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
 
   function setRequest(next) {
     current = next?.id && next.id === current?.id
-      ? { producerName: current.producerName, editorName: current.editorName, ...next }
+      ? { producerName: current.producerName, editorName: current.editorName, emailStatus: current.emailStatus, ...next }
       : next;
     guard();
     drawBar();
@@ -133,10 +134,12 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       unavailable = false;
       const before = current;
       setRequest(request);
-      const changed = ["id", "status", "jobStatus", "reasonCode", "videoUrl", "producerName", "editorName"]
+      const changed = ["id", "status", "jobStatus", "reasonCode", "videoUrl", "producerName", "editorName", "emailStatus"]
         .some(field => request?.[field] !== before?.[field]);
       alert.textContent = "";
-      if (changed && screen === "status") renderStatus();
+      if (linkedRequest && request?.id === linkedRequest && !dialog.open) show("status");
+      else if (changed && screen === "status") renderStatus();
+      linkedRequest = null;
     }
     drawBarVisibility();
   }
@@ -308,6 +311,15 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       () => { problem.textContent = "Couldn’t copy the message."; });
   }
 
+  function copyHandoff(request, text) {
+    if (request.emailStatus === "copy_message") describe("VERA couldn’t confirm the email. Use Copy message to tell them.");
+    const url = new URL(location.pathname === "/p/" + projectId + "/authoring" ? location.pathname : "/", location.origin);
+    if (url.pathname === "/") url.searchParams.set("project", projectId);
+    url.searchParams.set("buildRequest", request.id);
+    const message = button("Copy message", () => copy(message, text + "\n" + url.href));
+    return message;
+  }
+
   function renderProducer(request) {
     if (!request) {
       if (lastResult === "approved") describe("You approved the video. The request is closed and the script is unlocked.");
@@ -329,11 +341,10 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       steps.append(node("li", phases[stage], stage === request.status ? { "aria-current": "step" } : {}));
     }
     body.append(steps);
-    if (request.status === "sent") {
-      const message = button("Copy message", () => copy(message, "I asked you for a " +
-        kinds[request.kind].toLowerCase() + " in VERA.\n" + request.note + "\n" +
-        new URL("/?project=" + projectId, location.origin).href));
-      actions(message, button("Take back the request", () => show("take-back")));
+    if (request.status === "sent" || request.emailStatus === "copy_message") {
+      const message = copyHandoff(request, "I asked you for a " +
+        kinds[request.kind].toLowerCase() + " in VERA." + (request.note ? "\n" + request.note : ""));
+      actions(message, ...(request.status === "sent" ? [button("Take back the request", () => show("take-back"))] : []));
     }
     if (request.videoUrl) {
       const url = URL.parse(request.videoUrl);
@@ -380,6 +391,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
       } else describe("Building");
     } else if (request.status === "ready_to_watch") {
       describe("Sent to " + producerOf(request));
+      if (request.emailStatus === "copy_message") actions(copyHandoff(request, "Your video is ready to watch in VERA."));
     } else {
       describe(finished ? "Polish it in Resolve, then export the video." : "Export the rough cut.");
       const link = node("input", "", { type: "url", class: "ps-text", required: "", maxlength: "4096" });

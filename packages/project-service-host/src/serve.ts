@@ -14,7 +14,7 @@ import { ProjectAuthError, ProjectAuthorizationService, type SuiteIdentityPort }
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
-  type AcceptedSourceAuthority, type IndependentEvidenceInspector,
+  type AcceptedSourceAuthority, type BuildRequestEmailOptions, type IndependentEvidenceInspector,
   ProjectAgentAuthenticationService, ProjectAgentPairingService,
   ProjectBuildSubmissionService, ProjectBuildStatusService, ProjectResolveInventoryService,
   ProjectBuildRequestService, takeBackForProducerEdit } from "@vera/project-builds";
@@ -81,6 +81,8 @@ export interface QaHostInfrastructure {
   /** Explicit opt-in by the trusted host. Without a key no contribution API is mounted. */
   contributionSigningKey?: Uint8Array;
   accountMode?: AccountMode;
+  /** Optional trusted transport. The host has no default email sender. */
+  buildRequestEmail?: BuildRequestEmailOptions;
   createPool?: (config: QaConfig, onError: () => void) => QaPgPool;
   migrate?: typeof applyQaMigrations;
   collaborationMaterializeDelayMs?: number;
@@ -425,7 +427,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
       requests: new ProjectBuildRequestService(auth, documents,
-        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
+        (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId),
+        infrastructure.accountMode?.sessions ? infrastructure.buildRequestEmail : undefined),
       withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),
       submissions: new ProjectBuildSubmissionService(pool, auth,
         (db, projectId, liveSequence) => collaboration.assertNoPendingPageWrite(db, projectId, liveSequence),

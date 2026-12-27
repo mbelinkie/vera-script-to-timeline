@@ -110,8 +110,9 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
             const input = object(raw, ["requestId", "editorId", "kind", "note", "sourceRevision", "sourceDigest",
               ...(raw && typeof raw === "object" && Object.hasOwn(raw, "lockScript") ? ["lockScript"] : [])]);
             const send = () => deps.requests!.send(projectId!, principal, input);
-            return reply(201, input.lockScript === true && deps.withEditorsSettled ?
-              await deps.withEditorsSettled(projectId!, principal, send) : await send());
+            const saved = input.lockScript === true && deps.withEditorsSettled ?
+              await deps.withEditorsSettled(projectId!, principal, send) : await send();
+            return reply(201, await deps.requests.notify(projectId!, principal, saved, "request_sent"));
           }
           if (command === "start" || command === "start-new") {
             return reply(202, await deps.submissions.submit(projectId!, principal, await body(request),
@@ -119,8 +120,10 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
           }
           if (command === "deliver" || command === "review" || command === "edit") {
             const field = command === "deliver" ? "videoUrl" : command === "review" ? "outcome" : "stage";
-            return reply(200, await deps.requests.change(projectId!, principal, id, command,
-              object(await body(request), [field])[field]));
+            const saved = await deps.requests.change(projectId!, principal, id, command,
+              object(await body(request), [field])[field]);
+            return reply(200, command === "deliver" ?
+              await deps.requests.notify(projectId!, principal, saved, "video_ready") : saved);
           }
           if ((command === "take-back" || command === "seen" || command === "reuse") && request.body === null) {
             return reply(200, await deps.requests.change(projectId!, principal, id, command));

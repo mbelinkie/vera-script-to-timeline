@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  type AcceptedSourceAuthority, AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService, ProjectBuildStatusService,
+  type AcceptedSourceAuthority, type BuildRequestEmail, AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService, ProjectBuildStatusService,
 } from "@vera/project-builds";
 import { sha256 } from "@vera/project-documents";
 import type { Locator, Page } from "playwright";
@@ -93,7 +93,19 @@ async function deliver(alex: Page) {
 }
 
 it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-only changes", async () => {
-  const h = await buildFixture();
+  const emails: BuildRequestEmail[] = [];
+  let failVideoEmail = false;
+  const h: Fixture = await buildFixture({ buildRequestEmail: {
+    accountEmailFor: async (actorId): Promise<string> => {
+      await Promise.resolve();
+      return actorId === h.actors.owner!.principalId ? "dana@example.invalid" : "alex@example.invalid";
+    },
+    sender: { async send(message) {
+      await Promise.resolve();
+      if (failVideoEmail && message.eventId.endsWith("/video_ready")) throw new Error("Synthetic email failure");
+      emails.push(message);
+    } },
+  } });
   await studio(["First line."], async ({ open }) => {
     await settings(h);
     const dana = await open("owner", "", at1024), alex = await open("editor", "", at1024);
@@ -111,6 +123,10 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await press(button(alex, "Open request"));
     await noOverflow(alex);
     await says(dialog(alex), note);
+    expect(emails).toMatchObject([{ to: "alex@example.invalid", subject: "Dana asked you for a rough cut" }]);
+    const scriptLink = emails[0]!.text.split("Open script: ")[1]!;
+    await alex.goto(scriptLink);
+    await says(dialog(alex), note);
     await press(button(alex, "Build in Resolve"));
     await says(phase(dana), "Building");
     const first = await verifyTimeline(h);
@@ -119,11 +135,28 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await says(dialog(alex), note);
     await deliver(alex);
     await says(phase(dana), "Ready to watch");
+    const ready = { eventId: `${h.projectId}/${first.id}/video_ready`, to: "dana@example.invalid",
+      subject: "Your video is ready to watch",
+      text: "Your video is ready to watch\n\nWatch in VERA: " + scriptLink };
+    expect(emails[1]).toEqual(ready);
+    const replayVideo = () => h.request(`/authoring/projects/${h.projectId}/build-requests/${first.id}/deliver`, "editor",
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ videoUrl }) });
+    expect((await replayVideo()).status).toBe(200);
+    expect(emails).toHaveLength(2);
+
+    const signedOut = await dana.context().browser()!.newPage();
+    try {
+      await signedOut.goto(scriptLink);
+      await says(signedOut.locator("#next-status"), "You’re signed out");
+      expect(await signedOut.locator("a[href='" + videoUrl + "']").count()).toBe(0);
+    } finally { await signedOut.close(); }
 
     await dana.keyboard.press("Escape");
     await says(dana.locator(".handoff-banner"), "Your rough cut is ready to watch");
     await press(button(dana, "Watch"));
     expect(await dana.getByRole("link", { name: "Watch video" }).getAttribute("href")).toBe(videoUrl);
+    await dana.goto(ready.text.split("Watch in VERA: ")[1]!);
+    await expect.poll(() => dana.getByRole("link", { name: "Watch video" }).getAttribute("href")).toBe(videoUrl);
     await press(button(dana, "Needs changes"));
     await says(dialog(dana), "What should change?");
     await send(dana, "Rough cut", false, "Keep the cut. Turn the music down.");
@@ -133,26 +166,42 @@ it("hands off a rough cut by keyboard at 1024 and reuses the timeline for note-o
     await press(button(alex, "Open request"));
     await says(dialog(alex), "Keep the cut. Turn the music down.");
     await press(button(alex, "Continue in Resolve"));
+    failVideoEmail = true;
     await deliver(alex);
+    await says(dialog(alex), "Use Copy message");
+    await alex.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await press(button(alex, "Copy message"));
+    await says(button(alex, "Copied"), "Copied");
+    const copy = await alex.evaluate(() => navigator.clipboard.readText());
+    expect(copy).toContain("Your video is ready to watch in VERA.");
+    expect(copy).not.toContain(videoUrl);
     await says(phase(dana), "Ready to watch");
     await press(button(dana, "Looks good"));
     await says(dialog(dana), "The request is closed and the script is unlocked.");
     expect(await readRequest(h)).toBeNull();
+    await h.restart();
+    expect((await replayVideo()).status).toBe(200);
+    expect(emails.filter(email => email.eventId === ready.eventId)).toEqual([ready]);
   }, h);
-}, 90_000);
+}, 120_000);
 
 it("takes back a finished video, reports a source block, and lets Dana edit after Alex starts", async () => {
   let fileAvailable = false;
   const acceptedSources: AcceptedSourceAuthority = {
     verifySelected: (_db, _project, pins) => Promise.resolve(fileAvailable ? pins : null),
   };
-  const h = await buildFixture({ acceptedSources });
+  const h = await buildFixture({ acceptedSources, buildRequestEmail: {
+    accountEmailFor: () => Promise.resolve("alex@example.invalid"),
+    sender: { send: () => Promise.reject(new Error("Synthetic email failure")) },
+  } });
   await studio(["First line."], async ({ open, rows }) => {
     await settings(h);
     const dana = await open("owner", "", at1024), alex = await open("editor", "", at1024);
     await press(button(dana, "Build"));
     await press(button(dana, "Ask someone to build"));
     await send(dana, "Finished video", true);
+    await says(dialog(dana), "Use Copy message");
+    expect(await button(dana, "Copy message").isVisible()).toBe(true);
     await says(alex.locator("#next-script-lock"), "Locked by Dana");
     await press(button(dana, "Take back the request"));
     await press(dialog(dana).getByRole("button", { name: "Take back the request" }));
