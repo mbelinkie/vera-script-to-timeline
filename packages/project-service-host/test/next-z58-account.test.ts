@@ -29,7 +29,12 @@ it("shows attribution during another person's reply and status changes, then on 
     const chip = discussion.locator('[data-cmt-status="res"]');
     const messages = discussion.locator("[data-cmt-msgs] > div");
     const labels = () => messages.all().then(items => Promise.all(items.map(item =>
-      item.locator(':scope > [data-df-node="0.0"] > span').evaluateAll(spans => spans.map(span => span.textContent)))));
+      item.locator(':scope > [data-df-node="0.0"] > [data-df-node]').evaluateAll(slots => slots.map(slot => slot.textContent)))));
+    const reloadResolved = async () => {
+      await reader.reload();
+      await reader.locator('[data-cmt-grp="res"]').click();
+      await openThread(reader);
+    };
     await openThread(reader);
     await openThread(writer);
     await expect.poll(labels).toEqual([["Mira Lane", "Just now"]]);
@@ -48,8 +53,7 @@ it("shows attribution during another person's reply and status changes, then on 
     }
     for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
       await reader.setViewportSize(viewport);
-      await reader.reload();
-      await openThread(reader);
+      await reloadResolved();
       expect(await discussion.getAttribute("data-df-variant")).toBe(`${viewport.width}x${viewport.height}`);
       expect(await chip.innerText()).toBe("Resolved by Jonah Reed · Just now");
       expect(await labels()).toEqual([...people, people[1], people[1], people[1]]);
@@ -57,8 +61,7 @@ it("shows attribution during another person's reply and status changes, then on 
       expect(await discussion.innerText()).not.toContain(h.actors.editor!.principalId);
     }
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, null);
-    await reader.reload();
-    await openThread(reader);
+    await reloadResolved();
     expect(await chip.innerText()).toBe("Resolved by Unknown author · Just now");
     expect(await labels()).toEqual([people[0], ...Array.from({ length: 4 }, () => ["Unknown author", "Just now"])]);
   });
