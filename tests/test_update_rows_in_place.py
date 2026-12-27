@@ -83,6 +83,10 @@ class RowTimeline(Timeline):
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
         self.calls: list[tuple[str, int]] = []
+        self.track_names: dict[tuple[str, int], str] = {}
+
+    def GetTrackName(self, kind: str, index: int) -> str:
+        return self.track_names.get((kind, index), "")
 
     def MoveItems(
         self, items: list[Item], position: dict[str, float], linked: bool = True
@@ -176,6 +180,9 @@ class Finished(Case):
         slots = {t["id"]: (t["kind"], t["index"]) for t in view["tracks"]}
         for slot in slots.values():
             self.timeline.tracks.setdefault(slot, [])
+        self.timeline.track_names.update(
+            {slots[track["id"]]: track.get("name", "") for track in view["tracks"]}
+        )
         paths = {source["id"]: source["path"] for source in view["sources"]}
         observed = []
         for event in view["events"]:
@@ -830,6 +837,45 @@ def test_a_new_row_on_a_track_the_timeline_lacks_is_refused(
     assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
     refused = {row["rowId"]: row["reason"] for row in report["rowsRefused"]}
     assert "track the timeline does not have" in refused["d"]
+
+
+def test_a_new_overlay_is_refused_if_an_editor_track_displaced_its_track(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = _script("build-1", [A, B, C])
+    new = _script("build-2", [A, D, B, C])
+    for script, row in ((old, "c"), (new, "d")):
+        _, manifest, view = script
+        manifest["tracks"].append({"id": "v2"})
+        view["tracks"].append(
+            {"id": "v2", "kind": "video", "index": 2, "name": "Overlays"}
+        )
+        overlay = copy.deepcopy(
+            next(e for e in view["events"] if e["id"] == f"event-{row}")
+        )
+        overlay.update(id=f"overlay-{row}", trackId="v2", sourceId="src-a")
+        overlay["v2Event"].update(
+            eventId=overlay["id"], trackId="v2", kind="overlay_visual"
+        )
+        manifest["events"].append(overlay["v2Event"])
+        view["events"].append(overlay)
+    # The original overlay also remains in the new build.
+    overlay = copy.deepcopy(old[2]["events"][-1])
+    overlay["recordRange"]["startFrame"] += 10
+    overlay["v2Event"]["recordRange"] = {"startFrame": 30, "endFrame": 40}
+    new[1]["events"].append(overlay["v2Event"])
+    new[2]["events"].append(overlay)
+    case = Finished(tmp_path, monkeypatch, old, new)
+    case.timeline.tracks["video", 3] = case.timeline.tracks.pop(("video", 2))
+    assert isinstance(case.timeline, RowTimeline)
+    case.timeline.track_names["video", 3] = "Overlays"
+    case.timeline.track_names["video", 2] = "Editor's track"
+    _hand_clip(case, "his", 0, 3)
+
+    with pytest.raises(NeedsAction, match="Overlays.*track.*changed"):
+        case.run(["d"])
+    assert not _calls(case)
+    assert len(case.project.timelines) == 1
 
 
 def test_a_record_written_before_rows_could_move_still_loads(

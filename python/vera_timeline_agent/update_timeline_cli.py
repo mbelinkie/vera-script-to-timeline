@@ -135,14 +135,21 @@ def _batch(
     edits: Sequence[Mapping[str, Any]], timeline: Any, view: Mapping[str, Any]
 ) -> Batch:
     batch = Batch([], [], [], [])
-    slots = {track["id"]: (track["kind"], track["index"]) for track in view["tracks"]}
+    tracks = {track["id"]: track for track in view["tracks"]}
     for edit in edits:
         if edit["route"] == planning.ROUTE_TRANSITION:
             batch.transitions.append(dict(edit))
         elif edit["route"] == ROUTE_REMOVE:
             batch.removed.append(dict(edit))
         elif edit["route"] == ROUTE_PLACE:
-            batch.placed.append({**edit, "slot": slots[edit["trackId"]]})
+            track = tracks[edit["trackId"]]
+            batch.placed.append(
+                {
+                    **edit,
+                    "slot": (track["kind"], track["index"]),
+                    "trackName": track["name"],
+                }
+            )
         elif edit["route"] == planning.ROUTE_RETIME:
             batch.ops.append(dict(edit))
         else:  # A same-length swap is a retime that goes nowhere.
@@ -882,6 +889,10 @@ def update_once(
             raise NeedsAction(
                 "the timeline changed while the plan was shown; run the update again"
             )
+        try:
+            retime.check_placement_tracks(timeline, shape["batch"].placed)
+        except retime.RetimePrecheckError as error:
+            raise NeedsAction(str(error)) from error
         project = manager.GetCurrentProject()
         frozen = planning.freeze_plan(
             plans,
@@ -1124,6 +1135,7 @@ def update_once(
                             uid_by_event[event_id] = new_uid
 
                 def verify(target: Any) -> dict[str, Any]:
+                    retime.check_placement_tracks(target, batch.placed)
                     seen = native.snapshot(target)
                     problems = retime.check(
                         before,

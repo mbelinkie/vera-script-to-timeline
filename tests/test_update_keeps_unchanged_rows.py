@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from test_timeline_rows import A, B, C, D
 from test_update_rows_in_place import (
+    enable_unverified_row_updates as enable_unverified_row_updates,
     Finished,
     RowItem,
     _blade,

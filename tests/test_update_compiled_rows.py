@@ -14,6 +14,9 @@ import pytest
 import timeline_mixed_compiler as compiler
 from test_timeline_rows import A, B, C, _script
 from test_update_rows_in_place import Finished
+from test_update_rows_in_place import (
+    enable_unverified_row_updates as enable_unverified_row_updates,
+)
 from test_update_timeline_cli import ROWS, V212, Case, Item
 from vera_timeline_agent import timeline_baseline
 from vera_timeline_agent.build_jobs import NeedsAction
