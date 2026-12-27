@@ -283,6 +283,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     // Presence-only consumers need neither a document projection nor undo history.
     readPresence: () => ({ actorId: access.actorId, roster: held ? [] : client.roster, presence: presence() }),
     editRow: module.applyRowEditV2,
+    sameSpoken: module.sameNarrationSpokenWordsV2,
     sameCommentRow: module.sameJson,
     watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
     async captureCommentAnchor(basis, anchor) {

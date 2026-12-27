@@ -20,7 +20,7 @@ export default {
   sharedStyles: ["z40-library-header.generated.css", "z40-library.css"],
   read(ctx, get) {
     // Not awaited: the script never waits for its recording status.
-    keepRecordingRead(ctx.savedProject, startRecordingRead(get, ctx.savedProject.project.projectId));
+    if (!recordingRead(ctx.savedProject)) keepRecordingRead(ctx.savedProject, startRecordingRead(get, ctx.savedProject.project.projectId));
   },
   mount(ctx) {
     const saved = ctx.savedProject, read = recordingRead(saved), { document } = ctx, view = document.defaultView;

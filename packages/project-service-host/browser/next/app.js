@@ -16,6 +16,7 @@ import { createSortingTrial } from "./sorting-trial.js";
 import { openLiveScript } from "./live-script.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
+import { keepRecordingRead, startRecordingRead } from "./recording-read.js";
 import { veraLogo } from "./vera-logo.js";
 
 const frame = document.getElementById("next-frame");
@@ -319,8 +320,12 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog } = await sessionRead;
     sessionGet = badgeGet = get;
+    const recording = startRecordingRead(get, projectId);
+    keepRecordingRead(project, recording);
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
       libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
+      recording: () => recording,
+      onRecordingResult: result => edits.recordingApplied(result),
       onChange: state => {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);

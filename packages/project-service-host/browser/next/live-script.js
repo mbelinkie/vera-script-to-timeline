@@ -271,7 +271,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   let drawnLocked = false, takenRefusals = 0, takenWords = 0, lockedOutOf = false;
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
   const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unsentRows = new Set(), unproven = new Map();
-  let lastCommit = null;
+  let lastCommit = null, recordingAccessEpoch = 0, recordingWritable;
 
   // ---- connection ------------------------------------------------------------
 
@@ -326,6 +326,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   openPresence.denied = () => { ended = true; writer?.refresh(); };
   // A changed membership ends the old client for good. What it never sent is kept to copy.
   async function renew(fresh) {
+    recordingAccessEpoch++;
     const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
     const before = previous.readDocument();
     if (unsentEdits) ended = true;
@@ -558,6 +559,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     state,
     labels: labelled,
     unchangedSinceLast: () => lastCommit !== null && binding.readDocument() === lastCommit,
+    sameSpoken: (before, after) => binding.sameSpoken(before, after),
+    recordingHead: savedHead,
+    accessEpoch() {
+      const current = JSON.stringify([writable(), access.role, binding.readState().scriptLock ?? null]);
+      if (recordingWritable !== current) { recordingWritable = current; recordingAccessEpoch++; }
+      return recordingAccessEpoch;
+    },
     applyRow: (document, command) => binding.editRow(document, document.rowEditRevision ?? 0, command),
     rebase(rowId, before, edit) {
       const watch = follows.get(rowId);
@@ -779,6 +787,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     }
     let restoreScroll;
     for (const id of ids) {
+      // The private draft is only in this client's prose; do not replace it
+      // with an unrelated paint. A changed basis invalidates it before paint.
+      const hold = writer?.read().recordingHold;
+      if (hold && hold.phase !== "invalid" && hold.draft.rowId === id && !hold.draft.command) continue;
       const prose = proseOf(document, id), text = rowOf(next, id).text ?? "";
       if (!prose || prose.textContent === text) continue;
       restoreScroll ??= holdScroll(document);
@@ -849,7 +861,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           return null;
         }
         const low = Math.min(goes.anchor, goes.focus), high = Math.max(goes.anchor, goes.focus);
-        const at = !moved && watch?.map(low, high, false) || { start: Math.min(low, row.text.length), end: Math.min(high, row.text.length) };
+        const held = writer.read().recordingHold;
+        const privateText = held && held.phase !== "invalid" && !held.draft.command && held.draft.rowId === row.id;
+        const length = privateText ? held.draft.after.length : row.text.length;
+        const at = !privateText && !moved && watch?.map(low, high, false) || { start: Math.min(low, length), end: Math.min(high, length) };
         const writing = goes.focused && prose.isContentEditable;
         // They have since gone elsewhere on the page: only say where their keys belong.
         if (!taking) return writing ? { rowId: row.id, offset: at.end } : null;

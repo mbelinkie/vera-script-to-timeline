@@ -13,6 +13,7 @@ export const recordingRead = saved => reads.get(saved?.project);
 export function startRecordingRead(get, projectId) {
   const path = `/authoring/projects/${projectId}/presenter-recordings/status`;
   const listeners = new Set();
+  let checkedDocument = null;
   let status = null, failures = 0, refused = false, reading = null, again = false;
   const publish = () => { for (const listener of [...listeners]) if (listeners.has(listener)) listener(); };
   async function read(request) {
@@ -23,12 +24,29 @@ export function startRecordingRead(get, projectId) {
       const next = await response.json();
       if (!isStatus(next)) throw new Error("Invalid recording status");
       // A read that was slower than a later save must not bring the older list back.
-      if (!status || next.script.revision >= status.script.revision) status = next;
+      if (!status || next.script.revision >= status.script.revision) {
+        if (!status || status.script.digest !== next.script.digest || status.script.revision !== next.script.revision) checkedDocument = null;
+        status = next;
+      }
       failures = 0;
     } catch { failures += 1; }
   }
   const handle = {
     get status() { return status; },
+    // Unknown is not unrecorded. Remember the model actually named by the
+    // status receipt; untouched rows can use it while another row is saving.
+    canSkip(rowId, state) {
+      if (!status || failures || status.projectId !== projectId ||
+          !Array.isArray(status.sentences) || status.script.documentId !== state.document?.id) return false;
+      if (state.settled && status.script.revision === state.revision && status.script.digest === state.digest)
+        checkedDocument = state.document;
+      if (!checkedDocument) return false;
+      if (status.nothingRecorded === true) return true;
+      const row = state.document.activeDraft.blocks.find(row => row.id === rowId);
+      const checked = checkedDocument.activeDraft.blocks.find(row => row.id === rowId);
+      return !!row && row === checked && !status.unreadableRowIds?.includes(rowId) &&
+        status.sentences.filter(sentence => sentence.rowId === rowId).every(sentence => sentence.state === "never_recorded");
+    },
     get failed() { return failures > 0; },
     /** How long to wait before asking again by itself: longer after each failure, and never (null) once refused. */
     get wait() { return failures === 0 ? AFTER_SAVE_MS : refused ? null : Math.min(60_000, 2_000 * 2 ** (failures - 1)); },
