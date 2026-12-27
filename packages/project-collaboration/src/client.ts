@@ -257,15 +257,15 @@ export class CollaborationClient {
   get changeCount(): number { return this.localSeq; }
   get storedChangeCount(): number { return this.ackedSeq; }
 
-  /** Check a change that added local Yjs structs against a materialized host head. */
+  /** Check a change that added local Yjs structs against the durably stored live head. */
   watchStoredChange(): () => boolean {
-    const doc = this.doc, revision = this.restoreRevision;
-    const clock = Y.getState(doc.store, doc.clientID);
+    const doc = this.doc, clientId = doc.clientID, revision = this.restoreRevision;
+    const clock = Y.getState(doc.store, clientId);
     return () => {
       const status = this.status;
-      return this.doc === doc && this.hasCompletedHandshake && !this.awaitingRemoteStatus &&
-        (status?.restoreRevision ?? 0) === revision && status?.materialization === "current" && clock > 0 &&
-        (Y.decodeStateVector(base64ToBytes(status.stateVector)).get(doc.clientID) ?? 0) >= clock;
+      return this.doc === doc && this.hasCompletedHandshake && !this.awaitingRemoteStatus && status !== undefined &&
+        (status.restoreRevision ?? 0) === revision && clock > 0 &&
+        (Y.decodeStateVector(base64ToBytes(status.stateVector)).get(clientId) ?? 0) >= clock;
     };
   }
 

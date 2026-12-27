@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { decodeMessage, encodeMessage } from "@vera/project-collaboration";
+import { decodeMessage } from "@vera/project-collaboration";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { caret, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
@@ -271,9 +271,8 @@ it.each(["unsaved", "acknowledged", "ack lost"])("offers a deleted section title
         server.onMessage(bytes => {
           const message = typeof bytes === "string" ? null : decodeMessage(bytes);
           if (message?.type === "status" && message.body.ackedSeq > 0) {
-            // Keep the shared head and peer updates flowing while B misses the save receipt.
+            // Drop the receipts, keeping the shared updates and the initial live-head broadcast.
             lostAck = true;
-            socket.send(Buffer.from(encodeMessage({ ...message, body: { ...message.body, ackedSeq: 0 } })));
           } else socket.send(bytes);
         });
       }) : undefined)]);

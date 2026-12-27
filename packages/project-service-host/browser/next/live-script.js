@@ -813,7 +813,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     for (const [id, { before, watch, storedTitle }] of unsentRows) {
       if (!watch) continue;
       const gone = watch.gone;
-      // A saved head can still confirm this title if the connection missed its save receipt.
+      // The stored live head can still confirm this title if its save receipt was lost.
       if (!gone && !(storedTitle?.() && rowOf(next, id)?.title === watch.basis)) continue;
       watch.close();
       unsentRows.delete(id);
