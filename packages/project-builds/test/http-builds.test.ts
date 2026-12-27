@@ -86,7 +86,7 @@ describe("#382 private build transport boundary", () => {
       expect(response.headers.get("cache-control")).toBe("no-store");
       expect(Buffer.from(await response.arrayBuffer())).toEqual(Buffer.from(bytes));
       expect(h.frozenForAgent).toHaveBeenLastCalledWith(
-        { projectId, agentToken: machineToken, credentialVersion: 3 }, jobId, 2,
+        { projectId, agentToken: machineToken, credentialVersion: 3 }, jobId, 2, { includePageInputs: false },
       );
       expect(h.countdownBytes).toHaveBeenLastCalledWith(projectId, descriptor, ordinal);
     }
