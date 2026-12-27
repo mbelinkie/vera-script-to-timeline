@@ -1871,6 +1871,7 @@ def test_hand_made_transition_between_rows_that_move_together_goes_along(
 def test_a_reordered_row_and_a_hand_changed_later_clip_no_longer_block_the_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(planning, "ALLOW_ROW_STRUCTURE_CHANGES", True)
     case = Case(
         tmp_path, monkeypatch, {}, version=V212, order=("row-2", "row-1", "row-3")
     )

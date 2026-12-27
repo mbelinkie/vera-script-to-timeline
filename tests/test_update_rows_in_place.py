@@ -45,6 +45,11 @@ from vera_timeline_agent.workflow_v2 import _MARKER_COLORS, _marker_stamp, _stam
 SCENARIOS = Path(__file__).parent / "data" / "review_scenarios"
 
 
+@pytest.fixture(autouse=True)
+def enable_unverified_row_updates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(planning, "ALLOW_ROW_STRUCTURE_CHANGES", True)
+
+
 class RowMedia(Media):
     """An imported Media Pool item: its own entry, and usable as a still."""
 
@@ -424,6 +429,31 @@ def _calls(case: Case) -> list[tuple[str, int]]:
 def _names(case: Case) -> list[tuple[str, int]]:
     items = sorted(case.timeline.tracks["video", 1], key=lambda item: item.start)
     return [(item.media.name, item.start) for item in items if item.media]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "blocked"),
+    [
+        ([A, B, C], [A, D, B, ("c", "c", 14)], "d"),
+        ([A, D, B, C], [A, B, ("c", "c", 14)], "d"),
+        ([A, B, D, C], [D, A, B, ("c", "c", 14)], "d"),
+    ],
+)
+def test_unverified_row_structure_is_refused_but_length_changes_still_work(
+    old: list[tuple[str, str, int]],
+    new: list[tuple[str, str, int]],
+    blocked: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(planning, "ALLOW_ROW_STRUCTURE_CHANGES", False)
+    case = _finished(tmp_path, monkeypatch, old, new)
+    with pytest.raises(NeedsAction, match="tested in real Resolve"):
+        case.run([blocked])
+    report = case.run("safe")
+    assert [row["rowId"] for row in report["rowsUpdated"]] == ["c"]
+    assert [name for name, _ in _names(case)] == [name for _, name, _ in old]
+    assert case.item("event-c").duration == 14
 
 
 def test_an_added_row_alone_leaves_the_other_changes_for_later(

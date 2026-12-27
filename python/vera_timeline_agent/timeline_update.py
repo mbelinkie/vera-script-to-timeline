@@ -37,6 +37,7 @@ ROUTE_RETIME = "retime"
 ROUTE_TRANSITION = "transition"
 ROUTE_NOTES = "production_notes"
 LENGTH_CHANGE = "timeline-length-change"
+ALLOW_ROW_STRUCTURE_CHANGES = False  # Enable after the real Resolve check for #593.
 PICTURE_KINDS = frozenset({"primary_visual", "overlay_visual"})
 
 # #102 reports this against where clips are now; on a retime they move too.
@@ -720,7 +721,12 @@ def plan_rows(
             or old_length != new_length
             or _layout(baseline_view, row_id) != _layout(current_view, row_id)
         )
-        if can_retime and structural:
+        if changes.kind(row_id) is not None and not ALLOW_ROW_STRUCTURE_CHANGES:
+            refusal = (
+                "Adding, removing or moving rows in a finished timeline is blocked "
+                "until these changes have been tested in real Resolve."
+            )
+        elif can_retime and structural:
             group = ROUTE_RETIME
             refusal, edits, warnings = _retime_row(
                 row,
