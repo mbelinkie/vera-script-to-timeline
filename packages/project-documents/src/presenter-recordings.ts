@@ -55,6 +55,17 @@ export interface PresenterAnalysisReceipt {
   analysis: PresenterAnalysisV1;
 }
 
+export interface PresenterPaceSample {
+  takeId: string;
+  recordingName: string;
+  takeNumber: number;
+  shotOn: string | null;
+  durationMs: number;
+  spokenWords: number;
+  excerpt: string;
+  wordsPerMinute: number;
+}
+
 const ajv = new Ajv2020({ strict: true, strictTypes: false });
 formatsModule.default.default(ajv);
 ajv.addSchema(recordingsSchema);
@@ -326,6 +337,40 @@ const verified = <T>(json: string, digest: string): T => {
   return JSON.parse(json) as T;
 };
 
+/** A take ID keeps the timing and words of its first publication, even after reanalysis. */
+export async function presenterPaceSamples(db: SqlClient, projectId: string, takeId?: string): Promise<PresenterPaceSample[]> {
+  const analyses = await db.query<AnalysisRow & { take_ids: string[] }>(
+    "SELECT a.analysis_json,a.content_digest,array_agg(t.take_id::text) AS take_ids " +
+    "FROM stt_presenter_takes t JOIN stt_presenter_analyses a " +
+    "ON a.project_id=t.project_id AND a.analysis_id=t.first_analysis_id " +
+    "WHERE t.project_id=$1 AND ($2::uuid IS NULL OR t.take_id=$2) " +
+    "GROUP BY a.project_id,a.analysis_id ORDER BY a.sequence DESC",
+    [projectId, takeId ?? null],
+  );
+  return analyses.rows.flatMap(({ analysis_json, content_digest, take_ids }) => {
+    const { recordings, takes } = verified<PresenterAnalysisV1>(analysis_json, content_digest);
+    const byId = new Map(recordings.map((recording) => [recording.recordingId, recording]));
+    const selected = new Set(take_ids);
+    return takes.filter((take) => selected.has(take.takeId)).map((take) => {
+      const recording = byId.get(take.recordingId);
+      if (!recording) throw unavailable();
+      const heard = new Map<number, string>();
+      for (const { said } of take.readings) {
+        said.words.forEach((word, index) => heard.set(said.firstHeard + index, word));
+      }
+      const words = [...heard.keys()].sort((a, b) => a - b).map((index) => heard.get(index)!)
+        .join(" ").replace(/\[[^\]]*\]/gu, " ").split(/\s+/u).filter((word) => /[\p{L}\p{N}]/u.test(word));
+      const text = [...words.join(" ")];
+      const durationMs = Math.round((take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate));
+      return {
+        takeId: take.takeId, recordingName: recording.file.name, takeNumber: take.number, shotOn: recording.shotOn,
+        durationMs, spokenWords: words.length, excerpt: text.length > 140 ? text.slice(0, 140).join("").trimEnd() + "…" : text.join(""),
+        wordsPerMinute: durationMs > 0 ? Math.round(words.length / (durationMs / 60_000)) : 0,
+      };
+    });
+  });
+}
+
 export class PresenterRecordingsService {
   constructor(
     private readonly authorization: ProjectAuthorizationService,
@@ -381,6 +426,12 @@ export class PresenterRecordingsService {
         })),
       };
     });
+  }
+
+  async paceSamples(projectIdInput: string, principal: PrincipalRef) {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db) =>
+      ({ projectId, samples: await presenterPaceSamples(db, projectId) }));
   }
 
   private async recordings(db: SqlClient, projectId: string): Promise<CatalogueRecording[]> {

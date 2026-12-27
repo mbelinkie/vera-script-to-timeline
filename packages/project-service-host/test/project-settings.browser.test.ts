@@ -753,3 +753,84 @@ it("lists the members to a local Producer", async () => {
     expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
   } finally { await context.close(); await local.stop(); }
 }, 60_000);
+
+it("measures a published take before saving it and preserves the manual pace", async () => {
+  const { context, page, writes } = await open("owner", sizes[0]!);
+  const pace = card(page, "pace"), footage = pace.getByRole("radio", { name: "Calculate from footage" });
+  const openPace = async () => {
+    await page.locator("[data-gear]").click();
+    await section(page, "script");
+  };
+  try {
+    await openPace();
+    const wpm = pace.getByRole("spinbutton", { name: "Manual narration pace, words per minute" });
+    await expect.poll(() => wpm.isEnabled()).toBe(true);
+    await wpm.fill("155"); await wpm.press("Enter"); await saved(page, "pace");
+    await footage.check({ timeout: 3_000 });
+    await pace.getByText("No timed speech samples are available for this project.").waitFor();
+    expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("155 wpm manual");
+    const { document, revision, digest } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = document.activeDraft.blocks.find(block => block.type === "narration");
+    if (row?.type !== "narration") throw new Error("Expected narration");
+    const words = row.tokens.filter(({ spoken }) => spoken !== false).map(({ id, value }) => ({ id, text: value }));
+    const sha256 = "sha256:" + "a".repeat(64), span = { startFrame: 0, endFrame: words.length * 8 };
+    const submission = { schemaVersion: "presenter-analysis-submission/v1", projectId: h.projectId,
+      script: { documentId: document.id, revision, digest },
+      recordings: [{ file: { name: "Narration.mov", sha256, byteSize: 1000 }, separateSound: null,
+        hasPicture: true, pictureSize: { width: 1920, height: 1080 }, frameRate: "24/1", durationMs: 60_000,
+        shotOn: "2026-12-26", shotAt: null, sync: { state: "not_needed", offsetMs: null } }],
+      sentences: [{ rowId: row.id, words }],
+      takes: [{ rowId: row.id, recordingSha256: sha256, order: 1, span, readings: [{
+        sentenceIndex: 0, cut: span, noCutReason: null, reachesStart: true, reachesEnd: true, quietGaps: [], differences: [],
+        said: { firstHeard: 0, words: words.map(({ text }) => text) },
+        words: words.map(({ id }, i) => ({ scriptWordId: id, camera: "on", heard: { first: i, last: i },
+          timing: "measured", startMs: i * 8 * 1000 / 24, endMs: (i * 8 + 7) * 1000 / 24 })),
+      }] }],
+    };
+    const published = await fetch(h.origin + "/v1/projects/" + h.projectId + "/presenter-recordings/analyses", {
+      method: "POST", headers: { authorization: h.bearers.owner!, "content-type": "application/json" },
+      body: JSON.stringify(submission),
+    });
+    expect(published.status, await published.clone().text()).toBe(201);
+    const { analysis } = await published.json() as { analysis: { takes: { takeId: string }[] } };
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await openPace();
+    await footage.check();
+    await pace.getByLabel("Timed speech sample").selectOption(analysis.takes[0]!.takeId);
+    const facts = pace.locator("[data-r34sample]");
+    expect(await facts.innerText()).toContain(words.slice(0, 3).map(({ text }) => text).join(" "));
+    expect(await facts.innerText()).toContain("1 spoken word");
+    const before = writes.length;
+    await pace.getByRole("button", { name: "Measure pace from this sample" }).click();
+    await pace.getByText("Measured: 180 wpm").waitFor();
+    expect(await pace.locator("[data-r34pace-result]").innerText()).toContain("1 word ÷");
+    expect(writes).toHaveLength(before);
+    expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("155 wpm manual");
+    await pace.getByRole("button", { name: "Use 180 wpm" }).click();
+    await saved(page, "pace");
+    expect((await stored()).narrationPace).toMatchObject({ source: "measured", manualWordsPerMinute: 155,
+      measured: { sampleMediaReferenceId: analysis.takes[0]!.takeId, wordsPerMinute: 180 } });
+    expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("180 wpm measured");
+
+    const viewer = await open("viewer", sizes[0]!);
+    try {
+      await viewer.page.locator("[data-gear]").click();
+      await section(viewer.page, "script");
+      const viewerPace = card(viewer.page, "pace");
+      await viewerPace.getByText("Measured: 180 wpm").waitFor();
+      expect(await viewerPace.getByRole("radio", { name: "Calculate from footage" }).isDisabled()).toBe(true);
+      expect(await viewerPace.getByRole("button", { name: /Use .* wpm/u }).count()).toBe(0);
+      expect(viewer.writes).toEqual([]);
+    } finally { await viewer.context.close(); }
+
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await openPace();
+    await pace.getByText("In use", { exact: true }).waitFor();
+    expect(await wpm.inputValue()).toBe("155");
+    await pace.getByRole("radio", { name: "Manual pace" }).check();
+    await saved(page, "pace");
+    expect(await page.locator("[data-r34rt-sub]").innerText()).toContain("155 wpm manual");
+  } finally { await context.close(); }
+}, 60_000);

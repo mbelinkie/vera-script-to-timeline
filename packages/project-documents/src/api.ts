@@ -357,7 +357,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
+      const presenter = /^\/v1\/projects\/([^/]+)\/presenter-recordings(?:\/(status|pace-samples|analyses|readings)(?:\/([^/]+))?)?$/u.exec(path);
       if (presenter) {
         const projectId = presenter[1]!, resource = presenter[2], id = presenter[3];
         const publishes = request.method === "POST" && resource === "analyses" && !id;
@@ -374,6 +374,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           return response(published.duplicateDelivery ? 200 : 201, published);
         }
         if (resource === "status") return response(200, await deps.presenterRecordings.status(projectId, principal));
+        if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "analyses") {
           return response(200, await deps.presenterRecordings.getAnalysis(projectId, principal, id!));
         }

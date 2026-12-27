@@ -204,6 +204,15 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     script,
     /** The roster, for Producers only: the server refuses it to everyone else. */
     members,
+    async paceSamples() {
+      const { projectId, samples } = await get("/presenter-recordings/pace-samples");
+      if (projectId !== access.projectId || !Array.isArray(samples) || !samples.every(sample =>
+        record(sample) && uuid(sample.takeId) && typeof sample.recordingName === "string" &&
+        typeof sample.excerpt === "string" && (sample.shotOn === null || typeof sample.shotOn === "string") &&
+        [sample.takeNumber, sample.durationMs, sample.spokenWords, sample.wordsPerMinute]
+          .every(value => Number.isSafeInteger(value) && value >= 0))) throw new Error("Invalid speech samples");
+      return samples;
+    },
     onRosterChange(listener) { rosterListeners.add(listener); return () => rosterListeners.delete(listener); },
     async changeMember(id, role) {
       if (!canManageMembers()) throw new Error("Member management unavailable");

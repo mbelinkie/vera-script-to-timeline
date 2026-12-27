@@ -213,8 +213,20 @@ function script({ h, add, settings, readOnly, drafts }) {
   const manual = h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "manual" });
   const wpm = number(h, { "data-r34pace-wpm": "1", min: String(paceLimits.low), max: String(paceLimits.high), step: "1",
     "aria-label": "Manual narration pace, words per minute", placeholder: "e.g. 150" });
-  // Nothing lists or measures speech samples yet, so footage is only ever shown, never chosen.
-  const footage = unwired(h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "footage" }), readOnly);
+  const footage = h("input", "", { type: "radio", name: "ps-pace", "data-r34pace-mode": "footage" });
+  const sampleChoice = select(h, [], { "data-r34pace-sample": "1" });
+  const sampleField = field(h, "Timed speech sample", sampleChoice);
+  const excerpt = h("span", "ps-sample-excerpt");
+  const facts = note(h, "");
+  const sampleDetails = h("div", "ps-sample-details", { "data-r34sample": "1" }, excerpt, facts);
+  const measure = button(h, "Measure pace from this sample", "", { "data-r34pace-measure": "1" });
+  const use = button(h, "", " ps-btn-use", { "data-r34pace-use": "1" });
+  const measured = h("strong"), sum = note(h, ""), applied = h("span", "ps-check", null, "In use");
+  const result = h("div", "ps-actions ps-wrap", { "data-r34pace-result": "1", role: "status" }, measured, sum, use, applied);
+  const sampleStatus = h("span", "ps-note", { role: "status" });
+  const samplesPanel = h("div", "ps-pace-samples", { "data-r34pace-foot": "1", hidden: true },
+    sampleStatus, sampleField, sampleDetails, measure, result,
+    note(h, "Until a measured pace is in use, the manual pace applies. Samples are timed transcripts of the narrator’s own speech; bracketed directions are not counted."));
   const now = h("span", "ps-now-text", { "data-r34pace-now": "1" });
   const row = card(h, "pace",
     h("div", "ps-tight", null, cardTitle(h, "Narration pace"), note(h, "Used to estimate runtime from spoken words. The estimate shows in the Authoring footer."),
@@ -223,27 +235,111 @@ function script({ h, add, settings, readOnly, drafts }) {
     h("fieldset", "ps-fieldset", null, h("legend", "ps-caps ps-legend", null, "Pace source"),
       h("label", "ps-choice ps-wrap", null, manual, "Manual pace", wpm, h("span", "ps-unit", null, "words per minute")),
       h("label", "ps-choice", null, footage, "Calculate from footage")),
+    samplesPanel,
     h("div", "ps-now", null, h("span", "ps-caps", null, "This project now"), now));
   add(row);
-  const save = value => {
+  const saveManual = value => {
+    browsing = false;
     const current = settings.pace.state().current?.value;
     settings.pace.edit({ source: "manual", manualWordsPerMinute: value,
       ...(current?.measured ? { measured: current.measured } : {}) });
     void settings.pace.save();
   };
-  const typed = typedField(wpm, { drafts, key: "pace", save, invalid: (...args) => setting.invalid(...args),
+  const typed = typedField(wpm, { drafts, key: "pace", save: saveManual, invalid: (...args) => setting.invalid(...args),
     parse: input => /^\d+$/u.test(input.value) && Number(input.value) >= paceLimits.low && Number(input.value) <= paceLimits.high
       ? { value: Number(input.value) } : { error: "Enter a whole number from 60 to 260 words per minute." } });
-  manual.addEventListener("change", () => { if (manual.checked) save(settings.pace.state().current.value.manualWordsPerMinute); });
+  let browsing, samples, loading = false, unread = false, previewId, current, canUse;
+  const sampleName = sample => sample.recordingName + " · Take " + sample.takeNumber;
+  const selectedSample = () => samples?.find(sample => sample.takeId === sampleChoice.value);
+  function drawSample() {
+    const sample = selectedSample(), activeId = current?.source === "measured" && current.measured.sampleMediaReferenceId;
+    const isActive = !!sample && activeId === sample.takeId;
+    const showResult = sample && (isActive || previewId === sample.takeId);
+    const usable = sample && sample.wordsPerMinute >= paceLimits.low && sample.wordsPerMinute <= paceLimits.high;
+    sampleStatus.textContent = loading ? "Loading timed speech samples…" : unread ? "Could not load timed speech samples." :
+      !samples?.length ? "No timed speech samples are available for this project." :
+      activeId && !samples.some(item => item.takeId === activeId) ? "The saved speech sample is unavailable." : "";
+    sampleStatus.hidden = !sampleStatus.textContent;
+    sampleField.hidden = !samples?.length;
+    sampleChoice.disabled = !canUse;
+    sampleDetails.hidden = !sample;
+    measure.hidden = !sample || !!showResult || readOnly;
+    measure.disabled = !canUse;
+    result.hidden = !showResult;
+    if (!sample) return;
+    excerpt.textContent = sample.excerpt ? "“" + sample.excerpt + "”" : "";
+    const length = sample.durationMs < 1000 ? sample.durationMs / 1000 + " s" : minutes(sample.durationMs / 1000);
+    facts.textContent = [sampleName(sample), sample.shotOn, length + " long",
+      sample.spokenWords + (sample.spokenWords === 1 ? " spoken word" : " spoken words")].filter(Boolean).join(" · ");
+    const measurement = isActive ? current.measured : sample;
+    measured.textContent = "Measured: " + measurement.wordsPerMinute + " wpm";
+    sum.textContent = measurement.spokenWords + (measurement.spokenWords === 1 ? " word ÷ " : " words ÷ ") +
+      (measurement.durationMs / 60_000).toFixed(measurement.durationMs < 6000 ? 4 : 2) + " min" +
+      (!isActive && !usable ? " · Enter a pace from 60 to 260 words per minute." : "");
+    use.textContent = "Use " + measurement.wordsPerMinute + " wpm";
+    use.hidden = readOnly || isActive || !usable;
+    use.disabled = !canUse;
+    applied.hidden = !isActive;
+  }
+  function loadSamples() {
+    if (samples || loading) return;
+    loading = true;
+    unread = false;
+    settings.paceSamples().then(list => {
+      if (!live) return;
+      samples = list;
+      sampleChoice.replaceChildren(...list.map(sample => h("option", "", { value: sample.takeId }, sampleName(sample))));
+      if (current?.measured && list.some(sample => sample.takeId === current.measured.sampleMediaReferenceId)) {
+        sampleChoice.value = current.measured.sampleMediaReferenceId;
+      }
+    }).catch(() => { unread = true; }).finally(() => {
+      loading = false;
+      if (live) drawSample();
+    });
+  }
+  function drawPaceSource() {
+    const fromFootage = browsing ?? (current?.source === "measured");
+    footage.checked = fromFootage;
+    manual.checked = !!current && !fromFootage;
+    samplesPanel.hidden = !fromFootage;
+    if (fromFootage && !unread) loadSamples();
+    drawSample();
+  }
+  manual.addEventListener("change", () => {
+    if (!manual.checked || !current) return;
+    saveManual(current.manualWordsPerMinute);
+    drawPaceSource();
+  });
+  footage.addEventListener("change", () => {
+    browsing = true;
+    unread = false;
+    drawPaceSource();
+  });
+  sampleChoice.addEventListener("change", () => { previewId = undefined; drawSample(); });
+  measure.addEventListener("click", () => {
+    previewId = selectedSample()?.takeId;
+    drawSample();
+    (use.hidden ? sampleChoice : use).focus();
+  });
+  use.addEventListener("click", () => {
+    const sample = selectedSample();
+    if (!canUse || !sample || sample.takeId !== previewId) return;
+    const { takeId, spokenWords, durationMs, wordsPerMinute } = sample;
+    settings.pace.edit({ source: "measured", manualWordsPerMinute: current.manualWordsPerMinute,
+      measured: { sampleMediaReferenceId: takeId, spokenWords, durationMs, wordsPerMinute } });
+    void settings.pace.save();
+  });
   const setting = mountSetting(row, settings.pace, { key: "pace", label: paceLabel,
     draw(s, enabled, value) {
-      const pace = paceInUse(s.current?.value ?? null);
+      current = s.current?.value;
+      canUse = enabled;
+      const pace = paceInUse(current ?? null);
       inUse.textContent = pace ? "Pace in use: " + pace.wpm + " wpm · " + pace.source : "";
       inUse.hidden = !pace;
       now.textContent = paceNow(settings.script?.(), pace);
-      manual.checked = value?.source === "manual"; footage.checked = value?.source === "measured";
       typed.draw(value ? String(value.manualWordsPerMinute) : "", s.writable);
-      manual.disabled = wpm.disabled = !enabled;
+      manual.disabled = wpm.disabled = footage.disabled = !enabled;
+      drawPaceSource();
     } });
   void settings.pace.open();
 
