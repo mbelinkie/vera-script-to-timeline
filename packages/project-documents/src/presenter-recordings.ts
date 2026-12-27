@@ -20,6 +20,7 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
+import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
@@ -47,7 +48,20 @@ export interface PresenterStatusView extends PresenterRecordingStatusV2 {
   entries: PresenterRecordingListEntryV2[];
   /** The day of the latest recording, where its date is known. */
   lastShotOn: string | null;
+  lastPrompter?: LastPrompterView;
 }
+
+export interface PrompterSnapshot extends Omit<LastPrompterExportV2, "document"> {
+  scope: "full" | "pickups";
+  text: string;
+}
+
+export interface LastPrompterView extends PrompterStalenessV2 {
+  createdAt: string;
+  scope: PrompterSnapshot["scope"];
+}
+
+export type SavePrompterSnapshot = (projectId: string, revision: number, digest: string, snapshot: PrompterSnapshot) => Promise<string>;
 
 export interface PresenterAnalysisReceipt {
   /** True when this exact analysis had already been published; nothing changed. */
@@ -398,6 +412,21 @@ export class PresenterRecordingsService {
     }));
   }
 
+  /** The host already prepared the export from this exact saved head. This
+   * append has the same permission as Create and never writes the document. */
+  async savePrompter(projectId: string, principal: PrincipalRef, revision: number, digest: string, snapshot: PrompterSnapshot): Promise<string> {
+    return await this.authorized(projectId, principal, "view_document", async (db) => {
+      const { rows } = await db.query<{ created_at: Date | string }>(
+        "INSERT INTO stt_prompter_exports(project_id,sequence,script_revision,snapshot) " +
+        "SELECT h.project_id,coalesce((SELECT max(sequence) FROM stt_prompter_exports WHERE project_id=$1),0)+1,h.revision,$4::jsonb " +
+        "FROM stt_document_heads h WHERE h.project_id=$1 AND h.revision=$2 AND h.content_digest=$3 RETURNING created_at",
+        [projectId, revision, digest, JSON.stringify(snapshot)],
+      );
+      if (!rows[0]) throw new ProjectDocumentError("content_mismatch", 409);
+      return new Date(rows[0].created_at).toISOString();
+    });
+  }
+
   /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */
   async status(projectIdInput: string, principal: PrincipalRef): Promise<PresenterStatusView> {
     const projectId = requireUuid(projectIdInput);
@@ -416,7 +445,13 @@ export class PresenterRecordingsService {
       const readings = await db.query<{ record_json: string }>(
         "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 ORDER BY reading_id", [projectId],
       );
-      return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId) };
+      const last = (await db.query<{ revision: string; created_at: Date | string; snapshot: PrompterSnapshot } & StoredVersion>(
+        "SELECT e.created_at,e.snapshot,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_prompter_exports e " +
+        "JOIN stt_document_revisions r ON r.project_id=e.project_id AND r.revision=e.script_revision " +
+        "WHERE e.project_id=$1 ORDER BY e.sequence DESC LIMIT 1", [projectId],
+      )).rows[0];
+      const lastDocument = last && (last.revision === head.revision ? head : await new SavedVersions(db, projectId).open(last));
+      return { head, scripts: await this.opened(db, projectId, scripts.rows), readings: readings.rows, recordings: await this.recordings(db, projectId), last, lastDocument };
     });
     const { head, recordings } = saved;
     const readings = saved.readings.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
@@ -433,11 +468,17 @@ export class PresenterRecordingsService {
     const status = presenterRecordingStatusV2({
       document, readings, recordings, recordedScripts, earlier, ...(availability && { availability }),
     });
+    const lastPrompter = saved.last && saved.lastDocument && {
+      ...compareLastPrompterExportV2({ ...saved.last.snapshot,
+        document: verified<ScriptDocumentV2>(saved.lastDocument.document_json, saved.lastDocument.content_digest) }, { document, recording: status }),
+      createdAt: new Date(saved.last.created_at).toISOString(), scope: saved.last.snapshot.scope,
+    };
     const words = presenterEntryWordsV2(document, status);
     const dates = await this.entryDates(projectId, principal, presenterEntryQuestionsV2(document, status, recordedScripts), Number(head.revision));
     return {
       projectId, script: { documentId: head.document_id, revision: Number(head.revision), digest: head.content_digest },
       ...status,
+      ...(lastPrompter && { lastPrompter }),
       entries: status.entries.map((entry, index) => ({
         ...entry, ...words[index]!,
         changedAt: entry.kind === "changed" ? dates.get(entry) ?? null : null,

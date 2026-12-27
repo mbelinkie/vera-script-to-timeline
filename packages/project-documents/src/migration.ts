@@ -35,6 +35,10 @@ const PRESENTER_RECORDINGS_SQL = readFileSync(new URL("../migrations/007_stt_pre
 export const PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST = createHash("sha256")
   .update(PRESENTER_RECORDINGS_SQL).digest("hex");
 
+export const PROJECT_PROMPTER_EXPORTS_MIGRATION = "stt_prompter_exports_011";
+const PROMPTER_EXPORTS_SQL = readFileSync(new URL("../migrations/011_stt_prompter_exports.sql", import.meta.url), "utf8");
+export const PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST = createHash("sha256").update(PROMPTER_EXPORTS_SQL).digest("hex");
+
 /** Part of applyProjectDocumentsMigration, so no host can have the table without these columns. */
 export const PROJECT_VERSION_STORAGE_MIGRATION = "stt_version_storage_009";
 const VERSION_STORAGE_SQL = readFileSync(new URL("../migrations/009_stt_version_storage.sql", import.meta.url), "utf8");
@@ -258,6 +262,21 @@ export async function applyProjectPresenterRecordingsMigration(db: SqlClient): P
       await db.query(
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,7,decode($2,'hex'))",
         [PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST],
+      );
+    }
+    const exports = await db.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [PROJECT_PROMPTER_EXPORTS_MIGRATION],
+    );
+    if (exports.rows.length) {
+      if (exports.rows[0]?.checksum !== PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST || Number(exports.rows[0]?.schema_version) !== 11) {
+        throw new Error("project prompter exports migration checksum mismatch");
+      }
+    } else {
+      await db.query(PROMPTER_EXPORTS_SQL);
+      await db.query(
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,11,decode($2,'hex'))",
+        [PROJECT_PROMPTER_EXPORTS_MIGRATION, PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST],
       );
     }
     await db.query("COMMIT");

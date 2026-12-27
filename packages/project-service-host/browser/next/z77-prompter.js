@@ -1,4 +1,4 @@
-import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName, prompterRequest,
+import { checkedPrompterPair, createdAt, defaultPrompterOptions, missingCameraWarnings, passageName, prompterChanges, prompterRequest,
   prompterRows, samePrompterHead, savedPrompterHead } from "./z77-prompter-model.js";
 import { entryRange } from "./z75-recording.js";
 import { plural } from "./z75-recording-model.js";
@@ -236,9 +236,14 @@ export function mountPrompter(ctx) {
     const empty = shownPickups?.passages.length === 0;
     about.textContent = !pickupsMode() ? "Spoken wording in document order; anything not meant to be spoken appears in square brackets on export." :
       "Only what still needs recording, in script order." + (empty || !options.includeContext ? "" : " Grey lines are for context and aren’t read.");
-    noteText.textContent = empty ? "Nothing to record." : pickupsMode() && shownPickups && nothingChosen(shownPickups) ?
+    const last = pickupsMode() ? shownPickups?.lastPrompter : null;
+    note.toggleAttribute("data-last-prompter", !!last);
+    const actionNote = empty ? "Nothing to record." : pickupsMode() && shownPickups && nothingChosen(shownPickups) ?
       "Choose at least one passage to read." :
       "Use this text in your teleprompter. VERA keeps the companion data for matching recorded takes later.";
+    noteText.textContent = last ? (empty || nothingChosen(shownPickups) ? actionNote + " " : "") +
+      "The last one was made " + createdAt(new Date(last.createdAt)) + "." +
+      (last.count ? " " + prompterChanges(last.count) + " since then." : "") : actionNote;
   }
 
   /** The control to focus once a choice has been drawn: its own successor, or the next best. */
@@ -363,7 +368,7 @@ export function mountPrompter(ctx) {
         method: "POST", headers: { ...saved.requestHeaders, "Content-Type": "application/json" },
         credentials: "same-origin", redirect: "error", cache: "no-store",
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
-        body: JSON.stringify(pickups ? pickupRequest(at, options, choices) : prompterRequest(at, options)),
+        body: JSON.stringify({ ...(pickups ? pickupRequest(at, options, choices) : prompterRequest(at, options)), ...(make && { make: true }) }),
       });
       if (!isCurrent()) return;
       if (!response.ok) throw Object.assign(Error("Prompter unavailable"), { status: response.status });
@@ -380,7 +385,8 @@ export function mountPrompter(ctx) {
       if (make && (!pickups || pair.canCreate)) {
         prepared = pair;
         note.replaceWith(...ready);
-        createdText.textContent = "Created " + createdAt(new Date());
+        createdText.textContent = "Created " + createdAt(new Date(pair.createdAt));
+        void recording()?.refresh();
         const fact = (name, value) => span("z77-fact", span("", name), span("", value));
         createdScope.textContent = pickups ? "Pickups · " + plural(chosenCount(pair), "passage") : "Current script";
         const pickupFacts = () => [fact("Passages", passageCount(pair)), fact("Text identity", pair.textSha256)];

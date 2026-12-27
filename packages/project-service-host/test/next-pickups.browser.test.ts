@@ -120,6 +120,7 @@ describe.each([1400, 1024])("the approved pictures at %i wide", width => {
     await passage(page, ENTRY).getByRole("button", { name: /^Don’t read this/u }).click();
     await page.getByRole("button", { name: "Choose all" }).click();
     await expect.poll(() => count(page), { timeout: 10_000 }).toBe("Pickups · 12 of 12 passages");
+    await chosen.db.query("UPDATE test_clock SET at=$1", ["2026-12-13T14:40:00Z"]);
     await create(page).click();
     await copy(page).waitFor();
     await page.locator(".z77-text").evaluate(node => { node.scrollTop = 0; });

@@ -3,8 +3,8 @@ import { buildPickupScriptV2, type PickupPassage, type PickupPassageChoice, type
 import { checkedDocument, type PresenterStatusView } from "@vera/project-documents";
 import type { PrompterExpectedSnapshot } from "./prompter-authoring.js";
 
-// #2012: the pickup script of a saved script and what its recordings still need. Like the
-// full script it is worked out for the exact saved version the page asked about, and never stored.
+// #2012: the pickup script of a saved script and what its recordings still need.
+// The preview and Create both use the exact saved version the page asked about.
 
 export interface PickupSettings {
   includeSectionNavigation: boolean;
