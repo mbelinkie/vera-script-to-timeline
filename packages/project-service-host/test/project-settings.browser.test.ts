@@ -525,7 +525,9 @@ it("keeps the denied project message on an account sign-in host", async () => {
     const page = await context.newPage();
     await page.goto(h.origin + "/next/?project=" + h.projectId);
     await page.locator('#next-frame[data-state="error"]').waitFor();
-    expect(await page.locator("#next-status").innerText()).toBe("Could not load the project. Open it in an authorized browser.");
+    expect(await page.locator("#next-status").innerText()).toBe(
+      `Could not load the project. Open it in an authorized browser.\nMember code: ${h.actors.outsider!.principalId}`,
+    );
   } finally { await context.close(); }
 }, 30_000);
 
@@ -726,7 +728,8 @@ it.each(sizes)("shows a denied account's own member code, with sign-in required,
 
     await page.route("**/authoring/account", async route => {
       const response = await h.request("/authoring/account", "outsider");
-      await route.fulfill({ status: response.status, json: { ...await response.json(), membershipManagedByCatalog: true } });
+      const account = await response.json() as Record<string, unknown>;
+      await route.fulfill({ status: response.status, json: { ...account, membershipManagedByCatalog: true } });
     }, { times: 1 });
     await page.reload();
     await failed.waitFor();
