@@ -1,20 +1,21 @@
-// TL1104 r3 account surface; identity is the verified session mode, not profile data.
+// TL1104 r3 account surface for the verified session.
 import * as template from "./z10-account.generated.js";
 import { accountSignOutHeaders, headerModel } from "./z10-header-model.js";
 
 export const ACCOUNT_SIGN_OUT_PATH = "/authoring/account/sign-out";
 
 export function renderAccountPanel(document, viewport, model) {
+  const email = model.accountEmail ?? "";
   const panel = template.instantiate(document, viewport, {
     "0:aria-label": model.account, "0:data-pop": "acct",
     "0.0.0:data-trunc": "1", "0.0.0:title": model.account, "0.0.0.0.0:text": model.account,
-    "0.0.1:data-trunc": "1", "0.0.1:title": "", "0.0.1.0:text": "", "0.0.1.1.0:text": "",
+    "0.0.1:data-trunc": "1", "0.0.1:title": email, "0.0.1.0:text": email, "0.0.1.1.0:text": "",
     "0.1:data-acct-downtime": "1", "0.1.0.0:text": "", "0.1.1.0.0:text": "",
     "0.2:data-acct-signout": "1", "0.2.0.0:text": "Sign out",
     "0.2.1.0:text": "Signs you out of VERA in this browser.",
   });
-  // No profile email/name or admin controls in the verified /next/ receipt.
-  panel.querySelector('[data-df-node="0.0.1"]').remove();
+  if (!email) panel.querySelector('[data-df-node="0.0.1"]').remove();
+  // Research's notice editor has no direct entry point from Authoring.
   panel.querySelector("[data-acct-downtime]").remove();
   panel.id = "tl-account";
   if (!model.canSignOut) {

@@ -44,6 +44,42 @@ async function capture(page: Page, name: string) {
   await page.screenshot({ path: join(folder, `settings-${size.width}x${size.height}-${name}.png`) });
 }
 
+it.each(sizes)("shows the signed-in account and only its available email at $width x $height (#2324)", async size => {
+  for (const [who, displayName, email, canManage] of [
+    ["owner", "Alex Rivera", "alex@example.test", true],
+    ["editor", "Sam Lee", undefined, false],
+  ] as const) {
+    const { context, page } = await open(who, size, async page => {
+      await page.route("**/authoring/account", async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), membershipManagedByCatalog: true, scriptPresence: false } });
+      });
+      await page.route("**/authoring/projects/*/access", async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), admissionGeneration: "1" } });
+      });
+      await page.route("**/api/session", route => route.fulfill({ json: {
+        authenticated: true, user: { id: h.actors[who]!.principalId, displayName, email },
+        plannedDowntime: { canManage, notice: null },
+      } }));
+    });
+    try {
+      await page.locator("[data-acct-btn]").click();
+      const menu = page.getByRole("menu", { name: displayName });
+      expect(await menu.getByText(displayName, { exact: true }).isVisible()).toBe(true);
+      const emailLine = menu.locator('[data-df-node="0.0.1"]');
+      if (email) expect(await emailLine.innerText()).toBe(email);
+      else expect(await emailLine.count()).toBe(0);
+      expect(await menu.getByText("Planned downtime notice…").count()).toBe(0);
+      expect(await menu.getByRole("menuitem", { name: /Sign out/ }).isVisible()).toBe(true);
+      const bounds = (await menu.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(size.height);
+    } finally { await context.close(); }
+  }
+}, 60_000);
+
 it.each(sizes)("a Producer saves every setting that has data, at $width x $height", async size => {
   const { context, page, errors } = await open("owner", size);
   try {

@@ -28,6 +28,16 @@ test("only a verified account receipt enables sign out, independent of role", ()
   assert.equal(headerModel(receipt(undefined, "producer")).account, "Account unavailable");
 });
 
+test("the account label and email come from the verified account context", () => {
+  const saved = receipt("account", "editor", proof);
+  Object.assign(saved.headerContext, { accountName: "Sam Lee", accountEmail: "sam@example.test" });
+  assert.equal(headerModel(saved).account, "Sam Lee");
+  assert.equal(headerModel(saved).accountEmail, "sam@example.test");
+  saved.headerContext.mode = "local";
+  assert.equal(headerModel(saved).account, "Local browser");
+  assert.equal(headerModel(saved).accountEmail, "");
+});
+
 test("live account menu: keyboard, resize, outside dismissal and fake signout", { timeout: 120_000 }, async () => {
   const { chromium } = await import("playwright");
   const { startStaticServer, LAUNCH_ARGS } = await import("../visual-fidelity-capture.mjs");
