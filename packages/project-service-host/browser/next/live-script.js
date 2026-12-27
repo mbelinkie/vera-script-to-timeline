@@ -659,9 +659,12 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   const writable = () => canEditBesideScript() && !binding.readState().lockedOut;
   // Only a receipt-backed comment inverse is allowed beside a locked script.
   // No label-based inference, other external actions, Yjs step or batch.
-  const lockedCommentStep = (direction, action = binding.history(direction).at(-1)) =>
-    canEditBesideScript() && locked() && !!action?.extras && entries.get(action)?.commentHistory === true &&
-    (direction !== "redo" || (batches.get(action) ?? 1) === 1);
+  const lockedCommentStep = (direction, chosen) => {
+    if (!canEditBesideScript() || !locked()) return false;
+    const action = chosen ?? binding.history(direction).at(-1);
+    return !!action?.extras && entries.get(action)?.commentHistory === true &&
+      (direction !== "redo" || (batches.get(action) ?? 1) === 1);
+  };
   /** The script is locked and this person may not change it. False while a lock is only on its way. */
   const locked = () => { const { scriptLock, lockedOut } = binding.readState(); return !!scriptLock && lockedOut; };
   /** What the strip above the script shows (z59-script-lock.js), or null while it isn't known. */
