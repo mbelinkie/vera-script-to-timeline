@@ -909,8 +909,19 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       await page.keyboard.press("Escape");
 
       // Every framing can be swapped in from the inspector, each one saved step, with white where it passes the page.
-      const inspector = page.getByLabel("Presentation inspector");
+      const inspector = page.locator(".yt-editor__inspector");
       await page.locator(`[data-item-id="${second!.id}"]`).click();
+      const grid = (await inspector.locator(".yt-presets").boundingBox())!;
+      const previewBounds = (await inspector.locator(".yt-editor__preview").boundingBox())!;
+      if (viewport.width === 1024) {
+        const panel = (await inspector.boundingBox())!;
+        expect(await inspector.evaluate(node => node.scrollTop)).toBe(0);
+        expect(grid.y).toBeGreaterThanOrEqual(panel.y);
+        expect(grid.y + grid.height).toBeLessThanOrEqual(panel.y + panel.height);
+        expect(grid.y + grid.height).toBeLessThanOrEqual(previewBounds.y);
+      } else {
+        expect(grid.y).toBeGreaterThanOrEqual(previewBounds.y + previewBounds.height);
+      }
       for (const key of ["video", "details", "whole_player", "top_comment"] as const) {
         const depth = historyDepth().undo;
         await page.getByRole("button", { name: "Zoom in" }).click();
@@ -976,7 +987,7 @@ it("keeps Top comment unavailable, with the reason, on a page where none was mea
     expect(await menu.getByText(reason).isVisible()).toBe(true);
     await menu.getByRole("button", { name: "Video" }).click();
     await expect.poll(() => calls.length).toBe(1);
-    const inspector = page.getByLabel("Presentation inspector");
+    const inspector = page.locator(".yt-editor__inspector");
     await expect.poll(() => inspector.getByRole("button", { name: "Top comment" }).count()).toBe(1);
     expect(await inspector.getByRole("button", { name: "Top comment" }).isDisabled()).toBe(true);
     expect(await inspector.getByText(reason).isVisible()).toBe(true);
