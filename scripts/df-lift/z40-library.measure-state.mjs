@@ -207,7 +207,8 @@ const options = page => page.locator('#next-side-panel [data-fp-logger] > option
 const anyOnlyRoutes = Object.keys(personal).map(list => [
   url => research(url, u => u.pathname.endsWith("/" + list)),
   async route => {
-    const response = await route.fetch();
+    // The page's own request says this and the host requires it; Playwright's replay leaves it out.
+    const response = await route.fetch({ headers: { ...route.request().headers(), "sec-fetch-site": "same-origin" } });
     if (!response.ok()) return route.fulfill({ response });
     const body = await response.json();
     for (const item of body[list]) for (const name of personal[list]) delete item[name];

@@ -589,7 +589,11 @@ test("Z40 filter and header regions: every state the design shows them in, reach
         const hits = [...routes].filter(([match]) => match(at(path)));
         assert.equal(hits.length, 1, path);
         const answered = [];
-        const reply = (ok, body) => ({ fetch: async () => ({ ok: () => ok, json: async () => body }),
+        const reply = (ok, body) => ({ request: () => ({ headers: () => ({ "x-vera-session": "s" }) }),
+          fetch: async ({ headers }) => {
+            assert.deepEqual(headers, { "x-vera-session": "s", "sec-fetch-site": "same-origin" });
+            return { ok: () => ok, json: async () => body };
+          },
           fulfill: async ({ json }) => answered.push(json) });
         await hits[0][1](reply(true, { [list]: [{ ...item, ...personal }], nextOffset: null }));
         await hits[0][1](reply(false, { error: "research_unavailable" }));
