@@ -640,7 +640,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // ---- the writer's side ---------------------------------------------------------
 
   const ready = () => !!binding?.readState().ready;
-  const writable = () => ready() && !ended && !demoted && !binding.readState().held && editors.has(access.role) && !binding.readState().lockedOut;
+  let handoffGuarded = false, drawnHandoffGuarded = false;
+  const writable = () => !handoffGuarded && ready() && !ended && !demoted && !binding.readState().held && editors.has(access.role) && !binding.readState().lockedOut;
   /** The script is locked and this person may not change it. False while a lock is only on its way. */
   const locked = () => { const { scriptLock, lockedOut } = binding.readState(); return !!scriptLock && lockedOut; };
   /** What the strip above the script shows (z59-script-lock.js), or null while it isn't known. */
@@ -1104,7 +1105,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   }
   async function redraw() {
     drawing = true;
-    const wasWritable = writable();
+    const wasWritable = writable(), wasGuarded = handoffGuarded;
     if (movedTo && movedTo.from !== selectionIn(document)?.rowId) movedTo = null;
     const place = selectionIn(document), holdPlace = place && follows.get(place.rowId);
     const basis = place && proseOf(document, place.rowId)?.textContent;
@@ -1147,13 +1148,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (signal.aborted) return;
     // Access that came back while the page was being drawn may have missed its rows.
     drawnWritable = wasWritable && writable();
+    drawnHandoffGuarded = wasGuarded;
     drawnLocked = mounted()?.scriptLocked === true;
     restoreScroll();
     paint();
   }
   // Someone who may now write needs editable rows. Someone who no longer may keeps
   // the page as it is, and the writer refuses their keys. A lock is drawn both ways.
-  const drawnFor = () => drawnLocked === locked() && (drawnWritable || !writable());
+  const drawnFor = () => drawnHandoffGuarded === handoffGuarded && drawnLocked === locked() && (drawnWritable || !writable());
   const upToDate = () => [mounted()?.head.document, sameAsDrawn].includes(binding.readDocument()) && drawnFor();
   // The earliest request stands: steady typing must not keep putting a redraw off.
   function later(ms) {
@@ -1275,7 +1277,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   await earlierRead;
   takeEarlier();
   const page = {
-    writer, reading, withComments, keepComments,
+    writer, reading, withComments, keepComments, shownHead,
+    guardHandoff(on) {
+      if (handoffGuarded === on) return;
+      handoffGuarded = on;
+      writer.refresh();
+      port.redrawSoon();
+    },
     showsRevision: revision => savedAs(revision, mounted()?.head.document),
     /** The same chosen words in the script as it is saved now, or null if they have changed. */
     async freshComment(capture, account) {

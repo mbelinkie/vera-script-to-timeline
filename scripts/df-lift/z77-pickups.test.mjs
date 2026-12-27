@@ -9,7 +9,7 @@ const line = (id, text, readCamera = "on_camera") => ({ id, rowId: "row", endTok
 const entry = over => ({ kind: "changed", picture: "on_camera", sentences: 1, hasTakes: true, cutaway: null, availability: "available",
   changedAt: null, addedAt: null, recordedOn: null, ...over });
 const passage = (lines, readText, over = {}) => ({ id: lines[0].id, included: true, entries: [entry()], lines, addedLineIds: [], before: null, after: null, section: null, readText, ...over });
-const script = (...passages) => ({ ...head, text: "", textSha256: digest, canCreate: true, unlisted: 0, warnings: [], lastShotOn: null, hasWords: true, passages });
+const script = (...passages) => ({ ...head, text: "", textSha256: digest, canCreate: true, unlisted: 0, warnings: [], lastShotOn: null, needed: [], hasWords: true, passages });
 const joined = blocks => blocks.map(block => block.kind === "note" ? block.text : block.parts.map(({ text }) => text).join("")).join("\n");
 
 test("asks only for which saved lines to read, never with words", () => {
@@ -21,7 +21,7 @@ test("asks only for which saved lines to read, never with words", () => {
 test("an answer for another version, or a damaged one, is refused", () => {
   const good = script(passage([line("a", "One.")], "[OC] One."));
   assert.equal(checkedPickups(good, head), good);
-  for (const bad of [{ revision: 8 }, { digest: "x" }, { text: null }, { textSha256: "" }, { canCreate: 1 }, { passages: null },
+  for (const bad of [{ revision: 8 }, { digest: "x" }, { text: null }, { textSha256: "" }, { canCreate: 1 }, { passages: null }, { needed: null },
     { passages: [{ ...good.passages[0], lines: [] }] }, { passages: [{ ...good.passages[0], entries: [] }] }, { passages: [{ ...good.passages[0], after: {} }] }]) {
     assert.throws(() => checkedPickups({ ...good, ...bad }, head), undefined, JSON.stringify(bad));
   }
