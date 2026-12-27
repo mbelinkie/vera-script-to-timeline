@@ -3,6 +3,7 @@ import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 import { chromium, type Browser, type Page, type Locator } from "playwright";
 import { expect, it } from "vitest";
 import { commentDesignFixture, openThread, ready, SIZES, type Size } from "./comment-design.js";
+import { caret } from "./next-live-studio.js";
 
 // #2230: real account host and persisted orphaned attachments, not route mocks.
 async function inFixture(work: (f: Awaited<ReturnType<typeof commentDesignFixture>>, browser: Browser) => Promise<void>) {
@@ -149,10 +150,20 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       const wordsAfter = await f.read();
       expect(wordsAfter.commentRevision).toBe(after.commentRevision+1);
       expect(wordsAfter.threads.find(t=>t.id===wordsId)?.messages).toEqual(after.threads.find(t=>t.id===wordsId)?.messages);
+      await expect.poll(()=>undo.getAttribute("aria-label")).toContain("Reattach discussion");
+      await undo.click();
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===wordsId)?.attachment).toEqual(after.threads.find(t=>t.id===wordsId)?.attachment);
+      await undo.focus();
+      await page.keyboard.press("ControlOrMeta+Shift+z");
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===wordsId)?.attachment).toEqual(wordsAfter.threads.find(t=>t.id===wordsId)?.attachment);
+      const wordsRedone = await f.read();
+      expect(wordsRedone.commentRevision).toBe(wordsAfter.commentRevision+2);
+      expect(wordsRedone.documentRevision).toBe(before.documentRevision);
+      expect(wordsRedone.threads.find(t=>t.id===wordsId)?.messages).toEqual(after.threads.find(t=>t.id===wordsId)?.messages);
       await page.reload(); await ready(page);
       panel = await openThread(page,wordsId);
       expect(await panel.locator("[data-cmt-loc]").count()).toBe(0);
-      expect(await f.read()).toEqual(wordsAfter);
+      expect(await f.read()).toEqual(wordsRedone);
     } finally { await page.context().close(); }
     const viewer = await f.open(browser,"viewer",size);
     try {
@@ -183,6 +194,66 @@ it("refuses a confirmation when another actor resolves the orphan while the targ
       const after = await f.read();
       expect(after.commentRevision).toBe(before.commentRevision+1);
       expect(after.threads.find(t=>t.id===id)?.attachment).toEqual(before.threads.find(t=>t.id===id)?.attachment);
+    } finally { await page.context().close(); }
+  });
+},120_000);
+
+it("lets a locked Editor undo and redo only the saved comment, not an earlier script edit", async()=>{
+  await inFixture(async(f,browser)=>{
+    const page=await f.open(browser,"editor","1280x800");
+    const id=f.threads.t10!, row=f.rows.s01!, slot=row.primaryVisualSequence!.slots[0]!;
+    const undo=page.locator("[data-undo]");
+    try {
+      await caret(page,f.rows.s03!.id,f.rows.s03!.text.length);
+      await page.keyboard.type("!");
+      await expect.poll(()=>undo.getAttribute("aria-label")).toContain("Edit narration");
+      await expect.poll(async()=>(await f.h.documents.getDocument(f.h.projectId,f.h.actors.owner!)).document.activeDraft.blocks
+        .find(b=>b.id===f.rows.s03!.id)).toMatchObject({text:expect.stringContaining("!")});
+      const lock=await f.h.request(`/authoring/projects/${f.h.projectId}/script-lock`,"owner",{
+        method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({locked:true})});
+      expect(lock.status).toBe(200);
+      await expect.poll(()=>page.locator("#next-script-lock").innerText()).toContain("You can read and comment");
+      await expect.poll(()=>undo.getAttribute("aria-disabled")).toBe("true");
+      const document=await f.h.documents.getDocument(f.h.projectId,f.h.actors.owner!);
+      const before=await f.read();
+      const panel=await openThread(page,id);
+      await panel.getByRole("button",{name:"Reattach…"}).click();
+      await panel.getByRole("button",{name:"Choose a card"}).click();
+      const card=page.locator(`[data-rowband="${row.id}"] [data-slot="${slot.id}"]`);
+      // Use the exact card's chooser option while the script itself is read-only.
+      await expect.poll(()=>card.count()).toBe(1);
+      const option=panel.locator("[data-cmt-reat-opt]").first();
+      await option.click();
+      await expect.poll(()=>panel.locator("[data-cmt-reat]").innerText()).toContain("Selected:");
+      await panel.getByRole("button",{name:"Attach to selected card"}).click();
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toMatchObject({
+        status:"attached",anchor:{kind:"card",blockId:row.id,cardId:slot.id}});
+      const attached=await f.read();
+      expect(attached.commentRevision).toBe(before.commentRevision+1);
+      await expect.poll(()=>undo.getAttribute("aria-label")).toContain("Reattach discussion");
+      await expect.poll(()=>undo.getAttribute("aria-disabled")).toBe("false");
+      await undo.click();
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toEqual(before.threads.find(t=>t.id===id)?.attachment);
+      await expect.poll(()=>undo.getAttribute("aria-disabled")).toBe("true");
+      // The next chronological entry is the script edit; it cannot be undone by either path.
+      await expect.poll(()=>undo.getAttribute("aria-label")).toContain("Edit narration");
+      const undone=await f.read();
+      await undo.dispatchEvent("click");
+      await undo.focus();
+      await page.keyboard.press("ControlOrMeta+z");
+      expect(await f.read()).toEqual(undone);
+      expect(await f.h.documents.getDocument(f.h.projectId,f.h.actors.owner!)).toEqual(document);
+      await page.keyboard.press("ControlOrMeta+Shift+z");
+      await expect.poll(async()=>(await f.read()).threads.find(t=>t.id===id)?.attachment).toEqual(attached.threads.find(t=>t.id===id)?.attachment);
+      const redone=await f.read();
+      expect(redone.commentRevision).toBe(attached.commentRevision+2);
+      expect(redone.documentRevision).toBe(before.documentRevision);
+      expect(redone.threads.find(t=>t.id===id)?.messages).toEqual(before.threads.find(t=>t.id===id)?.messages);
+      expect(await f.h.documents.getDocument(f.h.projectId,f.h.actors.owner!)).toEqual(document);
+      expect(await page.locator("#next-script-lock").innerText()).toContain("You can read and comment");
+      await page.reload(); await ready(page);
+      await openThread(page,id);
+      expect(await f.read()).toEqual(redone);
     } finally { await page.context().close(); }
   });
 },120_000);
