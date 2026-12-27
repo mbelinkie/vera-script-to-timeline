@@ -101,7 +101,7 @@ async function assertInert(root, page) {
 }
 
 // The shared side-panel header (#1334) sits directly above the Stash body: one
-// header, titled Stash, whose Close looks as designed and is not wired yet.
+// header, titled Stash, whose Close now performs view-only navigation (#2227).
 async function assertHeader(next, viewport) {
   const panel = next.locator("#next-side-panel");
   assert.deepEqual(await panel.locator("[data-cmt-stash]").evaluate(body => {
@@ -116,11 +116,17 @@ async function assertHeader(next, viewport) {
   assert.equal(await close.isDisabled(), false);
   assert.equal(await note(close), null, "note hidden at rest");
   await close.hover();
-  assert.equal(await note(close), '"Not available yet"');
-  await close.click();
+  assert.equal(await note(close), null, "wired Close has no unavailable note");
   await next.mouse.move(0, 0);
-  await close.evaluate(node => node.blur());
-  assert.equal(await panel.locator("[data-cmt-stash]").count(), 1, "Close does nothing yet");
+}
+
+// Exercise Close after the existing resize and inert-control assertions, so
+// those checks still run on the actual open panel at every viewport.
+async function assertClose(next, saved) {
+  await next.locator("#next-side-panel [data-cmt-side-close]").click();
+  await next.waitForURL(url => url.searchParams.get("panel") === "closed");
+  await next.locator(selector).waitFor({ state: "detached" });
+  assert.deepEqual(await receipt(next), saved, "Close does not change the saved document");
 }
 
 async function assertLiveSize(root, next) {
@@ -222,6 +228,7 @@ export default {
         await assertPopulated(next, saved, viewport);
         assert.equal(requests.length, reads, "resize and inert controls make no requests; extra: " +
           JSON.stringify(requests.slice(reads).map(req => req.method + " " + new URL(req.url).pathname)));
+        await assertClose(next, saved);
       }
       await next.goto(url + "&panel=comments");
       await ready(next, frame);
@@ -249,6 +256,7 @@ export default {
       await assertInert(root, next);
       await assertLiveSize(root, next);
       assert.deepEqual(await receipt(next), emptySaved);
+      await assertClose(next, emptySaved);
     } finally {
       await next.goto(url);
       await ready(next, frame);

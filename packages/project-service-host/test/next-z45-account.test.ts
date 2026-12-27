@@ -77,18 +77,18 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
         // the note is for hover and the reader's own keyboard focus.
         expect(await note(`[data-cmt-item="${text}"]`)).toBe("none");
         // A thread on words or a whole row opens its discussion (DF-58), so it has no note;
-        // the close control is still not wired.
+        // Close now performs view-only navigation (#2227).
         await panel.locator(`[data-cmt-item="${whole}"]`).hover();
         expect(await note(`[data-cmt-item="${whole}"]`)).toBe("none");
         await panel.locator("[data-cmt-side-close]").hover();
-        expect(await note("[data-cmt-side-close]")).toBe("block");
+        expect(await note("[data-cmt-side-close]")).toBe("none");
         await page.mouse.move(0, 0);
         if (process.env.Z45_SHOTS) {
           await mkdir(process.env.Z45_SHOTS, { recursive: true });
           await panel.screenshot({ path: `${process.env.Z45_SHOTS}/account-${variant}.png` });
         }
       }
-      // Moving on by keyboard is the reader's own focus, so an unwired control's note shows.
+      // Keyboard focus on the now-wired Close must not show the unavailable note.
       await page.keyboard.press("Tab");
       expect(await page.evaluate(() => document.activeElement?.getAttribute("data-cmt-item"))).toBe(whole);
       const noteOn = (selector: string) => panel.locator(selector).evaluate(node => getComputedStyle(node, "::after").content);
@@ -96,7 +96,7 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
       await page.keyboard.press("Shift+Tab");
       await page.keyboard.press("Shift+Tab");
       expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-cmt-side-close"))).toBe(true);
-      expect(await panel.locator("[data-cmt-side-close]").evaluate(node => getComputedStyle(node, "::after").display)).toBe("block");
+      expect(await noteOn("[data-cmt-side-close]")).not.toBe('"Not available yet"');
       // Clicking a blank part of the page leaves the panel; a resize does not pull focus back.
       await page.mouse.click(5, 790);
       await page.setViewportSize({ width: 1024, height: 768 });
@@ -117,7 +117,8 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
       await expect.poll(() => panel.locator("[data-cmt-list]").getAttribute("data-df-variant")).toBe("1280x800");
       expect(await ids()).toEqual([text, whole, done]);
       await panel.locator("[data-cmt-side-close]").click();
-      expect(await panel.count()).toBe(1);
+      await expect.poll(() => new URL(page.url()).searchParams.get("panel")).toBe("closed");
+      await expect.poll(() => panel.count()).toBe(0);
       expect(errors).toEqual([]);
       expect(requests.every(request => request.method === "GET" && new URL(request.url).origin === h.origin)).toBe(true);
       await context.close();
