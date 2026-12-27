@@ -152,18 +152,20 @@ test("CSS-only unavailable tooltip on a disabled control is discovered independe
 });
 
 test("catalog controls are contextual only on a host without the catalog client", () => {
-  for (const [name, tag, attrs] of [
+  for (const [name, tag, attrs, identity = name] of [
     ["description", "TEXTAREA", {}], ["join-policy", "INPUT", {type: "checkbox"}],
-    ["ownership", "BUTTON", {type: "button"}]
+    ["ownership", "BUTTON", {type: "button"}],
+    ["paid-transcription", "SELECT", {}, "svc-asr"], ["paid-translation", "SELECT", {}, "svc-mt"],
+    ["monthly-limit", "INPUT", {type: "radio"}], ["no-limit", "INPUT", {type: "radio"}]
   ]) {
     const id = "settings.catalog." + name + ".no-client";
     const declared = {...manifest, unavailableConditions: {[id]: ["catalog-" + name + ".js#mount"]}};
-    const item = (controller, control = name, elementTag = tag) => collected({
+    const item = (controller, control = identity, elementTag = tag) => collected({
       "data-ps-na": "", "aria-disabled": "true", "data-unavailable-condition": id,
       "data-catalog-control": control, ...attrs
     }, {"[data-audit-catalog-client]": element({"data-audit-catalog-client": controller})}, "", elementTag);
     assert.equal(matchUnavailable([item("false")], declared, "settings")[0].owner, null);
-    for (const invalid of [item("true"), item(undefined), item("false", "other"), item("false", name, "DIV")])
+    for (const invalid of [item("true"), item(undefined), item("false", "other"), item("false", identity, "DIV")])
       assert.throws(() => matchUnavailable([invalid], declared, "settings"), /unproved unavailable condition/);
   }
 });

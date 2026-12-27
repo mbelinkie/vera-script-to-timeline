@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -162,6 +164,30 @@ def test_after_a_half_finished_update_its_moves_are_not_taken_for_his(
     assert not (case.baseline / STARTED_NAME).exists()
 
 
+@pytest.mark.parametrize("restore_original", [True, False])
+def test_discarded_setup_recovers_only_with_restored_original_after_edit(
+    restore_original: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=V212)
+    untouched = copy.deepcopy(case.timeline.tracks)
+    case.clip("row-2").resize_ok = False
+    with pytest.raises(UncertainResult):
+        case.run("safe")
+    case.project.timelines = [case.timeline]
+    case.project.root.children.clear()
+    case.project.SetCurrentTimeline(case.timeline)
+    if restore_original:
+        case.timeline.tracks = untouched
+        case.timeline.length = 30
+    case.output = tmp_path / "restored"
+    if restore_original:
+        assert case.run("safe")["status"] == "updated"
+    else:
+        with pytest.raises(NeedsAction, match="stopped partway"):
+            case.run("safe")
+        assert len(case.project.timelines) == 1
+
+
 @pytest.mark.parametrize("change", ["length", "swap", "late"])
 def test_a_stopped_update_gives_the_same_way_back_everywhere(
     change: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -194,6 +220,28 @@ def test_a_stopped_update_gives_the_same_way_back_everywhere(
         assert "way back" not in message and "o not run" not in message
 
 
+def test_publish_flushes_file_before_replace_and_directory_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "journal.json"
+    events: list[str] = []
+    fsync, replace = os.fsync, os.replace
+
+    def sync(fd: int) -> None:
+        events.append("directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+        fsync(fd)
+
+    def move(source: Any, destination: Any) -> None:
+        events.append("replace")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    monkeypatch.setattr(os, "replace", move)
+    timeline_update_baseline.publish(path, {"saved": True})
+    assert events == ["file", "replace", "directory"]
+    assert json.loads(path.read_text()) == {"saved": True}
+
+
 def test_nothing_is_edited_when_the_start_cannot_be_recorded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -207,6 +255,9 @@ def test_nothing_is_edited_when_the_start_cannot_be_recorded(
     with pytest.raises(UncertainResult, match="VERA did not edit any clip"):
         case.run("safe")
     assert _where(case) == before
+    assert case.resolve.saves == 0
+    assert case.project.timelines == [case.timeline]
+    assert not case.project.root.children and not case.project.imported
 
 
 def _built_with(

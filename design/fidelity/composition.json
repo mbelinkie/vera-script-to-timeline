@@ -1255,48 +1255,12 @@
       ]
     },
     {
-      "id": "settings.paid.monthly-limit",
-      "area": "header-settings",
-      "control": "Limit monthly spending",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2259",
-      "sites": [
-        "project-settings-sections.js#limit"
-      ]
-    },
-    {
-      "id": "settings.paid.no-limit",
-      "area": "header-settings",
-      "control": "No monthly spending limit",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2259",
-      "sites": [
-        "project-settings-sections.js#limit"
-      ]
-    },
-    {
       "id": "settings.paid.prefer-captions",
       "area": "header-settings",
       "control": "Prefer source captions",
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2260",
       "sites": [
         "project-settings-sections.js#paid"
-      ]
-    },
-    {
-      "id": "settings.paid.transcription",
-      "area": "header-settings",
-      "control": "Who can start paid transcription",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2258",
-      "sites": [
-        "project-settings-sections.js#service"
-      ]
-    },
-    {
-      "id": "settings.paid.translation",
-      "area": "header-settings",
-      "control": "Who can start paid translation",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2258",
-      "sites": [
-        "project-settings-sections.js#service"
       ]
     },
     {
@@ -1508,6 +1472,18 @@
     }
   ],
   "unavailableConditions": {
+    "settings.catalog.paid-transcription.no-client": [
+      "project-settings-sections.js#service"
+    ],
+    "settings.catalog.paid-translation.no-client": [
+      "project-settings-sections.js#service"
+    ],
+    "settings.catalog.monthly-limit.no-client": [
+      "project-settings-sections.js#limit"
+    ],
+    "settings.catalog.no-limit.no-client": [
+      "project-settings-sections.js#limit"
+    ],
     "footer.pace.no-settings": [
       "footer.js#createFooter"
     ],

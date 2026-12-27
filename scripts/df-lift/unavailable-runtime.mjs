@@ -58,6 +58,10 @@ export function collectUnavailable(root = document) {
         (!type || attr("type") === type), fact("catalog-client", section) === "false");
     };
     switch (id) {
+      case "settings.catalog.paid-transcription.no-client": return catalog("svc-asr", "select");
+      case "settings.catalog.paid-translation.no-client": return catalog("svc-mt", "select");
+      case "settings.catalog.monthly-limit.no-client": return catalog("monthly-limit", "input", "radio");
+      case "settings.catalog.no-limit.no-client": return catalog("no-limit", "input", "radio");
       case "settings.catalog.description.no-client": return catalog("description", "textarea");
       case "settings.catalog.join-policy.no-client": return catalog("join-policy", "input", "checkbox");
       case "settings.catalog.ownership.no-client": return catalog("ownership", "button", "button");

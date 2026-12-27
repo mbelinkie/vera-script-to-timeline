@@ -201,6 +201,18 @@ async function enrolledWalk(page, ctx, viewport, size, manifest, receipts, fixtu
     await page.locator(settings + ` [data-set-nav="${section}"]`).click();
     await record("settings-" + section, settings + ` [data-set-nav="${section}"][aria-current="true"]`,
       settings + " [data-set-body] :is(input, button, select, textarea)");
+    if (section === "paid") {
+      for (const [control, id] of [["svc-asr", "paid-transcription"], ["svc-mt", "paid-translation"],
+        ["monthly-limit", "monthly-limit"], ["no-limit", "no-limit"]]) {
+        const field = page.locator(settings + ` [data-catalog-control="${control}"]`);
+        assert.equal(await field.count(), 1);
+        assert.equal(await field.locator("xpath=ancestor::*[@data-audit-catalog-client][1]").getAttribute("data-audit-catalog-client"), "false");
+        assert.equal(await field.getAttribute("data-unavailable-condition"), "settings.catalog." + id + ".no-client");
+        assert.equal(await field.getAttribute("data-unavailable-control"), null);
+        assert.ok(receipts.at(-1).controls.some(item => item.id === "settings.catalog." + id + ".no-client" &&
+          item.predicate?.control && item.predicate?.unavailable), "local paid fallback is witnessed: " + id);
+      }
+    }
   }
   await page.locator(settings + " [data-set-close]").click();
   await load({ float: "music" });
