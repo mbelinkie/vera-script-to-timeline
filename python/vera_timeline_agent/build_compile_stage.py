@@ -67,6 +67,9 @@ class CompileStagePort:
                 if name.startswith("ordinary-pdf:")
             ),
         )
+        spotlight_payloads = {
+            item["payloadId"] for item in original.get("pageSpotlights", [])
+        }
         for row in expected["requirements"]:
             matches = [
                 d
@@ -87,6 +90,7 @@ class CompileStagePort:
                     or (
                         matches[0]["sourceSnapshot"]["system"] == "captured_frame"
                         and matches[0].get("selectedPage")
+                        and row["payloadId"] in spotlight_payloads
                     )
                 )
                 and snapshot.file(f"source:{row['mediaReferenceId']}").suffix.lower()
