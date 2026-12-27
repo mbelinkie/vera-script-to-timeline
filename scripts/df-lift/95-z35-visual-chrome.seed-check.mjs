@@ -299,7 +299,7 @@ async function assertChrome(next, saved, expected, viewport) {
   }
 }
 
-// The note shows on hover and on keyboard focus, and + Visual comes to full strength.
+// Nothing here says it is unavailable, and + Visual comes to full strength.
 async function assertNotes(next) {
   const note = locator => locator.evaluate(node => [getComputedStyle(node, "::after").display,
     getComputedStyle(node, "::after").content, getComputedStyle(node).opacity]);
@@ -311,19 +311,16 @@ async function assertNotes(next) {
   assert.notEqual(content, '"Not available yet"');
   assert.equal(opacity, "1");
   await next.mouse.move(0, 0);
-  for (const selector of ["[data-z35-return] [data-frame]"]) {
-    const button = next.locator(selector).first();
-    await button.scrollIntoViewIfNeeded();
-    await button.hover();
-    assert.deepEqual(await note(button), ["block", '"Not available yet"', "1"], "hover note: " + selector);
-    await next.mouse.move(0, 0);
-    assert.equal((await note(button))[0], "none");
-    await next.keyboard.press("Shift");
-    await button.focus();
-    assert.deepEqual(await note(button), ["block", '"Not available yet"', "1"], "focus note: " + selector);
-    await button.blur();
-    assert.equal((await note(button))[0], "none");
-  }
+  // #2226: the "OC resumes" framing works too, so it says nothing on hover or keyboard focus.
+  const frame = next.locator("[data-z35-return] [data-frame]").first();
+  await frame.scrollIntoViewIfNeeded();
+  await frame.hover();
+  assert.notEqual((await note(frame))[1], '"Not available yet"', "hover");
+  await next.mouse.move(0, 0);
+  await next.keyboard.press("Shift");
+  await frame.focus();
+  assert.notEqual((await note(frame))[1], '"Not available yet"', "focus");
+  await frame.blur();
   assert.equal(await next.locator("[data-z35-addzone] [data-addvisual]").first().evaluate(node =>
     getComputedStyle(node).opacity), "0.24", "+ Visual rests at 24%");
 }
