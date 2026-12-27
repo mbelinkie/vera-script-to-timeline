@@ -197,7 +197,10 @@ it("refreshes a stale card from the collaborator's saved copy when Cancel return
 it("inserts an exclusive Wall of Text row below the selected row in one Undo step", async () => {
   await localStudio(async (page, h, spoken, empty) => {
     await page.locator(`[data-rowmenu="${spoken}"]`).click();
-    await page.getByRole("menuitem", { name: "Add Wall of Text row below" }).click();
+    await page.keyboard.press("ArrowUp");
+    const add = page.getByRole("menuitem", { name: "Add Wall of Text row below" });
+    expect(await add.evaluate(node => node === node.ownerDocument.activeElement)).toBe(true);
+    await page.keyboard.press("Enter");
     await expect.poll(() => savedTexts(h)).toEqual(["Narration", "visual_only", ""]);
     const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const [before, wall, after] = document.activeDraft.blocks;
