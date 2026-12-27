@@ -1,3 +1,4 @@
+import { syncStashSize } from "./view-preferences.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { sidebarPanel } from "./z11-row2-data.js";
@@ -32,16 +33,21 @@ export default {
     // This version renders every canonical outline entry expanded. The target
     // is the item itself, not its section, note attachment or action button.
     saved.revealCommentStash = rowId => !disposed && revealCommentTarget(root, "data-sitem", rowId);
+    const preferences = ctx.viewPreferences;
+    const unsubscribe = preferences?.subscribe(values => { if (root) syncStashSize(root, values); });
     ctx.defer(() => {
       delete saved.revealCommentStash;
       disposed = true;
+      unsubscribe?.();
       title?.remove();
       root?.remove();
     });
     const render = () => {
       if (disposed) return;
       viewport = ctx.viewport();
-      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures);
+      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(ctx.edits?.writable), pictures, preferences);
+      const sliderFocused = Boolean(root) && root.querySelectorAll("[data-strel]")[0] === ctx.document.activeElement;
+      const scrollTop = root?.scrollTop;
       const nextTitle = renderSidePanelHeader(ctx.document, viewport, header, "Stash");
       nextTitle.querySelectorAll("button")[0].setAttribute("data-z40-unwired", "");
       ctx.requireSlot("sidePanel").append(nextTitle, next);
@@ -49,6 +55,8 @@ export default {
       root?.remove();
       title = nextTitle;
       root = next;
+      if (scrollTop !== undefined) root.scrollTop = scrollTop;
+      if (sliderFocused) root.querySelectorAll("[data-strel]")[0].focus({ preventScroll: true });
     };
     render();
     ctx.onResize(render);
