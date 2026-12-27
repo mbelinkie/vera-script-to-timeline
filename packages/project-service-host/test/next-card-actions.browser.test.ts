@@ -156,15 +156,20 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
           } else {
             await reopened.locator(cardSelector).waitFor({ state: "visible" });
             const caps = prose(reopened, row.id).locator(`[data-z22-slot="${replacement.id}"]`);
-            await expect.poll(() => caps.evaluateAll(nodes => nodes.map(cap => {
-              const edge = cap.getAttribute("data-z22-cap");
-              const step = edge === "start" ? "nextElementSibling" : "previousElementSibling";
-              for (let node = cap[step]; node; node = node[step]) {
-                const word = node.matches("[data-w]") ? node : node.querySelector("[data-w]");
-                if (word) return [edge, word.getAttribute("data-w")];
-              }
-              return [edge, null];
-            })), poll).toEqual([["start", coveredWord.id], ["end", coveredWord.id]]);
+            if (type === "undefined") {
+              // Visual Undefined draws its card without brackets on the prose.
+              expect(await caps.count()).toBe(0);
+            } else {
+              await expect.poll(() => caps.evaluateAll(nodes => nodes.map(cap => {
+                const edge = cap.getAttribute("data-z22-cap");
+                const step = edge === "start" ? "nextElementSibling" : "previousElementSibling";
+                for (let node = cap[step]; node; node = node[step]) {
+                  const word = node.matches("[data-w]") ? node : node.querySelector("[data-w]");
+                  if (word) return [edge, word.getAttribute("data-w")];
+                }
+                return [edge, null];
+              })), poll).toEqual([["start", coveredWord.id], ["end", coveredWord.id]]);
+            }
           }
           expect(await reopened.locator(`[data-vmore="${slot.id}"]`).count()).toBe(0);
           const reopenedOrphans = reopened.locator('[data-cmt-grp="orph"]');
