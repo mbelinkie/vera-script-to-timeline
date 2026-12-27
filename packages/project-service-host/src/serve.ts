@@ -33,7 +33,7 @@ import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFrom
   type ProblemReportConfig } from "./problem-reports.js";
 import { HttpMaintenanceDrain, listenQaHttp, presenterAnalysisProject } from "./http.js";
 import { createHistorySizeWatch, databaseDisk, readHistorySize } from "./history-size.js";
-import { createFrontDoor, readFrontDoorSecret, type FrontDoor } from "./front-door.js";
+import { contributionKey, createFrontDoor, readFrontDoorSecret, type FrontDoor } from "./front-door.js";
 import { createSharedResearchAccess } from "./shared-research.js";
 import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
@@ -210,6 +210,9 @@ export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructu
   readonly verifiedIdentity?: VerifiedCatalogIdentityPort;
   readonly sessions?: BrowserAccountPort;
   readonly countdownRoot: string;
+  /** #793: turn on Show contributions, signed with a key made from the front-door secret.
+   * The shared start command leaves it off until the screen it needs is there (#1186). */
+  readonly contributions?: boolean;
   /** #287: while this file exists the release is not committed yet. Research closes its
    * own doors on the same file; here it closes the build agent's, which do not pass Research. */
   readonly pendingFile?: string;
@@ -226,23 +229,25 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
       infrastructure.admission.identity.database.databaseName !== config.databaseName ||
       infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
       infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
-  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, privateResearchOrigin, ...rest } = infrastructure;
+  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, contributions, privateResearchOrigin, ...rest } = infrastructure;
   if (pendingFile !== undefined && !isAbsolute(pendingFile)) throw new QaStartupRefusal();
   let frontDoor: FrontDoor | undefined;
   let researchSecret: string | undefined;
+  let contributionSigningKey = infrastructure.contributionSigningKey;
   if (frontDoorSecretFile !== undefined) {
     if (verifiedIdentity || sessions || !isAbsolute(frontDoorSecretFile)) throw new QaStartupRefusal();
     try {
       researchSecret = await readFrontDoorSecret(frontDoorSecretFile, protectedCheckoutRoots());
       frontDoor = createFrontDoor(researchSecret);
-    }
-    catch { throw new QaStartupRefusal(); }
+      if (contributions) contributionSigningKey ??= contributionKey(researchSecret);
+    } catch { throw new QaStartupRefusal(); }
   }
+  if (contributions && !contributionSigningKey) throw new QaStartupRefusal();
   const ports = frontDoor ?? (verifiedIdentity && sessions ? { verifiedIdentity, sessions } : undefined);
   if (!ports || (privateResearchOrigin !== undefined && !researchSecret)) throw new QaStartupRefusal();
   // The existing browser gateway consumes a trusted session and forwards only
   // independently verified bearer credentials. Sign-in is front-door-owned.
-  return await startServer(config, { ...rest,
+  return await startServer(config, { ...rest, ...(contributionSigningKey && { contributionSigningKey }),
     historySize: infrastructure.historySize ?? historySizeOutput(process.env),
     accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile,
     privateResearchOrigin !== undefined && researchSecret ? { url: privateResearchOrigin, secret: researchSecret } : undefined);
@@ -577,7 +582,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         async request => documents.readFootageReplacementReceipt(await enrolledPrincipal(), request));
     closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
-      origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
+      origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
+      auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       Boolean(accountResearchCatalog && (infrastructure.researchMedia || infrastructure.accountResearchMedia)), speech, readSavedHead,
     );
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
