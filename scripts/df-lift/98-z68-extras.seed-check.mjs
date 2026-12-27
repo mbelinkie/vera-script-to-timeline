@@ -259,7 +259,7 @@ export default {
       const settle = async revision => {
         await next.waitForFunction(async revision => {
           const state = (await import("/next/app.js")).currentEdits();
-          return state.message || state.save === "saved" && state.revision > revision;
+          return state.save === "saved" && state.revision > revision;
         }, revision, { timeout: 15000 });
         assert.equal(await next.evaluate(async () => (await import("/next/app.js")).currentEdits().message), "");
         return journey.readSaved();
@@ -334,19 +334,25 @@ export default {
       await next.locator("[data-oback]").click();
       await next.locator("[data-oaccept]").click();
       await notice.locator('[data-z68-research-choice="keep"]').click();
+      // A transient writer notice is not a durable acceptance receipt.
+      await next.locator("[data-z56-dialog][open]").waitFor({ state: "detached" });
       const attached = await settle(fallbackUndone.revision);
       const source = fallbackUndone.document.stash.flatMap(bundle => bundle.rows).find(row => row.id === clipId);
       const owner = attached.document.activeDraft.blocks.find(row => row.id === target.id);
-      const slot = owner.primaryVisualSequence.slots.find(slot => slot.payload?.payloadId === source.payload.payloadId);
-      assert.ok(slot, "saved visual payload is attached exactly once");
+      const matches = owner.primaryVisualSequence.slots.filter(slot => slot.payload?.payloadId === source.payload.payloadId);
+      assert.equal(matches.length, 1, "saved visual payload is attached exactly once");
+      const slot = matches[0];
       assert.deepEqual(slot.payload.researchClip, source.researchClip);
       assert.equal(slot.boundaryBefore.anchor.tokenId, target.tokens[1].id);
       const index = owner.primaryVisualSequence.slots.indexOf(slot);
-      assert.equal(owner.primaryVisualSequence.slots[index + 1].boundaryBefore.anchor.tokenId, target.tokens[3].id);
+      const returnSlot = owner.primaryVisualSequence.slots[index + 1];
+      assert.equal(returnSlot.kind, "return");
+      assert.equal(returnSlot.inpoint.tokenId, target.tokens[3].id);
       assert.ok(!attached.document.stash.flatMap(bundle => bundle.rows).some(row => row.id === clipId));
       assert.equal(attached.revision, fallbackUndone.revision + 1);
       await reopened(attached, "Attach to words");
       const attachmentUndone = await undo(attached.revision);
+      assert.equal(attachmentUndone.revision, attached.revision + 1);
       assert.deepEqual(attachmentUndone.document, fallbackUndone.document);
       console.log("TL2229 Undo PASS: Attach to words");
     } finally {
