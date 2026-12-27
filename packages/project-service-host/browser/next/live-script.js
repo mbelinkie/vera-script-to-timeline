@@ -385,6 +385,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     connected = true;
     forgetUnsent();
     takenRefusals = takenWords = 0;
+    takenUpdateRefusals = takenUpdateWords = 0;
     known = binding.readDocument() ?? known;
     if (shown === mounted()?.head.document && JSON.stringify(shown) === JSON.stringify(known)) shown = sameAsDrawn = known;
     behind = true;
