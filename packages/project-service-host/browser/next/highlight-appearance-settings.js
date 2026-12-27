@@ -1,4 +1,4 @@
-import { readerView } from "./setting-controller.js";
+import { readerView, readConflictAttribution } from "./setting-controller.js";
 import { builder, button as makeButton, card, cardTitle, keepFocus, note, show } from "./settings-dom.js";
 // The browser runs unbundled JS. Keep these input constraints in sync with
 // @vera/contracts/highlight-appearance (covered by the controller tests).
@@ -91,7 +91,9 @@ export function createAppearanceSettings(access) {
     try {
       if (response.status === 409) {
         const current = await read();
-        emit({ phase: "conflict", current, message: "Settings changed elsewhere. Review the current values before saving again." });
+        const attribution = await readConflictAttribution(response, current, patch.setting, same);
+        emit({ phase: "conflict", current, message: (attribution ? `The current values were ${attribution.saved}.` :
+          "Settings changed elsewhere.") + " Review the current values before saving again." });
         return;
       }
       if (!response.ok) throw new Error("Write rejected");

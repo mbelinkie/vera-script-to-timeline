@@ -908,13 +908,14 @@ export class ProjectDocumentService {
       DICTIONARY_WRITE_ATTEMPTS, DICTIONARY_RETRY_PAUSE_MS);
   }
 
-  private async selectProject(db: SqlClient, projectId: string): Promise<ProjectRow> {
+  private async selectProject(db: SqlClient, projectId: string, lockLocal = false): Promise<ProjectRow> {
     // In shared mode the catalog's name and version are the only truth (Research #286).
     // stt_projects.title keeps the name from the first open and is never read here.
     const result = await db.query<ProjectRow>(this.auth.sharedCatalog ?
       "SELECT s.id,p.name AS title,p.version::text AS project_version,s.linked_research_project_ids " +
         "FROM stt_projects s JOIN public.projects p ON p.id=s.id WHERE s.id=$1" :
-      "SELECT id,title,project_version::text,linked_research_project_ids FROM stt_projects WHERE id=$1",
+      "SELECT id,title,project_version::text,linked_research_project_ids FROM stt_projects WHERE id=$1" +
+        (lockLocal ? " FOR UPDATE" : ""),
       [projectId],
     );
     const row = result.rows[0];
@@ -2842,6 +2843,7 @@ export class ProjectDocumentService {
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
     const requestDigest = fingerprint({ expectedProjectVersion: expected, title });
     return await this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
+      const row = await this.selectProject(db, projectId, true);
       const prior = await db.query<TitleMutationRow>(
         "SELECT request_digest,project_version::text,title FROM stt_project_title_mutations " +
           "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
@@ -2853,9 +2855,15 @@ export class ProjectDocumentService {
           projectVersion: int(prior.rows[0].project_version), linkedResearchProjectIds: [] },
         clientMutationId: mutationId, duplicateDelivery: true };
       }
-      const row = await this.selectProject(db, projectId);
-      if (int(row.project_version) !== expected) {
-        throw conflict({ currentProjectVersion: int(row.project_version) });
+      const currentProjectVersion = int(row.project_version);
+      if (currentProjectVersion !== expected) {
+        const change = (await db.query<{ actor_id: string; created_at: Date | string }>(
+          "SELECT actor_id,created_at FROM stt_project_title_mutations WHERE project_id=$1 " +
+          "AND project_version>$2 AND project_version<=$3 ORDER BY project_version DESC LIMIT 1",
+          [projectId, expected, currentProjectVersion],
+        )).rows[0];
+        throw conflict({ currentProjectVersion, ...(change && { currentValue: row.title,
+          ...await this.changeAttribution(db, projectId, change) }) });
       }
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Project version exhausted.");
       const changed = await db.query<{ project_version: string }>(
@@ -2891,6 +2899,33 @@ export class ProjectDocumentService {
       [projectId, actor, mutationId],
     );
     return prior.rows[0];
+  }
+
+  private async settingAttribution(db: SqlClient, projectId: string, key: ProjectSettingKey,
+    head: ProjectSettings | null, base: number, headRevision: number) {
+    type Revision = SettingsRow & { actor_id: string; created_at: Date | string };
+    let change: Revision | undefined;
+    // Walk back to the start of the current value. Later revisions can save other keys.
+    history: for (let revision = headRevision; revision > base;) {
+      const { rows } = await db.query<Revision>(
+        "SELECT settings_id,settings_revision::text,settings_json,content_digest,actor_id,created_at " +
+        "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision BETWEEN $2 AND $3 " +
+        "ORDER BY settings_revision DESC LIMIT 32", [projectId, base + 1, revision]);
+      if (!rows.length) throw unavailable();
+      for (const row of rows) {
+        if (int(row.settings_revision) !== revision) throw unavailable();
+        if (!sameSettingValue(verifiedSettingsRow(projectId, row), head, key)) break history;
+        change = row;
+        revision--;
+      }
+    }
+    if (!change) throw unavailable();
+    return await this.changeAttribution(db, projectId, change);
+  }
+
+  private async changeAttribution(db: SqlClient, projectId: string, change: { actor_id: string; created_at: Date | string }) {
+    const names = await this.auth.historyAuthorNamesInTransaction(db, projectId, [change.actor_id]);
+    return { currentChangedBy: names.get(change.actor_id) ?? null, currentChangedAt: asIso(change.created_at) };
   }
 
   private async appendSettings(
@@ -3010,7 +3045,8 @@ export class ProjectDocumentService {
         }
       }
       if (!sameSettingValue(baseDoc, headDoc, key)) {
-        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision);
+        const attribution = await this.settingAttribution(db, projectId, key, headDoc, base, headRevision);
+        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision, attribution);
       }
       if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = headRevision + 1;

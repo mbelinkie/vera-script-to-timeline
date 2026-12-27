@@ -6,6 +6,20 @@ const digest = value => typeof value === "string" && value.length === 71 && /^sh
 export const uuid = value => typeof value === "string" && value.length === 36 && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 const savedTime = date => new Intl.DateTimeFormat("en-GB", { hour: "numeric", minute: "2-digit", hourCycle: "h12" }).format(date);
 
+/** Use attribution only when it belongs to the value and revision the browser read back. */
+export async function readConflictAttribution(response, current, setting, same) {
+  const refusal = await response.json().catch(() => null);
+  if (!refusal) return null;
+  const version = setting === undefined ? refusal.currentProjectVersion : refusal.currentSettingsRevision;
+  if (version !== current.revision || refusal.setting !== setting ||
+      !Object.hasOwn(refusal, "currentValue") || !same(refusal.currentValue, current.stored)) return null;
+  const changedAt = typeof refusal.currentChangedAt === "string" ? Date.parse(refusal.currentChangedAt) : NaN;
+  if (!Number.isFinite(changedAt)) return null;
+  const name = typeof refusal.currentChangedBy === "string" ? refusal.currentChangedBy.trim() : "";
+  const time = savedTime(new Date(changedAt));
+  return { name, saved: `saved${name ? " by " + name : ""} at ${time}` };
+}
+
 /** Someone who can no longer save sees what is in effect. Their unsaved change waits in case they can again. */
 export const readerView = data => data.current && ["ready", "failed", "conflict"].includes(data.phase)
   ? { ...data, phase: "ready", draft: data.current.value, message: "", ...("intended" in data ? { intended: null } : {}) } : data;
@@ -126,7 +140,8 @@ export function createSettingController(kind, access, { request = access.request
   async function deliver(patch) {
     if (disposed() || !canWrite() || busy()) return;
     const value = kind.valueOf(patch);
-    emit({ phase: "saving", intended: value, draft: structuredClone(value ?? kind.defaultValue), message: "Saving…" });
+    emit({ phase: "saving", intended: value, draft: structuredClone(value ?? kind.defaultValue),
+      conflictName: undefined, message: "Saving…" });
     if (disposed()) return;
     let response;
     try {
@@ -144,7 +159,9 @@ export function createSettingController(kind, access, { request = access.request
     try {
       if (response.status === 409) {
         const current = await read();
-        emit({ phase: "conflict", current, message: conflictMessage(kind, current.value, value) });
+        const attribution = await readConflictAttribution(response, current, patch.setting, kind.same);
+        emit({ phase: "conflict", current, conflictName: attribution?.name,
+          message: conflictMessage(kind, current.value, value, attribution) });
         return;
       }
       if (response.status >= 500 && await settle(patch)) return;
@@ -216,8 +233,8 @@ export function createSettingController(kind, access, { request = access.request
   };
 }
 
-// The server does not say who saved the newer value or when, so neither does this.
-const conflictMessage = (kind, current, mine) => "Now in effect: " + kind.label(current) + ". Your change, " +
+const conflictMessage = (kind, current, mine, attribution) => "Now in effect: " + kind.label(current) +
+  (attribution ? ", " + attribution.saved : "") + ". Your change, " +
   kind.label(mine) + ", wasn’t saved. It’s kept here so you can apply it again.";
 
 /** A failed save keeps the attempted value on show; an unknown read is never presented as the default. */

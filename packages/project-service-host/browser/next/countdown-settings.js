@@ -1,4 +1,5 @@
 import { keepFocus } from "./settings-dom.js";
+import { readConflictAttribution } from "./setting-controller.js";
 // Project-scoped countdown intake and per-key revision CAS. Never use a
 // client folder path as a host locator; the server owns the immutable asset.
 const uuid = v => typeof v === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(v);
@@ -116,7 +117,10 @@ export function createCountdownSettings(access) {
     pending = null;
     try {
       if (response.status === 409) {
-        emit({ phase: "conflict", current: await read(), message: "Settings changed elsewhere. Review the current countdown before making another change." });
+        const current = await read();
+        const attribution = await readConflictAttribution(response, { ...current, stored: current.value }, patch.setting, same);
+        emit({ phase: "conflict", current, message: (attribution ? `The current countdown was ${attribution.saved}.` :
+          "Settings changed elsewhere.") + " Review the current countdown before making another change." });
         return;
       }
       if (!response.ok) throw new Error("Save rejected");

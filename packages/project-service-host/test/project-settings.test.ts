@@ -94,6 +94,22 @@ describe("a live role change", () => {
   });
 });
 
+it("drops conflict attribution when the verified value has moved on", async () => {
+  const key = "visualOnlyStillDurationMs";
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(view(1, { [key]: 5000 })))
+    .mockResolvedValueOnce(Response.json({ setting: key, currentValue: 6000, currentSettingsRevision: 2,
+      currentChangedBy: "Sam Lee", currentChangedAt: "2026-12-27T15:04:00.000Z" }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json(view(3, { [key]: 7000 })));
+  const controller = createSettingController(stillKind, { projectId, headers: {}, role: "producer", request, mutationId: randomUUID });
+  await controller.open();
+  controller.edit(8000);
+  await controller.save();
+  expect(controller.state()).toMatchObject({ phase: "conflict", current: { value: 7000 } });
+  expect(controller.state().conflictName).toBeUndefined();
+  expect(controller.state().message).toContain("Now in effect: 7 s.");
+});
+
 describe("project name", () => {
   it("keeps an unsaved typed name dirty even after archive removes write access", async () => {
     const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({

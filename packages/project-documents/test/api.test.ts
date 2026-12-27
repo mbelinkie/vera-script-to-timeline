@@ -699,7 +699,8 @@ describe("authenticated and bounded project-document API", () => {
     const conflict = await api(request(path, "PATCH", "owner", { ...voice, clientMutationId: randomUUID(), value: null }));
     expect(conflict.status).toBe(409);
     expect(await body(conflict)).toEqual({ error: "setting_conflict", setting: voice.setting,
-      currentValue: voice.value, currentSettingsRevision: 2 });
+      currentValue: voice.value, currentSettingsRevision: 2, currentChangedBy: null,
+      currentChangedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u) as unknown });
     const replay = await api(request(path, "PATCH", "editor", voice));
     expect(replay.status).toBe(200);
     expect(await body(replay)).toEqual({ ...receipt, duplicateDelivery: true });

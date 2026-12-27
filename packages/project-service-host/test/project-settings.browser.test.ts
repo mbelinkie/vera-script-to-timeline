@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
@@ -17,7 +18,7 @@ const settingsPath = () => "/authoring/projects/" + h.projectId + "/settings";
 const stored = async () => (await (await h.request(settingsPath())).json() as { settings: Record<string, unknown> | null }).settings ?? {};
 const title = async () => (await (await h.request("/authoring/projects/" + h.projectId)).json() as { project: { title: string } }).project.title;
 async function signedInContext(who: string, viewport: typeof sizes[number]) {
-  const context = await browser.newContext({ viewport });
+  const context = await browser.newContext({ viewport, timezoneId: "UTC" });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
   return context;
 }
@@ -78,8 +79,67 @@ it.each(sizes)("shows the signed-in account and only its available email at $wid
       expect(bounds.x).toBeGreaterThanOrEqual(0);
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(size.height);
-    } finally { await context.close(); }
       await capture(page, `account-${who}`);
+    } finally { await context.close(); }
+  }
+}, 60_000);
+
+it.each(sizes)("shows who saved the current setting until they leave, at $width x $height (#2325)", async size => {
+  const currentRevision = async () => (await (await h.request(settingsPath())).json() as { settingsRevision: number }).settingsRevision;
+  const patch = (who: string, baseSettingsRevision: number, setting: string, value: unknown) =>
+    h.request(settingsPath(), who, { method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ baseSettingsRevision, setting, value, clientMutationId: randomUUID() }) });
+  const stillKey = "visualOnlyStillDurationMs";
+  const editor = h.actors.editor!.principalId, owner = h.actors.owner!;
+  const { context, page } = await open("owner", size);
+  try {
+    await h.db.exec("ALTER TABLE stt_settings_revisions ALTER COLUMN created_at SET DEFAULT TIMESTAMPTZ '2026-12-27T15:04:00Z'");
+    await h.auth.changeMembership(h.projectId, owner, editor, "producer");
+    expect((await patch("owner", await currentRevision(), stillKey, 5000)).status).toBe(200);
+    await page.locator("[data-gear]").click();
+    await section(page, "video");
+    const still = card(page, "still"), input = still.locator("input");
+    const conflict = still.locator("[data-ps-conflict]");
+    await expect.poll(() => input.inputValue()).toBe("5");
+    const base = await currentRevision();
+    expect((await patch("editor", base, stillKey, 6000)).status).toBe(200);
+    // A newer save to a different field must not get credit for the 6 s.
+    await h.db.exec("ALTER TABLE stt_settings_revisions ALTER COLUMN created_at SET DEFAULT TIMESTAMPTZ '2026-12-27T15:05:00Z'");
+    expect((await patch("owner", base, "hideEncodedBars", true)).status).toBe(200);
+    const denied = await patch("outsider", base, stillKey, 8000);
+    expect(denied.status).toBe(403);
+    expect(Object.keys(await denied.json() as object)).toEqual(["error"]);
+    const refused = await patch("owner", base, stillKey, 8000);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ currentValue: 6000, currentChangedBy: "Sam Lee",
+      currentChangedAt: "2026-12-27T15:04:00.000Z" });
+
+    await input.fill("8"); await input.press("Enter");
+    await conflict.waitFor();
+    expect(await conflict.innerText()).toContain("Sam Lee changed this while you had settings open");
+    expect(await conflict.innerText()).toContain("Now in effect: 6 s, saved by Sam Lee at 3:04 pm.");
+    const bounds = (await conflict.boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(size.width);
+    await capture(page, "still-conflict");
+    await conflict.getByRole("button", { name: "Keep 6 s" }).click();
+
+    expect((await patch("editor", await currentRevision(), stillKey, 7000)).status).toBe(200);
+    await h.auth.changeMembership(h.projectId, owner, editor, null);
+    await input.fill("8"); await input.press("Enter");
+    await conflict.waitFor();
+    expect(await conflict.innerText()).toContain("This changed while you had settings open");
+    expect(await conflict.innerText()).toContain("Now in effect: 7 s, saved at 3:05 pm.");
+    expect(await conflict.innerText()).not.toContain("Sam Lee");
+    await conflict.getByRole("button", { name: "Apply 8 s again" }).click();
+    await saved(page, "still");
+    expect((await stored())[stillKey]).toBe(8000);
+  } finally {
+    await h.db.exec("ALTER TABLE stt_settings_revisions ALTER COLUMN created_at SET DEFAULT now()");
+    await h.auth.changeMembership(h.projectId, owner, editor, "editor");
+    await h.documents.patchSetting(h.projectId, owner, { baseSettingsRevision: await currentRevision(),
+      setting: "hideEncodedBars", value: null, clientMutationId: randomUUID() });
+    await context.close();
   }
 }, 60_000);
 
