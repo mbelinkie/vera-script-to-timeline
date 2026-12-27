@@ -262,7 +262,7 @@ it("#2228: selected Still Image and Web Capture show their existing tiles on hov
       const tile = card.locator("[data-view-thumbnail]");
       expect(await card.getAttribute("data-z32-media")).toBe("unavailable");
       expect(await width(tile)).toBe(0);
-      const art = await tile.evaluate(node => ({ background: getComputedStyle(node).backgroundImage, label: node.textContent!.trim() }));
+      const art = await tile.evaluate(node => ({ background: getComputedStyle(node).backgroundImage, label: node.textContent.trim() }));
       expect(art.background).not.toBe("none");
       expect(art.label).not.toBe("");
       await card.scrollIntoViewIfNeeded();
