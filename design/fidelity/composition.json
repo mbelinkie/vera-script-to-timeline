@@ -1246,24 +1246,6 @@
       ]
     },
     {
-      "id": "settings.members.open-to-join",
-      "area": "header-settings",
-      "control": "Open to join",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2255",
-      "sites": [
-        "project-settings-sections.js#members"
-      ]
-    },
-    {
-      "id": "settings.members.transfer",
-      "area": "header-settings",
-      "control": "Hand ownership on",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2256",
-      "sites": [
-        "project-settings-sections.js#members"
-      ]
-    },
-    {
       "id": "settings.pace.measured",
       "area": "header-settings",
       "control": "Measured narration pace from footage",
@@ -1324,15 +1306,6 @@
       "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2261",
       "sites": [
         "project-settings-sections.js#script"
-      ]
-    },
-    {
-      "id": "settings.project.description",
-      "area": "header-settings",
-      "control": "Project description",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2262",
-      "sites": [
-        "project-settings-sections.js#general"
       ]
     },
     {
