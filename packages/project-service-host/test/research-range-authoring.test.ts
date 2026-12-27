@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import type { OccurrenceMediaResolutionV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
-import { handleResearchRange, isResearchRangeRoute } from "../src/research-range-authoring.js";
+import { handleResearchRange, isResearchRangeRoute, soundStartsTooEarlyForBuild } from "../src/research-range-authoring.js";
 import { accountFixture } from "./account-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { changedRange, loggedRange, researchRangeFixture } from "./research-range-fixture.js";
@@ -15,6 +16,29 @@ import { changedRange, loggedRange, researchRangeFixture } from "./research-rang
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 type Fixture = Awaited<ReturnType<typeof researchRangeFixture>>;
 interface Compare { revision: number; digest: string; kind: string }
+
+it("matches the build's signed one-source-frame early sound limit exactly", () => {
+  type Map = OccurrenceMediaResolutionV2["sourceFrameMap"];
+  const rational = (numerator: number, denominator = 1) => ({ numerator, denominator });
+  const refuses = (rate: ReturnType<typeof rational>, video: ReturnType<typeof rational>,
+    ...audio: ReturnType<typeof rational>[]) => soundStartsTooEarlyForBuild({
+      sourceFrameMap: { decodedPackageFrameRate: rate, loggedTimeAtPackageFrameZero: video,
+        sourceAudioStreamMappings: audio.map(loggedTimeAtPackageOrigin => ({ loggedTimeAtPackageOrigin })) } as Map,
+    });
+  const fps25 = rational(25), zero = rational(0);
+  expect(refuses(fps25, zero, rational(-1, 25))).toBe(false);
+  expect(refuses(fps25, zero, rational(-1921, 48000))).toBe(true);
+  expect(refuses(fps25, zero, rational(-1919, 48000))).toBe(false);
+  expect(refuses(fps25, zero, zero)).toBe(false);
+  expect(refuses(fps25, zero)).toBe(false);
+  expect(refuses(fps25, rational(7), rational(6))).toBe(false);
+  expect(refuses(fps25, rational(1, 50), rational(-1, 50))).toBe(false);
+  expect(refuses(fps25, rational(1, 50), rational(-961, 48000))).toBe(true);
+  const ntsc = rational(24000, 1001);
+  expect(refuses(ntsc, zero, rational(-1001, 24000))).toBe(false);
+  expect(refuses(ntsc, zero, rational(-2003, 48000))).toBe(true);
+  expect(refuses(fps25, zero, zero, rational(-1921, 48000))).toBe(true);
+});
 
 describe("changed Research range routes", () => {
   let f: Fixture;
@@ -82,6 +106,8 @@ describe("changed Research range routes", () => {
     await f.media("missing");
     await json(await f.browser(at("/prepare"), { clipVersion: 4 }), 404);
     await f.media("sound-first");
+    expect(await json(await f.browser(at("/prepare"), { clipVersion: 4 }))).toEqual({ clipVersion: 4, buildable: true });
+    await f.media("sound-too-early");
     expect(await json(await f.browser(at("/prepare"), { clipVersion: 4 }))).toEqual({ clipVersion: 4, buildable: false });
     await f.media("ok");
     expect(await json(await f.browser(at("/prepare"), { clipVersion: 4 }))).toEqual({ clipVersion: 4, buildable: true });

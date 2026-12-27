@@ -1854,6 +1854,11 @@ def render_report(report: Mapping[str, Any]) -> str:
         )
     if report["archiveTimeline"]:
         lines.append(f"Archive copy kept as: {report['archiveTimeline']}")
+    if report.get("retainedMediaPaths"):
+        lines.append(
+            "Keep these media files from earlier updates; Resolve still uses them:"
+        )
+        lines.extend(f"  {path}" for path in report["retainedMediaPaths"])
     for title, key in (
         ("Updated", "rowsUpdated"),
         (

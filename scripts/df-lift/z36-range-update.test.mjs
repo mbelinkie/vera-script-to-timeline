@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
-import { cardForUse, playedText, rangeFailure, rangePair, savedRangeUse, shortfallText }
+import { cardForUse, mediaUnbuildable, playedText, rangeFailure, rangePair, savedRangeUse, shortfallText }
   from "../../packages/project-service-host/browser/next/z36-range-model.js";
 
 const projectId = "11111111-2222-4333-8444-555555555555";
@@ -176,6 +176,11 @@ test("ranges read on the source clock, with tenths only when whole seconds hide 
     { saved: "00:26–00:30", changed: "02:14–02:22" });
   assert.deepEqual(rangePair({ startMs: 1_000, endMs: 4_000 }, { startMs: 1_400, endMs: 4_300 }),
     { saved: "00:01.0–00:04.0", changed: "00:01.4–00:04.3" });
+});
+
+test("the deterministic media refusal explains the actual sound lead limit", () => {
+  assert.equal(mediaUnbuildable("00:24–00:32"),
+    "Media for 00:24–00:32 can’t be built because its sound starts more than one video frame before its picture. The clip range is saved.");
 });
 
 test("a range shorter than its narration is named before the choice", () => {
