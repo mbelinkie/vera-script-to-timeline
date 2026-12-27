@@ -96,18 +96,27 @@ it.each([false, true])("shortens only unambiguous History names across the proje
         ? fetch(h.origin + "/v1/projects/" + h.projectId + suffix, { headers: { ...headers, authorization: h.bearers[who]! } })
         : h.request("/authoring/projects/" + h.projectId + suffix, who, { headers });
     };
+    const versions = new Set<string>();
     for (const who of ["owner", "editor", "viewer"]) {
       const history = await get("/history", who);
       expect(history.status).toBe(200);
-      expect(await history.json()).toMatchObject({ revisions: [
+      const page = await history.json() as DocumentHistoryPage & { authorLabelsVersion: string };
+      expect(page).toMatchObject({ revisions: [
         { actorDisplayName: "Jonah" }, { actorDisplayName: "Mira Chen" },
       ] });
+      expect(page.authorLabelsVersion).toMatch(/^sha256:[a-f0-9]{64}$/u);
+      versions.add(page.authorLabelsVersion);
       const checkpoints = await get("/checkpoints", who);
       expect(checkpoints.status).toBe(200);
       expect(await checkpoints.json()).toMatchObject({ checkpoints: [
         { createdByDisplayName: "Jonah", approvedByDisplayName: "Mira Chen" },
-      ] });
+      ], authorLabelsVersion: page.authorLabelsVersion });
     }
+    expect(versions.size).toBe(1);
+    await h.auth.changeMembership(h.projectId, owner, h.actors.viewer!.principalId, null);
+    const after = await (await get("/history", "editor")).json() as DocumentHistoryPage & { authorLabelsVersion: string };
+    expect(after.revisions[1]?.actorDisplayName).toBe("Mira");
+    expect(versions.has(after.authorLabelsVersion)).toBe(false);
     expect((await get("/history", "outsider")).status).toBe(403);
   } finally { await h.stop(); }
 }, 120_000);

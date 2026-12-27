@@ -436,6 +436,26 @@ test("manual pages complete both capped lists independently, one request each", 
   assert.equal(f.calls.length, 8);
 });
 
+test("Load more refreshes the opening pages when the continuation has newer author labels", async () => {
+  const head = saved("local", 119);
+  const revisions = Array.from({ length: 120 }, (_, i) => ({
+    ...row(119 - i), actorDisplayName: "Mira Chen",
+  }));
+  const first = { projectId, revisions: revisions.slice(0, 20), nextBeforeRevision: 100, authorLabelsVersion: hash("a") };
+  const rest = { ...first, revisions: revisions.slice(20, 100), nextBeforeRevision: 20 };
+  const tail = { ...first, revisions: revisions.slice(100), nextBeforeRevision: null };
+  const f = fake(...[tail, first, rest, {
+    projectId, checkpoints: [], nextBeforeCheckpointId: null, authorLabelsVersion: first.authorLabelsVersion,
+  }, tail].map(body => response(200, body)));
+  const prior = { status: "available", revisions: revisions.slice(0, 100).map(r => ({
+    ...r, actorDisplayName: "Mira",
+  })), checkpoints: [], nextBeforeRevision: 20, nextBeforeCheckpointId: null, authorLabelsVersion: hash("b") };
+  const result = await readHistoryContinuation(head, prior, "revisions", f.request, headers("local"), signal());
+  assert.equal(result.status, "available");
+  assert.deepEqual(result.revisions, revisions);
+  assert.equal(f.calls.length, 5);
+});
+
 test("manual continuation fails atomically for gaps, early terminal, digest mismatch, repeated identity, denial and stale JSON", async () => {
   const head = saved("local", 25);
   const cp = { ...checkpoint(), projectId, sourceRevision: 1, sourceDigest: hash("c") };

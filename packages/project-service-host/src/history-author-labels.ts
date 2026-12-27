@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ProjectAuthorizationService, SuiteIdentityPort } from "@vera/project-authorization";
 import type { CheckpointPage, DocumentHistoryPage } from "@vera/project-documents";
 
@@ -46,7 +47,11 @@ export async function presentHistoryAuthors(request: Request, response: Response
     const headers = new Headers(response.headers);
     headers.delete("content-length");
     headers.append("vary", HISTORY_FIRST_NAMES);
-    return Response.json(page, { status: response.status, headers });
+    // All list pages share a version, including pages with no matching authors.
+    // Expose no names or membership IDs beyond the projected rows.
+    const authorLabelsVersion = "sha256:" + createHash("sha256")
+      .update(JSON.stringify([...names].sort(([a], [b]) => a.localeCompare(b)))).digest("hex");
+    return Response.json({ ...page, authorLabelsVersion }, { status: response.status, headers });
   } catch {
     // The original page was already authorized. Its full author names are safe
     // to retain if a fresh collision check cannot be completed.

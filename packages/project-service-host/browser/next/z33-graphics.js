@@ -27,7 +27,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
   if (template === defaultTemplate) Object.assign(values, {
     "0.0.3:data-vmore": graphic.id,
     "0.0.3:aria-haspopup": "menu",
-    "0.0.3:aria-label": "Visual actions: Change type, Stash, Comment, Delete",
+    "0.0.3:aria-label": "Visual actions: Trim, Change type, Stash, Comment, Delete",
     "0.0.3.0:text": "⋯",
   });
   const card = template.instantiate(document, viewport, values);

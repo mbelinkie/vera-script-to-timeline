@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { URLSearchParams } from "node:url";
 import { graphicTitle, savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
 import { cardLabel, graphicTemplate, mountGraphics } from "../../packages/project-service-host/browser/next/z33-graphics.js";
-import { cardMenu } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import region from "../../packages/project-service-host/browser/next/83-z33-graphics.region.js";
 import { loadRegions } from "./region-index.mjs";
 import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
@@ -178,8 +177,7 @@ test("whole lifted default graphic card mounts in matching right cell; resize an
     "Transparent Graphic layer. The base visual stays visible beneath this independently timed range; " +
     "it has no parent clip and creates no return. — activate for details.");
   const menu = card.querySelector("[data-vmore]");
-  const items = cardMenu({ kind: "graphic", placement: "placed" }).items;
-  assert.equal(menu.getAttribute("aria-label"), "Visual actions: " + items.map(item => item.label.replace("…", "")).join(", "));
+  assert.equal(menu.getAttribute("aria-label"), "Visual actions: Trim, Change type, Stash, Comment, Delete");
   assert.equal(menu.getAttribute("aria-haspopup"), "menu");
   // Not wired yet: the card and its ⋯ keep r36's focus order and carry the unwired marker.
   for (const control of [card, menu]) {

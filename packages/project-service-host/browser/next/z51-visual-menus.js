@@ -204,6 +204,10 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     // r36 gives a card's ⋯ aria-expanded, but not + Visual (open or closed); keep its markup.
     const expands = button.hasAttribute("data-vmore");
     if (expands) button.setAttribute("aria-expanded", "false");
+    if (visual?.kind === "graphic") {
+      button.setAttribute("aria-label", "Visual actions: " +
+        cardMenu(visual).items.map(item => item.label.replace(/…$/u, "")).join(", "));
+    }
     triggers.push({ button, rowId, visual, footage, expands,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
