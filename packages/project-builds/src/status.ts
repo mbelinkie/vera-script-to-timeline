@@ -205,11 +205,13 @@ async function checkLease(db: SqlClient, projectId: string, jobId: string,
 
 export type PrepareFrozenPageInputs = (input: {
   projectId: string;
+  payloadId: string;
   principal: UserPrincipal;
   revision: number;
   digest: string;
   document: ScriptDocumentV2;
   settings: ProjectSettings;
+  signal: AbortSignal;
 }) => Promise<{ projectRoot: string; handoff: unknown } | undefined>;
 
 export class ProjectBuildStatusService {
@@ -488,11 +490,9 @@ export class ProjectBuildStatusService {
     return outcome;
   }
 
-  /** Private manifest read for the ACTIVE, versioned, scoped transport lease. */
-  async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number,
-    options: { includePageInputs?: boolean } = {}) {
+  private async readFrozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
     if (!validId(input.projectId) || !validId(jobId) || !validEpoch(epoch)) return invalid();
-    const read = () => this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
+    const outcome = await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
       const dispatch = await checkLease(db, projectId, jobId, agentId, epoch, now);
       const frozen = await loadFrozen(db, projectId, jobId);
@@ -535,23 +535,37 @@ export class ProjectBuildStatusService {
           }),
       } };
     }, { jobId });
-    const outcome = await read();
     if ("refused" in outcome) throw new BuildServiceError("stale_snapshot", 409);
-    const { manifest, submitter } = outcome;
-    if (options.includePageInputs === false || !this.preparePageInputs) return manifest;
+    return outcome;
+  }
+
+  /** Private manifest read for the active transport lease. */
+  async frozenForAgent(input: AgentCredentialInput, jobId: string, epoch: number) {
+    return (await this.readFrozenForAgent(input, jobId, epoch)).manifest;
+  }
+
+  /** Transfer one pinned page so a slow page can be retried independently. */
+  async frozenPageForAgent(input: AgentCredentialInput, jobId: string, epoch: number,
+    payloadId: string, signal: AbortSignal) {
+    if (!validId(payloadId)) return invalid();
+    const { manifest, submitter } = await this.readFrozenForAgent(input, jobId, epoch);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
     // The Research reader may need its own database connection.
-    const pageInputs = await this.preparePageInputs({
-      projectId: manifest.projectId, principal: { principalKind: "user", principalId: submitter },
+    const pageInputs = await this.preparePageInputs?.({
+      projectId: manifest.projectId, payloadId, principal: { principalKind: "user", principalId: submitter },
       revision: manifest.documentRevision, digest: manifest.documentDigest,
       document: JSON.parse(manifest.documentJson) as ScriptDocumentV2,
       settings: JSON.parse(manifest.settingsJson) as ProjectSettings,
+      signal: deadline,
     });
-    if (!pageInputs) return manifest;
+    deadline.throwIfAborted();
+    if (!pageInputs) throw new BuildServiceError("not_found", 404);
     // Preparation can outlast the lease or overlap a change to the saved head.
-    const latest = await read();
-    if ("refused" in latest || latest.manifest.snapshotDigest !== manifest.snapshotDigest)
+    const latest = await this.frozenForAgent(input, jobId, epoch);
+    if (latest.snapshotDigest !== manifest.snapshotDigest)
       throw new BuildServiceError("stale_snapshot", 409);
-    return { ...latest.manifest, pageInputs };
+    deadline.throwIfAborted();
+    return { snapshotDigest: manifest.snapshotDigest, pageInputs };
   }
 
   /** Untrusted agent report remains labeled as untrusted, never verified-native. */

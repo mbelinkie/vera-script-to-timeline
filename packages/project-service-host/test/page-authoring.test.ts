@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { applyPageEdit, createPage, pageHead } from "@vera/contracts/page-revision";
+import { createPage, oneBoxFromLines, pageRevisionHash, readPageRevision } from "@vera/contracts/page-revision";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import type { SavedPage } from "@vera/contracts/saved-page";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
@@ -85,11 +85,14 @@ it("forwards the frozen project's explicit Spotlight settings to the leased buil
   const history = createPage({ pageId: randomUUID(), sourceId: randomUUID(), savedAt: at,
     capture: { captureId: randomUUID(), width: OUTPUT_WIDTH, height: OUTPUT_HEIGHT,
       rasterDigest: "sha256:" + createHash("sha256").update(bytes).digest("hex") } });
-  const groupId = randomUUID();
-  const added = applyPageEdit(history, pageHead(history), { kind: "add_group", groupId, name: "Marked text",
-    region: { id: randomUUID(), kind: "box", shape: "box", box: { x: 20, y: 20, width: 60, height: 20 } } }, at);
-  if (!added.ok) throw new Error("Expected a saved highlight group");
-  const { revision } = added;
+  const groupId = randomUUID(), base = history.revisions[0]!;
+  const lineBoxes = Array.from({ length: 200 }, (_, i) => ({ x: 100, y: 100 + i * 10, width: 600, height: 8 }));
+  const large: typeof base = { ...base, groups: [{ id: groupId, name: "Marked text",
+    regions: Array.from({ length: 260 }, () => ({ id: randomUUID(), kind: "text", shape: "lines",
+      box: oneBoxFromLines(lineBoxes, base.capture), lineBoxes })) }] };
+  const revision = readPageRevision({ ...large, revisionHash: pageRevisionHash(large) });
+  expect(Buffer.byteLength(JSON.stringify(revision))).toBeGreaterThan(2 * 1024 * 1024);
+  expect(Buffer.byteLength(JSON.stringify(revision))).toBeLessThan(4 * 1024 * 1024);
   const researchFor = vi.fn().mockResolvedValue({
     latestPage: vi.fn().mockResolvedValue(revision),
     exactPageRaster: vi.fn().mockResolvedValue({ revision, bytes }),
@@ -161,25 +164,35 @@ it("forwards the frozen project's explicit Spotlight settings to the leased buil
 
     await saveSettings(1);
     const missing = await claimBuild();
-    expect((await missing()).status).toBe(409);
+    expect((await missing()).status).toBe(200);
+    const pageRoute = `page-inputs/${occurrenceId}`;
+    expect((await missing(pageRoute)).status).toBe(409);
     expect((await missing("countdown/0")).status).toBe(404);
     expect(researchFor).not.toHaveBeenCalled();
 
     await saveSettings(2, appearance);
     const frozen = await claimBuild();
-    const response = await frozen();
-    const manifest: unknown = await response.json();
-    expect(response.ok, JSON.stringify(manifest)).toBe(true);
-    expect(manifest).toMatchObject({ settingsRevision: 2, pageInputs: { handoff: {
+    const manifest = await (await frozen()).json() as Record<string, unknown>;
+    expect(manifest.settingsRevision).toBe(2);
+    expect(manifest).not.toHaveProperty("pageInputs");
+    expect((await frozen(`page-inputs/${randomUUID()}`)).status).toBe(404);
+    expect(researchFor).not.toHaveBeenCalled();
+    const response = await frozen(pageRoute);
+    expect(response.status).toBe(200);
+    const transfer: unknown = await response.json();
+    expect(transfer).toMatchObject({ snapshotDigest: manifest.snapshotDigest, pageInputs: { handoff: {
       contentHash: head.document.liveContentHash,
       captures: [{ payloadId: occurrenceId, rasterDigest: revision.capture.rasterDigest,
         spotlight: { revision, appearance } }],
     } } });
     expect(researchFor).toHaveBeenLastCalledWith(owner);
+    const recheck = await frozen();
+    expect(await recheck.json()).toEqual(manifest);
+    expect(researchFor).toHaveBeenCalledTimes(1);
     // The retry uses the same frozen inputs even after the raster has entered the cache.
-    const reread = await frozen();
+    const reread = await frozen(pageRoute);
     expect(reread.ok).toBe(true);
-    expect(await reread.json()).toEqual(manifest);
+    expect(await reread.json()).toEqual(transfer);
   } finally { await h.stop(); }
 }, 90_000);
 

@@ -33,7 +33,7 @@ def package_inputs(
     return {
         "manifest": root / "compiling" / "timeline-manifest.json",
         "report": root / "compiling" / "build-report.json",
-        "document": snapshot.build_document,
+        snapshot.build_document_key: snapshot.build_document,
         "dependencies": root / "resolving_media" / "compiler-dependencies.json",
         "preparationPaths": root / "resolving_media" / "preparation-paths.json",
     }
@@ -215,7 +215,7 @@ class PackageStagePort:
         inputs = package_inputs(context, snapshot)
         build = root / "Builds" / result.build_id
         for input_name, package_name in (
-            ("document", "script-document.json"),
+            (snapshot.build_document_key, "script-document.json"),
             ("dependencies", "compiler-dependencies.json"),
             ("manifest", "timeline-manifest.json"),
             ("report", "build-report.json"),
@@ -257,7 +257,7 @@ class PackageStagePort:
         built = build_v2_package(
             inputs["manifest"],
             inputs["report"],
-            inputs["document"],
+            snapshot.build_document,
             inputs["dependencies"],
             package_root(context, snapshot),
             media_paths=media,

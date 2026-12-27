@@ -132,7 +132,7 @@ class CompileStagePort:
                 adapter_id="compiler-v2",
                 adapter_version="compiler/v2",
                 inputs={
-                    "document": snapshot.build_document,
+                    snapshot.build_document_key: snapshot.build_document,
                     "preparedDependencies": self.dependencies(context, snapshot),
                     "mediaNeeds": snapshot.write_root
                     / context.job_id

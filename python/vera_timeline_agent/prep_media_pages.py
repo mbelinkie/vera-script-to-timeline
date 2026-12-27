@@ -356,11 +356,15 @@ def bind_page_captures(
     *,
     raster_root: Path,
     tools: MediaTools,
-    spotlight_only: bool = False,
+    spotlight_payload_id: str | None = None,
 ) -> list[Json]:
     occurrences = (
-        cued_page_occurrences(document)
-        if spotlight_only
+        [
+            (payload, owner)
+            for payload, owner in cued_page_occurrences(document)
+            if payload["payloadId"] == spotlight_payload_id
+        ]
+        if spotlight_payload_id is not None
         else page_occurrences(document)
     )
     # Keep the verified delivery and descriptor for the PDF/picture-strip route.

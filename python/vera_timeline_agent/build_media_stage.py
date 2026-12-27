@@ -400,7 +400,7 @@ class MediaStagePort:
                 adapter_id="prepare-media-v2",
                 adapter_version="authoring-media-preparation/v1",
                 inputs={
-                    "document": snapshot.build_document,
+                    snapshot.build_document_key: snapshot.build_document,
                     "dependencies": snapshot.file("dependencies"),
                     "narrationTiming": snapshot.write_root
                     / context.job_id

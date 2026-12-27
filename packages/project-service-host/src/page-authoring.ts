@@ -161,6 +161,7 @@ export async function preparePageBuildInputs(
     /** From the project's settings. A page with word cues can't be prepared without it. */
     highlightAppearance?: HighlightAppearance;
     only?: ReadonlySet<string>;
+    signal?: AbortSignal;
     /** Trusted host paths, never request fields. */ projectRoot: string; inputDirectory: string },
 ) {
   return await checked(async () => {
@@ -171,6 +172,8 @@ export async function preparePageBuildInputs(
     if (head.revision !== input.expectedRevision || head.digest !== input.expectedDigest)
       throw new ProjectDocumentError("version_conflict", 409);
     const { document } = head;
+    const researchPages = await infra.researchFor?.(principal);
+    input.signal?.throwIfAborted();
     return await writePageCaptureHandoff(document, {
       projectId, principal, projectRoot: input.projectRoot,
       // Each occurrence replaces occurrenceId with its own payload ID.
@@ -180,7 +183,9 @@ export async function preparePageBuildInputs(
       ...(input.only && { only: input.only }),
       ...(input.highlightAppearance && { highlightAppearance: input.highlightAppearance }),
       ...(infra.capture && { pinnedLocal: infra.capture }),
-      ...(infra.researchFor && { researchPages: await infra.researchFor(principal) }),
+      ...(researchPages && { researchPages: {
+        exactPageRaster: (key, signal) => researchPages.exactPageRaster(key, input.signal ?? signal),
+      } }),
     }, input.inputDirectory);
   });
 }
@@ -188,20 +193,18 @@ export async function preparePageBuildInputs(
 /** Materialize the raster Spotlight inputs for the authorized, immutable build.
  * The loopback worker copies the verified cache bytes into its own snapshot. */
 export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root: () => Promise<string>): PrepareFrozenPageInputs {
-  return async ({ projectId, principal, document, revision, digest, settings }) => {
-    const only = new Set<string>();
-    for (const block of document.activeDraft.blocks) {
-      if ("resolveCut" in block && block.resolveCut) continue;
+  return async ({ projectId, payloadId, principal, document, revision, digest, settings, signal }) => {
+    const cued = document.activeDraft.blocks.some(block => {
+      if ("resolveCut" in block && block.resolveCut) return false;
       const payloads = block.type === "visual_only" ? [block.payload, ...(block.additionalVisuals ?? []).map(item => item.payload)]
         : block.type === "narration" && block.state === "active" ? [
           ...(block.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.payload.kind === "visual" ? [slot.payload] : []),
           ...block.overlayEvents.filter(item => !item.quoteBox && !item.lowerThird && !item.table).map(item => item.payload),
         ] : [];
-      for (const payload of payloads) {
-        if (payload.pictureKind === "capture" && payload.source.kind === "research_page_revision" && payload.pageCues?.length) only.add(payload.payloadId);
-      }
-    }
-    if (!only.size) return undefined;
+      return payloads.some(payload => payload.payloadId === payloadId && payload.pictureKind === "capture" &&
+        payload.source.kind === "research_page_revision" && payload.pageCues?.length);
+    });
+    if (!cued) return undefined;
     const appearance = "highlightAppearance" in settings ? settings.highlightAppearance : undefined;
     if (!appearance) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "highlight_settings_unavailable" });
     const projectRoot = await root();
@@ -209,7 +212,7 @@ export function frozenPageInputPreparer(infra: PageAuthoringInfrastructure, root
     try {
       await preparePageBuildInputs({ getDocument: () => Promise.resolve({ document, revision, digest }) }, infra, {
         projectId, principal, expectedRevision: revision, expectedDigest: digest, projectRoot, inputDirectory,
-        highlightAppearance: appearance, only,
+        highlightAppearance: appearance, only: new Set([payloadId]), signal,
       });
       const handoff = JSON.parse(await readFile(join(inputDirectory, PAGE_CAPTURE_HANDOFF_FILE), "utf8")) as {
         captures: { status: string }[];

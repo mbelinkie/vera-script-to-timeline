@@ -88,8 +88,12 @@ class FrozenBuildSnapshot:
         return self.snapshot_id
 
     @property
+    def build_document_key(self) -> str:
+        return "build-document" if "build-document" in self.inputs else "document"
+
+    @property
     def build_document(self) -> Path:
-        return self.inputs.get("build-document") or self.file("document")
+        return self.file(self.build_document_key)
 
     def file(self, name: str) -> Path:
         try:

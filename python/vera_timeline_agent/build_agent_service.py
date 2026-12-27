@@ -2,7 +2,7 @@
 
 Transport leases never authorize native effects. This runner executes at most one
 local stage, with explicitly injected #157 ports, and reports untrusted progress.
-There is deliberately no background daemon, native auto-consent, or implicit retry.
+There is deliberately no background daemon, native auto-consent, or retry of build effects.
 """
 
 from __future__ import annotations
@@ -12,9 +12,10 @@ import json
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
@@ -79,6 +80,9 @@ _AGENT = re.compile(r"sttag_[A-Za-z0-9_-]{43}\Z")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 
 _MAX_RESPONSE = 2 * 1024 * 1024
+# One Research revision (up to 4 MiB) plus its handoff.
+_MAX_PAGE_RESPONSE = 5 * 1024 * 1024
+_PAGE_TIMEOUT = 50
 _MAX_INPUT = 512 * 1024
 # Verified PDF frames and Spotlight geometry can exceed the usual limit.
 _MAX_MEDIA_DEPENDENCIES = 32 * 1024 * 1024
@@ -86,6 +90,10 @@ _MAX_MEDIA_DEPENDENCIES = 32 * 1024 * 1024
 
 class AgentTransportRefusal(RuntimeError):
     """No remote error message, secret, local path, or SQL detail is exposed."""
+
+
+class _AgentTransportUnavailable(AgentTransportRefusal):
+    """Transient failure that can be retried for a read-only transfer."""
 
 
 @dataclass(frozen=True)
@@ -293,7 +301,13 @@ class LoopbackBuildTransport:
         self._opener = build_opener(ProxyHandler({}), _NoRedirect())
 
     def _call(
-        self, method: str, path: str, payload: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        timeout: int = 8,
+        max_response: int = _MAX_RESPONSE,
     ) -> dict[str, Any]:
         data = (
             json.dumps(payload, separators=(",", ":")).encode()
@@ -308,12 +322,12 @@ class LoopbackBuildTransport:
             headers["Content-Type"] = "application/json"
         request = Request(self._base + path, data=data, headers=headers, method=method)
         try:
-            with self._opener.open(request, timeout=8) as response:
+            with self._opener.open(request, timeout=timeout) as response:
                 if response.status not in (200, 202):
                     raise AgentTransportRefusal("agent transport refused")
-                raw = response.read(_MAX_RESPONSE + 1)
+                raw = response.read(max_response + 1)
                 if (
-                    len(raw) > _MAX_RESPONSE
+                    len(raw) > max_response
                     or response.headers.get("Cache-Control") != "no-store"
                 ):
                     raise AgentTransportRefusal("unsafe agent response")
@@ -321,7 +335,18 @@ class LoopbackBuildTransport:
             if not isinstance(result, dict):
                 raise AgentTransportRefusal("invalid agent response")
             return result
-        except (HTTPError, URLError, UnicodeError, ValueError, OSError):
+        except HTTPError as error:
+            error.close()
+            if error.code in (502, 503, 504):
+                raise _AgentTransportUnavailable(
+                    "agent transport unavailable"
+                ) from None
+            raise AgentTransportRefusal(
+                "agent transport unavailable or refused"
+            ) from None
+        except (URLError, OSError, HTTPException):
+            raise _AgentTransportUnavailable("agent transport unavailable") from None
+        except (UnicodeError, ValueError):
             raise AgentTransportRefusal(
                 "agent transport unavailable or refused"
             ) from None
@@ -393,6 +418,27 @@ class LoopbackBuildTransport:
         return self._call(
             "GET", self._root() + f"/jobs/{_uuid(job_id)}/leases/{epoch}/frozen"
         )
+
+    def frozen_page_inputs(
+        self, job_id: str, epoch: int, payload_id: str
+    ) -> dict[str, Any]:
+        path = (
+            self._root()
+            + f"/jobs/{_uuid(job_id)}/leases/{epoch}/page-inputs/{_uuid(payload_id)}"
+        )
+
+        def fetch() -> dict[str, Any]:
+            # Each page can need two bounded Research reads. Renew before each
+            # attempt so a read timeout still leaves the lease available to retry.
+            self.progress(job_id, epoch, "transport", "running", None, None)
+            return self._call(
+                "GET", path, timeout=_PAGE_TIMEOUT, max_response=_MAX_PAGE_RESPONSE
+            )
+
+        try:
+            return fetch()
+        except _AgentTransportUnavailable:
+            return fetch()
 
     def progress(
         self,
@@ -535,42 +581,53 @@ def _checked_frozen(
 
 
 def _freeze_page_inputs(
-    manifest: dict[str, Any], dependencies: bytes, inputs: Path
+    manifest: dict[str, Any],
+    dependencies: bytes,
+    inputs: Path,
+    read_page: Callable[[str], dict[str, Any]] | None,
 ) -> tuple[bytes, dict[str, Path]]:
     document = json.loads(manifest["documentJson"])
     prepared = json.loads(dependencies)
     delivered = {
         item["payloadId"] for item in prepared.get("ordinaryPdfDeliveries", [])
     }
-    if not any(
-        payload["payloadId"] not in delivered
+    payload_ids = [
+        payload["payloadId"]
         for payload, _ in cued_page_occurrences(document)
-    ):
+        if payload["payloadId"] not in delivered
+    ]
+    if not payload_ids:
         return dependencies, {}
-    page_inputs = manifest.get("pageInputs")
-    if (
-        not isinstance(page_inputs, dict)
-        or not isinstance(page_inputs.get("projectRoot"), str)
-        or not isinstance(page_inputs.get("handoff"), dict)
-    ):
+    if read_page is None:
         raise AgentTransportRefusal("prepared page inputs unavailable")
-    raster_root = Path(page_inputs["projectRoot"])
-    if not raster_root.is_absolute() or ".." in raster_root.parts:
-        raise AgentTransportRefusal("invalid page capture root")
     media_paths: dict[str, str] = {}
-    try:
-        bind_page_captures(
-            document,
-            prepared,
-            media_paths,
-            inputs / "Media",
-            page_inputs["handoff"],
-            raster_root=raster_root,
-            tools=MediaTools(),
-            spotlight_only=True,
-        )
-    except (OSError, ValueError, NeedsAction) as error:
-        raise AgentTransportRefusal("prepared page inputs refused") from error
+    tools = MediaTools()
+    for payload_id in payload_ids:
+        transfer = read_page(payload_id)
+        page_inputs = transfer.get("pageInputs")
+        if (
+            transfer.get("snapshotDigest") != manifest["snapshotDigest"]
+            or not isinstance(page_inputs, dict)
+            or not isinstance(page_inputs.get("projectRoot"), str)
+            or not isinstance(page_inputs.get("handoff"), dict)
+        ):
+            raise AgentTransportRefusal("prepared page inputs unavailable")
+        raster_root = Path(page_inputs["projectRoot"])
+        if not raster_root.is_absolute() or ".." in raster_root.parts:
+            raise AgentTransportRefusal("invalid page capture root")
+        try:
+            bind_page_captures(
+                document,
+                prepared,
+                media_paths,
+                inputs / "Media",
+                page_inputs["handoff"],
+                raster_root=raster_root,
+                tools=tools,
+                spotlight_payload_id=payload_id,
+            )
+        except (OSError, ValueError, NeedsAction) as error:
+            raise AgentTransportRefusal("prepared page inputs refused") from error
     del document["liveContentHash"]
     document["liveContentHash"] = _compiler_hash(document)
     prepared["document"]["contentHash"] = document["liveContentHash"]
@@ -833,7 +890,15 @@ class LocalBuildAgentService:
             )
         except FrozenInputRefusal as error:
             raise AgentTransportRefusal(str(error)) from None
-        dependencies, page_inputs = _freeze_page_inputs(manifest, dependencies, inputs)
+        fetch_page = getattr(self.transport, "frozen_page_inputs", None)
+        dependencies, page_inputs = _freeze_page_inputs(
+            manifest,
+            dependencies,
+            inputs,
+            (lambda payload_id: fetch_page(job_id, epoch, payload_id))
+            if fetch_page is not None
+            else None,
+        )
         submission = json.dumps(
             {
                 key: manifest[key]
@@ -963,9 +1028,7 @@ class LocalBuildAgentService:
             live = _checked_frozen(
                 self.transport.frozen(job_id, epoch), self.project_id, job_id, expected
             )
-            if not _same_frozen_authority(manifest, live) or manifest.get(
-                "pageInputs"
-            ) != live.get("pageInputs"):
+            if not _same_frozen_authority(manifest, live):
                 raise AgentTransportRefusal("frozen authority changed")
             try:
                 if (
