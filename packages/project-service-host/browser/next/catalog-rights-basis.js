@@ -15,13 +15,14 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
   const chip = h("span", "ps-rights-chip");
   const summary = h("div", "ps-option-text");
   const group = h("div", "ps-stack", { role: "radiogroup", "aria-label": "Rights basis" });
-  const question = note(h, "");
+  const question = h("span", "ps-rights-question");
   const confirm = button(h, "Confirm for this project", " ps-btn-gold");
   const cancel = button(h, "Cancel");
   const actions = h("div", "ps-actions", null, client ? confirm : unwired(confirm));
   const editor = h("div", "ps-stack", null, group, actions);
   const change = button(h, "Change basis…", " ps-start");
   const status = h("span", "ps-note", { role: "status" });
+  const retry = button(h, "Try again", " ps-start");
   const body = h("div", "ps-stack");
   const row = add(card(h, "rights", cardHead(h, "Rights basis", client && chip),
     note(h, "The project’s one confirmation of the basis for using its footage. A Producer confirms it once, for the whole project.")));
@@ -37,7 +38,7 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     row.append(readOnly ? note(h, "Only a Producer can change it.") : group);
     return;
   }
-  row.append(body);
+  row.append(h("div", "ps-rights-body", null, body, status));
 
   const lifetime = new AbortController(), { signal } = lifetime;
   const writable = () => !readOnly && settings.writable && !settings.archived;
@@ -68,11 +69,12 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     const basis = current?.basis;
     chip.textContent = current ? (basis ? "Confirmed" : "Not confirmed") : "";
     chip.dataset.state = current?.state ?? "";
+    summary.className = basis ? "ps-rights-current" : "ps-rights-unconfirmed";
     summary.replaceChildren(...(basis ? [
       h("strong", "ps-option-name", null, rightsBasisLabels[basis]),
       note(h, "Confirmed by " + current.confirmedBy.displayName + " on " + date.format(new Date(current.confirmedAt)) +
         " · covers " + current.exportsCovered + " " + exportsLabel(current.exportsCovered) + " so far"),
-    ] : [note(h, "Not confirmed yet.")]));
+    ] : ["Not confirmed yet."]));
     drawChoice();
     change.disabled = !ready();
     body.replaceChildren(...[
@@ -80,12 +82,13 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
       current && !writable() && note(h, basis ? "Only a Producer can change it." : "A Producer can confirm it."),
       editing() && editor,
       basis && writable() && !refused && !changing && change,
-      status,
+      !current && !busy && retry,
     ].filter(Boolean));
   }
   function focusControl() {
     if (!signal.aborted && [row, row.ownerDocument.body].includes(row.ownerDocument.activeElement)) {
-      (change.isConnected && !change.disabled ? change : row).focus();
+      const target = change.isConnected && !change.disabled ? change : retry.isConnected ? retry : row;
+      target.focus();
     }
   }
   async function load(openChange = false) {
@@ -114,6 +117,10 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
     drawChoice();
   });
   change.addEventListener("click", () => { if (ready()) void load(true); });
+  retry.addEventListener("click", async () => {
+    await load();
+    focusControl();
+  });
   function cancelChange() {
     changing = false;
     choice = undefined;
@@ -141,15 +148,15 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly }) {
       refused = error?.status === 401 || error?.status === 403;
       try {
         current = await client.rightsBasis(signal);
-        status.textContent = refused ? "The catalog refused the change." :
+        status.textContent = refused ? "The catalog refused the save." :
           error?.status === 409 && current.version !== before.version ?
-            "Another Producer changed the rights basis; reload before trying again." :
+            (current.confirmedBy?.displayName ?? "Another Producer") + " changed this while you had settings open." :
             error?.status === 409 && current.exportsCovered !== before.exportsCovered ?
               "The export count changed. Review it and confirm the change again." :
               "VERA couldn’t confirm the save.";
       } catch {
         current = undefined;
-        status.textContent = "Couldn’t read the project’s rights basis.";
+        status.textContent = (refused ? "The catalog refused the save. " : "") + "Couldn’t read the project’s rights basis.";
       }
     } finally {
       choice = undefined;

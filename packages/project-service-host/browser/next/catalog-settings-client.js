@@ -39,7 +39,7 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
   function checkRights(value) {
     const confirmed = value?.state === "confirmed";
     const evidence = confirmed ?
-      catalogVersion(value.version) && Object.hasOwn(rightsBasisLabels, value.basis) &&
+      catalogVersion(value.version) && typeof value.basis === "string" && Object.hasOwn(rightsBasisLabels, value.basis) &&
         uuid(value.confirmedBy?.userId) && typeof value.confirmedBy.displayName === "string" &&
         typeof value.confirmedAt === "string" && Number.isFinite(Date.parse(value.confirmedAt)) :
       value?.state === "not_confirmed" && value.version === 0 &&

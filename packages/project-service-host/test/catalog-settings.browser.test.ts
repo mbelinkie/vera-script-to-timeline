@@ -647,7 +647,7 @@ type Rights = { version: number; exportsCovered: number } & (
 function rightsCatalog() {
   let current: Rights = { version: 0, exportsCovered: 0, state: "not_confirmed" };
   const writes: RightsWrite[] = [];
-  let refused = false;
+  let refused = false, readFailed = false;
   function confirm(basis: Basis, who: CatalogPerson, exportsCovered = 0) {
     current = { version: current.version + 1, exportsCovered, state: "confirmed", basis,
       confirmedAt: "2026-12-27T09:20:00.000Z", confirmedBy: { userId: ids[who], displayName: "Synthetic " + who } };
@@ -655,7 +655,10 @@ function rightsCatalog() {
   const fake = catalog("shared", async (page, root, who) => {
     await page.route("**" + root + "/rights-basis", async route => {
       const request = route.request();
-      if (request.method() === "GET") return route.fulfill({ json: { ...current, projectId: fake.project.id } });
+      if (request.method() === "GET") {
+        if (readFailed) return reject(route, 503);
+        return route.fulfill({ json: { ...current, projectId: fake.project.id } });
+      }
       expect(request.method()).toBe("PUT");
       expect(request.headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
       const command = request.postDataJSON() as RightsWrite;
@@ -670,7 +673,8 @@ function rightsCatalog() {
       return route.fulfill({ json: { ...current, projectId: fake.project.id, previousExportsCovered } });
     });
   });
-  return { open: fake.open, writes, confirm, refuse() { refused = true; }, recordExport() { current.exportsCovered += 1; } };
+  return { open: fake.open, writes, confirm, refuse() { refused = true; },
+    failReads(value: boolean) { readFailed = value; }, recordExport() { current.exportsCovered += 1; } };
 }
 
 const rights = (page: Page) => page.locator('[data-sub="rights"]');
@@ -706,6 +710,7 @@ it("explicitly confirms a rights basis, only changes it after asking, and reload
     await row.getByRole("button", { name: "Cancel" }).click();
     expect(fake.writes).toHaveLength(1);
     await startChange.click();
+    await licensed.waitFor();
     expect(await row.locator("input:checked").count()).toBe(0);
     await licensed.check();
     await change.click();
@@ -735,11 +740,13 @@ it("refreshes a stale rights basis, then reports a refused write without present
     await permission.check();
     fake.confirm("licensed_or_public_domain", "owner", 2);
     await change.click();
-    await expect.poll(() => row.innerText()).toContain("Another Producer changed the rights basis");
+    await expect.poll(() => row.innerText()).toContain("Synthetic owner changed this while you had settings open.");
     expect(await row.innerText()).toContain("Licensed or public domain");
     expect(fake.writes[0]).toMatchObject({ basis: "permission_on_file", expectedVersion: 1 });
 
     await startChange.click();
+    await permission.waitFor();
+    expect(await row.locator("input:checked").count()).toBe(0);
     await permission.check();
     fake.recordExport();
     await change.click();
@@ -754,10 +761,28 @@ it("refreshes a stale rights basis, then reports a refused write without present
     await expect.poll(() => row.innerText()).toContain("refused");
     expect(await row.innerText()).toContain("Licensed or public domain");
     expect(await row.innerText()).not.toContain("Permission on file");
+    expect(await startChange.count()).toBe(0);
     expect(fake.writes[2]).toMatchObject({ basis: "permission_on_file", expectedVersion: 2, expectedExportsCovered: 3 });
     expect(fake.writes).toHaveLength(3);
   } finally { await page.context().close(); }
 }, 30_000);
+
+it("can retry reading the rights basis before offering a choice", async () => {
+  const fake = rightsCatalog();
+  fake.failReads(true);
+  const page = await fake.open("owner");
+  try {
+    await section(page, "general");
+    const row = rights(page);
+    await expect.poll(() => row.getByRole("status").textContent()).toBe("Couldn’t read the project’s rights basis.");
+    expect(await row.getByRole("radio").count()).toBe(0);
+    fake.failReads(false);
+    await row.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => row.getByRole("radio").count()).toBe(3);
+    expect(await row.locator("input:checked").count()).toBe(0);
+    expect(fake.writes).toEqual([]);
+  } finally { await page.context().close(); }
+}, 15_000);
 
 it("shows the confirmed rights basis to non-Producers without offering a write", async () => {
   const fake = rightsCatalog();
