@@ -160,7 +160,7 @@
         "design": "s04-s05-prompter",
         "entry": "default"
       },
-      "note": "Simplify brief camera changes, compared with the design's own off look.",
+      "note": "Pending: measure the enabled Simplify brief camera changes control in its off state at both viewports.",
       "viewports": [
         "1280x800",
         "1024x768"
