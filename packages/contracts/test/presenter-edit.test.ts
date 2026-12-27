@@ -998,17 +998,57 @@ describe("saved data that is not neat", () => {
   });
 });
 
-it("keeps distinct takes from a paired sound file and plays a choice made before pairing", () => {
+it("keeps distinct sound takes and lists a take chosen before pairing only once", () => {
   const document = docOf(rowOf(1, TWO));
   const takes = madeTakes(document, [
     { reads: "RR", pauseMs: 520 }, { reads: "RR" }, { reads: "RR", recording: 1 },
   ], [{ soundOnly: true }, {}]);
+  const chosen = choose(document, takes, [1, 1]);
+  const before = check(chosen, takes).plays;
   const [sound, clip] = takes.recordings;
   clip!.separateSound = sound!.file;
   clip!.sync = { state: "paired", offsetMs: 520 };
   expect(check(document, takes).rows[0]!.takes.map(({ number }) => number)).toEqual([2, 3]);
-  const chosen = choose(document, takes, [1, 1]);
-  expect(plays(chosen, check(chosen, takes))).toEqual(["T1 a b c d e f g h i j"]);
+  const after = check(chosen, takes);
+  expect(after.plays).toEqual(before);
+  expect(plays(chosen, after)).toEqual(["T1 a b c d e f g h i j"]);
+  expect(after.rows[0]!.takes.map(({ number, inUse }) => ({ number, inUse }))).toEqual([
+    { number: 2, inUse: [] }, { number: 3, inUse: [1, 2] },
+  ]);
+});
+
+function soundAndClip(document: ScriptDocumentV2, clipTake: Partial<MadeTake> = {}) {
+  const takes = madeTakes(document, [{ reads: "R" }, { reads: "R", recording: 1, ...clipTake }],
+    [{ soundOnly: true, shotOn: "2026-11-14" }, { shotOn: "2026-11-15" }]);
+  const [sound, clip] = takes.recordings;
+  clip!.separateSound = sound!.file;
+  return { takes, clip: clip! };
+}
+
+it("matches a paired performance by words measured in both analyses", () => {
+  const document = docOf(rowOf(1, ONE));
+  const { takes, clip } = soundAndClip(document, { readings: { 1: { estimated: [0] } } });
+  clip.sync = { state: "paired", offsetMs: 0 };
+  expect(check(document, takes).rows[0]!.takes.map(({ number }) => number)).toEqual([2]);
+});
+
+it("keeps a take shortlisted before pairing visible in the row", () => {
+  const document = docOf(rowOf(1, ONE));
+  const { takes, clip } = soundAndClip(document);
+  const [soundTake, clipTake] = takes.analyses[0]!.takes;
+  const listed = change(document, { kind: "set_shortlist", rowId: rowAt(document).id, takeId: soundTake!.takeId, shortlisted: true });
+  clip.sync = { state: "paired", offsetMs: 0 };
+  expect(check(listed, takes).rows[0]!.takes).toMatchObject([{ takeId: clipTake!.takeId, shortlisted: true }]);
+  expect(rowAt(listed).presenterShortlist).toEqual([{ id: soundTake!.takeId }]);
+});
+
+it("finds a paired row on the shoot date of either original", () => {
+  const document = docOf(rowOf(1, ONE));
+  const { takes, clip } = soundAndClip(document);
+  clip.sync = { state: "paired", offsetMs: 0 };
+  expect(presenterRowsShotOn(document, takes, "2026-11-14")).toEqual([rowAt(document).id]);
+  expect(presenterRowsShotOn(document, takes, "2026-11-15")).toEqual([rowAt(document).id]);
+  expect(check(document, takes).rows[0]!.sentences[0]!.readBy.map(({ takeNumber }) => takeNumber)).toEqual([2]);
 });
 
 describe("the catalogue's shared example", () => {

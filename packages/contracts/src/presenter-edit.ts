@@ -308,14 +308,17 @@ function isSameSoundTake(sound: Take, clip: Take, offsetMs: number): boolean {
     if (reading.words.length !== other.words.length ||
         !reading.words.every(({ wordId }, index) => wordId === other.words[index]!.wordId) ||
         !sameSpokenWords(reading.evidence.said.words.join(" "), other.evidence.said.words.join(" "))) return false;
-    const words = reading.evidence.words.flatMap((word) => word.timing === "measured" ? [word] : []);
-    const pairedWords = other.evidence.words.flatMap((word) => word.timing === "measured" ? [word] : []);
-    if (!words.length || !pairedWords.length) return true;
-    // The clip's times are on its own clock. Compare positions on the recorder's clock.
+    // The word IDs match by position. Compare shared measured words on the recorder's clock.
     const tolerance = 2 * Math.max(reading.frameMs, other.frameMs);
-    const aligned = Math.abs(words[0]!.startMs - (pairedWords[0]!.startMs + offsetMs)) <= tolerance &&
-      Math.abs(words.at(-1)!.endMs - (pairedWords.at(-1)!.endMs + offsetMs)) <= tolerance;
-    timedMatch ||= aligned;
+    let compared = false;
+    const aligned = reading.evidence.words.every((word, index) => {
+      const pairedWord = other.evidence.words[index]!;
+      if (word.timing !== "measured" || pairedWord.timing !== "measured") return true;
+      compared = true;
+      return Math.abs(word.startMs - (pairedWord.startMs + offsetMs)) <= tolerance &&
+        Math.abs(word.endMs - (pairedWord.endMs + offsetMs)) <= tolerance;
+    });
+    timedMatch ||= compared && aligned;
     return aligned;
   }));
   return matched && timedMatch;
@@ -323,8 +326,11 @@ function isSameSoundTake(sound: Take, clip: Take, offsetMs: number): boolean {
 
 interface Catalogue {
   readings: ReadonlyMap<string, Reading>;
-  /** Takes that can be suggested, earliest first. */
   takes: Take[];
+  /** Takes that can be suggested, earliest first. */
+  candidates: Take[];
+  /** A sound-only take and the clip take that represents it in the row. */
+  pairedTakeIds: ReadonlyMap<string, string>;
   anyTakes: boolean;
   anyUnsettled: boolean;
 }
@@ -419,11 +425,15 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
     clips.push({ take, offsetMs: recording.sync.offsetMs });
     paired.set(hash, clips);
   }
-  // Keep all published readings addressable. Only omit the sound-only copy of a take
-  // from candidates once a paired clip actually contains that performance.
-  const candidates = takes.filter((take) => take.hasPicture ||
-    !paired.get(facts.get(take.recordingId)!.file.sha256)?.some((clip) => isSameSoundTake(take, clip.take, clip.offsetMs)));
-  return { readings, takes: candidates, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+  const pairedTakeIds = new Map<string, string>();
+  for (const take of takes) {
+    if (take.hasPicture) continue;
+    const clip = paired.get(facts.get(take.recordingId)!.file.sha256)
+      ?.find((clip) => isSameSoundTake(take, clip.take, clip.offsetMs));
+    if (clip) pairedTakeIds.set(take.takeId, clip.take.takeId);
+  }
+  const candidates = takes.filter((take) => !pairedTakeIds.has(take.takeId));
+  return { readings, takes, candidates, pairedTakeIds, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
 }
 
 // ---- where a reading can be cut --------------------------------------------
@@ -659,7 +669,7 @@ function readScript(document: ScriptDocumentV2, catalogue: Catalogue, before?: P
   const pictures = wordPictures(document);
   const notFound = new Set<string>();
   const takesOf = new Map<PresenterSentence, Set<Take>>();
-  for (const take of catalogue.takes) {
+  for (const take of catalogue.candidates) {
     for (const word of take.readings.flatMap((reading) => reading.words)) {
       const sentence = script.wordPlaces.get(word.wordId)?.sentence;
       if (sentence) takesOf.set(sentence, (takesOf.get(sentence) ?? new Set()).add(take));
@@ -1063,14 +1073,15 @@ function stripOf(lines: readonly Line[], gaps: ReadonlyMap<Line, Gap>, cuts: rea
 
 function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Catalogue): PresenterRowResult["takes"] {
   const words = new Set(row.tokens.map((token) => token.id));
-  const shortlist = new Set((row.presenterShortlist ?? []).map((take) => take.id));
-  const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => piece.reading.takeId === takeId) ? [line.number] : []);
-  const found = catalogue.takes.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
+  const listedId = (takeId: string) => catalogue.pairedTakeIds.get(takeId) ?? takeId;
+  const shortlist = new Set((row.presenterShortlist ?? []).map((take) => listedId(take.id)));
+  const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => listedId(piece.reading.takeId) === takeId) ? [line.number] : []);
+  const found = catalogue.candidates.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
   const known = new Set(found.map((take) => take.takeId));
   // A take in use is listed even when it can't be suggested, such as one from an older analysis.
   const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [reading.takeId, reading]));
   return [
-    ...[...older].filter(([takeId]) => !known.has(takeId)).map(([takeId, reading]) => ({
+    ...[...older].filter(([takeId]) => !known.has(listedId(takeId))).map(([takeId, reading]) => ({
       takeId, number: reading.takeNumber, recordingId: reading.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
     })),
     ...found.map((take) => ({
