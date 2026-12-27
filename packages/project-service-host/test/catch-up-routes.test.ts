@@ -109,6 +109,27 @@ it("counts one opening of the page as one visit, however often it has to ask", a
   } finally { await h.stop(); }
 }, 90_000);
 
+it("keeps an edit in the next page's last visit when a changed role made this page open again", async () => {
+  const h = await fixture();
+  try {
+    await read(h, "viewer");
+    const visit = randomUUID();
+    const opened = (await read(h, "viewer", { visit })).view, visits = await stored(h);
+    await retitle(h, "While the page was open");
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.viewer!.principalId, "editor");
+    expect((await read(h, "viewer", { viewToken: opened.viewToken, refresh: "true" })).status).toBe(400);
+    // The page opens again by itself, twice at once: it sees the edit, and neither is another visit.
+    for (const { view } of await Promise.all([read(h, "viewer", { visit }), read(h, "viewer", { visit })])) expect(view.pendingCount).toBe(1);
+    expect(await stored(h)).toEqual(visits);
+    // Reloaded, the edit arrived since the last visit, as well as being unreviewed.
+    const { view } = await read(h, "viewer", { visit: randomUUID() });
+    expect((await read(h, "viewer", { viewToken: view.viewToken, range: "visit" })).view).toMatchObject({ pendingCount: 1, rangeCount: 1 });
+    // What was marked reviewed meanwhile is read afresh, not remembered with the visit.
+    expect(await review(h, "viewer", view.boundaryToken)).toBe(200);
+    expect((await read(h, "viewer", { visit })).view.pendingCount).toBe(0);
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("does not read everything again when nothing has changed, or when only this person writes", async () => {
   const h = await fixture();
   const from: (number | undefined)[] = [];

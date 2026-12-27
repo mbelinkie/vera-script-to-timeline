@@ -4,7 +4,7 @@ import type { PrincipalRef } from "@vera/contracts";
 import type { ProjectAuthorizationService } from "@vera/project-authorization";
 import { ContributionCursorError, ContributionEvidenceReader, projectContributions,
   type ContributionCutoff, type ContributionPage, type ContributionTargetRequest } from "@vera/project-collaboration";
-import { ContributionReviewService, ProjectDocumentInputError, requireUuid, type ProjectApiDependencies } from "@vera/project-documents";
+import { ContributionReviewService, type ContributionVisit, ProjectDocumentInputError, requireUuid, type ProjectApiDependencies } from "@vera/project-documents";
 
 interface View {
   type: "contribution-visit/v1";
@@ -60,9 +60,10 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
   const reader = new ContributionEvidenceReader(auth, signingKey);
   const review = new ContributionReviewService(auth, reader);
   const key = Buffer.from(signingKey);
-  // A page that opens again (a lost answer, a changed role) is still the same visit: keep the
-  // prior visit it first had. Forgetting one only makes "since last visit" shorter.
-  const visits = new Map<string, ContributionCutoff>();
+  // A page that opens again (a lost answer, a changed role) is still the same visit: it keeps the
+  // prior visit it first had, and is not recorded again. Recording it would move this person's last
+  // visit past what arrived while the page was open. Forgetting one only makes "since last visit" shorter.
+  const visits = new Map<string, Promise<ContributionVisit>>();
   function signature(body: string) {
     return createHmac("sha256", key).update("contribution-visit/v1\0").update(body).digest();
   }
@@ -111,15 +112,18 @@ export function createContributionApi(auth: ProjectAuthorizationService, signing
       }
     } else {
       const captured = await reader.capture(projectId, principal);
-      const visit = await review.recordVisit(projectId, principal, captured.boundaryToken);
       const opening = query.visit === undefined ? undefined : JSON.stringify([projectId, principal.principalId, requireUuid(query.visit)]);
-      const priorVisit = opening && visits.get(opening) || visit.priorVisit;
-      if (opening) {
-        visits.set(opening, priorVisit);
+      const known = opening ? visits.get(opening) : undefined;
+      const recording = known ?? review.recordVisit(projectId, principal, captured.boundaryToken);
+      if (opening && !known) {
+        visits.set(opening, recording);
         if (visits.size > maxVisits) visits.delete(visits.keys().next().value!);
+        // Not recorded, so asking again must record it.
+        recording.catch(() => { if (visits.get(opening) === recording) visits.delete(opening); });
       }
+      const { priorVisit, reviewed: atFirst } = await recording;
       cutoff = captured.cutoff;
-      reviewed = visit.reviewed;
+      reviewed = known ? await review.readReviewed(projectId, principal, captured.boundaryToken) : atFirst;
       view = { type: "contribution-visit/v1", boundaryToken: captured.boundaryToken, priorVisit, capturedAt: Date.now(), reviewed };
       viewToken = sign(view);
     }

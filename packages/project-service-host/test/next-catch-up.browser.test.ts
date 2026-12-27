@@ -174,6 +174,12 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       await shown(a, pending + 1);
       expect((await filtered(a, { range: "rev", boundaryToken: captured.boundary })).pendingCount).toBe(pending);
 
+      // A has an edit of their own to undo, made before marking anything reviewed.
+      const texts = await savedTexts(h), undo = a.locator("[data-undo]");
+      await type(h, a, rows[1]!, " again");
+      const undoes = await undo.getAttribute("title");
+      expect(undoes).toContain("Edit narration");
+
       // The save fails on the way: nothing is reviewed, here or after a reload.
       const unchanged = await everythingElse(h), position = await positions(h);
       await a.route("**/contributions/review", route => route.fulfill({ status: 503, json: { error: "service_unavailable" } }));
@@ -191,6 +197,12 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       const after = await positions(h);
       expect(after[self]).not.toBe(position[self]);
       expect({ ...after, [self]: position[self] }).toEqual(position);
+      // Undo still holds A's own edit, takes back only that, and leaves what is pending alone.
+      expect(await undo.getAttribute("title")).toBe(undoes);
+      await undo.click();
+      await expect.poll(() => savedTexts(h), { timeout: 15_000 }).toEqual(texts);
+      expect((await look(a)).pendingCount).toBe(1);
+      expect(await positions(h)).toEqual(after);
 
       await a.reload();
       expect(await settled(a)).toMatchObject({ pendingCount: 1, kinds: ["comment"] });
