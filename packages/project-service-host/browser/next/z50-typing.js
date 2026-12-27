@@ -765,7 +765,7 @@ export function createEdits({ document, status, remount }) {
         // Research can take a while, and the writer may be elsewhere by now: never take their place.
         const active = document.activeElement;
         if (editableProse(active)) {
-          if (owner.live) owner.redrawSoon();
+          if (owner.live) owner.redrawSoon(true);
           else typedSinceMount = true;
         } else await redraw(!active || active === document.body || active.closest?.("#next-side-panel") ? focus : null);
       }

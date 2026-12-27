@@ -1107,7 +1107,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     busy: () => queued > 0,
     /** #2046: only a signed-in session has anyone to lock out. */
     ...(live?.setScriptLock && { setScriptLock: on => live.setScriptLock(on) }),
-    redrawSoon: () => live?.redrawSoon(),
+    redrawSoon: beside => live?.redrawSoon(beside),
     presentationHistoryAvailable(card, direction) {
       return read().save === "saved" && read().writable && presentationHistoryEntry(card, direction);
     },

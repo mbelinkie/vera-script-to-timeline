@@ -346,6 +346,50 @@ it("writes shared Library labels with one-step history and refuses stale collabo
   }, quoteText, true);
 }, 120_000);
 
+it("leaves the caret with the writer while a label saves, and undoes past a label that can't be undone (#2227)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library"), row = rows[2]!;
+    const selector = `[data-z41-card="${researchCandidate().id}"]`;
+    const chip = (label: string) => page.locator(selector).locator(`[data-flabfilter="${label}"]`);
+    let answer!: () => void;
+    const held = new Promise<void>(resolve => { answer = resolve; });
+    await page.route("**/authoring/research-clip-label", async route => { await held; await route.continue(); });
+    const sent = page.waitForRequest("**/authoring/research-clip-label");
+    await page.locator(selector).locator("[data-flabadd]").press("Enter");
+    await page.locator(selector).locator("[data-flabnew]").fill("Lighthouse");
+    await page.keyboard.press("Enter");
+    await sent;
+    await caret(page, row, "Another row".length);
+    await page.keyboard.type(" is");
+    answer();
+    await chip("Lighthouse").waitFor();
+    await page.keyboard.type(" here");
+    expect(await prose(page, row).innerText()).toBe("Another row is here");
+    expect(await page.evaluate(() => document.activeElement?.closest("[data-prose]")?.getAttribute("data-prose"))).toBe(row);
+    await expect.poll(() => savedTexts(h), { timeout: 15_000 }).toContain("Another row is here");
+    await page.unroute("**/authoring/research-clip-label");
+
+    // The label is the last step now; then someone else changes the same clip.
+    await chip("Lighthouse").locator("xpath=..").locator("[data-flabrm]").click();
+    await chip("Lighthouse").waitFor({ state: "hidden" });
+    const editor = await open("editor", "&panel=library");
+    await editor.locator(selector).locator("[data-flabadd]").press("Enter");
+    await editor.locator(selector).locator("[data-flabnew]").fill("Other actor");
+    await editor.keyboard.press("Enter");
+    await editor.locator(selector).locator('[data-flabfilter="Other actor"]').waitFor();
+    const undo = page.locator("[data-undo]");
+    await undo.click();
+    await chip("Other actor").waitFor();
+    expect(await chip("Lighthouse").count()).toBe(0);
+    // The refused label steps are gone; the words typed before them can still be undone.
+    await expect.poll(async () => {
+      await undo.click();
+      return prose(page, row).innerText();
+    }, { timeout: 20_000, interval: 1_000 }).not.toBe("Another row is here");
+    expect(await chip("Other actor").count()).toBe(1);
+  }, quoteText, true);
+}, 120_000);
+
 it("places Library footage at exact destinations and jumps to each saved use (#2227)", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const page = await open("owner", "&panel=library");

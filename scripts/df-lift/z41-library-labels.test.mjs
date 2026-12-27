@@ -100,7 +100,7 @@ test("finishing a label edit never takes the caret from someone who went back to
     let mounts = 0, soon = 0;
     const page = { body, activeElement: body, querySelector: selector => ({ focus: () => focused.push(selector) }) };
     const edits = createEdits({ document: page, status: {}, remount: async (_model, restore) => { mounts++; await restore(); } });
-    const writer = { live: where === "liveProse", redrawSoon: () => { soon++; }, settled: async () => {},
+    const writer = { live: where === "liveProse", redrawSoon: beside => { assert.equal(beside, true); soon++; }, settled: async () => {},
       read: () => ({ writable: true, undo: [], redo: [], document: {} }), subscribe() {},
       editLibraryLabel: async () => {
         page.activeElement = { prose, liveProse: prose, script: elsewhere }[where] ?? body;

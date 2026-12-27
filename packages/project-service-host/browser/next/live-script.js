@@ -272,6 +272,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   let known = shown;
   // A renewed connection reads the same script as a new object; that is not a change.
   let sameAsDrawn = null;
+  let besideChanged = false;
   let movedTo = null, behind = false, restoring = false, drawnWritable = false;
   // `drawnLocked`: the page shows the locked script. `takenRefusals` and `takenWords`: how much
   // of what a lock refused has been offered to copy; `lockedOutOf` stays true once anything was.
@@ -964,7 +965,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         .catch(() => null);
       return !!response?.ok && await until(() => !!binding.readState().scriptLock === on, savedHeadMs);
     },
-    redrawSoon() { behind = true; later(0); },
+    /** `beside`: what changed is beside the script (the Library), so an unchanged script is no reason to skip it. */
+    redrawSoon(beside = false) { behind = true; besideChanged ||= beside; later(0); },
     openPresence,
     close,
   };
@@ -1165,9 +1167,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (signal.aborted || !connected || !ready() || !behind) return;
     if (!mounted() || writer.busy() || inTheMiddle()) { later(retryMs); return; }
     paint();
-    if (upToDate()) { behind = false; waitingSince = 0; movedTo = null; return; }
+    if (upToDate() && !besideChanged) { behind = false; waitingSince = 0; movedTo = null; return; }
     const now = view.performance.now();
-    const wordsOnly = drawnFor() && changedTextRows(shown, binding.readDocument()) !== null;
+    const wordsOnly = !besideChanged && drawnFor() && changedTextRows(shown, binding.readDocument()) !== null;
     waitingSince ||= now;
     if (!movedTo && selectionIn(document)?.focused && now - redrawn < betweenRedrawsMs) { later(betweenRedrawsMs - (now - redrawn)); return; }
     if (wordsOnly) {
@@ -1179,6 +1181,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (quiet < quietMs && now - waitingSince < longestQuietMs) { later(quietMs - quiet); return; }
     }
     waitingSince = 0;
+    besideChanged = false;
     await redraw();
     redrawn = view.performance.now();
     if (signal.aborted) return;
