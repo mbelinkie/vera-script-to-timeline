@@ -229,6 +229,15 @@ describe.skipIf(!hasPostgres)("shared Authoring behind the front door", () => {
     expect(await used(idea)).toEqual({ used: true });
     expect(await used(randomUUID())).toEqual({ used: false });
 
+    // Taken out of the script again by live editing: free to delete, with nothing left behind.
+    const again = await join("owner");
+    again.client.change(value => {
+      const { activeDraft } = (value as unknown as { document: ScriptDocumentV2 }).document;
+      activeDraft.blocks = activeDraft.blocks.filter(block => !JSON.stringify(block).includes(clip));
+    });
+    await vi.waitFor(async () => { expect(await used(clip)).toEqual({ used: false }); }, 5000);
+    again.socket.close(); await again.closed;
+
     // Only Research's own signed question is answered.
     const path = `${FRONT_DOOR_ITEM_USE_PATH}?item=${clip}`;
     expect((await fetch(origin + path, { method: "POST" })).status).toBe(403);
