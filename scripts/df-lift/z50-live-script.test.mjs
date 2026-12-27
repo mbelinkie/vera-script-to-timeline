@@ -266,9 +266,9 @@ test("a shared Stash command retries only an unchanged source under peer typing 
 test("a Stash command refuses a changed saved branch or lost edit access during preparation", async () => {
   for (const change of ["stash", "role"]) {
     const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "before")], supportingItems: [] }] };
-    let shared = original, writable = true, prepared = 0;
+    let shared = original, writable = true, prepared = 0, commitAttempts = 0;
     const live = { document: () => shared, state: () => ({ writable, revision: 1, digest: "d", save: "saved", message: "" }),
-      labels: () => [], acknowledged: async () => true, commit() { assert.fail("stale edit must not commit"); } };
+      labels: () => [], acknowledged: async () => true, commit() { commitAttempts++; return false; } };
     const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
       request: async (_path, init) => {
         const { document } = JSON.parse(init.body);
@@ -279,6 +279,7 @@ test("a Stash command refuses a changed saved branch or lost edit access during 
       } });
     assert.equal((await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original)).ok, false);
     assert.equal(prepared, 1);
+    assert.equal(commitAttempts, 0, `${change}: stale or unauthorized preparation must not attempt a commit`);
     assert.equal(shared.stash.length, 1);
   }
 });
