@@ -499,6 +499,7 @@ export {
   type ResearchOverlapSurfaceV2,
   type ResearchClipOverlapUsageV2,
   listSavedResearchClipOccurrencesV2,
+  hasTranscriptSnapshotV2,
   type SavedResearchClipOccurrenceV2,
   type SavedResearchClipSurfaceV2,
   type ResearchClipLocationKindV2,

@@ -407,7 +407,7 @@ test("unresolved primary Research footage has the shared hover/focus control, wa
   listeners.get("pointerover")({ target: header, type: "pointerover" });
   const button = card.querySelector("[data-reselect]");
   assert.equal(button.getAttribute("data-reselect"), parent.id);
-  assert.equal(button.getAttribute("aria-label"), "Reselect the words this footage covers");
+  assert.equal(button.getAttribute("aria-label"), "Reselect the words this footage covers in “alpha beta gamma”");
   assert.equal(card.children[0], header);
   assert.equal(header.querySelector("[data-vmore]"), menu);
   assert.equal(card.children[1], button);

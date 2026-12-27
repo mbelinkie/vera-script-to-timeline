@@ -11,6 +11,7 @@ import { markStashOriginEditedV2, preserveStashOriginAfterEditV2 } from "./autho
 import { copyStashNoteAsSpokenV2, invalidateChangedStashSourceLinksV2, stashChecklistV2, stashNoteContentStampV2 } from "./authoring-v2-stash-checklist.js";
 import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearchClipOccurrenceV2, type ResearchClipTrimChangeV2 } from "./authoring-v2-research-snapshot.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { transcriptResearchClipV2 } from "./research-plain-clip.js";
 import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
   transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
@@ -813,15 +814,17 @@ function rowVisualPlacements(row: NarrationBlockV2 | VisualOnlyBlockV2): Array<N
 
 /** Active editable occurrences only. An attached clip is owned inside its
  * note, never by the derived primary mirror. Waiting/overlay/Stash work is
- * retained but not an editable presentation target. */
+ * retained but not an editable presentation target. Neither is a clip without
+ * transcript evidence: a presentation needs its YouTube identity. */
 export function findYouTubePresentationOwnerV2(document: ScriptDocumentV2, rowId: string, payloadId: string) {
   const row = document.activeDraft.blocks.find(block => block.id === rowId);
   if (!row || row.type === "section") return undefined;
   if (row.type === "visual_only") {
     const matches = [row, ...(row.additionalVisuals ?? [])].filter(visual => visual.payload.payloadId === payloadId);
     const visual = matches.length === 1 ? matches[0] : undefined;
-    if (!visual?.researchClip) return undefined;
-    return { row, payload: visual.payload, researchClip: visual.researchClip, frameBinding: visual.frameBinding,
+    const researchClip = transcriptResearchClipV2(visual?.researchClip);
+    if (!visual || !researchClip) return undefined;
+    return { row, payload: visual.payload, researchClip, frameBinding: visual.frameBinding,
       selectedSourceRange: visual.visualOnlyTiming.selectedSourceRange, sequence: undefined, slot: undefined };
   }
   if (row.type !== "narration" || row.state !== "active" || row.attachedFootage || !row.primaryVisualSequence) return undefined;
@@ -829,8 +832,9 @@ export function findYouTubePresentationOwnerV2(document: ScriptDocumentV2, rowId
   const matches = sequence.slots.filter(slot => slot.kind === "content" &&
     slot.payload.kind === "visual" && slot.payload.payloadId === payloadId);
   const slot = matches.length === 1 ? matches[0] : undefined;
-  if (slot?.kind !== "content" || slot.payload.kind !== "visual" || !slot.payload.researchClip) return undefined;
-  const researchClip = slot.payload.researchClip;
+  if (slot?.kind !== "content" || slot.payload.kind !== "visual") return undefined;
+  const researchClip = transcriptResearchClipV2(slot.payload.researchClip);
+  if (!researchClip) return undefined;
   const payload = slot.payload;
   return { row, payload, researchClip, frameBinding: payload.frameBinding,
     selectedSourceRange: payload.selectedSourceRange, sequence, slot };

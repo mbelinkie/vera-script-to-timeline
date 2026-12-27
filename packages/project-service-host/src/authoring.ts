@@ -20,6 +20,7 @@ import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, 
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import { pickupSettings, prepareSavedPickups } from "./pickup-authoring.js";
@@ -1535,7 +1536,8 @@ export function createAuthoringHandler(
           return researchResponse(200, result);
         }
         if (!research?.catalog.matchedClipCues) return researchResponse(200, { cues: null });
-        const pin = clip.researchClip;
+        const pin = transcriptResearchClipV2(clip.researchClip);
+        if (!pin) return researchResponse(200, { cues: null });
         const visible = await research.catalog.projects();
         if (!visible.some(p => p.id === pin.researchProjectId)) return researchResponse(403, { error: "research_project_forbidden" });
         const cues = await research.catalog.matchedClipCues(pin);
