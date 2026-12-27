@@ -197,6 +197,53 @@ const emptyHeader = {
   },
 };
 
+// The filter lock is of a Library with nobody and nothing to filter by: its approved
+// difference E1 (#1568) is that Logged by and Label offer only "Any", and the gate
+// calls a filled dropdown a new state. #2227 fills both from Research, so the same
+// catalog answers here without its people and labels. Nothing else in it changes.
+// The filled dropdowns are checked by the Z40 seed check and the #2227 browser test.
+const personal = { clips: ["createdByName", "tags"], quotes: ["loggerName", "topics"] };
+const options = page => page.locator('#next-side-panel [data-fp-logger] > option, #next-side-panel [data-fp-label] > option').count();
+const anyOnlyRoutes = Object.keys(personal).map(list => [
+  url => research(url, u => u.pathname.endsWith("/" + list)),
+  async route => {
+    // The page's own request says this and the host requires it; Playwright's replay leaves it out.
+    const response = await route.fetch({ headers: { ...route.request().headers(), "sec-fetch-site": "same-origin" } });
+    if (!response.ok()) return route.fulfill({ response });
+    const body = await response.json();
+    for (const item of body[list]) for (const name of personal[list]) delete item[name];
+    return route.fulfill({ response, json: body });
+  },
+]);
+// The locked picture still covers the filled dropdowns: the block is drawn first from the catalog as
+// served, and must be the same picture, pixel for pixel, as the one the lock then compares.
+const picture = async (page, region) => {
+  await page.evaluate(() => document.fonts.ready);
+  return page.locator(region.app.selector).screenshot({ animations: "disabled" });
+};
+const anyOnly = {
+  async setup({ page }, region, kind = "all") {
+    const show = async name => { if (kind !== "all") await page.locator('#next-side-panel [data-q30kind="' + name + '"]').click(); };
+    await availableQuotes(page);
+    assert.ok(await options(page) > 2, "the seeded Library fills Logged by or Label");
+    await show(kind);
+    const filled = await picture(page, region);
+    await show("all");
+    for (const pair of anyOnlyRoutes) await page.route(...pair);
+    await page.reload();
+    await ready(page);
+    await availableQuotes(page);
+    await show(kind);
+    assert.ok(filled.equals(await picture(page, region)), "filling Logged by and Label must not change the locked filter picture");
+  },
+  verify: async ({ page }) => assert.equal(await options(page), 2, "Logged by and Label offer only Any"),
+  async restore({ page }) {
+    for (const pair of anyOnlyRoutes) await page.unroute(...pair);
+    await page.reload();
+    await ready(page);
+  },
+};
+
 export const stateHook = {
   matches: region => region.id.startsWith("s03.dfz-z40-library.") ||
     region.id.startsWith("s03.dfz-z40-filters.") || region.id.startsWith("s03.dfz-z40-header."),
@@ -231,20 +278,19 @@ export const stateHook = {
     const template = "z40-library-controls-" + (kind === "all" ? "default" : kind);
     const verify = async args => {
       await availableQuotes(args.page);
+      await anyOnly.verify(args);
       await verifyTemplate({ ...args, selector: region.app.selector, template });
     };
-    if (kind === "all") return { query: {}, label: "seeded Library filters, Show all", verify };
+    if (kind === "all") return { ...anyOnly, setup: args => anyOnly.setup(args, region), query: {}, label: "seeded Library filters, Show all, no people or labels", verify };
     // Reached by clicking the kind, as the state book does; restore All after.
     return {
       query: {},
-      label: "seeded Library filters, Show " + kind,
-      async setup({ page }) {
-        await availableQuotes(page);
-        await page.locator('#next-side-panel [data-q30kind="' + kind + '"]').click();
-      },
+      label: "seeded Library filters, Show " + kind + ", no people or labels",
+      setup: args => anyOnly.setup(args, region, kind),
       verify,
       async restore({ page }) {
         await page.locator('#next-side-panel [data-q30kind="all"]').click();
+        await anyOnly.restore({ page });
       },
     };
   },

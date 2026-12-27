@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { PNG } from "pngjs";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
 import { expect, it } from "vitest";
 import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -164,7 +165,23 @@ it("#2226 Comment posts on the exact card and its marker opens that discussion a
       anchor: { kind: "card", blockId: rowId, cardId: original.id } },
       messages: [{ body: "Check this exact picture" }] }]);
     await reload(page);
-    await footage(page, rowId).locator("[data-cmt-marker]").click();
+    // #2227: Close goes back to the marker when it opened the panel, and to the toolbar when the toolbar did.
+    const marker = footage(page, rowId).locator("[data-cmt-marker]"), close = page.locator("#next-side-panel [data-cmt-side-close]");
+    const focused = (selector: string) => page.evaluate(name => document.activeElement?.matches(name) ?? false, selector);
+    await page.goto(page.url().replace("panel=comments", "panel=closed"));
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    for (const press of [() => marker.click(), () => marker.press("Enter")]) {
+      await press();
+      await page.locator("[data-cmt-panel]").filter({ hasText: "Check this exact picture" }).waitFor();
+      await close.click();
+      await close.waitFor({ state: "hidden" });
+      await expect.poll(() => focused("[data-z31-footage] [data-cmt-marker]"), poll).toBe(true);
+    }
+    await page.locator("#next-z11-row2 [data-cmt-view-btn]").click();
+    await close.click();
+    await close.waitFor({ state: "hidden" });
+    await expect.poll(() => focused("[data-cmt-view-btn]"), poll).toBe(true);
+    await marker.click();
     await expect.poll(() => page.locator("[data-cmt-msgs]").innerText(), poll).toContain("Check this exact picture");
     await capture(page, "06-comment-discussion");
   });
@@ -461,8 +478,7 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
     const { researchCatalog, ...infrastructure } = seed.infrastructure;
     const original = seed.document.activeDraft.blocks[1];
     if (original?.type !== "visual_only" || original.payload.pictureKind !== "clip" || original.payload.source.kind === "wall_of_text" || !original.researchClip || !original.frameBinding ||
-        !("video" in original.researchClip) || !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
-    const sourceTitle = original.researchClip.video.title;
+        !original.visualOnlyTiming.selectedSourceRange) throw Error("Missing verified clip");
     const row = { ...narration("Here is the verified footage"), id: original.id };
     const slot = row.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content") throw Error("Missing base slot");
@@ -508,7 +524,7 @@ it("#2226 verified narrated footage shows Trim, source alias and exact Stash", a
       await page.locator("[data-r20rensave]").click();
       await expect.poll(() => card.locator("[data-z51-renamed-title]").innerText(), poll).toBe("Harbor placement");
       await expect.poll(() => card.locator('[data-df-node="0.1.1.0"]').innerText(), poll).toBe("Harbor placement");
-      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + sourceTitle);
+      await expect.poll(() => card.locator("[data-z51-source-name]").innerText(), poll).toContain("Source: " + researchClipTitleV2(original.researchClip!));
       await capture(page, "03-verified-renamed");
       await action(page, rowId, "stash");
       const parked = async () => (await saved(h)).document.stash?.flatMap(bundle => bundle.rows)
