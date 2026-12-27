@@ -450,6 +450,44 @@ def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
     assert given["staleCorrections"] == given["resolveChangedRows"] == [row["rowId"]]
 
 
+def test_save_boundary_refuses_duplicate_owned_payload(
+    case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Isolate the save guard from reconciliation and compiler mutations."""
+    document = json.loads(case["script"].read_bytes())
+    row = next(
+        b for b in document["activeDraft"]["blocks"] if b["type"] == "visual_only"
+    )
+    row["payload"]["payloadId"] = row["id"]
+    replacement = json.dumps(document).encode()
+    monkeypatch.setattr(cli, "reconcile_script", lambda *_: replacement)
+    observation = copy.deepcopy(case["observation"])
+    observed_row = observation["rows"][0]
+    observed_row["items"][0].update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    observation["differenceCount"] = 1
+    case["observation_path"].write_text(json.dumps(observation))
+    memory = cli.memory_path(document, case["saved"])
+    memory.parent.mkdir(parents=True)
+    previous = b'{"deferred": [], "corrections": [], "presenter": {}}\n'
+    memory.write_bytes(previous)
+    target = tmp_path / "invalid-reconciliation.json"
+    with pytest.raises(ValueError, match="ENTITY_ID_DUPLICATE"):
+        cli.compare_offline(
+            case["output"],
+            case["observation_path"],
+            case["script"],
+            case["dependencies"],
+            bridge=_bridge(case),
+            inbound=True,
+            answers={observed_row["rowId"]: "Keep current script"},
+            reconciled_script=target,
+        )
+    assert not target.exists()
+    assert memory.read_bytes() == previous
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("mode", ["joined", "deleted", "visual-moved"])
 def test_joined_row_save_transaction(
