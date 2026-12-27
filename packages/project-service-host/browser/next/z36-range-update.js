@@ -215,7 +215,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       return prepare(id);
     }
     if (result.failure === "denied" && choice === "update") return lose(id, messages.denied);
-    finish(id, "deny", messages[result.failure === "denied" ? "unconfirmed" : result.failure] ?? messages.unconfirmed);
+    finish(id, "deny", result.message ?? messages[result.failure === "denied" ? "unconfirmed" : result.failure] ?? messages.unconfirmed);
     if (result.failure === "stale") void read();
   }
 

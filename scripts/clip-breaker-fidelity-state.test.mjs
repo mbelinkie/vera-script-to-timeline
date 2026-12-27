@@ -73,11 +73,13 @@ test("display fixture binds both running and verified observations to the exact 
   assert.equal(advanceOffer(first, running, expected, 3000).offered, true);
   assert.equal(advanceOffer(first, { ...running, leaseEpoch: 2 }, expected, 3000).offered, false);
   assert.equal(stageDisplay(running).percent, 28);
+  assert.equal(running.buildElapsedMs, null);
   const ready = makeSyntheticDisplay(expected, saved, true);
   assert.equal(ready.jobId, running.jobId);
   assert.equal(ready.leaseEpoch, running.leaseEpoch);
   assert.equal(matchingBuild(ready, expected), true);
   assert.equal(stageDisplay(ready).percent, 100);
+  assert.equal(ready.buildElapsedMs, 134_000);
   const origin = "http://127.0.0.1:12345";
   const url = origin + "/authoring/projects/" + projectId + "/builds/latest-display";
   const req = (method, target) => ({ method: () => method, url: () => target });

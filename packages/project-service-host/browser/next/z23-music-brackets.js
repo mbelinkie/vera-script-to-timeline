@@ -79,12 +79,13 @@ export function mountMusicBrackets(root, saved, size) {
       const parts = bed.rows.map((rowId, i) => {
         const left = leftOf(rowId);
         const spine = place(left, spineTemplate.instantiate(document, size, { "0:data-bed-spine": bed.id }));
-        const start = i === 0 ? place(left, tickStart.instantiate(document, size, { "0:data-bed-tick": "start" })) : null;
+        const start = i === 0 && !bed.calculatedStart ? place(left, tickStart.instantiate(document, size, { "0:data-bed-tick": "start" })) : null;
         const end = i === bed.rows.length - 1 && bed.endToken && !bed.calculatedEnd
           ? place(left, tickEnd.instantiate(document, size, { "0:data-bed-tick": "end" })) : null;
         for (const node of [spine, start, end]) if (node) { node.dataset.z23Bed = bed.id; node.dataset.z23Row = rowId; }
         spine.dataset.z23Part = "spine";
         if (bed.calculatedEnd && i === bed.rows.length - 1) spine.dataset.z23Calculated = "";
+        if (bed.calculatedStart && i === 0) spine.dataset.z23Calculated = "start";
         if (start) start.dataset.z23Part = "tick-start";
         if (end) end.dataset.z23Part = "tick-end";
         return { left, lane, spine, start, end };
@@ -97,6 +98,7 @@ export function mountMusicBrackets(root, saved, size) {
         let anchor = word(first, bed.startToken);
         while (anchor.previousElementSibling?.dataset.z22Cap === "start") anchor = anchor.previousElementSibling;
         startCap = cap(document, capStart, size, bed, "s", "Audio bed " + bed.title + ", starts on " + from + ".");
+        if (bed.calculatedStart) startCap.dataset.z23Calculated = "start";
         anchor.before(startCap);
         owned.push(startCap);
       }
