@@ -6,8 +6,8 @@ const record = value => value !== null && typeof value === "object" && !Array.is
 const isLine = line => record(line) && [line.id, line.rowId, line.endTokenId, line.text, line.readCamera].every(value => typeof value === "string") &&
   Array.isArray(line.cameraCues);
 
-export function pickupRequest(head, options, choices) {
-  return { ...prompterRequest(head, options), pickups: { includeContext: options.includeContext, choices } };
+export function pickupRequest(head, { includeSectionNavigation, includeNonSpokenAnnotations, includeContext }, choices) {
+  return { ...prompterRequest(head, { includeSectionNavigation, includeNonSpokenAnnotations }), pickups: { includeContext, choices } };
 }
 
 export function checkedPickups(script, head) {
