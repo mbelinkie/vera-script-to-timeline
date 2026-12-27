@@ -55,6 +55,17 @@ test("presentation uses actual subtype, safe logger and Unicode citation spans",
   }
 });
 
+test("quote filter metadata is bounded, stable and does not invalidate authorized cards", () => {
+  const [card] = projectQuoteCards([{ ...quote, logger: other.toUpperCase(), loggerName: " Dana Pell ", topics: [" Harbor ", "Harbor", "Fog"] }], doc, p);
+  assert.equal(card.loggerId, other);
+  assert.equal(card.loggerName, "Dana Pell");
+  assert.deepEqual(card.labels, ["Harbor", "Fog"]);
+  const [bad] = projectQuoteCards([{ ...quote, logger: "unknown", loggerName: "\u0000bad", topics: ["valid", 1] }], doc, p);
+  assert.equal(bad.loggerId, null);
+  assert.equal(bad.loggerName, null);
+  assert.deepEqual(bad.labels, []);
+});
+
 test("word-only and box-only uses; Stash and explicitly foreign uses never counted", () => {
   const words = { ...row, overlayEvents: [] };
   const overlay = { ...row, id: "row2", tokens: [], overlayEvents: [{ quoteBox: {

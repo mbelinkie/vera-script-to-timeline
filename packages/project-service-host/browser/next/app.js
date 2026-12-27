@@ -1,5 +1,5 @@
 import { canEditAuthoring } from "./authoring-role.js";
-import { addressParams, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, stashItemAddress, tabAddress } from "./sidebar-navigation.js";
+import { addressParams, rememberOpener, row2Selected, row2Tab, shouldMountLibrary, sidebarPanel, stashItemAddress, tabAddress } from "./sidebar-navigation.js";
 import { cardPayloadIdentity, cardAnchorPayload, cardCommentEvidence, cardCommentThreads } from "./z45-comments-model.js";
 import { createViewSwitch } from "./view-switch.js";
 import { adoptComments } from "./comment-refresh.js";
@@ -182,6 +182,8 @@ async function explainEnd() {
 }
 
 let mountedReceipt;
+// The copy a redraw is about to make current: a region read that ends meanwhile must reach it too.
+let redrawing;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     projectSettings, sortTrial, commentAccount, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
@@ -242,6 +244,7 @@ async function remount(scriptDocument, restore) {
   const { revision, digest } = edits.state() ?? savedProject.head;
   const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
   const load = view ? beginView(project) : activeLoad;
+  redrawing = project;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
@@ -260,6 +263,7 @@ async function remount(scriptDocument, restore) {
     return;
   } finally {
     if (load) load.redraw = undefined;
+    redrawing = undefined;
   }
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
@@ -343,6 +347,10 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   }
   const payloadId = anchor?.kind === "card" ? cardPayloadIdentity(cardAnchorPayload(savedProject.head.document, anchor)) : undefined;
   if (anchor?.kind === "card" && !payloadId) return false;
+  // Close goes back to the card that opened the panel; its ⋯ stands in until it has a comment marker.
+  const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
+  if (!showingComments()) rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
+    "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
   openingComment = true;
   let project = savedProject;
   void (async () => {
@@ -404,8 +412,18 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
     sessionGet = badgeGet = get;
+    async function refreshLibraryCatalog(scriptDocument) {
+      const owner = scriptWriter, actor = actorId, admission = admissionGeneration;
+      const current = () => scriptWriter === owner && actorId === actor && admissionGeneration === admission &&
+        !leaving && savedProject?.project.projectId === projectId;
+      if (!current()) return;
+      await runtime.refreshRead("z41-library-footage", {
+        project: () => savedProject, receipt: () => mountedReceipt, redrawing: () => redrawing, get: sessionGet, params,
+        document: scriptDocument, current,
+      });
+    }
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
-      libraryCatalog: () => (savedProject ?? project).libraryFootage, ...live,
+      libraryCatalog: () => (savedProject ?? project).libraryFootage, refreshLibraryCatalog, ...live,
       onChange: state => {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);
