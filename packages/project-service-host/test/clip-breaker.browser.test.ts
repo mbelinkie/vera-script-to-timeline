@@ -33,7 +33,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       const build = { projectId, jobId: "synthetic-job", targetId: null as string | null,
         revision: saved.revision, documentDigest: saved.digest, mode: "studio", status: "running",
         stageKey: "compiling", leaseEpoch: 1, buildElapsedMs: 134_000, superseded: false };
-      let noBuild = true, revoked = false, reads = 0;
+      let noBuild = false, revoked = false, reads = 0;
       await page.route("**/builds/latest-display", async route => {
         reads += 1;
         if (revoked) await route.fulfill({ status: 403, json: { error: "action_not_allowed" } });
@@ -43,19 +43,33 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       const status = page.locator("#clip-breaker-status");
       const offer = status.getByRole("button", { name: /Play while you wait/u });
       const game = page.getByRole("dialog", { name: "Clip Breaker" });
-      await expect.poll(() => reads).toBeGreaterThan(0);
-      expect(await status.isVisible()).toBe(false);
-      expect(await game.isVisible()).toBe(false);
-
-      noBuild = false;
-      await status.getByRole("progressbar").waitFor();
-      expect(await status.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("28");
+      const progress = status.getByRole("progressbar");
+      await progress.waitFor();
+      expect(await progress.getAttribute("aria-valuenow")).toBe("28");
       expect(await offer.isVisible()).toBe(false);
+      await offer.waitFor();
+      noBuild = true;
+      await status.waitFor({ state: "hidden" });
+      expect(await progress.isVisible()).toBe(false);
+      expect(await offer.isVisible()).toBe(false);
+      noBuild = false;
       await offer.waitFor();
       expect(await game.isVisible()).toBe(false);
       await offer.press("Enter");
       await game.waitFor();
       const field = game.getByRole("group", { name: "Playfield" });
+      const close = game.getByRole("button", { name: "Close Clip Breaker (Esc)" });
+      const focusRing = (node: Element) => {
+        const style = getComputedStyle(node);
+        return { active: node === document.activeElement, width: style.outlineWidth,
+          style: style.outlineStyle, color: style.outlineColor, offset: style.outlineOffset };
+      };
+      const classicRing = { active: true, width: "3px", style: "solid", color: "rgb(225, 180, 94)", offset: "3px" };
+      expect(await field.evaluate(focusRing)).toEqual(classicRing);
+      await page.keyboard.press("Shift+Tab");
+      expect(await close.evaluate(focusRing)).toEqual(classicRing);
+      await page.keyboard.press("Tab");
+      expect(await field.evaluate(focusRing)).toEqual(classicRing);
       const paddle = game.locator(".cb-paddle");
       const ball = game.locator(".cb-ball");
       expect(await game.locator(".cb-brick").allTextContents()).toContain(narration.text.split(/\s+/u)[0]);
