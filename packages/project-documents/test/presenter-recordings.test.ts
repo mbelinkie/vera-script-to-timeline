@@ -76,7 +76,7 @@ describe("presenter recordings catalogue", () => {
   it("measures only words heard in a take across its own frames and keeps the facts stable on reanalysis", async () => {
     const h = await setup(), [first, second] = example().submissions;
     expect(await h.recordings.paceSamples(PROJECT, h.viewer)).toEqual({ projectId: PROJECT, samples: [] });
-    first.takes[2]!.readings[0]!.said.words[2] = "[pause here]";
+    first.takes[2]!.readings[0]!.said.words[2] = "[pause]";
     const { analysis } = await h.recordings.publish(PROJECT, h.editor, first);
     const response = await h.recordings.paceSamples(PROJECT, h.viewer);
     expect(response.samples).toHaveLength(5);
@@ -97,9 +97,12 @@ describe("presenter recordings catalogue", () => {
     tooSlow.takes[3]!.span = { startFrame: 0, endFrame: 100 };
     // Publish it in a second project where it has a new take ID.
     const otherId = randomUUID();
-    const script = { ...example().script, projectId: otherId };
+    const script = { ...example().script, id: randomUUID(), projectId: otherId };
     await h.service.createProject(h.owner, { ...initialProject(), projectId: otherId, document: script });
-    const { analysis: foreign } = await h.recordings.publish(otherId, h.owner, { ...tooSlow, projectId: otherId });
+    const { revision, digest } = await h.service.getDocument(otherId, h.owner);
+    const { analysis: foreign } = await h.recordings.publish(otherId, h.owner, {
+      ...tooSlow, projectId: otherId, script: { documentId: script.id, revision, digest },
+    });
     const outOfRange = (await h.recordings.paceSamples(otherId, h.owner)).samples.find(
       ({ takeId }) => takeId === foreign.takes[3]!.takeId)!;
     expect(outOfRange.wordsPerMinute).toBe(43);
