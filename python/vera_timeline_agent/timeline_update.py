@@ -49,6 +49,10 @@ _NO_MOVE = (
     "Doing this would mean deleting and recreating clips and losing the "
     "finishing on them. Make this change by hand on a copy, or upgrade Resolve."
 )
+_HAND_REFRAMED = (
+    "A clip in this row was reframed by hand in Resolve. VERA cannot apply "
+    "this update while preserving that framing."
+)
 NOTHING_TO_UPDATE = (
     "The script change to this row does not alter any clip VERA placed, so "
     "there is nothing to update in Resolve."
@@ -296,6 +300,8 @@ def _retime_row(
                     [],
                     [],
                 )
+            if seen is not None and seen["status"] == ["reframed"]:
+                return _HAND_REFRAMED, [], []
             if (
                 seen is None
                 or seen["status"] != ["unchanged"]
@@ -804,6 +810,8 @@ def plan_rows(
                         "treated, not only which picture it shows. That needs "
                         "the clip recreated, which would lose its finishing."
                     )
+                elif seen is not None and seen["status"] == ["reframed"]:
+                    refusal = _HAND_REFRAMED
                 elif (
                     seen is None
                     or seen["status"] != ["unchanged"]

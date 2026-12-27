@@ -2583,3 +2583,18 @@ def test_update_refuses_to_move_a_placed_effect() -> None:
     )
     assert refusal is not None and "Build the timeline afresh" in refusal
     assert edits == []
+
+
+@pytest.mark.parametrize("duration", [10, 14])
+def test_a_reframed_clip_explains_why_its_update_is_refused(
+    duration: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Item, "GetProperty", Item.GetProperties, raising=False)
+    case = Case(
+        tmp_path, monkeypatch, {"row-2": ("new-picture", duration)}, version=V212
+    )
+    case.clip("row-2").properties["ZoomX"] = 1.25
+    report = case.run("safe")
+    refusal = next(row for row in report["rowsRefused"] if row["rowId"] == "row-2")
+    assert "reframed by hand in Resolve" in refusal["reason"]
+    assert len(case.project.timelines) == 1
