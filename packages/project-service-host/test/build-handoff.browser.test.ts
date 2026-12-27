@@ -76,7 +76,7 @@ async function startFakeAgent(h: Fixture, sources?: AcceptedSourceAuthority) {
   return {
     job,
     frozen: () => status.frozenForAgent(agent, jobId, leaseEpoch),
-    async verify() {
+    verify: async () => {
       const stageKey = "verifying_timeline", receiptDigest = sha256("synthetic timeline readback");
       await status.appendProgress(agent, jobId, { leaseEpoch, status: "running",
         stageKey, receiptDigest, reasonCode: null });
