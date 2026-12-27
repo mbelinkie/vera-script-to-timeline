@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from .observe_timeline_cli import _source_length
+from .review_gap_row import GAP_ROW_CONFLICT, _clip, _wordless, gap_row_state
 from .review_target_rules import (
     _events_by_row,
     _kinds,
@@ -28,24 +29,6 @@ _WORD_CUTS = (
     / "packages/contracts/src/review-word-cuts-cli.ts"
 )
 _BOUNDS = ("narrationSourceStartFrame", "narrationFrames", "narrationAudioHash")
-
-
-def _clip(item: Json, start: int) -> Json:
-    fields = (
-        "mediaId",
-        "name",
-        "sourceStartFrame",
-        "sourceEndFrame",
-        "trackKind",
-        "trackIndex",
-        "durationFrames",
-        "framing",
-    )
-    result = {k: item[k] for k in fields if item.get(k) is not None}
-    if not result.get("mediaId"):
-        raise ValueError("Cannot bind a Resolve cut without a media ID")
-    result["offset"] = item["startFrame"] - start
-    return result
 
 
 def _clip_key(event: Json) -> str:
@@ -338,43 +321,6 @@ def _insert(blocks: list[Json], passage: list[Json], start: int, starts: Json) -
         else next((i for i, b in enumerate(blocks) if b["id"] in starts), len(blocks))
     )
     blocks[index:index] = passage
-
-
-def _wordless(case: Json, entries: list[Json]) -> Json:
-    # Linked picture and sound in one gap are one new row with every clip.
-    items = [e["item"] for e in entries]
-    first = min(items, key=lambda i: (i["startFrame"], i["resolveItemId"]))
-    start = first["startFrame"]
-    end = max(i["startFrame"] + i["durationFrames"] for i in items)
-    # The abbreviated harbour fixtures use a 24 fps spine.
-    rate = (
-        case["baselineManifest"]
-        .get("timeline", {})
-        .get("frameRate", {"numerator": 24, "denominator": 1})
-    )
-    duration = Fraction((end - start) * rate["denominator"], rate["numerator"])
-    identity = f"{case['currentDocument']['id']}:{first['resolveItemId']}"
-    return {
-        "type": "visual_only",
-        "id": str(uuid5(NAMESPACE_URL, identity)),
-        "version": 1,
-        "payload": {
-            "kind": "visual",
-            "payloadId": str(uuid5(NAMESPACE_URL, identity + ":payload")),
-            "pictureKind": "intentional_placeholder",
-            "source": {
-                "kind": "intentional_placeholder",
-                "text": first.get("name") or "Resolve clip",
-            },
-            "audioPolicy": "mute",
-            "framingPolicy": "contain",
-        },
-        "visualOnlyTiming": {
-            "kind": "visual_only",
-            "durationOverrideMs": int(duration * 1000),
-        },
-        "resolveCut": {"clips": [_clip(item, start) for item in items]},
-    }
 
 
 def _removed_beds(case: Json, rows: list[str], seen: Json) -> set[str]:
@@ -787,6 +733,7 @@ def reconcile_script(
     starts = changes["starts"]
     held = _as_held(saved, changes["handed"], changes["given"])
     structural = False
+    replayed = 0
     transitions = [c for c in writes if "boundaryRows" in c]
     for card in (c for c in writes if "boundaryRows" not in c):
         keys = card["rows"]
@@ -810,6 +757,15 @@ def reconcile_script(
             entries = [e for e in changes["added"] if e["owner"] == keys[0]]
             block = _wordless(case, entries)
             start = min(e["item"]["startFrame"] for e in entries)
+            state = gap_row_state(blocks, block)
+            if state == "conflict":
+                raise ValueError(GAP_ROW_CONFLICT)
+            if state == "same":
+                # Keep its existing position, but let later gap insertions
+                # find this previously accepted row in chronological order.
+                starts[block["id"]] = start
+                replayed += 1
+                continue
             _insert(blocks, [block], start, starts)
             starts[block["id"]] = start
             structural = True
@@ -1000,6 +956,8 @@ def reconcile_script(
                 cut["clips"].append(_clip(top, starts[key]))
             if edits:
                 _refuse_overlap(cut["clips"])
+    if replayed == len(writes):
+        return original
     for card in transitions:
         write_transition(document, card["rows"][0], card["after"])
     if structural or transitions:

@@ -882,6 +882,75 @@ def test_new_row_keeps_linked_audio() -> None:
     assert sorted(c["trackKind"] for c in clips) == ["audio", "video"]
 
 
+def test_repeat_accept_gap_with_deferred_card(tmp_path: Path) -> None:
+    from vera_timeline_agent.review_memory import last_review, remember_review
+
+    case, history, original = _raw("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    gap[0]["durationFrames"] = 137
+    gap.insert(0, dict(gap[0], resolveItemId="copy", startFrame=1338))
+    assert [c["rows"] for c in inbound_review(case, history)["cards"]] == [
+        ["r4b"],
+        ["r4c"],
+    ]
+    first_answers = {"r4b": "Accept Resolve", "r4c": "Defer"}
+    first_review = inbound_review(case, history, first_answers)
+    first = reconcile_script(original, case, first_answers, history)
+    memory = tmp_path / "review.json"
+    remember_review(memory, first_review, case, history)
+    history = last_review(memory)
+    reopened = deepcopy(case)
+    reopened["currentDocument"] = json.loads(first)
+    original_ids = {b["id"] for b in case["currentDocument"]["activeDraft"]["blocks"]}
+    (accepted,) = [
+        b
+        for b in reopened["currentDocument"]["activeDraft"]["blocks"]
+        if b["id"] not in original_ids
+    ]
+    preview = inbound_review(reopened, history)
+    assert next(c for c in preview["cards"] if c["rows"] == ["r4c"])["carriedOver"]
+    answers = {"r4b": "Accept Resolve", "r4c": "Accept Resolve"}
+    second_review = inbound_review(reopened, history, answers)
+    second = reconcile_script(first, reopened, answers, history)
+    remember_review(memory, second_review, reopened, history)
+    blocks = json.loads(second)["activeDraft"]["blocks"]
+    assert sum(b["id"] == accepted["id"] for b in blocks) == 1
+    assert len({b["id"] for b in blocks}) == len(blocks)
+    # Accepting both at once is the reference for content and chronological order.
+    expected = json.loads(reconcile_script(original, case, answers))["activeDraft"][
+        "blocks"
+    ]
+    assert blocks == expected
+    added = [b for b in blocks if b["id"] not in original_ids]
+    assert [b["id"] for b in added] == [
+        uid(f"{case['currentDocument']['id']}:{item['resolveItemId']}")
+        for item in sorted(gap, key=lambda i: (i["startFrame"], i["resolveItemId"]))
+    ]
+    assert not last_review(memory)["deferred"]
+
+
+@pytest.mark.parametrize("linked_audio", [False, True])
+def test_repeat_accept_gap_is_byte_identical(linked_audio: bool) -> None:
+    case, history, original = _raw("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    if linked_audio:
+        picture = gap[0]
+        gap.append(
+            dict(
+                picture,
+                resolveItemId=picture["resolveItemId"] + "-audio",
+                trackKind="audio",
+                trackIndex=2,
+            )
+        )
+    (card,) = inbound_review(case, history)["cards"]
+    answers = {card["rows"][0]: "Accept Resolve"}
+    first = reconcile_script(original, case, answers, history)
+    reopened = deepcopy(case)
+    reopened["currentDocument"] = json.loads(first)
+    assert reconcile_script(first, reopened, answers, history) == first
+
+
 def test_move_with_new_picture() -> None:
     case, history, original = _raw("C07")
     extra = next(
