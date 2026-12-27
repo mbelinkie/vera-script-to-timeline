@@ -14,7 +14,7 @@ import { readDiscussions } from "./z58-discussion-state.js";
 import { row2Selected, row2Tab, sidebarPanel } from "./z11-row2-data.js";
 import footage from "./81-z31-footage.region.js";
 import { waitingEdits } from "./waiting-edits.js";
-import { createAccountNotices, demotedNotice, otherAccountNotice, savedNotice } from "./account-notices.js";
+import { createAccountNotices, demotedNotice, otherAccountNotice, savedNotice, unappliedNotice } from "./account-notices.js";
 
 const firstHeadMs = 2_500;
 const savedHeadMs = 6_000;
@@ -507,7 +507,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       let taken = false;
       applying = true;
       try { taken = !record.copyOnly && writable() && binding.adopt(record); } catch { /* Offered to copy instead. */ } finally { applying = false; }
-      if (!taken) { offerToCopy(record.items, [record]); continue; }
+      if (!taken) {
+        if (!record.items.length) notices.show(unappliedNotice());
+        offerToCopy(record.items, [record]);
+        continue;
+      }
       sent.push(record);
       // Words with no place left: their row was joined, deleted or made again meanwhile (#2273).
       const now = new Map(everyRow(binding.readDocument()).map(row => [row.id, wordsOf(row)]));

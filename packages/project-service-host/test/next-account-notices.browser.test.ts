@@ -213,6 +213,32 @@ it("never takes the keys of someone still typing when the connection comes back"
   });
 }, 90_000);
 
+it("says when a kept edit without words cannot be applied", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    leaves(page);
+    await cutOff(page);
+    await caret(page, rows[1]!, 0, 10);
+    await page.keyboard.press("Delete");
+    await expect.poll(() => status(page)).toBe(unsaved);
+    await expect.poll(() => held(page)).toEqual([expect.objectContaining({ items: [] })]);
+    await closeAway(page);
+
+    const locked = await h.request(`/authoring/projects/${h.projectId}/script-lock`, "owner", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ locked: true }),
+    });
+    expect(locked.status).toBe(200);
+    await load(h, page);
+    const refused = page.getByRole("alertdialog", { name: "A kept edit couldn’t be applied" });
+    await refused.waitFor();
+    expect(await refused.locator("#tl-nb").innerText()).toBe("VERA couldn’t save a change kept in this browser. There are no words to copy from it.");
+    await refused.getByRole("button", { name: "OK" }).click();
+    await refused.waitFor({ state: "detached" });
+    await expect.poll(() => held(page)).toEqual([]);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 60_000);
+
 it("does not say saved when one waiting edit had no place left, and offers those words once", async () => {
   await people(["zero", "one two", "three four"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);

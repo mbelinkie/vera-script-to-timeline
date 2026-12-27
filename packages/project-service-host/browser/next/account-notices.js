@@ -24,6 +24,10 @@ export function savedNotice({ name, reconnected, ...edits }) {
     lead: (reconnected ? `VERA is back. You’re still signed in${as} and can edit this script`
       : `You’re signed in${as} and can still edit this script`) + `, so VERA saved ${your(edits)}.` };
 }
+export function unappliedNotice() {
+  return { kind: "unapplied", tone: "warning", title: "A kept edit couldn’t be applied", buttons: ["ok"],
+    lead: "VERA couldn’t save a change kept in this browser. There are no words to copy from it." };
+}
 export function otherAccountNotice({ name }) {
   return { kind: "otheracct", tone: "warning", title: "Edits from another account weren’t sent", buttons: ["ok"],
     lead: "This browser has unsaved edits from a different VERA account. " +
