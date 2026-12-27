@@ -1011,7 +1011,7 @@ export function createAuthoringHandler(
     }
     return { revision: view.settingsRevision, lowDb, holdMs: view.settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS };
   }
-  async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string) {
+  async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string, researchMedia: ResearchMediaConfig | undefined) {
     if (researchMedia?.projectId !== document.projectId || !researchMedia.preparedInputs) {
       throw new Error("Refresh current verified source and timeline timing before adjusting this cue.");
     }
@@ -2483,7 +2483,7 @@ export function createAuthoringHandler(
             return researchResponse(409, { ok: false, diagnostics: [{ message: "The saved script changed. Select the cue again." }] });
           }
           try {
-            const { inputs, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId);
+            const { inputs, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId, researchMedia);
             const settings = projectVerifiedRowAudioGeometryV2(document, selector.cueId, inputs);
             if (settings && selector.kind === "get_row_audio_settings") return researchResponse(200, { ok: true, settings });
             if (settings && researchMedia?.preparedInputs && selector.kind === "get_row_audio_waveform") {
@@ -2650,7 +2650,7 @@ export function createAuthoringHandler(
               code: "ROW_AUDIO_TIMING_UNAVAILABLE", jsonPath: "/rowAudioSpans", message,
             }] });
             try {
-              const { inputs } = await verifiedRowAudioInputs(document, rowCommand.cueId);
+              const { inputs } = await verifiedRowAudioInputs(document, rowCommand.cueId, researchMedia);
               const ceiling = resolveSavedRowAudioSourceFramesV2(document, inputs, rowCommand.cueId);
               if (ceiling === undefined) return refuse("The exact audio source is unavailable.");
               const result = applyRowEditV2(document, expected, rowCommand, undefined, undefined, undefined, ceiling);
