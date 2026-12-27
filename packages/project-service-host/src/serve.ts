@@ -422,6 +422,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     // request names a live edit, any other live edit, inside the transaction that freezes the saved script.
     const live = hub = new CollaborationHub(collaboration);
     const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
+      countdownBytes: (projectId, descriptor, ordinal) => countdownStore.buildBytes(projectId, descriptor, ordinal),
       requests: new ProjectBuildRequestService(auth, documents,
         (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)),
       withEditorsSettled: (projectId, principal, send) => live.withEditorsSettled(projectId, principal, send),

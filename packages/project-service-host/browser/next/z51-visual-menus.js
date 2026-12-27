@@ -1,3 +1,4 @@
+import { canAddWallOfText } from "../visual-only-actions.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
@@ -111,10 +112,12 @@ export function typeMenu({ kind, cutaway, pinned, placement }) {
 }
 
 /** r36 "add": + Visual. Only a row with no words can save a new visual with no words chosen. */
-export function addMenu({ wordless }) {
-  return { label: "Add a visual", items: ADD_ORDER.map(type => entry(KIND_NAME[type],
+export function addMenu({ wordless, wallAllowed }) {
+  const items = ADD_ORDER.map(type => entry(KIND_NAME[type],
     wordless && WORDLESS_ADD[type] ? "add:" + type : null,
-    type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)) };
+    type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined));
+  if (wallAllowed) items.push(entry("Wall of Text", "add:wall"));
+  return { label: "Add a visual", items };
 }
 
 /** r36 "addsel": the selection heading and the two source-free picks. */
@@ -124,7 +127,11 @@ export function selectionMenu(words, shortcut, graphics = false) {
 }
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
-export function menuAction(action, { visual, rowId }, newId) {
+export function menuAction(action, { visual, rowId, wallAllowed }, newId) {
+  if (action === "add:wall" && wallAllowed) {
+    return { command: { kind: "add_visual_to_wordless_row", rowId, payloadId: newId(), slotId: newId(),
+      visualType: "wall_of_text" }, label: "Add Wall of Text" };
+  }
   if (action === "delete" && canDelete(visual)) {
     return { command: { kind: "delete_visual", blockId: visual.rowId, slotId: visual.slotId },
       label: "Delete " + SHORT_NAME[visual.kind] };
@@ -283,7 +290,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway"].some(key => visual[key] !== trigger.visual[key]))) return null;
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
-    return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
+    return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false),
+      wallAllowed: canAddWallOfText(row, state.document.rowTransitions) };
   };
   const close = (restore, keepHold = false, leave = true) => {
     releaseOverlay(document, close);
@@ -384,7 +392,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       if (!picked) return;
       // Queue before releasing the hold. Do not steal focus after dismissal.
       void edits.visual(trigger.rowId, picked.command, picked.label,
-        stillOpen ? focusFor(trigger, action === "delete") : undefined);
+        stillOpen ? action === "add:wall"
+          ? { selector: '[data-rowid="' + CSS.escape(trigger.rowId) + '"] [data-wall-copy] summary' }
+          : focusFor(trigger, action === "delete") : undefined);
       if (stillOpen) close(false);
     } finally {
       releasePick(intent);

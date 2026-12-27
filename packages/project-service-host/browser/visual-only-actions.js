@@ -40,3 +40,26 @@ export function parseHoldSeconds(raw) {
   const canonical = String(Number(matched[1] ?? "0")) + (fraction ? `.${fraction}` : "");
   return String(seconds) === canonical ? seconds : null;
 }
+
+export function canPromoteWordless(block) {
+  return block?.type === "narration" && block.state === "active" && block.text === "" &&
+      block.tokens.length === 0 && !block.plainDirection && !block.attachedFootage &&
+      !block.notes.length && !block.overlayEvents.length && !block.annotations?.length &&
+      !block.performanceBeats?.length && !block.unattachedVisuals?.length &&
+      !block.presenterReadings?.length && !block.presenterPickups?.length && !block.presenterCuts?.length &&
+      !block.presenterShortlist?.length && !block.presenterRemoved?.length &&
+      block.primaryVisualSequence?.slots.length === 1 &&
+      block.primaryVisualSequence.slots[0]?.kind === "content" &&
+      block.primaryVisualSequence.slots[0].relation.kind === "base" &&
+      block.primaryVisualSequence.slots[0].boundaryBefore.kind === "row_start" &&
+      block.primaryVisualSequence.slots[0].playoutPolicy === "match_structural_interval";
+}
+
+export function canAddWallOfText(block, rowTransitions = []) {
+  if (!canPromoteWordless(block)) return false;
+  const sequence = block.primaryVisualSequence;
+  const payload = sequence.slots[0].payload;
+  return block.version !== Number.MAX_SAFE_INTEGER && sequence.version !== Number.MAX_SAFE_INTEGER &&
+    (payload.kind === "undefined" || payload.kind === "on_camera" && payload.presenterChoiceId === null) &&
+    !rowTransitions.some((pair) => pair.fromRowId === block.id || pair.toRowId === block.id);
+}
