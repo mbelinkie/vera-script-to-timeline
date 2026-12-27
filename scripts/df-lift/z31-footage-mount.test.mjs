@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
-import { createFootageCard, footageTemplate, mountFootage } from "../../packages/project-service-host/browser/next/z31-footage.js";
+import { createFootageCard, footageTemplate, mountFootage, jumpToFootageUse } from "../../packages/project-service-host/browser/next/z31-footage.js";
 import region from "../../packages/project-service-host/browser/next/81-z31-footage.region.js";
 import { cardCommentCount } from "../../packages/project-service-host/browser/comments-panel.js";
 
@@ -419,4 +419,31 @@ test("unresolved primary Research footage has the shared hover/focus control, wa
   assert.equal(root.querySelector("[data-reselect]"), null);
   assert.equal(listeners.size, 0);
   viewer.dispose();
+});
+
+test("Library jump resolves exact saved occurrence and falls back to the actual audio row", () => {
+  const projectId = "aaaaaaaa-bbbb-4ccc-8ddd-000000000001", clipId = "aaaaaaaa-bbbb-4ccc-8ddd-000000000002";
+  const pin = { researchProjectId: projectId, clipId, clipVersion: 3 };
+  const { root, saved, mounts } = fixture();
+  saved.activeDraft.blocks[1].researchClip = pin;
+  saved.rowAudioSpans = [{ id: "audio", startRowId: "a", source: { researchClipAudio: { snapshot: pin } } }];
+  const scroller = new Node("div", { "data-scroller": "" });
+  scroller.scrollTop = 0;
+  scroller.getBoundingClientRect = () => ({ top: 10 });
+  scroller.append(root);
+  const card = new Node("div", { "data-z31-footage": "", "data-z31-placement": "b", "data-z31-clip": clipId, "data-z31-clip-version": "3" });
+  mounts[1].right.append(card);
+  const flashed = [];
+  for (const node of [card, ...mounts.map(m => m.block)]) {
+    node.getBoundingClientRect = () => ({ top: 160 });
+    node.animate = () => flashed.push(node);
+  }
+  const timers = { setTimeout: callback => callback() };
+  const base = { projectId, clipId, version: 3, surface: "script" };
+  assert.equal(jumpToFootageUse(root, saved, { ...base, rowId: "b", placementId: "b" }, timers), card);
+  assert.equal(scroller.scrollTop, 60);
+  assert.equal(jumpToFootageUse(root, saved, { ...base, rowId: "a", placementId: "audio" }, timers), mounts[0].block);
+  assert.equal(jumpToFootageUse(root, saved, { ...base, rowId: "b", placementId: "audio" }, timers), null);
+  assert.equal(jumpToFootageUse(root, saved, { ...base, rowId: "b", placementId: "b", version: 2 }, timers), null);
+  assert.deepEqual(flashed, [card, mounts[0].block]);
 });

@@ -765,6 +765,33 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, done ?? label + " completed.");
       return result;
     },
+    async editLibraryLabel(card, action, label, { current = () => true, focus = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.editLibraryLabel(card, action, label, focus, () => writer === owner && current());
+      if (owner !== writer) return result;
+      if (result.refreshCatalog) {
+        // Research can take a while, and the writer may be elsewhere by now: never take their place.
+        const active = document.activeElement;
+        if (editableProse(active)) {
+          if (owner.live) owner.redrawSoon(true);
+          else typedSinceMount = true;
+        } else await redraw(!active || active === document.body || active.closest?.("#next-side-panel") ? focus : null);
+      }
+      await actionReceipt(owner, sequence, result, action === "add" ? "Label added." : "Label removed.");
+      return result;
+    },
+    /** Library picker shares the canonical drag queue and its single Undo. */
+    async placeFootage(intent, { current = () => true, undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(after);
+      if (writer === owner && result.ok && result.use) document.dispatchEvent(new document.defaultView.CustomEvent("vera:footage-jump", { detail: { use: result.use } }));
+      await actionReceipt(owner, sequence, result, "Footage added to script.");
+      return result;
+    },
     /** DF-53: one released gesture, then restore the saved view on success or refusal. */
     async drag(intent, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
@@ -772,7 +799,7 @@ export function createEdits({ document, status, remount }) {
       const sequence = picker ? ++receiptSequence : null;
       const result = await owner.drag(intent, undoFocus);
       if (owner !== writer) return result;
-      await redraw(result.ok ? after : null);
+      await redraw(result.ok || result.committed ? after : null);
       if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
       return result;
     },
@@ -782,8 +809,8 @@ export function createEdits({ document, status, remount }) {
       receiptSequence += 1;
       return runWriting(from === "keyboard" ? activeRow() : null, async owner => {
         const result = await owner.undo(steps);
-        if ((result.ok || result.partial) && writer === owner) {
-          if (result.ok && from === "keyboard" && typedSinceMount && !writing?.composition && !writing?.cancelled && restoreTyping?.(result)) {
+        if ((result.ok || result.partial || result.refreshCatalog) && writer === owner) {
+          if (!result.refreshCatalog && result.ok && from === "keyboard" && typedSinceMount && !writing?.composition && !writing?.cancelled && restoreTyping?.(result)) {
             if (writing) writing.target = document.activeElement;
             typedSinceMount = false;
             pendingBlur = null;
@@ -801,7 +828,7 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.undoAction(token);
       if (owner !== writer) return result;
       // Toast Undo restores the action target without pulling the page back to it.
-      if (result.ok) await redraw(result.focus, { preventScroll: true });
+      if (result.ok || result.refreshCatalog) await redraw(result.focus, { preventScroll: true });
       await owner.settled();
       if (owner === writer && sequence === receiptSequence) {
         const state = owner.read();
@@ -816,7 +843,7 @@ export function createEdits({ document, status, remount }) {
       receiptSequence += 1;
       return runWriting(activeRow(), async owner => {
         const result = await owner.redo();
-        if ((result.ok || result.partial) && writer === owner) await redraw(result.focus);
+        if ((result.ok || result.partial || result.refreshCatalog) && writer === owner) await redraw(result.focus);
         return result;
       });
     }),
