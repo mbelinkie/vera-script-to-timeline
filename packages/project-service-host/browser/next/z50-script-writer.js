@@ -239,7 +239,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   });
   // A read about one saved sound counts only while that exact script is still the saved one.
   const audioCommand = async (cue, kind, signal, current, timeout, take) => {
-    await settled();
+    await settleAudioHead();
     const basis = latest(), revision = basis?.rowEditRevision ?? 0;
     const matches = (basis?.rowAudioSpans ?? []).filter(item => item.id === cue.id);
     if (signal?.aborted || !current() || !read().writable || !read().settled || matches.length !== 1 || !same(matches[0], cue)) return null;
@@ -449,6 +449,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (saving) await saving;
       if (tail === queue && !saving) return;
     }
+  }
+  // A drained writer queue can still have a live revision awaiting a saved head.
+  async function settleAudioHead() {
+    await settled();
+    if (live && !read().settled) await live.shownHead();
   }
   const headNow = () => ({ document, revision, digest });
   const refuse = (message, conflict = false) => {
@@ -1618,7 +1623,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * result only against the exact still-current saved basis, once. */
     async setAudioSettings(cue, edit, current = () => true) {
       const snapshot = structuredClone(cue);
-      await settled();
+      await settleAudioHead();
       const basis = latest();
       if (!current() || !read().writable || !read().settled) return refuse("Finish saving the script before editing audio.");
       const command = audioSettingsIntent(basis, snapshot, edit);

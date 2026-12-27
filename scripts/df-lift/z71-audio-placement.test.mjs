@@ -1,3 +1,4 @@
+/* global AbortController, Response, structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { audioChoice, audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, sourceAudioTimingEdit, scriptAudioTimingEdit, modeAudioTimingEdit, pickedAudioModeEdit, pickedAudioWord } from "../../packages/project-service-host/browser/next/z71-audio-placement.js";

@@ -1017,7 +1017,19 @@ export function createAuthoringHandler(
     const saved = await readHead();
     if (!saved.ok) throw new ResearchReadError(saved.status, "The saved script is unavailable.");
     const head = await saved.json() as DocumentView;
-    if (!isDeepStrictEqual(head.document, document)) throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
+    // The saved head carries collaboration stamps that the shared editor does
+    // not update. Compare all authored content, then recheck the saved receipt.
+    const content = (document: ScriptDocumentV2) => {
+      const script: Partial<ScriptDocumentV2> = { ...document };
+      delete script.liveHeadSequence;
+      delete script.liveStateVector;
+      delete script.liveContentHash;
+      return script;
+    };
+    if (!isDeepStrictEqual(head.document, document) &&
+        !(trustedAccountBrowser && isDeepStrictEqual(content(head.document), content(document)))) {
+      throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
+    }
     const matches = (head.document.rowAudioSpans ?? []).filter(span => span.id === cueId);
     const span = matches[0];
     if (matches.length !== 1 || !span) throw new Error("Select one saved audio cue.");
