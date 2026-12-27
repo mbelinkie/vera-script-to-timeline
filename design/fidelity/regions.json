@@ -4260,7 +4260,8 @@
         },
         "setup": [
           {
-            "action": "click",
+            "action": "press",
+            "key": "Enter",
             "target": {
               "role": "button",
               "name": "1024 × 768",
@@ -4273,15 +4274,6 @@
             "target": {
               "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]"
             }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
           }
         ]
       },
@@ -4291,7 +4283,7 @@
         "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])",
         "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])" } }]
       },
-      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes."
+      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 the design's own size button is pressed from the keyboard, so the pointer never parks over the page and both sizes compare the same focused card, with its ring and Reselect range button. Pending: the Reselect label says still image where r36 says footage, and at 1024x768 r36 leaves the connector dot at its 1280 position after the switch (left 44px at both sizes), 8 px from where its own rule puts it (#1529)."
     },
     {
       "id": "s03.dfz-z32-hold.default",
