@@ -19,10 +19,22 @@ test("dates are calendar dates, omitted for mixed or unknown dates, with specifi
   assert.match(confirmationCopy([touched(),touched(),touched()], now).detail, /all three switch/);
   assert.doesNotMatch(confirmationCopy([touched(),touched("2026-11-15")], now).detail, /were recorded on/);
   assert.doesNotMatch(confirmationCopy([touched(),touched(null)], now).detail, /were recorded on/);
-  assert.deepEqual(confirmationCopy([touched(null,"removed")], now), {title:"Remove a recorded sentence?", detail:"The recording is kept, and you can put the sentence back from the row menu."});
-  assert.match(confirmationCopy([touched(),touched(null,"removed")], now).detail, /row menu/);
+  assert.deepEqual(confirmationCopy([touched(null,"removed")], now), {title:"Remove a recorded sentence?", detail:"The recording is kept."});
+  assert.match(confirmationCopy([touched(),touched(null,"removed")], now).detail, /original recordings are kept/i);
   assert.match(markerCopy({availability:"offline"}), /offline/);
   assert.doesNotMatch(markerCopy({availability:"offline"}), /restore/i);
+});
+test("part one explains retained recordings without promising a compare or restore action", () => {
+  for (const items of [[touched()], [touched(),touched()], [touched(null,"removed")], [touched(null,"removed"),touched(null,"removed")], [touched(),touched(null,"removed")]]) {
+    const {detail}=confirmationCopy(items,now);
+    assert.match(detail,/recordings? (is|are) kept/i);
+    assert.doesNotMatch(detail,/compare|restore|put .* back|row menu|from the margin/i);
+  }
+  for (const availability of ["available","offline"]) {
+    const copy=markerCopy({availability});
+    assert.match(copy,/temporary voiceover/i);
+    assert.doesNotMatch(copy,/compare|restore|click/i);
+  }
 });
 test("recorded ranges exclude direction tokens and subsequent sentences, private splice extends the affected sentence", () => {
   const row = {text:"Hello [pause] there. Next.",tokens:[
@@ -112,7 +124,17 @@ test("row adornments and confirmation are siblings, never editable text, and tea
     assert.equal(prose.textContent,"One.");
     assert.equal(prose.children.length,0);
     assert.equal(cell.children.length,3);
-    assert.equal(cell.children[1].querySelectorAll("button").length,1);
+    const marks=cell.children[1];
+    assert.equal(marks.querySelectorAll("button").length,0);
+    const marker=marks.children.find(child=>child.className==="recording-marker");
+    assert.ok(marker);
+    assert.equal(marker.getAttribute("role"),"img");
+    assert.equal(marker.getAttribute("tabindex"),"0");
+    assert.match(marker.getAttribute("aria-label"),/temporary voiceover/i);
+    assert.doesNotMatch(marker.getAttribute("aria-label"),/compare|restore|click/i);
+    assert.equal(marker.listeners.click,undefined);
+    marker.focus();assert.equal(document.activeElement,marker);
+    assert.match(marker.children[0].textContent,/original recording is kept/i);
     assert.match(cell.children[2].textContent,/Change a recorded sentence/);
     dispose();assert.deepEqual(cell.children,[prose]);assert.equal(unsubscribed,2);
   } finally {globalThis.CSS=priorCSS;}

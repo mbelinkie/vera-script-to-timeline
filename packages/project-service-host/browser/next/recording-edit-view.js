@@ -15,19 +15,19 @@ export function confirmationCopy(touched, now) {
   const count = touched.length, removed = touched.filter(item => item.effect === "removed").length;
   if (!count) return { title: "Checking recording status…", detail: "Your edit has not been applied yet." };
   if (removed === count) return count === 1
-    ? { title: "Remove a recorded sentence?", detail: "The recording is kept, and you can put the sentence back from the row menu." }
-    : { title: "Remove " + count + " recorded sentences?", detail: "The recordings are kept, and you can put the sentences back from the row menu." };
+    ? { title: "Remove a recorded sentence?", detail: "The recording is kept." }
+    : { title: "Remove " + count + " recorded sentences?", detail: "The recordings are kept." };
   const date = shotDate(commonShotDate(touched), now);
   if (removed) return { title: "Change " + count + " recorded sentences?",
     detail: (date ? "These sentences were recorded on " + date + ". " : "") +
-      "Changed sentences switch to temporary voiceover until they’re recorded again. The original recordings are kept; restore changed sentences from the margin and removed sentences from the row menu." };
+      "Changed sentences switch to temporary voiceover until they’re recorded again. The original recordings are kept." };
   if (count === 1) return { title: "Change a recorded sentence?",
     detail: (date ? "This sentence was recorded on " + date + ". " : "") +
-      "If you change it, it switches to temporary voiceover until it’s recorded again. The original recording is kept, and you can restore it from the margin." };
+      "If you change it, it switches to temporary voiceover until it’s recorded again. The original recording is kept." };
   return { title: "Change " + count + " recorded sentences?",
     detail: (date ? "These sentences were recorded on " + date + ". " : "") +
       "If you change them, " + ({2:"both",3:"all three",4:"all four",5:"all five"}[count] ?? "all " + count) +
-      " switch to temporary voiceover until they’re recorded again. The original recordings are kept, and you can restore each one from the margin." };
+      " switch to temporary voiceover until they’re recorded again. The original recordings are kept." };
 }
 
 export function editSummary(draft, width = Infinity, measure = text => text.length) {
@@ -89,7 +89,7 @@ export function draftSpan(span, before, after) {
 export function markerCopy(sentence) {
   return sentence.availability === "offline"
     ? "Temporary voiceover is in use. The original recording is offline."
-    : "Temporary voiceover is in use. The original recording is kept. Click to compare or restore.";
+    : "Temporary voiceover is in use. The original recording is kept.";
 }
 
 function element(document, tag, className, text) {
@@ -206,28 +206,25 @@ export function mountRecordingEditView({ document, root, edits, read, saved, pre
     const key = row.id + ":" + sentence.startTokenId;
     let entry = layer.markers.get(key);
     if (!entry) {
-      const marker = element(document, "button", "recording-marker", "●");
-      marker.type = "button";
+      // Part 1 exposes recording status on hover/focus, not a compare action.
+      const marker = element(document, "div", "recording-marker", "●");
+      marker.setAttribute("role", "img");
+      marker.setAttribute("tabindex", "0");
       marker.setAttribute("data-recording-marker", key);
       const tip = element(document, "span", "recording-marker-tip");
       tip.setAttribute("aria-hidden", "true");
       marker.append(tip);
       entry = { marker, tip };
-      marker.addEventListener("click", () => {
-        // Phase 4 owns the comparison/restore surface. This event carries the
-        // displayed identity, not a write command or an authority to restore.
-        marker.dispatchEvent(new view.CustomEvent("vera-recording-compare", { bubbles: true, detail: entry.sentence }));
-      });
       layer.markers.set(key, entry);
       node.append(marker);
     }
-    entry.sentence = sentence; entry.used = true;
+    entry.used = true;
     const { marker, tip } = entry, copy = markerCopy(sentence);
     marker.setAttribute("aria-label", "Rewritten sentence. " + copy);
     tip.textContent = copy;
     const first = boxes[0], top = y(first.top) + (y(first.bottom)-y(first.top)-24)/2;
     // Two rewritten sentences can start on the same line. Give each its
-    // own pointer target rather than stacking two identical buttons.
+    // own hover/focus target rather than stacking two identical markers.
     const adjacent = [...layer.markers.values()].filter(other => other !== entry && other.used && Math.abs(other.top - top) < 12).length;
     entry.top = top;
     marker.style.left = margin - 25 - adjacent * 24 + "px"; marker.style.top = top + "px";
