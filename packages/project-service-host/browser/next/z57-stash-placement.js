@@ -19,7 +19,7 @@ export async function restoreExtra(edits, intent, item) {
   if (!edits?.writable || !intent || !item || intent.rowIds[0] !== item.id) return { ok: false };
   return edits.placement(intent, "Restore " + item.sum, {
     undoFocus: { selector: '[data-xrestore=' + JSON.stringify(item.id) + ']' },
-    redoFocus: { selector: '[data-rowmenu=' + JSON.stringify(item.id) + ']' },
+    after: { selector: '[data-rowmenu=' + JSON.stringify(item.id) + ']' },
   });
 }
 

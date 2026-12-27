@@ -809,6 +809,7 @@ test("direct Restore holds the physical click through typing blur and dispatches
   assert.equal(holds, 0);
   assert.equal(calls[0][0], intent);
   assert.equal(calls[0][2].undoFocus.selector, '[data-xrestore="saved"]');
+  assert.deepEqual(calls[0][2].after, { selector: '[data-rowmenu="saved"]' });
   f.edits.writable = false;
   assert.equal((await restoreExtra(f.edits, intent, item)).ok, false);
   assert.equal(calls.length, 1);
