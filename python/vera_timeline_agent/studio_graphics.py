@@ -89,7 +89,8 @@ class StudioBadgeImports:
 
     def materialize(
         self, templates: Path, project_id: str, asset_id: str, content_hash: str
-    ) -> None:
+    ) -> BadgeBuildCopy:
+        """Stage one approved badge in a private build directory."""
         approval = self.approvals.get(asset_id.removeprefix("asset_"))
         if approval is None:
             raise StudioGraphicError("Missing authorized project badge import")
@@ -110,20 +111,26 @@ class StudioBadgeImports:
         try:
             badge.path.parent.mkdir(parents=True, exist_ok=True)
             with badge.path.open("x+b") as target:
-                copy_verified_materialized_source(
-                    approval,
-                    target,
-                    state_root=self.state_root,
-                    authorize=self.authorize,
-                    decoder=self.decoder,
-                )
-                os.fchmod(target.fileno(), 0o444)
+                try:
+                    copy_verified_materialized_source(
+                        approval,
+                        target,
+                        state_root=self.state_root,
+                        authorize=self.authorize,
+                        decoder=self.decoder,
+                    )
+                    os.fchmod(target.fileno(), 0o444)
+                    badge.verify()
+                except (ImportModelError, OSError, StudioGraphicError):
+                    badge.path.unlink()
+                    raise
         except ImportModelError as error:
             raise StudioGraphicError(
                 f"Project badge verification failed: {error}"
             ) from error
         except OSError as error:
             raise StudioGraphicError("Could not stage the project badge") from error
+        return badge
 
 
 def _verify_template(root: Path, manifest: JsonObject) -> JsonObject:

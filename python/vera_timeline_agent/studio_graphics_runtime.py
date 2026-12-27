@@ -153,7 +153,8 @@ class BadgeBuildCopy:
         return (
             Path("BadgeOverrides")
             / self.asset_id
-            / (self.content_hash[7:] + self.suffix)
+            / self.content_hash.removeprefix("sha256:")
+            / ("badge" + self.suffix)
         )
 
     @property
@@ -165,14 +166,16 @@ class BadgeBuildCopy:
         return "Templates:/" + self.relative_path.as_posix()
 
     def verify(self) -> None:
-        path = self.path
         try:
-            if any(parent.is_symlink() for parent in path.absolute().parents):
+            relative = self.relative_path
+            if any(
+                (self.templates / parent).is_symlink() for parent in relative.parents
+            ):
                 raise StudioGraphicError("Unsafe badge build copy")
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                before = os.fstat(fd)
+                if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
                     raise StudioGraphicError("Unsafe badge build copy")
                 signature = BADGE_SIGNATURES[self.suffix]
                 if stream.read(len(signature)) != signature:
@@ -181,6 +184,15 @@ class BadgeBuildCopy:
                 digest = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
                 if digest != self.content_hash:
                     raise StudioGraphicError("Badge build copy digest differs")
+                after = os.fstat(fd)
+                if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_size,
+                    after.st_mtime_ns,
+                    after.st_ctime_ns,
+                ):
+                    raise StudioGraphicError(
+                        "Badge build copy changed during verification"
+                    )
         except OSError as error:
             raise StudioGraphicError(
                 "Missing or unreadable badge build copy"
@@ -206,23 +218,25 @@ def verify_graphic_badges(
     return copies
 
 
+def _named_child(parent: Any, name: str, registration: str) -> Any:
+    children = parent.GetChildrenList(False)
+    if isinstance(children, dict):
+        matches = [
+            tool for tool in children.values() if tool.GetAttrs("TOOLS_Name") == name
+        ]
+        if len(matches) == 1 and matches[0].GetAttrs("TOOLS_RegID") == registration:
+            return matches[0]
+    raise StudioGraphicError("Expected the pinned Badge Override Loader in RibbonUnit")
+
+
 def map_badge_loader(
     composition: Any, root: Any, badge: BadgeBuildCopy, *, configure: bool
 ) -> None:
     badge.verify()
     reference = badge.fusion_reference
     try:
-        children = root.GetChildrenList(False)
-        if not isinstance(children, dict):
-            raise StudioGraphicError("Pinned EV24 macro children are unavailable")
-        loaders = [
-            tool
-            for tool in children.values()
-            if tool.GetAttrs("TOOLS_Name") == "BadgeOverride"
-        ]
-        if len(loaders) != 1 or loaders[0].GetAttrs("TOOLS_RegID") != "Loader":
-            raise StudioGraphicError("Expected one pinned Badge Override Loader")
-        loader = loaders[0]
+        ribbon = _named_child(root, "RibbonUnit", "GroupOperator")
+        loader = _named_child(ribbon, "BadgeOverride", "Loader")
         if Path(composition.MapPath(reference)).resolve() != badge.path.resolve():
             raise StudioGraphicError("Badge Override build copy path mapping differs")
         if configure and loader.SetInput("Clip", reference) is False:

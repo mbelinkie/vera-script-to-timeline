@@ -79,6 +79,10 @@ class Tool:
 class Composition:
     def __init__(self) -> None:
         self.root = Tool("EV24LowerThird", "MacroOperator")
+        self.ribbon = Tool("RibbonUnit", "GroupOperator")
+        self.badge = Tool("BadgeOverride", "Loader")
+        self.root.children = {1: self.ribbon}
+        self.ribbon.children = {1: self.badge}
         self.data: dict[str, Any] = {}
         self.prefix = ""
 
@@ -310,7 +314,47 @@ def test_runtime_rejects_badge_before_creating_any_occurrence(
     assert adapter.timeline.items == []
 
 
-@pytest.mark.parametrize("failure", [None, "wrong type", "duplicate", "wrong clip"])
+def test_studio_adapter_checks_the_badge_bytes_and_loader_after_reopen(
+    adapter: graphics.PublicStudioGraphicAdapter,
+) -> None:
+    package = adapter.graphic_package
+    snapshot = package.manifest["events"][0]["semanticSnapshot"]
+    badge = runtime.BadgeBuildCopy(
+        package.root / "Templates",
+        "asset_fixture",
+        graphics._hash(SYNTHETIC_PNG),
+        ".png",
+    )
+    snapshot["values"]["badgeOverrideAssetId"] = badge.asset_id
+    snapshot["badgeAsset"] = {
+        "assetId": badge.asset_id,
+        "contentHash": badge.content_hash,
+    }
+    package.manifest["events"][0]["semanticSnapshotHash"] = graphics._hash(
+        _canonical_json(snapshot)
+    )
+    adapter.import_media(
+        [(source["id"], Path("atlas.png")) for source in package.manifest["sources"]]
+    )
+    with pytest.raises(graphics.StudioGraphicError, match="Missing or ambiguous"):
+        adapter.place_events(package.transport["events"])
+    timeline = cast(Timeline, adapter.timeline)
+    assert not timeline.items
+
+    badge.path.parent.mkdir(parents=True)
+    badge.path.write_bytes(SYNTHETIC_PNG)
+    adapter.place_events(package.transport["events"])
+    timeline.items = copy.deepcopy(timeline.items)
+    loader = timeline.items[0].comp.badge
+    assert loader.GetInput("Clip") == badge.fusion_reference
+    assert adapter.verify(package.transport) == ()
+    loader.SetInput("Clip", runtime.ATLAS_REFERENCE)
+    assert any("clip differs" in error for error in adapter.verify(package.transport))
+
+
+@pytest.mark.parametrize(
+    "failure", [None, "wrong group", "wrong type", "duplicate", "wrong clip"]
+)
 def test_native_badge_targets_only_the_pinned_loader(
     tmp_path: Path, failure: str | None
 ) -> None:
@@ -340,15 +384,21 @@ def test_native_badge_targets_only_the_pinned_loader(
     }
     item = Item({"recordRange": {"startFrame": 0, "durationFrames": 64}})
     root = item.comp.root
-    loader = Tool("BadgeOverride", "Merge" if failure == "wrong type" else "Loader")
-    other = Tool("BadgeOverride2", "Loader")
-    root.children = {1: loader, 2: other}
+    loader = item.comp.badge
+    ribbon = item.comp.ribbon
+    # A Loader with the same name outside the pinned group must never be touched.
+    other = Tool("BadgeOverride", "Loader")
+    root.children[2] = other
+    if failure == "wrong group":
+        ribbon.name = "DifferentGroup"
+    if failure == "wrong type":
+        loader.registration = "Merge"
     if failure == "duplicate":
-        root.children[3] = Tool("BadgeOverride", "Loader")
+        ribbon.children[2] = Tool("BadgeOverride", "Loader")
 
     with pytest.raises(graphics.StudioGraphicError, match="verified project badge"):
         lower_third_native.configure_lower_third(item, setting, snapshot)
-    if failure in {"wrong type", "duplicate"}:
+    if failure in {"wrong group", "wrong type", "duplicate"}:
         with pytest.raises(
             graphics.StudioGraphicError, match="pinned Badge Override Loader"
         ):
@@ -356,6 +406,7 @@ def test_native_badge_targets_only_the_pinned_loader(
                 item, setting, snapshot, badge=badge
             )
         assert "Clip" not in loader.values
+        assert "Clip" not in other.values
         return
     lower_third_native.configure_lower_third(item, setting, snapshot, badge=badge)
     assert loader.GetInput("Clip") == badge.fusion_reference

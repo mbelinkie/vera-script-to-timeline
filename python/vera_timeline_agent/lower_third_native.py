@@ -22,6 +22,7 @@ from .studio_graphics_runtime import (
     ATLAS_SHA256,
     SETTING,
     BadgeBuildCopy,
+    TEMPLATE_REL,
     graphic_controls,
     map_badge_loader,
 )
@@ -118,7 +119,10 @@ def configure_lower_third(
 ) -> None:
     values = lower_third_controls(snapshot, badge=badge)
     if badge is not None:
-        if badge.templates.resolve() != setting.parents[3].resolve():
+        expected_setting = (
+            badge.templates / TEMPLATE_REL.relative_to("Templates") / SETTING
+        )
+        if setting.absolute() != expected_setting.absolute():
             raise StudioGraphicError("The project badge belongs to another build")
         _verify_pinned_template(setting)
         badge.verify()
