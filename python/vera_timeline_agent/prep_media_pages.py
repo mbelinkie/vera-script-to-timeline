@@ -59,7 +59,7 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
     """Active pinned or URL page captures with their compiler occurrence owner."""
 
     def visuals() -> Iterator[tuple[Json, Json]]:
-        for block in document["activeDraft"]["blocks"]:
+        for block in document.get("activeDraft", {}).get("blocks", []):
             if block.get("resolveCut"):
                 continue  # The compiler uses the accepted cut, not these visuals.
             if block["type"] == "visual_only":
@@ -111,7 +111,7 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
 def watch_page_placements(document: Json) -> dict[str, Json]:
     """The active primary placements eligible for saved watch-page preparation."""
     result: dict[str, dict[str, Any]] = {}
-    for block in document["activeDraft"]["blocks"]:
+    for block in document.get("activeDraft", {}).get("blocks", []):
         if block.get("resolveCut"):
             continue
         if block["type"] == "visual_only":
