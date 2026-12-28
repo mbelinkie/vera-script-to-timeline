@@ -1,3 +1,4 @@
+import { mountStashAdd } from "./z44-stash-add.js";
 import { syncStashSize } from "./view-preferences.js";
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
@@ -101,6 +102,7 @@ export default {
     };
     render();
     ctx.onResize(render);
+    if (ctx.edits?.writable && ctx.edits.stashCommand) ctx.defer(mountStashAdd({ host: ctx.frame, edits: ctx.edits, onResize: ctx.onResize }));
     if (!saved.pictures?.loadClipPicture) return;
     const reads = new Map();
     for (const section of projectZ44(saved.head.document).sections) {

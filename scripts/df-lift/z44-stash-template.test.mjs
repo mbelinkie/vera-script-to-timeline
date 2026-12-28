@@ -214,17 +214,20 @@ test("a genuine empty Stash retains saved headings without manufacturing items",
   }
 });
 
-test("only writable Stash item triggers are connected; saved row provenance comes from its original gap", () => {
+test("only wired writable Stash triggers are connected; saved row provenance comes from its original gap", () => {
   const saved = receipt([rows[0]]);
   saved.head.document.activeDraft = { blocks: [{ id: "section1", type: "section", title: "Opening" }] };
   saved.head.document.stash[0].originalGap = { sectionId: "section1", afterRowId: null, beforeRowId: null };
+  saved.head.document.stashSections = [{ id: "later", title: "Later", rowIds: [] }];
   for (const viewport of sizes) {
     const root = renderZ44Shell(dom, viewport, saved, populated, true);
     const trigger = root.querySelectorAll("[data-more]")[0];
     assert.equal(trigger.hasAttribute("data-z44-unwired"), false);
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
-    for (const button of root.querySelectorAll("button").filter(button => button !== trigger)) {
-      assert.ok(button.hasAttribute("data-z44-unwired"));
+    const wired = ["data-more", "data-addnote", "data-addnotemenu", "data-secnote", "data-secclip"];
+    for (const marker of wired) assert.equal(root.querySelectorAll("[" + marker + "]").length, 1, marker);
+    for (const button of root.querySelectorAll("button")) {
+      assert.equal(button.hasAttribute("data-z44-unwired"), !wired.some(marker => button.hasAttribute(marker)));
     }
     assert.equal(root.querySelectorAll("[data-r32from]")[0].textContent, "From Opening");
     const readonly = renderZ44Shell(dom, viewport, saved, populated, false);

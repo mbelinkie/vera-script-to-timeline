@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
-import { researchRangeFixture } from "./research-range-fixture.js";
+import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
 import { caret, prose, savedTexts, shows, studio, undoFocused } from "./next-live-studio.js";
 
 // #2229: a Stash item's own actions in a signed-in session, with someone else writing.
@@ -176,4 +176,119 @@ it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, a
     expect((await f.head()).document).toEqual(before.document);
     expect(errors).toEqual([]);
   } finally { await browser.close(); await f.stop(); }
+}, 90_000);
+
+it("#2267 creates Stash notes and logged clips at the approved top and section controls", async () => {
+  const f = await researchRangeFixture({ signedIn: true });
+  const browser = await chromium.launch();
+  try {
+    const owner = f.host.actors.owner!, start = await f.head(), sectionId = randomUUID();
+    const document = structuredClone(start.document);
+    document.stashSections = [{ id: sectionId, title: "Later", rowIds: [] }];
+    await f.host.documents.putDocument(f.host.projectId, owner, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document });
+    const address = f.host.origin + "/next/?project=" + f.host.projectId + "&panel=stash";
+    const errors: string[] = [];
+    const open = async (who: "owner" | "viewer") => {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await context.addCookies([{ name: "qa_account", value: f.host.cookies[who]!.slice(11),
+        url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      return page;
+    };
+    const page = await open("owner");
+    const top = page.locator("[data-addnote]"), menu = page.locator("[data-addnotemenu]");
+    const sectionNote = page.locator('[data-secnote="' + sectionId + '"]');
+    const sectionClip = page.locator('[data-secclip="' + sectionId + '"]');
+    const input = page.locator("[data-noteedit]");
+    const outline = async () => (await f.head()).document.stashOutline ?? [];
+    const notes = async () => {
+      const saved = (await f.head()).document;
+      const rows = saved.stash?.flatMap(bundle => bundle.rows) ?? [];
+      return (saved.stashOutline ?? []).filter(entry => entry.kind === "note").map(entry => {
+        const row = rows.find(row => row.id === entry.rowId);
+        return { id: entry.rowId, sectionId: entry.sectionId, text: row?.type === "narration" ? row.text : null };
+      });
+    };
+    const before = await f.head();
+    await top.click();
+    await input.fill("Not saved");
+    await input.press("Escape");
+    await input.waitFor({ state: "detached" });
+    expect(await f.head()).toEqual(before);
+
+    async function addNote(trigger: typeof top, text: string, count: number) {
+      await trigger.click();
+      await input.fill(text);
+      await input.press("Enter");
+      await expect.poll(async () => (await notes()).length).toBe(count);
+      // Enter starts a fresh note; Escape discards that blank draft.
+      await expect.poll(() => input.inputValue()).toBe("");
+      await input.press("Escape");
+      await input.waitFor({ state: "detached" });
+    }
+    const initialNotes = (await notes()).length;
+    await addNote(top, "First thought", initialNotes + 1);
+    await addNote(top, "New first thought", initialNotes + 2);
+    await addNote(sectionNote, "Later thought", initialNotes + 3);
+    const created = await notes();
+    expect(created.slice(0, 2).map(row => [row.sectionId, row.text])).toEqual([
+      [null, "New first thought"], [null, "First thought"],
+    ]);
+    expect(created.at(-1)).toMatchObject({ sectionId, text: "Later thought" });
+
+    const picker = page.locator("[data-picker]");
+    const choices = picker.locator("[data-lib]");
+    const openTopPicker = async () => { await menu.click(); await page.locator("[data-addclip]").click(); };
+    const beforeCancel = await f.head();
+    await openTopPicker();
+    await choices.first().waitFor();
+    await picker.locator("[data-pickerx]").click();
+    await picker.waitFor({ state: "detached" });
+    expect(await f.head()).toEqual(beforeCancel);
+
+    const beforeClips = await outline();
+    await openTopPicker();
+    await choices.first().click();
+    await picker.waitFor({ state: "detached" });
+    await expect.poll(async () => (await outline()).length).toBe(beforeClips.length + 1);
+    const topClip = (await outline())[0]!;
+    expect(topClip).toMatchObject({ kind: "clip", sectionId: null });
+    await sectionClip.click();
+    await choices.first().click();
+    await picker.waitFor({ state: "detached" });
+    await expect.poll(async () => (await outline()).length).toBe(beforeClips.length + 2);
+    const last = (await outline()).at(-1)!;
+    expect(last).toMatchObject({ kind: "clip", sectionId });
+    expect(last.rowId).not.toBe(topClip.rowId);
+    const persisted = await f.head();
+    const clips = persisted.document.stash!.flatMap(bundle => bundle.rows)
+      .filter(row => [topClip.rowId, last.rowId].includes(row.id));
+    expect(clips).toHaveLength(2);
+    for (const row of clips) {
+      expect(row).toMatchObject({ type: "visual_only", researchClip: { clipId: loggedRange.id, researchProjectId: loggedRange.projectId, clipVersion: 3,
+        loggedSelection: { exportStartMs: 24_000, exportEndMs: 32_000 } } });
+    }
+    expect(persisted.document.activeDraft).toEqual(before.document.activeDraft);
+    const reader = await open("viewer");
+    for (const id of [...created.map(row => row.id), topClip.rowId, last.rowId])
+      await reader.locator('[data-sitem="' + id + '"]').waitFor();
+    expect(await reader.locator("[data-addnote], [data-addnotemenu], [data-secnote], [data-secclip]").count()).toBe(0);
+    expect(await f.head()).toEqual(persisted);
+    await page.locator("[data-undo]").click();
+    await expect.poll(outline).toEqual([topClip, ...beforeClips]);
+    expect(await notes()).toEqual(created);
+    await page.locator("[data-undo]").click();
+    await expect.poll(outline).toEqual(beforeClips);
+    await page.locator("[data-undo]").click();
+    await expect.poll(notes).toEqual(created.slice(0, -1));
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await f.stop();
+  }
 }, 90_000);
