@@ -1,21 +1,21 @@
-// TL1104 r3 account surface; identity is the verified session mode, not profile data.
+// TL1104 r3 account surface for the verified session.
 import * as template from "./z10-account.generated.js";
 import { accountSignOutHeaders, headerModel } from "./z10-header-model.js";
 
 export const ACCOUNT_SIGN_OUT_PATH = "/authoring/account/sign-out";
 
 export function renderAccountPanel(document, viewport, model) {
+  const email = model.accountEmail ?? "";
   const panel = template.instantiate(document, viewport, {
     "0:aria-label": model.account, "0:data-pop": "acct",
     "0.0.0:data-trunc": "1", "0.0.0:title": model.account, "0.0.0.0.0:text": model.account,
-    "0.0.1:data-trunc": "1", "0.0.1:title": "", "0.0.1.0:text": "", "0.0.1.1.0:text": "",
-    "0.1:data-acct-downtime": "1", "0.1.0.0:text": "", "0.1.1.0.0:text": "",
+    "0.0.1:data-trunc": "1", "0.0.1:title": email, "0.0.1.0:text": email, "0.0.1.1.0:text": "",
+    "0.1:data-acct-downtime": "1", "0.1.0.0:text": "Planned downtime notice…", "0.1.1.0.0:text": "Shown to everyone in VERA. Only you see this item.",
     "0.2:data-acct-signout": "1", "0.2.0.0:text": "Sign out",
     "0.2.1.0:text": "Signs you out of VERA in this browser.",
   });
-  // No profile email/name or admin controls in the verified /next/ receipt.
-  panel.querySelector('[data-df-node="0.0.1"]').remove();
-  panel.querySelector("[data-acct-downtime]").remove();
+  if (!email) panel.querySelector('[data-df-node="0.0.1"]').remove();
+  if (!model.downtimeEditorPath) panel.querySelector("[data-acct-downtime]").remove();
   panel.id = "tl-account";
   if (!model.canSignOut) {
     panel.querySelector("[data-acct-signout]").remove();
@@ -33,6 +33,8 @@ export function createAccountController({ document, receipt, request = fetch,
   const button = () => wrap?.querySelector("[data-acct-btn]");
   const panel = () => wrap?.querySelector('[data-pop="acct"]');
   const item = () => panel()?.querySelector("[data-acct-signout]");
+  const downtimeItem = () => panel()?.querySelector("[data-acct-downtime]");
+  const menuItems = () => [downtimeItem(), item()].filter(element => element && !element.disabled);
   const canSignOut = () => !ended && accountSignOutHeaders(receipt()) !== null;
 
   function draw() {
@@ -67,7 +69,7 @@ export function createAccountController({ document, receipt, request = fetch,
     if (disposed || ended) return;
     open = true;
     draw();
-    (busy ? button() : item() ?? button())?.focus();
+    (menuItems()[0] ?? button())?.focus();
   }
   async function signOut() {
     const headers = accountSignOutHeaders(receipt());
@@ -105,6 +107,12 @@ export function createAccountController({ document, receipt, request = fetch,
       if (event.target.closest("[data-acct-btn]")) {
         if (open) close(true); else show();
       } else if (event.target.closest("[data-acct-signout]")) void signOut();
+      else if (event.target.closest("[data-acct-downtime]")) {
+        const { downtimeEditorPath } = headerModel(receipt());
+        if (!open || !downtimeEditorPath) return;
+        close(true);
+        document.defaultView.open(downtimeEditorPath, "_blank", "noopener");
+      }
     },
     keydown(event) {
       if (event.key === "Escape" && open) {
@@ -115,7 +123,13 @@ export function createAccountController({ document, receipt, request = fetch,
       } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) &&
           (open || event.target.closest("[data-acct-btn]"))) {
         event.preventDefault();
-        if (!open) show(); else if (!busy) item()?.focus();
+        if (!open) show();
+        const items = menuItems();
+        const current = items.indexOf(event.target);
+        if (event.key === "Home") items[0]?.focus();
+        else if (event.key === "End") items.at(-1)?.focus();
+        else if (event.key === "ArrowDown") (items[current + 1] ?? items[0])?.focus();
+        else (items[current - 1] ?? items.at(-1))?.focus();
       }
     },
   };
@@ -126,7 +140,8 @@ export function createAccountController({ document, receipt, request = fetch,
   function detach() {
     if (!wrap) return;
     const active = document.activeElement;
-    held = wrap.contains(active) ? (active === button() ? "button" : "item") : null;
+    held = wrap.contains(active) ?
+      (active === button() ? "button" : active === downtimeItem() ? "downtime" : "signout") : null;
     for (const [name, handler] of Object.entries(handlers)) wrap.removeEventListener(name, handler);
     panel()?.remove();
     wrap = null;
@@ -146,8 +161,8 @@ export function createAccountController({ document, receipt, request = fetch,
       draw();
       const focus = held;
       held = null;
-      if (focus === "item" && open && !busy && item()) item().focus();
-      else if (focus) trigger.focus();
+      const restore = focus === "downtime" ? downtimeItem() : focus === "signout" ? item() : null;
+      if (focus) (restore && !restore.disabled ? restore : trigger).focus();
     },
     detach,
     dispose() {
