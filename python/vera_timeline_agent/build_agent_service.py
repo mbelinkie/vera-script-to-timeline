@@ -42,6 +42,7 @@ from .build_jobs import (
     BuildJobStore,
     BuildRequest,
     NeedsAction,
+    publish_immutable_output,
 )
 from .build_media_stage import MediaStagePort
 from .build_narration_stage import NarrationStagePort
@@ -337,6 +338,9 @@ class LoopbackBuildTransport:
                     or response.headers.get("Cache-Control") != "no-store"
                 ):
                     raise AgentTransportRefusal("unsafe agent response")
+                length = response.headers.get("Content-Length")
+                if length is not None and len(raw) < int(length):
+                    raise _AgentTransportUnavailable("incomplete agent response")
             result: Any = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
             if not isinstance(result, dict):
                 raise AgentTransportRefusal("invalid agent response")
@@ -605,13 +609,22 @@ def _freeze_page_inputs(
     watch = watch_page_placements(document)
     if not payload_ids and not watch:
         return dependencies, {}
-    if read_page is None:
-        raise AgentTransportRefusal("prepared page inputs unavailable")
     media_paths: dict[str, str] = {}
     watch_paths: dict[str, Path] = {}
     tools = MediaTools()
     for payload_id in [*payload_ids, *watch]:
-        transfer = read_page(payload_id)
+        outcome = (
+            inputs / f"youtube-outcome-{_uuid(payload_id)}.json"
+            if payload_id in watch
+            else None
+        )
+        retained = outcome is not None and (outcome.exists() or outcome.is_symlink())
+        if retained and outcome is not None:
+            transfer = _read_page_outcome(outcome)
+        elif read_page is not None:
+            transfer = read_page(payload_id)
+        else:
+            raise AgentTransportRefusal("prepared page inputs unavailable")
         page_inputs = transfer.get("pageInputs")
         if (
             transfer.get("snapshotDigest") != manifest["snapshotDigest"]
@@ -624,17 +637,36 @@ def _freeze_page_inputs(
         if not raster_root.is_absolute() or ".." in raster_root.parts:
             raise AgentTransportRefusal("invalid page capture root")
         try:
-            if payload_id in watch:
+            if outcome is not None:
+                handoff = page_inputs["handoff"]
                 raster = _bind_watch_page(
                     payload_id,
                     watch[payload_id],
                     prepared,
-                    page_inputs["handoff"],
+                    handoff,
                     raster_root,
                     inputs,
                 )
                 if raster is not None:
                     watch_paths[f"youtube-page:{payload_id}"] = raster
+                    handoff = {
+                        "youtubePage": handoff["youtubePage"],
+                        "rasterPath": str(raster),
+                    }
+                if not retained:
+                    publish_immutable_output(
+                        outcome,
+                        canonical_json_bytes(
+                            {
+                                "snapshotDigest": manifest["snapshotDigest"],
+                                "pageInputs": {
+                                    "projectRoot": str(inputs),
+                                    "handoff": handoff,
+                                },
+                            }
+                        ),
+                    )
+                watch_paths[f"youtube-outcome:{payload_id}"] = outcome
                 continue
             bind_page_captures(
                 document,
@@ -658,6 +690,22 @@ def _freeze_page_inputs(
         **{name: Path(path) for name, path in media_paths.items()},
         **watch_paths,
     }
+
+
+def _read_page_outcome(path: Path) -> dict[str, Any]:
+    try:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("invalid page outcome file")
+        with path.open("rb") as stream:
+            raw = stream.read(_MAX_PAGE_RESPONSE + 1)
+        if len(raw) > _MAX_PAGE_RESPONSE:
+            raise ValueError("page outcome exceeds limit")
+        value = json.loads(raw, object_pairs_hook=_unique)
+        if not isinstance(value, dict):
+            raise ValueError("invalid page outcome")
+        return value
+    except (ValueError, OSError) as error:
+        raise AgentTransportRefusal("frozen page outcome unavailable") from error
 
 
 def _bind_watch_page(
@@ -1121,7 +1169,13 @@ class LocalBuildAgentService:
         unavailable_slates: set[str] = set()
         for source_id, (revision, digest) in pins.items():
             try:
-                path = inputs / f"source-{source_id}.bin"
+                # A source used solely by a slate is not a build input. A
+                # later successful read cannot change the snapshot identity.
+                destination = (
+                    None
+                    if source_id in slated_sources
+                    else inputs / f"source-{source_id}.bin"
+                )
                 frozen = frozen_source_file(
                     authority,
                     self.project_id,
@@ -1129,11 +1183,11 @@ class LocalBuildAgentService:
                     revision,
                     digest,
                     self.accepted_source_roots,
-                    path,
+                    destination,
                     preserve_image_suffix=True,
                 )
-                assert frozen is not None
-                source_inputs[f"source:{source_id}"] = frozen
+                if frozen is not None:
+                    source_inputs[f"source:{source_id}"] = frozen
             except FrozenInputRefusal:
                 if source_id not in slated_sources:
                     raise AgentTransportRefusal(
