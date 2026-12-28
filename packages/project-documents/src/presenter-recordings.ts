@@ -20,6 +20,7 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
+import { presenterEdit, type PresenterEditResult } from "@vera/contracts/presenter-edit";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.json" with { type: "json" };
@@ -47,6 +48,14 @@ export interface PresenterStatusView extends PresenterRecordingStatusV2 {
   entries: PresenterRecordingListEntryV2[];
   /** The day of the latest recording, where its date is known. */
   lastShotOn: string | null;
+}
+
+export interface PresenterTakesView {
+  projectId: string;
+  script: PresenterStatusView["script"];
+  edit: PresenterEditResult;
+  recordings: { recordingId: string; name: string; shotOn: string | null; hasPicture: boolean }[];
+  takeLengthsMs: Record<string, number>;
 }
 
 export interface PresenterAnalysisReceipt {
@@ -398,14 +407,53 @@ export class PresenterRecordingsService {
     }));
   }
 
+  /** The saved edit and its evidence are read under one authorized snapshot. */
+  async takes(projectIdInput: string, principal: PrincipalRef, expectedRevision?: number): Promise<PresenterTakesView> {
+    const projectId = requireUuid(projectIdInput);
+    const snapshot = await this.authorized(projectId, principal, "view_document", async (db) => {
+      const head = await this.scriptHead(db, projectId);
+      const revision = Number(head.revision);
+      if (expectedRevision !== undefined && expectedRevision !== revision) {
+        mismatch("stale_script", { expectedRevision, revision });
+      }
+      const document = verified<ScriptDocumentV2>(head.document_json, head.content_digest);
+      const recordings = await this.recordings(db, projectId);
+      const latestIds = [...new Set(recordings.map(({ latestAnalysisId }) => latestAnalysisId))];
+      const analyses = latestIds.length === 0 ? [] : (await db.query<AnalysisRow>(
+        "SELECT analysis_json,content_digest FROM stt_presenter_analyses WHERE project_id=$1 AND analysis_id=ANY($2::uuid[]) ORDER BY sequence",
+        [projectId, latestIds],
+      )).rows.map((row) => verified<PresenterAnalysisV1>(row.analysis_json, row.content_digest));
+      const chosenIds = [...new Set(document.activeDraft.blocks.flatMap((row) =>
+        row.type === "narration" ? (row.presenterReadings ?? []).map(({ readingId }) => readingId) : []))];
+      const records = chosenIds.length === 0 ? [] : await this.readingRecords(db, projectId, chosenIds);
+      return { document, script: { documentId: head.document_id, revision, digest: head.content_digest }, recordings, analyses, records };
+    });
+    const { document, script, recordings, analyses } = snapshot;
+    const latest = new Map(recordings.map((recording) => [recording.recordingId, recording]));
+    const takeLengthsMs = Object.fromEntries(analyses.flatMap((analysis) => analysis.takes.flatMap((take) => {
+      const recording = latest.get(take.recordingId);
+      return recording?.latestAnalysisId === analysis.analysisId ?
+        [[take.takeId, (take.span.endFrame - take.span.startFrame) * msPerFrame(recording.frameRate)]] : [];
+    })));
+    return {
+      projectId, script, edit: presenterEdit(document, snapshot), takeLengthsMs,
+      recordings: recordings.map(({ recordingId, file, shotOn, hasPicture }) => ({ recordingId, name: file.name, shotOn, hasPicture })),
+    };
+  }
+
+  private async scriptHead(db: SqlClient, projectId: string) {
+    const head = (await db.query<{ document_id: string; revision: string; document_json: string; content_digest: string }>(
+      "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
+    )).rows[0];
+    if (!head) throw missing();
+    return head;
+  }
+
   /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */
   async status(projectIdInput: string, principal: PrincipalRef): Promise<PresenterStatusView> {
     const projectId = requireUuid(projectIdInput);
     const saved = await this.authorized(projectId, principal, "view_document", async (db) => {
-      const head = (await db.query<{ document_id: string; revision: string; document_json: string; content_digest: string }>(
-        "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1", [projectId],
-      )).rows[0];
-      if (!head) throw missing();
+      const head = await this.scriptHead(db, projectId);
       const scripts = await db.query<StoredVersion & { analysis_id: string; revision: string }>(
         "SELECT a.analysis_id,r.revision::text AS revision," + STORED_VERSION_COLUMNS + " FROM stt_presenter_analyses a " +
           "JOIN stt_document_revisions r ON r.project_id=a.project_id AND r.revision=a.script_revision " +
@@ -560,13 +608,15 @@ export class PresenterRecordingsService {
     const projectId = requireUuid(projectIdInput);
     const ids = [...new Set(readingIds.map(requireUuid))];
     if (ids.length > MAX_READING_IDS) refuse("too_many_readings");
-    return await this.authorized(projectId, principal, "view_document", async (db) => {
-      const found = await db.query<{ record_json: string }>(
-        "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 AND reading_id=ANY($2::uuid[]) ORDER BY reading_id",
-        [projectId, ids],
-      );
-      return found.rows.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
-    });
+    return await this.authorized(projectId, principal, "view_document", (db) => this.readingRecords(db, projectId, ids));
+  }
+
+  private async readingRecords(db: SqlClient, projectId: string, ids: readonly string[]): Promise<PresenterReadingRecordV1[]> {
+    const found = await db.query<{ record_json: string }>(
+      "SELECT record_json FROM stt_presenter_readings WHERE project_id=$1 AND reading_id=ANY($2::uuid[]) ORDER BY reading_id",
+      [projectId, ids],
+    );
+    return found.rows.map((row) => JSON.parse(row.record_json) as PresenterReadingRecordV1);
   }
 
   /** Adds one analysis and changes nothing already published. The content is the

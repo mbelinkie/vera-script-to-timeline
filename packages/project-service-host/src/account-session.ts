@@ -10,7 +10,7 @@ import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocument
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, isPresenterTakesRead, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
 import type { ScriptSpeech } from "./preview-authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -254,7 +254,8 @@ export function createAccountAuthoringHandler(
     const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
-    if ((url.search && !comments && !contributions && !history && !researchRead) || !sameOriginBrowser(request)) {
+    const presenterTakes = isPresenterTakesRead(url.pathname.slice("/authoring".length), request.method);
+    if ((url.search && !comments && !contributions && !history && !researchRead && !presenterTakes) || !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||

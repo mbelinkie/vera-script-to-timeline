@@ -168,6 +168,9 @@ const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/docu
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
 const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/status|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
+const PRESENTER_TAKES = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings\/takes$/u;
+export const isPresenterTakesRead = (path: string, method: string): boolean =>
+  method === "GET" && PRESENTER_TAKES.test(path);
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
 const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
@@ -1249,7 +1252,8 @@ export function createAuthoringHandler(
     const isProblemReport = reportsProblem && request.method === "POST";
     const researchRange = isResearchRangeRoute(path, request.method);
     const speechRoute = speech !== undefined && isPreviewRoute(path, request.method);
-    const allowed = speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const presenterTakes = isPresenterTakesRead(path, request.method) && request.body === null;
+    const allowed = presenterTakes || speechRoute || isDictionaryBrowserRoute(path, request.method) || countdownRoute || imageRoute || isPresenterImportRoute(path, request.method) || researchRange || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
@@ -1260,7 +1264,7 @@ export function createAuthoringHandler(
         !isScriptPreview && !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
-        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
+        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute && !presenterTakes)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -3046,7 +3050,7 @@ export function createAuthoringHandler(
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);
     }
-    return await projects(new Request(`${origin}/v1${path}${historyRoute || isPageAuthoring ? url.search : ""}`, {
+    return await projects(new Request(`${origin}/v1${path}${historyRoute || isPageAuthoring || presenterTakes ? url.search : ""}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,

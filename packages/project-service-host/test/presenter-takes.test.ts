@@ -1,0 +1,53 @@
+import { randomUUID } from "node:crypto";
+import type { PresenterTakesView } from "@vera/project-documents";
+import { expect, it, vi } from "vitest";
+import { choose, narrationRow, takesFixture, takesPath } from "./presenter-takes-fixture.js";
+
+vi.setConfig({ testTimeout: 60_000 });
+
+it("reads the same saved edit for every member and refuses another project and stale requests", async () => {
+  const h = await takesFixture();
+  try {
+    await h.addResearcher();
+    const path = takesPath(h.projectId);
+    const basis = await h.saved();
+    const empty = await h.request(path, "viewer");
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toMatchObject({ recordings: [], edit: { nothingRecorded: true }, script: { revision: basis.revision } });
+
+    const analysis = await h.publish(0);
+    const row = narrationRow(basis.document, 0);
+    const first = analysis.takes.find(take => take.rowId === row.id)!.readings[0]!;
+    choose(row, first.readingId, analysis.sentences[first.sentenceIndex]!.words);
+    const lost = randomUUID();
+    choose(row, lost, analysis.sentences[1]!.words);
+    await h.save(basis.document);
+    const head = await h.saved();
+
+    const answers = await Promise.all(["owner", "editor", "researcher", "viewer"].map(async role => {
+      const response = await h.request(path + "?expectedRevision=" + head.revision, role);
+      expect(response.status, role).toBe(200);
+      return response.text();
+    }));
+    expect(new Set(answers).size).toBe(1);
+    const answer = JSON.parse(answers[0]!) as PresenterTakesView;
+    expect(answer).toMatchObject({ projectId: h.projectId, script: { revision: head.revision, digest: head.digest, documentId: head.document.id },
+      edit: { nothingRecorded: false, readingsNotFound: [lost] } });
+    expect(answer.recordings.map(r => [r.name, r.shotOn, r.hasPicture])).toEqual([
+      ["A001_C003.mov", "2026-12-14", true], ["pickups.wav", "2026-12-15", false],
+    ]);
+    expect(answer.edit.rows[0]?.sentences.map(sentence => sentence.state)).toEqual(["plays", "changed"]);
+    expect(answer.edit.plays.some(play => play.kind === "take" && play.pieces.some(piece => piece.readingId === first.readingId))).toBe(true);
+
+    const stale = await h.request(path + "?expectedRevision=" + basis.revision, "viewer");
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ details: { reason: "stale_script", revision: head.revision } });
+    expect((await h.request(path + "?expectedRevision=0&expectedRevision=1", "viewer")).status).toBe(400);
+    expect((await h.request(path, "outsider")).status).toBe(403);
+    const otherId = randomUUID();
+    await h.documents.createProject(h.actors.outsider!, { projectId: otherId, title: "Other script", clientRequestId: randomUUID(),
+      document: { ...head.document, id: randomUUID(), projectId: otherId, title: "Other script" } });
+    expect((await h.request(takesPath(otherId), "viewer")).status).toBe(403);
+    expect((await h.saved()).revision).toBe(head.revision);
+  } finally { await h.stop(); }
+});
