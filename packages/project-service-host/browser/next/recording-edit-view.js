@@ -1,6 +1,6 @@
 import { commonShotDate, heldWords } from "./recording-edit-hold-model.js";
 import { proseRange, lineBoxes } from "./z75-recording.js";
-import { cssZoom } from "./z34-connectors.js";
+import { cssZoom } from "./css-zoom.js";
 
 const quote = text => "“" + text + "”";
 export function shotDate(date, now = new Date()) {

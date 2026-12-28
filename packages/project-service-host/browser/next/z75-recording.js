@@ -1,5 +1,5 @@
 // TL#1929: the Recording list in the side panel, matching S03 Recording Status r6.3, F1 to F5.
-import { cssZoom } from "./z34-connectors.js";
+import { cssZoom } from "./css-zoom.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import {
   bySection, chosenOption, entryKey, entryNote, FILTERS, filterEntries, filtering, KINDS, offeredOptions, pictureName, plural, quoteParts,

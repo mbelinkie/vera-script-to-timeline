@@ -142,7 +142,7 @@ export function createEdits({ document, status, remount }) {
     await owner.settled();
     if (owner !== writer || sequence !== receiptSequence) return;
     const state = owner.read();
-    if (!result.ok || state.save !== "saved") {
+    if (!result.ok || !result.saved && state.save !== "saved") {
       publish({ kind: "refusal", message: state.message || result.message || "The action could not be completed." });
     } else {
       publish({ kind: "action", message, undoToken: result.undoToken });
@@ -491,6 +491,10 @@ export function createEdits({ document, status, remount }) {
     captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
+    refuseAction(message) {
+      receiptSequence++;
+      publish({ kind: "refusal", message });
+    },
     changed: notify,
     composition(active) { composing = active; writer?.recordingComposition?.(active); },
     beginRestore(basis, token) {
@@ -919,7 +923,7 @@ export function decorateUndo(root, edits) {
   const state = edits.state();
   const title = undoTitle(state);
   button.removeAttribute("data-z11-unwired");
-  button.setAttribute("aria-disabled", state.undo.length && state.writable ? "false" : "true");
+  button.setAttribute("aria-disabled", state.undo.length && (state.writable || state.commentUndo === true) ? "false" : "true");
   button.setAttribute("title", title);
   button.setAttribute("aria-label", title);
 }
@@ -1217,7 +1221,8 @@ export function mountHistoryBlur(document, edits) {
 /** Cmd/Ctrl+Z anywhere outside another text field is the script's Undo (r36). */
 export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
-    if (!edits.writable || !(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
