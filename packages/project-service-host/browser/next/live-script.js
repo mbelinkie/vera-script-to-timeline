@@ -1324,6 +1324,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           const { head } = mounted();
           if (head.revision === capture.documentRevision) return capture;
           if (capture.anchor.kind === "card") return await account.recaptureCard(head, capture);
+          if (capture.anchor.kind === "block") return await account.capture(head, capture.anchor);
           const row = rowOf(head.document, blockId);
           const [from, to] = [startTokenId, endTokenId].map(id => row?.tokens?.find(token => token.id === id));
           if (!from || !to || row.text.slice(from.startOffset, to.endOffset) !== capture.liveText.quote) return null;
@@ -1331,7 +1332,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           if (fresh) return fresh.liveText?.quote === capture.liveText.quote ? fresh : null;
         }
       } catch { /* Not known here: the service checks the words it was given. */ }
-      return capture.anchor.kind === "card" ? null : capture;
+      return capture.anchor.kind === "card" || capture.anchor.kind === "block" ? null : capture;
     },
     /** The page as saved, drawn and with its comments: what a new comment is captured against. */
     async current() {

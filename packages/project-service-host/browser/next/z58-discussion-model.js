@@ -1,5 +1,6 @@
 // DF-58 (#1165): one saved discussion in r36's discussion view (S03 Comment
 // Discussion r32, `cmPanel`), from the saved comment view only.
+import { z20Blocks, rowCommentAnchor } from "./z20-model.js";
 import { sameCommentAnchor } from "../comment-model.js";
 import { cardAnchorPayload, cardDiscussionTitle, commentTargets, firstLast } from "./z45-comments-model.js";
 import { canEditAuthoring, isAuthoringRole } from "./authoring-role.js";
@@ -225,6 +226,8 @@ export function createRequest(view, capture, draft, makeId = () => crypto.random
   if (a?.kind === "text") {
     if (![a.blockId,a.startTokenId,a.endTokenId,live?.startRelative,live?.endRelative,live?.quote].every(id) ||
         !/^[a-f0-9]{64}$/u.test(live?.characterDigest)) return null;
+  } else if (a?.kind === "block") {
+    if (!id(a.blockId) || Object.keys(a).length !== 2 || live !== undefined) return null;
   } else if (a?.kind !== "card" || !id(a.blockId) || !id(a.cardId) || live !== undefined) return null;
   const anchorCapture = structuredClone(capture);
   Object.freeze(anchorCapture.anchor); Object.freeze(anchorCapture.liveText); Object.freeze(anchorCapture);
@@ -237,19 +240,22 @@ export function createRequest(view, capture, draft, makeId = () => crypto.random
 export function newDiscussionView(capture, head, type = "ordinary", view = null, basis = head) {
   const row = head.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId);
   const card = cardAnchorPayload(head.document, capture.anchor);
+  const wholeRow = capture.anchor.kind === "block";
+  const rowName = wholeRow && rowCommentAnchor(head.document, capture.anchor.blockId) &&
+    z20Blocks(head.document).find(block => block.id === capture.anchor.blockId)?.name;
   const kindLabel = capture.anchor.kind === "card" ? "Visual · " + (cardDiscussionTitle(head.document, capture.anchor) ?? "Visual") :
-    "Words in " + quote(firstLast(row?.text));
+    wholeRow ? "Whole row · " + quote(rowName || "Removed row") : "Words in " + quote(firstLast(row?.text));
   const taken = takenTypes(view, basis, capture.anchor);
   const tokens = basis.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId)?.tokens ?? [];
   const first = tokens.find(token => token.id === capture.anchor.startTokenId);
   const last = tokens.find(token => token.id === capture.anchor.endTokenId);
   const also = alsoOn(view, basis, first && last && {start: first.startOffset, end: last.endOffset}, capture.anchor.blockId);
   return {id:"new", aria:"New thread · " + kindLabel, kindLabel, resolved:false,
-    statusLabel:"", ...(card && {cardAnchor:{blockId:capture.anchor.blockId,cardId:capture.anchor.cardId}}), context:card ? kindLabel : capture.liveText ? quote(capture.liveText.quote) : "", entries:[], placeholder:COMMENT_TYPES[type].placeholder,
+    statusLabel:"", ...(card && {cardAnchor:{blockId:capture.anchor.blockId,cardId:capture.anchor.cardId}}), context:card ? kindLabel : wholeRow ? (row?.text ? quote(firstLast(row.text)) : "Empty row") : capture.liveText ? quote(capture.liveText.quote) : "", entries:[], placeholder:COMMENT_TYPES[type].placeholder,
     resolveLabel:"Resolve", creating:true, ...(also.length && {also}),
     choice: {type, taken, options: TYPE_ORDER.map(key => ({type: key, label: typeName(key), on: key === type, taken: taken.includes(key)})),
       help: "You can’t change the type after posting. Citations don’t take replies." +
-        (taken.length ? (card ? " Already on this visual: " : " Already on these words: ") + taken.map(typeName).join(", ") + "." : "")}};
+        (taken.length ? (card ? " Already on this visual: " : wholeRow ? " Already on this row: " : " Already on these words: ") + taken.map(typeName).join(", ") + "." : "")}};
 }
 
 // Only deliberate opening chooses a default; redraws restore the reader's place.

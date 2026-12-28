@@ -349,8 +349,11 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   if (anchor?.kind === "card" && !payloadId) return false;
   // Close goes back to the card that opened the panel; its ⋯ stands in until it has a comment marker.
   const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
-  if (!showingComments()) rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
-    "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+  if (!showingComments()) {
+    if (anchor?.kind === "block") rememberOpener("comments", "#z20-script [data-cmt-addrow=" + JSON.stringify(anchor.blockId) + "]");
+    else rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
+      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+  }
   openingComment = true;
   let project = savedProject;
   void (async () => {
@@ -365,6 +368,7 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
     } catch {
       status.textContent = threadId ? "Couldn’t open this comment. Reload the project and try again." :
         anchor?.kind === "card" ? "Couldn’t capture this visual. Reload the project and try again." :
+        anchor?.kind === "block" ? "Couldn’t capture this row. Reload the project and try again." :
         "Couldn’t capture these words. Reload the project and select them again.";
       status.setAttribute("role", "alert");
     } finally { openingComment = false; }
