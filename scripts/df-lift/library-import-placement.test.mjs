@@ -42,6 +42,7 @@ test("strict exact single receipt maps skipped and imported copies, never source
     {...receipt,items:[]},{...receipt,items:[mapping,mapping]},{...receipt,imported:1},
     {...receipt,skipped:0},{...receipt,skipped:2},
     {...receipt,imported:1,skipped:1,items:[{...mapping,status:"imported"}]},
+    {...receipt,imported:0,skipped:0,items:[{...mapping,status:"deleted"}]},
     ...[{originVersion:8},{targetVersion:0},{targetItemId:id(5)},{status:"deleted"}].map(p=>({...receipt,items:[{...mapping,...p}]}))])
     assert.equal(importedPlacementIdentity(request,invalid),null);
   assert.equal(importedPlacementIdentity({...request,targetProjectId:id(3)},receipt),null);
