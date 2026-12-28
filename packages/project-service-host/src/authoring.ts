@@ -2794,7 +2794,7 @@ export function createAuthoringHandler(
             const failure = fetched.find((analysis) => !analysis.ok);
             if (failure) return failure;
             const analyses = await Promise.all(fetched.map((analysis) => analysis.json() as Promise<PresenterAnalysisV1>));
-            const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand,
+            const result = applyRowEditV2(document, body.expectedRowEditRevision, rowCommand,
               undefined, undefined, undefined, undefined, undefined, undefined, undefined,
               presenterPairedTakeIds({ recordings, analyses }));
             if (result.ok) lastSplit = null;
