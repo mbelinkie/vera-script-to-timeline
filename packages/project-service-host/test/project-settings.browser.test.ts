@@ -642,10 +642,10 @@ it.each([true, false])("checks a committed member grant with a lost response (ro
     // The upstream 200 is recorded before the browser loses the reply. It is
     // not a signal that the browser has even started its reconciliation read.
     const [failedGrant, roster] = await Promise.all([
-      page.waitForEvent("requestfailed", request => request.method() === "PATCH" &&
-        request.url() === h.origin + memberPath("outsider")),
+      page.waitForEvent("requestfailed", { predicate: request => request.method() === "PATCH" &&
+        request.url() === h.origin + memberPath("outsider"), timeout: 15_000 }),
       page.waitForResponse(response => grantStatus !== undefined && response.request().method() === "GET" &&
-        response.url() === h.origin + `/authoring/projects/${h.projectId}/members`),
+        response.url() === h.origin + `/authoring/projects/${h.projectId}/members`, { timeout: 15_000 }),
       page.getByRole("button", { name: "Add member", exact: true }).click(),
       expect.poll(() => grantStatus).toBe(200),
     ]);
@@ -654,13 +654,14 @@ it.each([true, false])("checks a committed member grant with a lost response (ro
     if (available) {
       expect(await roster.json()).toMatchObject({ projectId: h.projectId,
         members: expect.arrayContaining([expect.objectContaining({ actorId: id, role: "viewer" })]) as unknown });
-    } else {
-      expect(await roster.finished()).toBeNull();
     }
+    // The controller rejects a 503 from its headers; it never consumes that
+    // response's body. Do not wait for a body-completion event on that path.
     await page.getByText(available ? "Member added." : "Couldn’t confirm the access change. Reopen Members to check.",
       { exact: true }).waitFor({ timeout: 5000 });
     expect((await h.request(accessPath(), "outsider")).status).toBe(200);
     if (!available) {
+      await page.getByText("Could not read the members.", { exact: true }).waitFor({ timeout: 5000 });
       expect(await member.count()).toBe(0);
       await section(page, "general");
       await section(page, "members");
