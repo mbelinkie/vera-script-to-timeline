@@ -386,6 +386,38 @@ without a snapshot (status **1**). A verified ready preview returns **0**;
 even then, its silent carrier is deliberately **not deliverable** as audio.
 
 
+## Freeze the script's saved presenter choices (#2355)
+
+With a saved VERA script and its project's published presenter catalogue on
+disk, use the same offline command in catalogue mode:
+
+```sh
+uv run --frozen python -m vera_timeline_agent.recorded_conform_cli \
+  --script script-document.json --catalogue presenter-recordings.json \
+  --analysis first-shoot-analysis.json --analysis pickup-analysis.json \
+  --out new-snapshot-folder
+```
+
+Supply the full published analysis for each recording's latest analysis ID
+with `--analysis`. For a saved reading absent from those analyses, pass its
+first-published record JSON with `--reading-record`, or supply the older full
+analysis as well. The command uses the pinned Node version in `.nvmrc`.
+
+The new folder holds `snapshot.json` in `recorded-conform-snapshot/2`.
+Its ordered plays reference source hashes and use the main recording's clock.
+A recorded play has an inclusive start frame, exclusive end frame and exact
+length in frames. Its pieces name script rows, words and saved readings,
+with catalogue word timing and On Camera framing at each picture span.
+A single continuous play can span rows. Temporary narration entries carry the
+text and word range for a later build. Flags carry their note and the cut's
+word and sentence location. The script pin is the SHA-256 of its canonical JSON.
+Keep the matching script for the build.
+
+The command writes the same bytes to fresh folders given the same inputs. It
+refuses mixed frame rates among the chosen sources and names any unmeasured
+word needed at a cut. Media relinking, temp voice generation and Resolve
+placement happen after this snapshot step.
+
 ## Engine settings
 
 The engines are the ones chosen in #51 and packaged in #183. They run in

@@ -1,4 +1,4 @@
-"""#47: freeze a recorded-performance timing preview, without opening Resolve.
+"""Freeze a recorded-performance timing preview or saved presenter choices.
 
 This command does not choose takes, modify approval history, prepare visual
 media, deliver recorded sound or construct a native timeline.
@@ -25,7 +25,11 @@ from vera_timeline_agent.presenter_approvals import (
     observed_video,
 )
 from vera_timeline_agent.presenter_takes import TakesError, read_script
-from vera_timeline_agent.recorded_conform import ConformRefused, conform_snapshot
+from vera_timeline_agent.recorded_conform import (
+    ConformRefused,
+    conform_snapshot,
+    saved_choices_snapshot,
+)
 from vera_timeline_agent.recorded_timing_adapter import (
     derived_dependencies,
     impact_report,
@@ -327,17 +331,72 @@ def build_preview(
             shutil.rmtree(stage)
 
 
+def build_saved_snapshot(
+    script: Path,
+    catalogue: Path,
+    analyses: list[Path],
+    records: list[Path],
+    output: Path,
+) -> None:
+    """Publish only a complete, immutable v2 recipe into a fresh directory."""
+    _plain(output, allow_absent=True)
+    _plain(output.parent, directory=True)
+    snapshot = saved_choices_snapshot(
+        _json(script),
+        _json(catalogue),
+        [_json(a) for a in analyses],
+        [_json(r) for r in records],
+    )
+    with tempfile.TemporaryDirectory(
+        prefix=".vera-saved-choices-", dir=output.parent
+    ) as tmp:
+        stage = Path(tmp)
+        _save_stage(stage, "snapshot.json", snapshot)
+        output.mkdir()
+        try:
+            os.replace(stage, output)
+        except OSError:
+            output.rmdir()
+            raise
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--takes", type=Path, required=True)
-    parser.add_argument("--video", type=Path, required=True)
-    parser.add_argument("--take-script", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--takes", type=Path, help="V1 take-finder JSON")
+    mode.add_argument(
+        "--catalogue", type=Path, help="V2 project presenter catalogue JSON"
+    )
+    parser.add_argument("--analysis", type=Path, action="append", default=[])
+    parser.add_argument("--reading-record", type=Path, action="append", default=[])
+    parser.add_argument("--video", type=Path)
+    parser.add_argument("--take-script", type=Path)
     parser.add_argument("--script", type=Path, required=True)
-    parser.add_argument("--prepared", type=Path, required=True)
+    parser.add_argument("--prepared", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--framing-map", type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.catalogue is not None:
+            if any((args.video, args.take_script, args.prepared, args.framing_map)):
+                parser.error("--catalogue does not take V1 preview arguments")
+            build_saved_snapshot(
+                args.script.absolute(),
+                args.catalogue.absolute(),
+                [path.absolute() for path in args.analysis],
+                [path.absolute() for path in args.reading_record],
+                args.out.absolute(),
+            )
+            return 0
+        if (
+            args.analysis
+            or args.reading_record
+            or not all((args.video, args.take_script, args.prepared))
+        ):
+            parser.error(
+                "--takes requires --video, --take-script and --prepared. "
+                "Use --catalogue with published analyses."
+            )
         result = build_preview(
             args.takes.absolute(),
             args.video.absolute(),

@@ -405,12 +405,16 @@ const saidIn = ({ reading, from, to }: Span): number[] =>
 const saidBeyond = ({ reading, from, to }: Span, side: "start" | "end"): boolean =>
   reading.wasSaid.some((said, index) => said && (side === "start" ? index < from : index > to));
 
+function edgeWordIndex(span: Span, side: "start" | "end"): number {
+  const start = side === "start";
+  return saidIn(span).at(start ? 0 : -1) ?? (start ? span.from : span.to);
+}
+
 function edgeOf(span: Span, side: "start" | "end"): PresenterEdge {
   const { reading, from, to } = span;
   const { cut, noCutReason, words, quietGaps } = reading.evidence;
   const start = side === "start";
-  const said = saidIn(span);
-  const word = words[start ? said[0] ?? from : said.at(-1) ?? to]!;
+  const word = words[edgeWordIndex(span, side)]!;
   let uncertain: PresenterTimingReason | null;
   if (saidBeyond(span, side)) {
     const beyond = words.filter((_item, index) => reading.wasSaid[index] && (start ? index < from : index > to)).at(start ? -1 : 0)!;
@@ -1051,7 +1055,28 @@ function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Ca
 
 /** The current edit, what needs fixing in it, and VERA's suggested takes. */
 export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes, options: PresenterEditOptions = {}): PresenterEditResult {
+  return editFromCatalogue(document, readCatalogue(takes), options);
+}
+
+/** The same edit, with access to the exact catalogue evidence used by that edit. */
+export function presenterEditWithSource(document: ScriptDocumentV2, takes: PresenterTakes) {
   const catalogue = readCatalogue(takes);
+  return {
+    edit: editFromCatalogue(document, catalogue, {}),
+    sourceFor: (piece: PresenterPiece) => {
+      const reading = catalogue.readings.get(piece.readingId)!;
+      const span = { reading, from: piece.from, to: piece.to };
+      return {
+        words: reading.evidence.words,
+        edgeWordIndex: (side: "start" | "end") => edgeWordIndex(span, side),
+        startAt: (from: number) => edgeOf({ ...span, from }, "start"),
+        writtenWord: (index: number) => reading.words[index]!.text,
+      };
+    },
+  };
+}
+
+function editFromCatalogue(document: ScriptDocumentV2, catalogue: Catalogue, options: PresenterEditOptions): PresenterEditResult {
   const { lines, pictures, rowsNotRead, notFound } = readScript(document, catalogue, options.before);
   const wanted = options.rowIds && new Set(options.rowIds);
   const include = (rowId: string) => wanted === undefined || wanted.has(rowId);

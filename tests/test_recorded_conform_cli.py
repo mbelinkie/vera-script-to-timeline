@@ -13,8 +13,73 @@ from typing import Any
 import pytest
 from test_recorded_conform import EDITED_ROSTER, WORDS, edited_sample, sample
 from vera_timeline_agent.recorded_conform import ConformRefused
-from vera_timeline_agent.recorded_conform_cli import build_preview
+from vera_timeline_agent.recorded_conform_cli import build_preview, main
 from vera_timeline_agent.recorded_word_evidence import canonical_json
+
+
+@pytest.mark.slow
+def test_freeze_saved_choices_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    example = json.loads(
+        (
+            Path(__file__).parent / "data/presenter_recordings/example.v1.json"
+        ).read_bytes()
+    )
+    script, catalogue = example["script"], example["catalogue"]
+    latest = example["analyses"][1]
+    first = latest["takes"][0]["readings"][0]
+    words = latest["sentences"][0]["words"]
+    script["activeDraft"]["blocks"][0]["presenterReadings"] = [
+        {
+            "id": "00000008-0000-4000-8000-000000000001",
+            "readingId": first["readingId"],
+            "chosenBy": "editor",
+            "words": {
+                "startTokenId": words[0]["id"],
+                "endTokenId": words[-1]["id"],
+                "from": 0,
+                "to": len(words) - 1,
+                # The saved word marks for the example's first sentence.
+                "wordMarks": "efy4d911dnc2fmv7g168eu95",
+            },
+        }
+    ]
+    args: list[str] = []
+    for name, value in [
+        ("script", script),
+        ("catalogue", catalogue),
+        ("analysis", example["analyses"][0]),
+        ("analysis", latest),
+    ]:
+        path = tmp_path / f"{name}-{len(args)}.json"
+        path.write_bytes(canonical_json(value))
+        args.extend([f"--{name}", str(path)])
+    one, two = tmp_path / "one", tmp_path / "two"
+    assert main([*args, "--out", str(one)]) == 0
+    assert main([*args, "--out", str(two)]) == 0
+    output = (one / "snapshot.json").read_bytes()
+    assert output == (two / "snapshot.json").read_bytes()
+    snapshot = json.loads(output)
+    assert snapshot["schemaVersion"] == "recorded-conform-snapshot/2"
+    assert snapshot["frameRate"] == {"numerator": 24000, "denominator": 1001}
+    assert snapshot["plays"][0]["durationFrames"] == 66
+    assert snapshot["sources"][0]["separateSound"] == {
+        "sha256": catalogue["recordings"][0]["separateSound"]["sha256"],
+        "offsetMs": 1520.5,
+    }
+    assert [play["kind"] for play in snapshot["plays"]] == ["take"] + [
+        "temp_narration"
+    ] * 3
+    assert list(one.iterdir()) == [one / "snapshot.json"]
+    assert main([*args, "--out", str(one)]) == 1
+    assert "output already exists" in capsys.readouterr().err
+    assert (one / "snapshot.json").read_bytes() == output
+
+    refused = tmp_path / "refused"
+    assert main([*args[:-2], "--out", str(refused)]) == 1
+    assert "latest analysis" in capsys.readouterr().err
+    assert not refused.exists()
 
 
 def _case(tmp_path: Path) -> tuple[dict[str, Path], dict[str, Any]]:
