@@ -653,7 +653,7 @@ it.each([true, false])("checks a committed member grant with a lost response (ro
     expect(roster.status()).toBe(available ? 200 : 503);
     if (available) {
       expect(await roster.json()).toMatchObject({ projectId: h.projectId,
-        members: expect.arrayContaining([expect.objectContaining({ actorId: id, role: "viewer" })]) });
+        members: expect.arrayContaining([expect.objectContaining({ actorId: id, role: "viewer" })]) as unknown });
     } else {
       expect(await roster.finished()).toBeNull();
     }
