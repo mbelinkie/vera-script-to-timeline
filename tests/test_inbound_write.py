@@ -574,7 +574,15 @@ def _block(script: bytes, key: str) -> Json:
 
 @pytest.mark.parametrize(
     "change",
-    ["unchanged", "trimmed", "slipped", "removed", "script-combine", "script-accept"],
+    [
+        "unchanged",
+        "trimmed",
+        "slipped",
+        "replaced",
+        "removed",
+        "script-combine",
+        "script-accept",
+    ],
 )
 def test_c12_merge_keeps_one_music_representation(change: str) -> None:
     case, history, _ = _raw("C12")
@@ -636,6 +644,17 @@ def test_c12_merge_keeps_one_music_representation(change: str) -> None:
                 "sourceEndFrame": {"before": 600, "after": 630},
             },
         )
+    elif change == "replaced":
+        delta.update(
+            status=["cannot tell"],
+            changes={
+                "mediaId": {
+                    "before": saved["mediaId"],
+                    "after": "media-replacement-bed",
+                },
+                "name": {"before": saved["name"], "after": "replacement-bed"},
+            },
+        )
     elif change == "removed":
         delta.update(status=["removed"], before=deepcopy(saved))
     elif change.startswith("script-"):
@@ -649,7 +668,9 @@ def test_c12_merge_keeps_one_music_representation(change: str) -> None:
     assert card["rows"] == ["r8"]
     assert card["coveredRows"] == ["r8", "r9"]
     assert "merge" in card["kinds"]
-    assert ("music" in card["kinds"]) == (change in {"trimmed", "slipped", "removed"})
+    assert ("music" in card["kinds"]) == (
+        change in {"trimmed", "slipped", "replaced", "removed"}
+    )
     for choice in ("Keep current script", "Defer"):
         assert reconcile_script(original, case, {"r8": choice}, history) == original
     choice = "Combine both changes" if change == "script-combine" else "Accept Resolve"
@@ -660,7 +681,7 @@ def test_c12_merge_keeps_one_music_representation(change: str) -> None:
     native = [
         c
         for c in _block(accepted, "r8")["resolveCut"]["clips"]
-        if c["mediaId"] == saved["mediaId"]
+        if c["mediaId"] in {saved["mediaId"], "media-replacement-bed"}
     ]
     authored = [s for s in document["rowAudioSpans"] if s["id"] == "M1"]
     assert [s for s in document["rowAudioSpans"] if s["id"] != "M1"] == [other]
@@ -674,9 +695,13 @@ def test_c12_merge_keeps_one_music_representation(change: str) -> None:
     else:
         assert not authored
         (clip,) = native
+        assert clip["mediaId"] == (
+            "media-replacement-bed" if change == "replaced" else saved["mediaId"]
+        )
         expected_range = {
             "trimmed": (0, 540, 0, 540),
             "slipped": (0, 600, 30, 630),
+            "replaced": (0, 600, 0, 600),
             "script-accept": (0, 600, 0, 600),
         }
         assert (
