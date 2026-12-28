@@ -435,8 +435,18 @@ def bind_page_captures(
                     "revisionId": entry["revisionId"],
                 }
         _bind_spotlight(payload, (entry or {}).get("spotlight"), dependencies)
-        payload["framingPolicy"], payload["imageMotion"] = resolve_page_motion(
-            payload, size, (timeline["width"], timeline["height"]), default
-        )
+        if payload.get("articlePresentation") is not None:
+            # The exact article renderer owns camera motion. Preserve saved
+            # pageFraming/pageCues as history, but never apply legacy native zoom
+            # to the build-only base raster (including unmeasured legacy crops).
+            if page is None:
+                raise NeedsAction(
+                    f"Webpage visual {payload_id} needs its exact article capture"
+                )
+            payload["framingPolicy"], payload["imageMotion"] = "contain", dict(_NONE)
+        else:
+            payload["framingPolicy"], payload["imageMotion"] = resolve_page_motion(
+                payload, size, (timeline["width"], timeline["height"]), default
+            )
         report.append(row)
     return report

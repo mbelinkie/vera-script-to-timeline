@@ -823,6 +823,14 @@ function attachPageSpotlights(document: ScriptDocumentV2, dependencies: Compiler
   const used = new Set<string>();
   for (const [payloadId, payload] of authoredVisualPayloads(document)) {
     if (!payload.pageCues?.length) continue;
+    // Explicit article intent is the editable successor to legacy cues. Keep
+    // the original cue data and its prepared provenance, but do not attach a
+    // second mask layer to the article composite. Article delivery still fails
+    // closed independently until its sequence is admitted.
+    if (payload.articlePresentation) {
+      used.add(payloadId);
+      continue;
+    }
     if (invalidStandalone.has(payloadId)) {
       refuse(payloadId, SPOTLIGHT_NEEDS_UNINTERRUPTED_NARRATION);
       used.add(payloadId);
@@ -1643,7 +1651,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
             : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate));
           const deliveredSourceFrames = isClip ? range.endFrame - range.startFrame : 1;
           const p5Range = preparationRange(sourceIn, exactDuration, transitionHandles.get(payload.payloadId));
-          const stillIntent = stillPreparationIntent(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageBackground);
+          const stillIntent = stillPreparationIntent(payload.pictureKind, payload.framingPolicy, payload.articlePresentation ? undefined : dependencies.authoringDefaults.imageBackground);
           if (!requiredEnd || !Number.isSafeInteger(sourceIn) || sourceIn < descriptor.logicalSourceBounds.startFrame || sourceIn >= descriptor.logicalSourceBounds.endFrame || requiredEnd > available.endFrame || requiredEnd > descriptor.logicalSourceBounds.endFrame) {
             const required = { startFrame: sourceIn, endFrame: requiredEnd ?? available.endFrame };
             requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: "insufficient", ...(stillIntent ? { stillIntent } : {}), ...(descriptor.selectedPage ? { selectedPage: descriptor.selectedPage } : {}) });
@@ -1662,7 +1670,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
                 const sourceId = deliveredSourceId(descriptor, binding);
                 const delivered = deliveredRangeForOriginalRange(descriptor, binding.timeMapping, sourceIn, deliveredSourceFrames);
                 const common = { documentId: document.id, blockId: block.id, sequenceId: null, slotId: null, payloadId: payload.payloadId, overlayEventId: null, sourceId, originalSourceHash: descriptor.sourceSnapshot.contentHash, deliveredSourceHash: binding.verification.deliveredHash, timingMapHash: null, compilerVersion: dependencies.compiler.version };
-                const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.imageMotion, stillIntent);
+                const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.articlePresentation ? "contain" : payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.articlePresentation ? { mode: "none" } : payload.imageMotion, stillIntent);
                 const bars = encodedBarsIntent(dependencies.authoringDefaults.hideEncodedBars === true, payload.pictureKind, payload.framingPolicy, pictureTreatment);
                 rowEvents.push({ eventId, kind: "primary_visual", trackId: dependencies.roles.primaryRootTrackId, trackRole: "primary_root", recordRange: range, provenance: common, sourceRange: delivered, sourceTimeMapping: binding.timeMapping, preparationBindingHash: sha256CanonicalJson(binding), audio: null, ...(pictureTreatment ? { pictureTreatment } : {}), ...(bars ? { encodedBars: bars } : {}) });
                 if (payload.audioPolicy !== "mute" && isClip) {
@@ -2032,7 +2040,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           : isClip ? recordDurationInSeconds(range.endFrame - range.startFrame, dependencies.timeline.frameRate) : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate);
         const deliveredSourceFrames = isClip ? range.endFrame - range.startFrame : 1;
         const p5Range = preparationRange(sourceIn, exactDuration, transitionHandles.get(payloadId!));
-        const stillIntent = stillPreparationIntent(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageBackground);
+        const stillIntent = stillPreparationIntent(payload.pictureKind, payload.framingPolicy, payload.articlePresentation ? undefined : dependencies.authoringDefaults.imageBackground);
         const sufficient = !!requiredEnd && sourceIn >= available.startFrame && sourceIn < available.endFrame && sourceIn >= descriptor.logicalSourceBounds.startFrame && sourceIn < descriptor.logicalSourceBounds.endFrame && requiredEnd <= available.endFrame && requiredEnd <= descriptor.logicalSourceBounds.endFrame;
         requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payloadId!, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient", ...(stillIntent ? { stillIntent } : {}), ...(descriptor.selectedPage ? { selectedPage: descriptor.selectedPage } : {}) });
         if (!requiredEnd) diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "The logical source rate or requested source range is invalid.", entity("occurrence", descriptor.payloadId, "sourceFrameMap"), undefined, ["rebind_media"]));
@@ -2051,7 +2059,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           try {
             occurrenceRange = deliveredRangeForOriginalRange(descriptor, binding.timeMapping, sourceIn, deliveredSourceFrames);
             mapping = binding.timeMapping;
-            const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.imageMotion, stillIntent);
+            const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.articlePresentation ? "contain" : payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.articlePresentation ? { mode: "none" } : payload.imageMotion, stillIntent);
             const bars = encodedBarsIntent(dependencies.authoringDefaults.hideEncodedBars === true, payload.pictureKind, payload.framingPolicy, pictureTreatment);
             emittedEvent = { eventId, kind: "primary_visual", trackId: structuralTrack, trackRole: structuralRole, recordRange: range, provenance: { ...common, sourceId: deliveredSourceId(descriptor, binding), deliveredSourceHash: binding.verification.deliveredHash }, sourceRange: occurrenceRange, sourceTimeMapping: binding.timeMapping, preparationBindingHash: sha256CanonicalJson(binding), audio: null, ...(pictureTreatment ? { pictureTreatment } : {}), ...(bars ? { encodedBars: bars } : {}) };
             if (payload.audioPolicy === "quiet" && isClip) {
@@ -2252,7 +2260,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       const exactDuration = isClip ? recordDurationInSeconds(end - start, dependencies.timeline.frameRate) : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate);
       const deliveredSourceFrames = isClip ? end - start : 1;
       const p5Range = preparationRange(sourceIn, exactDuration);
-      const stillIntent = stillPreparationIntent(overlay.payload.pictureKind, overlay.payload.framingPolicy, dependencies.authoringDefaults.imageBackground);
+      const stillIntent = stillPreparationIntent(overlay.payload.pictureKind, overlay.payload.framingPolicy, overlay.payload.articlePresentation ? undefined : dependencies.authoringDefaults.imageBackground);
       const sufficient = !!requiredEnd && sourceIn >= available.startFrame && sourceIn < available.endFrame && sourceIn >= descriptor.logicalSourceBounds.startFrame && sourceIn < descriptor.logicalSourceBounds.endFrame && requiredEnd <= available.endFrame && requiredEnd <= descriptor.logicalSourceBounds.endFrame;
       requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: overlay.payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey: descriptor.preparedMediaRequirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient", ...(stillIntent ? { stillIntent } : {}), ...(descriptor.selectedPage ? { selectedPage: descriptor.selectedPage } : {}) });
       if (!requiredEnd) {
@@ -2280,7 +2288,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       const provenance: TimelineEventV2["provenance"] = { documentId: document.id, blockId: block.id, sequenceId: null, slotId: null, payloadId: overlay.payload.payloadId, overlayEventId: overlay.id, sourceId: deliveredSourceId(descriptor, binding), originalSourceHash: descriptor.sourceSnapshot.contentHash, deliveredSourceHash: binding.verification.deliveredHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version };
       let pictureTreatment: TimelineEventV2["pictureTreatment"];
       try {
-        pictureTreatment = mediaStillTreatment(overlay.payload.pictureKind, overlay.payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, overlay.payload.imageMotion, stillIntent);
+        pictureTreatment = mediaStillTreatment(overlay.payload.pictureKind, overlay.payload.articlePresentation ? "contain" : overlay.payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, overlay.payload.articlePresentation ? { mode: "none" } : overlay.payload.imageMotion, stillIntent);
       } catch (error) {
         diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", error instanceof Error ? error.message : String(error), entity("overlay_event", overlay.id, "pictureTreatment"), undefined, ["repair_document"]));
         continue;

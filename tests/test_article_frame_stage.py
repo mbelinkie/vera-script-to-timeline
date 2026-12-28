@@ -247,3 +247,131 @@ def test_package_does_not_admit_a_staging_only_article_binding():
         _validate_inputs({}, {"articleFrameDelivery": {}}, {"events": []}, {})
     with pytest.raises(V2PackageError, match="article frame sequence package delivery"):
         _validate_inputs({}, {}, {"events": [{"articleFrameComposite": {}}]}, {})
+
+
+def test_article_base_preparation_preserves_legacy_intent(tmp_path):
+    from vera_timeline_agent.media_preparation import MediaTools
+    from vera_timeline_agent.prep_media_pages import bind_page_captures
+
+    page = {"width": 100, "height": 300}
+    payload = {
+        "payloadId": "article",
+        "pictureKind": "capture",
+        "source": {"kind": "capture_revision", "identity": page},
+        "pageFraming": {
+            "startPercent": 20,
+            "endPercent": 80,
+            "target": {"kind": "auto"},
+        },
+        "articlePresentation": {"captureId": "capture"},
+        "framingPolicy": "cover",
+    }
+    document = {
+        "activeDraft": {
+            "blocks": [{"type": "visual_only", "id": "block", "payload": payload}]
+        }
+    }
+    deps = {
+        "occurrenceResolutions": [{"payloadId": "article", "selectedPage": page}],
+        "timeline": {"width": 1920, "height": 1080},
+        "authoringDefaults": {},
+    }
+    old = json.loads(json.dumps(payload))
+    report = bind_page_captures(
+        document, deps, {}, tmp_path, None, raster_root=tmp_path, tools=MediaTools()
+    )
+    assert report[0]["status"] == "reused"
+    assert payload == {
+        **old,
+        "framingPolicy": "contain",
+        "imageMotion": {"mode": "none"},
+    }
+    # Legacy-only occurrences continue to refuse the same unmeasured motion.
+    del payload["articlePresentation"]
+    payload["framingPolicy"] = "cover"
+    del payload["imageMotion"]
+    with pytest.raises(NeedsAction, match="framing isn't measured"):
+        bind_page_captures(
+            document, deps, {}, tmp_path, None, raster_root=tmp_path, tools=MediaTools()
+        )
+
+
+def test_article_still_key_equivalence_requires_exact_verified_source(
+    staging, monkeypatch
+):
+    snapshot, dependencies, directory, _ = staging
+    original = dependencies.with_name("original.json")
+    descriptor = {
+        "payloadId": "payload",
+        "mediaReferenceId": "asset",
+        "sourceSnapshot": {"system": "captured_frame", "contentHash": "source"},
+        "selectedPage": {"captureId": "capture"},
+        "preparedMediaRequirementKey": "old-key",
+    }
+    original.write_bytes(canonical_json({"occurrenceResolutions": [descriptor]}))
+    snapshot = replace(snapshot, inputs={**snapshot.inputs, "dependencies": original})
+    prepared = json.loads(dependencies.read_bytes())
+    prepared["occurrenceResolutions"] = [
+        {**descriptor, "preparedMediaRequirementKey": "new-key"}
+    ]
+    dependencies.write_bytes(canonical_json(prepared))
+    needs = {
+        "ok": True,
+        "requirements": [
+            {
+                "payloadId": "payload",
+                "mediaReferenceId": "asset",
+                "requirementKey": "old-key",
+            }
+        ],
+    }
+    (dependencies.parent / "media-needs.json").write_bytes(canonical_json(needs))
+    stage.stage_article_frames(
+        snapshot, dependencies, directory, renew=lambda: None, verify_only=False
+    )
+    context = StageContext(
+        "project",
+        "job",
+        "snap",
+        "compiling",
+        "key",
+        snapshot.write_root,
+        1,
+        1,
+        lambda _: None,
+        lambda: None,
+    )
+
+    def compiler(kind, document, derived, *, article_base_dependencies):
+        return BridgeOutput(
+            kind,
+            hash_file(document),
+            hash_file(derived),
+            {
+                "needs": {
+                    "ok": True,
+                    "requirements": [
+                        {**needs["requirements"][0], "requirementKey": "new-key"}
+                    ],
+                },
+                "result": {"ok": True, "report": {"status": "blocked"}},
+            },
+        )
+
+    monkeypatch.setattr(build_compile_stage, "invoke_bridge", compiler)
+    port = build_compile_stage.CompileStagePort()
+    # A legitimate key change reaches the explicit report refusal, not an
+    # unrelated temporal-plan mismatch. A changed selectedPage does not.
+    with pytest.raises(BuildJobError, match="blocked report"):
+        port._checked_compile(context, snapshot)
+    original.write_bytes(
+        canonical_json(
+            {
+                "occurrenceResolutions": [
+                    {**descriptor, "selectedPage": {"captureId": "other"}}
+                ]
+            }
+        )
+    )
+    with pytest.raises(BuildJobError, match="temporal plan differs"):
+        port._checked_compile(context, snapshot)

@@ -113,6 +113,10 @@ class CompileStagePort:
         spotlight_payloads = {
             item["payloadId"] for item in original.get("pageSpotlights", [])
         }
+        article_sources = {
+            (item["payloadId"], item["mediaReferenceId"])
+            for item in (delivery or {}).get("shots", [])
+        }
         for row in expected["requirements"]:
             matches = [
                 d
@@ -133,7 +137,17 @@ class CompileStagePort:
                     or (
                         matches[0]["sourceSnapshot"]["system"] == "captured_frame"
                         and matches[0].get("selectedPage")
-                        and row["payloadId"] in spotlight_payloads
+                        and (
+                            row["payloadId"] in spotlight_payloads
+                            or (
+                                (row["payloadId"], row["mediaReferenceId"])
+                                in article_sources
+                                and matches[0]["selectedPage"]
+                                == final[0].get("selectedPage")
+                                and matches[0]["sourceSnapshot"]
+                                == final[0]["sourceSnapshot"]
+                            )
+                        )
                     )
                 )
                 and snapshot.file(f"source:{row['mediaReferenceId']}").suffix.lower()

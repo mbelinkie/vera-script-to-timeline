@@ -117,6 +117,25 @@ describe("compiler Spotlight refusals", () => {
       .toMatch(/Build renderer is not available/);
   });
 
+  it("keeps legacy cue data but does not apply legacy masks, motion or background to an article", () => {
+    const { document, dependencies } = pageInputs("ready", true);
+    const block = document.activeDraft.blocks[0]!;
+    if (block.type !== "narration") throw new Error("Missing narration");
+    const slot = block.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing article");
+    slot.payload.framingPolicy = "cover";
+    dependencies.authoringDefaults.imageBackground = { mode: "solid", color: "#224466" };
+    const before = JSON.stringify(document);
+    const result = compileTimelineV2(document, dependencies);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("blocked");
+    const event = result.manifest.events.find(event => event.provenance.payloadId === slot.payload.payloadId && event.kind === "primary_visual");
+    expect(event?.pictureTreatment).toEqual({ kind: "still_frame", pictureKind: "capture", framingPolicy: "contain", imageMotion: { mode: "none" } });
+    expect(event?.pageSpotlight).toBeUndefined();
+    expect(JSON.stringify(document)).toBe(before);
+    expect(result.report.diagnostics.some(item => /Build renderer is not available/u.test(item.message))).toBe(true);
+  });
+
   it("binds an exact article inventory to its event, but does not admit a package", () => {
     const { document, dependencies } = pageInputs("ready", true);
     const planned = planArticleShotsV2(document, dependencies);
