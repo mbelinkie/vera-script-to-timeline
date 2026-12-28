@@ -2430,7 +2430,8 @@ export class ProjectDocumentService {
       const replacedShot = input.shotReplacement === undefined ? undefined
         : verifiedShotReplacement(previousDocument, document.document, input.shotReplacement);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, document, undefined, false, false, { live, replacedShot });
+        expected, actor, mutationId, requestDigest, document, undefined, false, false,
+        { live, ...(replacedShot && { replacedShot }) });
     }, sessionId);
   }
 
