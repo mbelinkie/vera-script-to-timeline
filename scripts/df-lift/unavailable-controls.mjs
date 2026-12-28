@@ -73,7 +73,6 @@ const messageSites = new Map([
   ["z41-library-footage.js#renderFootageCard", ["Preview and dragging are not available yet."]],
   ["z41-library-footage.js#render", ["Preview is not available yet."]],
   ["z51-library-picker.js#refresh", ["Not available yet in this view"]],
-  ["z55-library-player.js#mountStashClipPlayer", ["Saving Stash trims is not available yet (#2282)."]],
   ["youtube-presentation-editor.js#render", ["Creating and saving geometry is not available yet.", "Geometry and timing editing is not available yet."]],
 ]);
 

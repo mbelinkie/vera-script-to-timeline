@@ -795,6 +795,9 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
         range.exportStartMs >= 0 && range.exportEndMs > range.exportStartMs && range.exportEndMs <= 86400000) {
       assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(),
         "Saved range: " + (played.startMs / 1000).toFixed(3) + "–" + (played.endMs / 1000).toFixed(3) + " s");
+      // Research media is configured for the original seed, so this saved
+      // copy can play its catalog range but cannot verify frames for a trim.
+      await auxiliary.getByText("Trim is unavailable without verified frames for this saved clip.", { exact: true }).waitFor();
     } else {
       assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(), "No supported YouTube video and saved export range.");
       assert.equal(await auxiliary.locator("[data-footage-play]").isDisabled(), true);
@@ -804,7 +807,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     assert.equal(await auxiliary.locator("[data-footage-play]").isVisible(), false);
   }
   assert.equal(await auxiliary.getByRole("button", { name: /close/i }).count(), 1);
-  assert.equal(await auxiliary.getByRole("button", { name: "Set in", exact: true }).isDisabled(), true);
+  assert.equal(await auxiliary.getByRole("button", { name: /^(Set in|Set out|Clear out|Save trim)$/u }).count(), 0);
   await auxiliary.getByRole("button", { name: "Close the clip player", exact: true }).click();
   assert.deepEqual(await fixture(page, path), commandHead);
   auxiliary = await menuAction(parent.id, "move");

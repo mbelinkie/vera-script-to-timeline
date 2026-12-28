@@ -802,15 +802,6 @@
       ]
     },
     {
-      "id": "stash.player.save-trim",
-      "area": "library",
-      "control": "Set in, Set out and Clear out in the Stash clip player",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2282",
-      "sites": [
-        "z55-library-player.js#mountStashClipPlayer"
-      ]
-    },
-    {
       "id": "script.card.graphic.menu",
       "area": "cards-clips",
       "control": "Actions menu (⋯) on a Lower third or other graphic card",
