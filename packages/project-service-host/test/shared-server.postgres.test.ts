@@ -1041,11 +1041,15 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     await admin.query("INSERT INTO public.verified_member_emails VALUES($1,$2,now()),($3,$4,now())",
       [ids.owner, addresses.owner, ids.editor, addresses.editor]);
     await admin.query("CREATE ROLE synthetic_handoff_directory LOGIN");
-    await admin.query("GRANT SELECT (user_id,email,observed_at) ON public.verified_member_emails TO synthetic_handoff_directory");
+    await admin.query(`GRANT CONNECT ON DATABASE ${CATALOG} TO synthetic_handoff_directory;
+      GRANT USAGE ON SCHEMA public TO synthetic_handoff_directory;
+      GRANT SELECT (user_id,email,observed_at) ON public.verified_member_emails TO synthetic_handoff_directory`);
     const directory = createQaPgPool({ databaseUrl: postgres.url("synthetic_handoff_directory", CATALOG) });
 
     const emails: BuildRequestEmail[] = [];
-    const docs = new ProjectDocumentService(runtime, new ProjectAuthorizationService(runtime, undefined, "shared-catalog"));
+    const auth = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    await auth.resolveActor({ issuer: "vera-catalog", subject: ids.editor });
+    const docs = new ProjectDocumentService(runtime, auth);
     const head = await docs.getDocument(otherId, { principalKind: "user", principalId: ids.outsider });
     const requestId = randomUUID();
     const requests = `/projects/${otherId}/build-requests`;
