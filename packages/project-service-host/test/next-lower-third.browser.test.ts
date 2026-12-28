@@ -239,3 +239,38 @@ it("pressing another lower third's card straight from a changed field saves the 
     await expect.poll(() => page.locator(panel).getAttribute("data-z72-panel")).toBe(await card(1).getAttribute("data-z33-card"));
   });
 }, 60_000);
+
+it("the lower third menu deletes only its saved occurrence, and Undo restores it", async () => {
+  await studio(["Nemo sang The Code"], async (s) => {
+    const page = await s.open("editor");
+    await placed(page, s.rows[0]!);
+    const current = async () => {
+      const row = (await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!)).document.activeDraft.blocks.find(({ id }) => id === s.rows[0]);
+      if (row?.type !== "narration") throw new Error("Expected narration");
+      return row;
+    };
+    const before = await current();
+    const event = before.overlayEvents[0]!;
+    const card = page.locator(`[data-z33-card="${event.id}"]`);
+    const trigger = card.locator("[data-vmore]");
+    await card.hover();
+    await trigger.click();
+    const menu = page.locator('[data-menu-pop][aria-label="Graphic actions"]');
+    await menu.waitFor();
+    expect(await page.locator(panel).count()).toBe(0);
+    expect(await trigger.getAttribute("data-z33-unwired")).toBeNull();
+    await page.keyboard.press("Escape");
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    await menu.waitFor();
+    await menu.locator('[data-z51-action="delete"]').click();
+    await expect.poll(async () => (await current()).overlayEvents).toEqual([]);
+    expect((await current()).primaryVisualSequence).toEqual(before.primaryVisualSequence);
+    expect((await current()).text).toBe(before.text);
+    await expect.poll(() => card.count()).toBe(0);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await current()).overlayEvents).toEqual(before.overlayEvents);
+    await page.reload();
+    await card.waitFor();
+  });
+}, 60_000);
