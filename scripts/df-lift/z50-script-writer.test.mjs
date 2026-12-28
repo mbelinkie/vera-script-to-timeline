@@ -7,6 +7,7 @@ import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibrar
 import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
 import { captureSavedPlacement, captureStashGroupPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { captureSelection, captureRowTransform } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { captureGap } from "../../packages/project-service-host/browser/next/z20-gap-model.js";
 import { subscribePresentation, paintPresentationControls } from "../../packages/project-service-host/browser/next/youtube-footage-entry.js";
 
@@ -2393,6 +2394,85 @@ test("spelling correction uses the normal queued edit and exactly one isolated u
   assert.equal((await w.redo()).ok, true);
   await w.settled();
   assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+});
+
+test("#2251 selected row transform uses the queued canonical command, one saved Undo/Redo, and refuses stale or read-only work", async () => {
+  const f = dragFixture();
+  const source = f.a, target = f.b;
+  const snapshot = captureSelection(f.document, { rowId: source.id, text: source.text, selection: { start: 6, end: 11 } });
+  const intent = captureRowTransform(f.document, snapshot, "joinnext");
+  const candidate = structuredClone(f.document);
+  const [a, b] = candidate.activeDraft.blocks;
+  const moved = a.tokens.pop();
+  a.text = "alpha";
+  b.text = "alpha alpha alpha";
+  b.tokens = [{ ...moved, startOffset: 0, endOffset: 5 },
+    ...b.tokens.map(token => ({ ...token, startOffset: token.startOffset + 6, endOffset: token.endOffset + 6 }))];
+  a.version++; b.version++;
+  const { w, calls } = dragWriter(f, body => {
+    assert.deepEqual(body.command, { kind: "join_rows", rowId: source.id, direction: "next",
+      destinationRowId: target.id, words: { startTokenId: moved.id, endTokenId: moved.id } });
+    return success(candidate);
+  });
+  const result = await w.selectedRowTransform(intent);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.focus, { rowId: target.id, offset: 0 });
+  assert.equal(calls[0].path, "/authoring/command");
+  assert.equal(calls[1].method, "PUT");
+  assert.deepEqual(w.read().document, candidate);
+  assert.deepEqual(w.read().undo, [{ label: "Join to next row" }]);
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.deepEqual(w.read().document, candidate);
+  const count = calls.length;
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls.length, count, "a stale range sends no command");
+  w.dispose();
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls.length, count, "a closed writer sends no command");
+
+  const stale = dragFixture();
+  stale.b.version++;
+  const blocked = dragWriter(stale, () => { throw new Error("must not prepare a command"); });
+  assert.equal((await blocked.w.selectedRowTransform(intent)).ok, false);
+  assert.equal(blocked.calls.length, 0, "changed destination is refused before preparation");
+
+  const refusal = dragWriter(f, () => ({ ok: false, diagnostics: [{ message: "A transition is between these rows." }] }));
+  assert.equal((await refusal.w.selectedRowTransform(intent)).message, "A transition is between these rows.");
+  assert.equal(refusal.calls.length, 1);
+  assert.deepEqual(refusal.w.read().document, f.document);
+  assert.deepEqual(refusal.w.read().undo, []);
+});
+
+test("#2251 live role refusal prevents preparation or commit even if access changes during preparation", async () => {
+  const f = dragFixture();
+  const snapshot = captureSelection(f.document, { rowId: f.a.id, text: f.a.text, selection: { start: 6, end: 11 } });
+  const intent = captureRowTransform(f.document, snapshot, "joinnext");
+  const head = { document: f.document, revision: 4, digest: "initial" };
+  let writable = false, calls = 0, commits = 0;
+  const live = {
+    state: () => ({ writable, save: "saved", settled: true, revision: head.revision, digest: head.digest }),
+    document: () => head.document, labels: () => [], acknowledged: async () => true,
+    commit: () => { commits++; return true; },
+  };
+  const w = createScriptWriter({ projectId, head, live, headers: {}, request: async () => {
+    calls++;
+    writable = false;
+    const next = structuredClone(head.document);
+    next.activeDraft.blocks[0].version++;
+    return { ok: true, json: async () => success(next) };
+  } });
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls, 0);
+  writable = true;
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls, 1);
+  assert.equal(commits, 0);
+  assert.deepEqual(w.read().document, f.document);
+  assert.deepEqual(w.read().undo, []);
 });
 
 test("direct group Restore uses one atomic group command and one verified Undo/Redo step", async () => {
