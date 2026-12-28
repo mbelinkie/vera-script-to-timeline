@@ -299,25 +299,41 @@ describe("Stash group organization transactions (issue 366 phase 2)", () => {
     expect(session.document.stashGroups).toEqual(withoutAttachment.stashGroups);
   });
 
-  it("deletes a whole Stash group with its exact attached footage and restores both with Undo", () => {
+  it("deletes a whole Stash group with its exact attached footage without removing another occurrence of its Research source, and restores both with Undo", () => {
     const { doc, members } = groupedDocument();
     const note = doc.stash![1]!.rows[0];
     if (note.type !== "narration" || !note.attachedFootage) throw new Error("expected a note with attached footage");
+    // A separate occurrence of the same saved Research clip is not part of the group.
+    const unrelated = researchOccurrence(730200);
+    const unrelatedBundle = { id: researchId(740300), rows: [unrelated] as [typeof unrelated], supportingItems: [] };
+    const unrelatedOutline = { rowId: unrelated.id, kind: "clip" as const, parentRowId: null, sectionId: null };
+    doc.stash!.push(unrelatedBundle);
+    doc.stashOutline!.push(unrelatedOutline);
+    doc.activeDraft.blocks.push(researchNote(760300));
+    expect(unrelated.researchClip).toEqual(note.attachedFootage.clip.researchClip);
+    const before = structuredClone(doc);
+    expect(validateScriptDocumentV2(doc).valid).toBe(true);
     const session = createRowEditSessionV2(doc);
     const stale = session.apply({ kind: "delete_rows", rowIds: members, stashBranch: { attachedClipIds: [] } });
     expect(stale.ok).toBe(false);
     expect(stale.diagnostics[0]?.code).toBe("STASH_ATTACHMENT_REVIEW_REQUIRED");
+    expect(session.document).toEqual(before);
     const attachment = { attachedClipIds: [note.attachedFootage.clip.id] };
     const partial = session.apply({ kind: "delete_rows", rowIds: [note.id], stashBranch: attachment });
     expect(partial.ok).toBe(false);
     expect(partial.diagnostics[0]?.code).toBe("STASH_GROUP_ATOMIC_REQUIRED");
+    expect(session.document).toEqual(before);
     const deleted = session.apply({ kind: "delete_rows", rowIds: members, stashBranch: attachment });
     expect(deleted.ok, JSON.stringify(deleted.diagnostics)).toBe(true);
-    expect(deleted.document.stash).toEqual([]);
+    expect(deleted.document.stash).toEqual([unrelatedBundle]);
+    expect(deleted.document.stashOutline).toEqual([unrelatedOutline]);
+    expect(deleted.document.activeDraft).toEqual(before.activeDraft);
     expect(deleted.document.stashGroups).toBeUndefined();
     expect(session.undo().ok).toBe(true);
     expect(session.document.stashGroups).toEqual(doc.stashGroups);
-    expect(session.document.stash).toEqual(doc.stash);
+    expect(session.document.stash).toEqual(before.stash);
+    expect(session.document.stashOutline).toEqual(before.stashOutline);
+    expect(session.document.activeDraft).toEqual(before.activeDraft);
   });
 
   it("refuses legacy partial placement, restore, deletion, outline reorder, section move and direct member edits", () => {
