@@ -466,3 +466,29 @@ it("counts words as saved only when the row they were typed in gained them", asy
     await expect.poll(() => page.evaluate(() => (window as unknown as { handedBack?: string[][] }).handedBack)).toEqual([[], ["New"]]);
   });
 }, 60_000);
+
+it("recognizes a save before the lock even when the field has not redrawn yet", async () => {
+  await studio(["Classic row"], async (s) => {
+    const page = await classic(s, "editor");
+    await page.route("**/draft-save-test.js", (route) => route.fulfill({ contentType: "text/javascript", body: `
+      import { trackTypedDrafts } from "/typed-drafts.js";
+      const root = document.body.appendChild(document.createElement("div"));
+      root.innerHTML = '<form data-row-id="row"><textarea>Old</textarea></form>';
+      const row = { id: "row", text: "Old" }, field = root.querySelector("textarea");
+      const drafts = trackTypedDrafts([root], () => ({ row }));
+      root.querySelector("form").addEventListener("submit", event => {
+        event.preventDefault();
+        row.text = field.value;
+        // The save was acknowledged while the editor still showed the old form.
+        drafts.release();
+      });
+      field.focus();
+      field.value = "New";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await drafts.save(async () => true);
+      window.handedBack = drafts.unsaved();
+      root.remove();` }));
+    await page.addScriptTag({ type: "module", url: "/draft-save-test.js" });
+    await expect.poll(() => page.evaluate(() => (window as unknown as { handedBack?: string[] }).handedBack)).toEqual([]);
+  });
+}, 60_000);
