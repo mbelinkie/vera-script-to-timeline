@@ -29,7 +29,10 @@
 }
 /* Keep the compact toolbar on one line with the takes and Recording buttons. */
 #next-z11-row2 [data-df-variant="1024x768"] [data-r33side] > button {
-  padding-inline: 7px;
+  padding-inline: 4px;
+}
+#next-z11-row2 [data-df-variant="1024x768"] [data-takesbtn] {
+  padding-inline: 6px;
 }
 /* r36's style-hover and style-focus for row 2 (S03 Integrated Authoring r36.dc.html). */
 #next-z11-row2 [data-undo]:hover,

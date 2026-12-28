@@ -46,6 +46,12 @@ it.each([[1024, 768], [1280, 800]])("keeps the unrecorded Authoring layout and e
       [...button.attributes].find(attr => /^(data-(undo|undomenu|otosort|r32hist-btn|cxbtn|takesbtn|foot-btn|stash-btn|cmt-view-btn|rec-btn|prompter-btn|r32build-btn))$/u.test(attr.name))?.name,
     ))).toEqual(["data-undo", "data-undomenu", "data-otosort", "data-r32hist-btn", "data-cxbtn", "data-takesbtn",
       "data-foot-btn", "data-stash-btn", "data-cmt-view-btn", "data-rec-btn", "data-prompter-btn", "data-r32build-btn"]);
+    await page.evaluate(async () => { await document.fonts.ready; });
+    const toolbarBounds = await page.locator("#next-z11-row2 [data-topline2]").boundingBox();
+    for (const button of await toolbar.all()) {
+      const bounds = await button.boundingBox();
+      expect(bounds!.x + bounds!.width, await button.innerText()).toBeLessThanOrEqual(toolbarBounds!.x + toolbarBounds!.width + 1);
+    }
     expect(await opener(page).getAttribute("aria-pressed")).toBe("false");
     const rows = script.locator("[data-rowband]");
     expect(await rows.count()).toBe(3);
