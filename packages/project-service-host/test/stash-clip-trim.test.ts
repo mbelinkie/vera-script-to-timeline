@@ -68,7 +68,7 @@ it("refuses a saved Stash trim without edit permission, a current basis, or a su
     expect(await post(unsupported)).toMatchObject({ status: 400, body: { operationCode: "STASH_CLIP_TRIM_UNSUPPORTED" } });
     f.change({ ...loggedRange, video: { ...loggedRange.video, youtubeVideoId: "synthetic01", canonicalUrl: "https://youtu.be/synthetic01" } });
     expect(await post(unsupported, { binding: { ...binding, mediaReferenceId: randomUUID() } }))
-      .toMatchObject({ status: 422, body: { operationCode: "STASH_CLIP_BINDING_UNVERIFIED" } });
+      .toMatchObject({ status: 400, body: { operationCode: "STASH_CLIP_BINDING_UNVERIFIED" } });
     expect(await f.head()).toEqual(unsupported);
   } finally { await f.stop(); }
 }, 45_000);

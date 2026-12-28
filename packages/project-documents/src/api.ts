@@ -604,7 +604,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           if (!binding) return;
           const verified = await deps.resolveStashTrimBinding?.(extras[1]!, pin, row.id, row.payload.payloadId, request.signal);
           if (!verified || !isDeepStrictEqual(verified, binding)) {
-            throw new ProjectDocumentError("invalid_request", 422, { operationCode: "STASH_CLIP_BINDING_UNVERIFIED" });
+            throw new ProjectDocumentError("invalid_request", 400, { operationCode: "STASH_CLIP_BINDING_UNVERIFIED" });
           }
           await deps.researchChoices!.verifyCurrentTrimPin(principal, pin);
         })));
