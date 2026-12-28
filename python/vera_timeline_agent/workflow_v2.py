@@ -4665,6 +4665,7 @@ def run_workflow_delivery_v2(
         rate = _frame_rate(timeline)
         is_2997 = rate == _UNVERIFIED_2997_RATE
         if allow_unverified_2997 is True and not is_2997:
+            result["nativeRateQualified"] = False
             result["refusal"] = "--allow-unverified-2997 requires a 30000/1001 package."
             raise WorkflowV2Error(result["refusal"])
         if action == "build" and any(

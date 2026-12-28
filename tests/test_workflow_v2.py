@@ -2469,6 +2469,7 @@ def test_2997_opt_in_refuses_even_matching_integer_packages_and_projects(
     )
     assert result["status"] == "stopped_safely"
     assert result["refusal"] == "--allow-unverified-2997 requires a 30000/1001 package."
+    assert result["nativeRateQualified"] is False
     assert result["partialTargetRetained"] is False
     assert adapter.calls == []
     assert project.pool.bin_creates == project.pool.creates == manager.saves == 0
