@@ -605,14 +605,14 @@ it("starts a whole-row discussion on the exact row, including read-only roles (#
       const rowId = rows[index % rows.length]!;
       const button = page.locator(`[data-cmt-addrow="${rowId}"]`);
       await button.waitFor();
-      expect(await button.getAttribute("data-z20-unwired")).toBeNull();
       if (who === "owner") await button.click();
       else {
         await button.focus();
         await page.keyboard.press(who === "viewer" ? "Enter" : "Space");
       }
       const panel = page.locator('[data-cmt-panel="new"]');
-      await panel.waitFor();
+      await panel.waitFor(); // On main the owner's actual click is inert.
+      expect(await button.getAttribute("data-z20-unwired")).toBeNull();
       expect(await panel.getAttribute("aria-label")).toContain("Whole row");
       await expect.poll(() => composer(page).evaluate(node => node === document.activeElement)).toBe(true);
       if (who === "researcher") await page.locator('[data-cmt-typeopt="productionNote"]').click();
