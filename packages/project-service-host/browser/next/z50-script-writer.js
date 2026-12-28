@@ -239,6 +239,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
+  const recordedReattachments = new Set();
   let labelRefresh = 0;
   // A confirmed inverse restores the metadata at an earlier version. Only
   // versions linked by our own exact inverse may be used in older history.
@@ -281,10 +282,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // the shared script moves on to the restored one before its receipt is checked.
   let restoring = null;
   const readLive = () => {
-    if (restoreLock) return { ...restoring, writable: false, draftReadRetry: false, restoreLocked: true, restoreVerified };
+    if (restoreLock) return { ...restoring, writable: false, commentUndo: false, commentRedo: false, draftReadRetry: false, restoreLocked: true, restoreVerified };
     const state = live.state();
     return { document: live.document() ?? document, settled: state.settled && !queued, revision: state.revision, digest: state.digest, undoEpoch,
       undo: live.labels("undo"), redo: live.labels("redo"),
+      commentUndo: !disposed && !sortingOwner && state.commentUndo === true,
+      commentRedo: !disposed && !sortingOwner && state.commentRedo === true,
       save: queued && state.save === "saved" ? "saving" : state.save,
       restoreDraftReadState: state.restoreDraftReadState, draftReadWarning: state.draftReadWarning,
       draftReadRetry: !disposed && !sortingOwner && state.draftReadRetry === true,
@@ -453,8 +456,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     }
     return refuse(movedMessage);
   }
-  const run = (task, isEdit = false, wallCopy = null) => {
-    if (live && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
+  const run = (task, isEdit = false, wallCopy = null, besideScript = false) => {
+    if (disposed || live && !besideScript && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
     if (!isEdit) {
@@ -1229,7 +1232,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const priorRefresh = labelRefresh;
     const result = await live.step(direction, steps);
     if (result.ok || result.partial) historyChanged();
-    if (result.message) refusal = result.message;
+    if (result.message || result.notice) refusal = result.message || result.notice;
     document = latest();
     changed();
     return { ...result, ...(labelRefresh !== priorRefresh ? { refreshCatalog: true } : {}) };
@@ -1468,6 +1471,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         return result;
       });
+    },
+    /** A separately authorized comment write belongs in the same chronological history.
+     * This does not grant script editing authority (comments can be changed beside a locked script). */
+    reattachDiscussion(submit, replay) {
+      if (!live || disposed) return Promise.resolve({changed:false});
+      return run(async () => {
+        if (disposed) return {changed:false};
+        const result = await submit();
+        const receipt = result.changed && result.receipt;
+        if (receipt?.projectId === projectId && !recordedReattachments.has(receipt.clientMutationId)) {
+          recordedReattachments.add(receipt.clientMutationId);
+          live.recordSaved("Reattach discussion", { commentHistory: true, replay: direction => replay(receipt.clientMutationId, direction) });
+          historyChanged();
+        }
+        return result;
+      }, false, null, true);
     },
     pageCapture(occurrenceId, command, expectedPayload) {
       const route = ["job", "preview", "current"].includes(command.kind) ? command.kind : "acquire";
@@ -2524,7 +2543,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
         }
         return { ...result, refreshCatalog: labelRefresh !== priorRefresh };
-      });
+      }, false, null, steps === 1 && read().commentUndo === true);
     },
     // A receipt targets only the action that was newest when it was issued.
     undoAction(token) {
@@ -2553,7 +2572,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (remaining > 1) redo.push({ label, batch: redo.splice(start) });
         changed();
         return { ...result, partial: !result.ok && remaining < batch.length, refreshCatalog: labelRefresh !== priorRefresh };
-      });
+      }, false, null, read().commentRedo === true);
     },
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },

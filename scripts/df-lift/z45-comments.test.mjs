@@ -179,3 +179,19 @@ test("count-only approval cannot hide wrong, missing or extra metadata", async (
     await assert.rejects(check(values));
   }
 });
+
+test("stashed text retains its words; deleted text and unnamed visuals use their actual labels", () => {
+  const copy = structuredClone(head);
+  const parked = copy.document.activeDraft.blocks.splice(2,1)[0];
+  copy.document.stash = [{rows:[parked]}];
+  const card = copy.document.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload;
+  delete card.displayName; card.pictureKind = "clip";
+  const view = commentPanelView({...raw,threads:[
+    thread("parked",{kind:"text",blockId:parked.id,startTokenId:"x",endTokenId:"x"},{status:"stale"}),
+    thread("deleted",{kind:"text",blockId:"gone",startTokenId:"x",endTokenId:"x"},{status:"stale"}),
+    threads.find(t=>t.id==="card"),
+  ]},copy);
+  assert.equal(view.groups[0].items[0].target,"Visual · Footage");
+  assert.equal(view.groups[1].items.find(i=>i.id==="parked").target,"Words in “When the harbor… climbed the long stair again.”");
+  assert.equal(view.groups[1].items.find(i=>i.id==="deleted").target,"Words in “Removed row”");
+});

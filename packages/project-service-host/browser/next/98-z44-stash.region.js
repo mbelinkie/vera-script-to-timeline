@@ -6,6 +6,7 @@ import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { viewAddress } from "./z68-extras.js";
 import { sidebarPanel } from "./z11-row2-data.js";
 import { projectZ44, stashPictureRequest } from "./z44-stash-model.js";
+import { revealCommentTarget } from "./comment-navigation.js";
 import { paintZ44Picture, renderZ44Shell, z44Template } from "./z44-stash.js";
 
 // Stash's From the script view is DF-68's region (98-z68-extras.region.js).
@@ -50,9 +51,13 @@ export default {
       toggle: id => toggle(foldState.folded, "data-z44-group-fold", id),
       toggleSection: id => toggle(foldState.foldedSections, "data-z44-section-fold", id) };
     let title, root, viewport, disposed = false;
+    // This version renders every canonical outline entry expanded. The target
+    // is the item itself, not its section, note attachment or action button.
+    saved.revealCommentStash = rowId => !disposed && revealCommentTarget(root, "data-sitem", rowId);
     const preferences = ctx.viewPreferences;
     const unsubscribe = preferences?.subscribe(values => { if (root) syncStashSize(root, values); });
     ctx.defer(() => {
+      delete saved.revealCommentStash;
       disposed = true;
       unsubscribe?.();
       title?.remove();

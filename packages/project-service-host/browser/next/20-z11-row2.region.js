@@ -94,6 +94,7 @@ export default {
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
         // #2046: Undo and Sort rows keep their place in the row and say why they do nothing.
         if (saved.scriptLocked && !sorting) for (const marker of ["data-undo", "data-undomenu", "data-otosort"]) {
+          if (marker === "data-undo" && edits?.state()?.commentUndo === true) continue;
           const button = root.querySelector("[" + marker + "]");
           button?.removeAttribute("data-z56-sort");
           button?.setAttribute("aria-disabled", "true");
@@ -122,7 +123,7 @@ export default {
     ctx.defer(() => { host.removeEventListener("click", sort); sort.dispose(); });
     if (edits) {
       ctx.defer(edits.subscribe(() => row.decorate()));
-      const undo = event => { if (event.target.closest?.("[data-undo]") && edits.writable) void edits.undo("button"); };
+      const undo = event => { if (event.target.closest?.("[data-undo]") && (edits.writable || edits.state()?.commentUndo === true)) void edits.undo("button"); };
       host.addEventListener("click", undo);
       ctx.defer(() => host.removeEventListener("click", undo));
     }

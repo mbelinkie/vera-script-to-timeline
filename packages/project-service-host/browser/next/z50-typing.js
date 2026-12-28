@@ -882,7 +882,7 @@ export function decorateUndo(root, edits) {
   const state = edits.state();
   const title = undoTitle(state);
   button.removeAttribute("data-z11-unwired");
-  button.setAttribute("aria-disabled", state.undo.length && state.writable ? "false" : "true");
+  button.setAttribute("aria-disabled", state.undo.length && (state.writable || state.commentUndo === true) ? "false" : "true");
   button.setAttribute("title", title);
   button.setAttribute("aria-label", title);
 }
@@ -1148,7 +1148,8 @@ export function mountHistoryBlur(document, edits) {
 /** Cmd/Ctrl+Z anywhere outside another text field is the script's Undo (r36). */
 export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
-    if (!edits.writable || !(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
     if (target?.closest?.(".yt-editor")) return;
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
